@@ -4592,8 +4592,8 @@ pub(crate) mod testes {
     }
 
     /// Encaixa o móvel no canto da origem (0, 0), com o fundo na parede de y = 0 e o lado na de
-    /// x = 0: é a ação do botão "Encaixar no canto" nesse par. Os dois encaixes do mesmo canto, que
-    /// empatam, são escolhidos pelo par aqui, para o teste ter sempre a mesma orientação. Devolve os
+    /// x = 0. Os dois encaixes do mesmo canto (fundo numa parede ou na outra) são escolhidos pelo
+    /// par aqui, pelo nome das paredes, para o teste dizer exatamente qual canto quer. Devolve os
     /// avisos do encaixe.
     fn encaixar_na_origem(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
         let (fundo, lado) = {
@@ -5674,6 +5674,194 @@ pub(crate) mod testes {
                 lado: seguinte.parede_do_lado
             }
         );
+    }
+
+    /// A escolha do "Encaixar no canto" não depende do projeto: em 20 salas novas (ids novos), o
+    /// botão leva sempre à mesma posição, a do canto da parede de cima com o móvel em (100, 1900).
+    #[test]
+    fn encaixar_no_canto_leva_sempre_a_mesma_posicao_em_salas_novas() {
+        let c = catalogo();
+        let mut primeira: Option<Transformacao> = None;
+        for _ in 0..20 {
+            let mut s = sala();
+            let m = s
+                .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+                .unwrap();
+            pousar_com_parede(&mut s, m, 100.0, 1900.0, None);
+            let p = montar(&s, &c, m).unwrap();
+            let acao =
+                p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Encaixar no canto").acao].clone();
+            executar(&mut s, &c, m, &acao).unwrap();
+            let posicao = s.projeto().obter(m).unwrap().posicao;
+            match &primeira {
+                None => primeira = Some(posicao),
+                Some(antes) => assert!(mesma_posicao(antes, &posicao), "{antes:?} e {posicao:?}"),
+            }
+        }
+        let posicao = primeira.expect("ao menos uma sala");
+        assert!(
+            posicao.translacao[0].abs() < 1e-6 && (posicao.translacao[1] - 1940.0).abs() < 1e-6,
+            "{:?}",
+            posicao.translacao
+        );
+    }
+
+    /// Apertar "Encaixar no canto" duas vezes, com um balcão de 400 de largura (mais estreito que o
+    /// fundo), deixa o móvel no mesmo lugar na segunda vez: o encaixe que já está feito é o primeiro.
+    #[test]
+    fn encaixar_no_canto_duas_vezes_com_balcao_estreito_deixa_o_mesmo_lugar() {
+        let c = catalogo();
+        let mut s = sala();
+        let m = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 400.0), &c)
+            .unwrap();
+        pousar_com_parede(&mut s, m, 100.0, 1900.0, None);
+        let tocar = |s: &mut Sessao| {
+            let p = montar(s, &c, m).unwrap();
+            let acao =
+                p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Encaixar no canto").acao].clone();
+            executar(s, &c, m, &acao).unwrap();
+            s.projeto().obter(m).unwrap().posicao
+        };
+        let primeira = tocar(&mut s);
+        let segunda = tocar(&mut s);
+        assert!(
+            mesma_posicao(&primeira, &segunda),
+            "{:?} e depois {:?}",
+            primeira.translacao,
+            segunda.translacao
+        );
+    }
+
+    /// Um balcão de 800 encaixado no canto de baixo, depois alargado para 1200: "Encaixar no canto" de
+    /// novo não gira o móvel, e ele fica dentro da sala, de x = 0 a 1200.
+    #[test]
+    fn encaixar_no_canto_de_novo_depois_de_alargar_nao_gira_o_balcao() {
+        let c = catalogo();
+        let mut s = sala();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let tocar = |s: &mut Sessao| {
+            let p = montar(s, &c, m).unwrap();
+            let acao =
+                p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Encaixar no canto").acao].clone();
+            executar(s, &c, m, &acao).unwrap();
+            s.projeto().obter(m).unwrap().posicao
+        };
+        tocar(&mut s);
+        let antes = s.projeto().obter(m).unwrap().posicao;
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Dimensoes {
+                trecho: 0,
+                largura: Some(Medida::de_mm(1200.0).unwrap()),
+                altura: None,
+                profundidade: None,
+            },
+        )
+        .unwrap();
+        let depois = tocar(&mut s);
+        let mesma_rotacao = antes
+            .rotacao
+            .iter()
+            .flatten()
+            .zip(depois.rotacao.iter().flatten())
+            .all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(
+            mesma_rotacao,
+            "a rotação mudou: {:?} e depois {:?}",
+            antes.rotacao, depois.rotacao
+        );
+        assert!(
+            (depois.translacao[0] - 1200.0).abs() < 1e-6
+                && (depois.translacao[1] - 560.0).abs() < 1e-6,
+            "{:?}",
+            depois.translacao
+        );
+    }
+
+    /// A sala de `sala` com uma divisória de (1500, 2500) a (1500, 1000), de 150 de espessura.
+    fn sala_com_divisoria() -> Sessao {
+        use modelo::{Fase, LadoReferencia, Parede, PontoPlanta};
+        let base = sala();
+        let mut p = base.projeto().clone();
+        let ambiente = p
+            .paredes()
+            .iter()
+            .next()
+            .map(|(_, w)| w.ambiente)
+            .expect("a sala tem parede");
+        p.transacao("Divisória", |tx| {
+            tx.inserir(Parede {
+                ambiente,
+                nivel: None,
+                inicio: PontoPlanta::novo(1500.0, 2500.0),
+                fim: PontoPlanta::novo(1500.0, 1000.0),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Esquerdo,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+        Sessao::com_projeto(p)
+    }
+
+    /// Pelo botão: o balcão de 1400 em (0, 1940) cruza a divisória de (1500, 2500) a (1500, 1000).
+    /// "Encaixar no canto" devolve "atravessa uma parede" e deixa o móvel no canto de cima, onde já está.
+    #[test]
+    fn encaixar_no_canto_pelo_botao_avisa_a_divisoria_que_o_balcao_cruza() {
+        let mut s = sala_com_divisoria();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1400.0), &c)
+            .unwrap();
+        pousar_com_parede(&mut s, m, 0.0, 1940.0, None);
+        let p = montar(&s, &c, m).unwrap();
+        let acao =
+            p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Encaixar no canto").acao].clone();
+        let avisos = executar(&mut s, &c, m, &acao).unwrap();
+        assert_eq!(avisos, vec!["atravessa uma parede".to_string()]);
+        let posicao = s.projeto().obter(m).unwrap().posicao;
+        assert!(
+            mesma_posicao(&posicao, &Transformacao::translacao(0.0, 1940.0, 0.0)),
+            "{:?}",
+            posicao.translacao
+        );
+    }
+
+    /// O balcão recém-inserido, sem mover, vai ao canto da parede de baixo com o fundo nela: em 20
+    /// salas novas, "Encaixar no canto" grava o encosto na parede de baixo.
+    #[test]
+    fn encaixar_no_canto_do_recem_inserido_vai_a_parede_de_baixo_em_salas_novas() {
+        for _ in 0..20 {
+            let mut s = sala();
+            let c = catalogo();
+            let m = s
+                .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+                .unwrap();
+            let baixo = s
+                .projeto()
+                .paredes()
+                .iter()
+                .find(|(_, w)| w.inicio.y == 0.0 && w.fim.y == 0.0)
+                .map(|(id, _)| id)
+                .expect("a parede de baixo");
+            let p = montar(&s, &c, m).unwrap();
+            let acao =
+                p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Encaixar no canto").acao].clone();
+            executar(&mut s, &c, m, &acao).unwrap();
+            assert_eq!(
+                s.projeto().obter(m).unwrap().encostado_em,
+                Some(baixo),
+                "o recém-inserido devia ir à parede de baixo"
+            );
+        }
     }
 
     /// Apertar "Próximo canto" 2·n vezes (n = encaixes) visita os n encaixes, sempre na mesma

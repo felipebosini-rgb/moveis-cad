@@ -43,9 +43,10 @@ VARIAVEIS_DE_BUILD = {
 }
 NENHUM_AFETADO = "Nenhum pacote do Rust foi afetado."
 
-# Medem tempo com limite de até 2 s: com outros programas rodando ao lado, falhariam à toa.
+# Medem tempo com limite de até 2 s, ou o tempo da placa de vídeo: com outros programas rodando ao lado, falhariam à toa.
 SOZINHOS = {
     ("app", "axiordos-arq"),
+    ("vista3d", "indireta_vista_gpu"), ("vista3d", "indireta_gpu"),
     ("cad2d", "exibicao_tempo"), ("cad2d", "indice_tempo"), ("cad2d", "revisao_pr18"),
     ("cad2d", "revisao_pr34_tempo"), ("cad2d", "vistas_capacidade_aberturas"),
     ("chapas", "revisao_motor"),
@@ -65,7 +66,7 @@ SOZINHOS = {
     ("vista_corte", "corte"),
 }
 PESADOS = (
-    ("vista3d", "indireta_vista_gpu"), ("vista3d", "pr4_gpu"), ("editor", "peso_do_projeto"),
+    ("vista3d", "pr4_gpu"), ("editor", "peso_do_projeto"),
     ("editor", "limite_do_skp"), ("preparar-objeto", "preparar"), ("editor", "imagens_maquete"),
     ("reconhecimento", "sinteticos"), ("croqui", "gestos"), ("modelo_livre", "transformar"),
 )
@@ -413,6 +414,14 @@ def formatar_minutos(segundos):
     return f"{segundos / 60:.1f} min".replace(".", ",")
 
 
+def linha_final(passaram, falharam, ignorados, segundos_compilar, segundos_testar):
+    return (
+        f"{formatar_inteiro(passaram)} passaram, {formatar_inteiro(falharam)} falharam, "
+        f"{formatar_inteiro(ignorados)} ignorados; compilar {formatar_minutos(segundos_compilar)}, "
+        f"testar {formatar_minutos(segundos_testar)}"
+    )
+
+
 def formatar_inteiro(numero):
     return f"{numero:,}".replace(",", ".")
 
@@ -651,6 +660,7 @@ def _executar(argumentos, inicio):
     )
     ambiente = ambiente_de_build()
     print("Compilando...")
+    inicio_compilacao = time.monotonic()
     try:
         compilacao = subprocess.run(
             comando_de_compilacao(escolhidos, tem_lib),
@@ -666,6 +676,7 @@ def _executar(argumentos, inicio):
     if compilacao.returncode != 0:
         print("Falhou ao compilar: nada foi rodado.", file=sys.stderr)
         return 1
+    segundos_compilar = time.monotonic() - inicio_compilacao
 
     por_manifesto = {str(Path(p.manifesto).resolve()): p for p in pacotes if p.manifesto}
     programas = programas_do_json(compilacao.stdout, por_manifesto)
@@ -721,10 +732,13 @@ def _executar(argumentos, inicio):
         imprimir_falha(resultado)
     total = time.monotonic() - inicio
     print(
-        f"{formatar_inteiro(sum(r.passaram for r in resultados))} passaram, "
-        f"{formatar_inteiro(sum(r.falharam for r in resultados))} falharam, "
-        f"{formatar_inteiro(sum(r.ignorados for r in resultados))} ignorados, "
-        f"em {formatar_minutos(total)}"
+        linha_final(
+            sum(r.passaram for r in resultados),
+            sum(r.falharam for r in resultados),
+            sum(r.ignorados for r in resultados),
+            segundos_compilar,
+            max(0.0, total - segundos_compilar),
+        )
     )
     return 1 if falhas else 0
 

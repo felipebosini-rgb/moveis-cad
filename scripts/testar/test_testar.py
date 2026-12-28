@@ -295,5 +295,20 @@ class SaidaPorLinhaTeste(unittest.TestCase):
         testar.preparar_saida(object())
 
 
+class LinhaFinalTeste(unittest.TestCase):
+    def test_separa_compilar_e_testar(self):
+        self.assertEqual(
+            testar.linha_final(15195, 0, 161, 492.0, 726.0),
+            "15.195 passaram, 0 falharam, 161 ignorados; compilar 8,2 min, testar 12,1 min",
+        )
+
+
+class ListasDeMedicaoTeste(unittest.TestCase):
+    def test_indireta_da_placa_roda_sozinha_e_nao_esta_nos_pesados(self):
+        self.assertIn(("vista3d", "indireta_vista_gpu"), testar.SOZINHOS)
+        self.assertIn(("vista3d", "indireta_gpu"), testar.SOZINHOS)
+        self.assertNotIn(("vista3d", "indireta_vista_gpu"), testar.PESADOS)
+
+
 if __name__ == "__main__":
     unittest.main()

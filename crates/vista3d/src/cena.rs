@@ -3420,7 +3420,7 @@ fn aparencia_do_material(
 }
 
 /// Cor de um material: a dele, ou um tom de madeira tirado do nome; sem material, a cor padrão.
-pub fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
+fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
     match material {
         Some(m) => match m.cor {
             Some([r, g, b]) => [r, g, b, 255],
@@ -8814,6 +8814,312 @@ mod testes_cor_na_cena {
         assert_eq!(
             cor_na_cena(None, &imagens, &mut ChavesDasTexturas::new()),
             COR_PADRAO_CHAPA
+        );
+    }
+
+    /// A foto de teste é cinza 200: a média em luz linear volta para 200 (±1).
+    const FOTO: [u8; 3] = [200, 200, 200];
+
+    /// Cada canal de `cor` a até 1 de `esperada`, e alfa 255.
+    fn perto(cor: [u8; 4], esperada: [u8; 3]) -> bool {
+        cor[3] == 255 && (0..3).all(|i| (i32::from(cor[i]) - i32::from(esperada[i])).abs() <= 1)
+    }
+
+    /// Um projeto com um nível de piso (cota 0), um ambiente nele, a foto `recurso` no projeto e o
+    /// material "Mármore" sem cor, com essa foto. Devolve o projeto, o material, a foto, o ambiente e
+    /// o nível.
+    fn projeto_com() -> (
+        Projeto,
+        Id<Material>,
+        Id<Recurso>,
+        Id<modelo::Ambiente>,
+        Id<modelo::Nivel>,
+    ) {
+        let mut p = Projeto::novo("cor da foto");
+        let ((mat, recurso, ambiente, nivel), _) = p
+            .transacao("Montar", |tx| {
+                let recurso = tx.inserir(modelo::Recurso {
+                    hash: "ab".repeat(32),
+                    extensao: "png".into(),
+                    nome_original: "marmore.png".into(),
+                });
+                let nivel = tx.inserir(modelo::Nivel {
+                    nome: "Piso".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                // Do tipo chapa: a chapa e a bancada só aceitam material de chapa.
+                let mat = tx.inserir(modelo::Material {
+                    nome: "Mármore".into(),
+                    codigo: "M".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: modelo::TipoMaterial::Chapa {
+                        espessura: modelo::Medida::de_decimos(180),
+                        comprimento: modelo::Medida::de_decimos(27500),
+                        largura: modelo::Medida::de_decimos(18500),
+                        tem_veio: false,
+                        refilo: modelo::Medida::ZERO,
+                    },
+                    cor: None,
+                    textura: Some(recurso),
+                    aparencia: None,
+                });
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                Ok((mat, recurso, ambiente, nivel))
+            })
+            .expect("montar");
+        (p, mat, recurso, ambiente, nivel)
+    }
+
+    /// Um móvel "Balcão" no `ambiente`, com uma chapa de 800 x 500 x 18 mm do material `mat`. Com
+    /// `bancada`, a bancada de 40 mm do mesmo material (como em `projeto_com_movel`).
+    fn com_movel(
+        p: &mut Projeto,
+        ambiente: Id<modelo::Ambiente>,
+        mat: Id<Material>,
+        bancada: bool,
+    ) -> (Id<modelo::Movel>, Id<modelo::Chapa>) {
+        let mm = |v: i32| modelo::Medida::de_decimos(v * 10);
+        let ((movel, chapa), _) = p
+            .transacao("móvel", |tx| {
+                let movel = tx.inserir(modelo::Movel {
+                    ambiente,
+                    nome: "Balcão".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 0,
+                    bancada: bancada.then_some(modelo::BancadaVisual {
+                        material: mat,
+                        espessura_mm: 40.0,
+                        avanco_frontal_mm: 0.0,
+                    }),
+                });
+                let chapa = tx.inserir(modelo::Chapa {
+                    movel,
+                    nome: None,
+                    origem: modelo::Origem::Manual,
+                    papel: modelo::Papel::Outro("Teste".into()),
+                    comprimento: mm(800),
+                    largura: mm(500),
+                    espessura: mm(18),
+                    material: mat,
+                    veio: modelo::Veio::Indiferente,
+                    fitas: modelo::Fitas::default(),
+                    usinagens: vec![],
+                    posicao: modelo::Transformacao::identidade(),
+                    etiquetas: vec![],
+                    numero: 0,
+                });
+                Ok((movel, chapa))
+            })
+            .expect("móvel");
+        (movel, chapa)
+    }
+
+    /// Monta a cena de `p` com as imagens e os modelos livres dados.
+    fn montar(
+        p: &Projeto,
+        imagens: &ImagensDoCatalogo,
+        modelos: &MalhasDoModeloLivre,
+    ) -> CenaVista {
+        CenaVista::montar_com_cache(
+            p,
+            &CenasImportadas::new(),
+            imagens,
+            modelos,
+            &mut ChavesDasTexturas::new(),
+        )
+    }
+
+    /// Confere o objeto `refer` da cena. Com a foto do material `recurso`, cada triângulo (fora
+    /// `ignora`) e a aparência dele estão na cor da foto. Sem a foto, a cor é a do nome do material.
+    fn confere_objeto(
+        p: &Projeto,
+        mat: Id<Material>,
+        recurso: Id<Recurso>,
+        modelos: &MalhasDoModeloLivre,
+        refer: ReferenciaObjeto,
+        ignora: Option<[u8; 4]>,
+    ) {
+        let nome = cor_do_material(p.obter(mat));
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(recurso, Arc::from(png(4, 4, |_, _| FOTO)));
+        let com = montar(p, &imagens, modelos);
+        let objeto = com
+            .objetos
+            .iter()
+            .find(|o| o.referencia == refer)
+            .expect("objeto na cena");
+        let mut conferidos = 0;
+        for (i, cor) in objeto.malha.cores.iter().enumerate() {
+            if Some(*cor) == ignora {
+                continue;
+            }
+            assert!(perto(*cor, FOTO), "triângulo {i} com {cor:?}");
+            let ap = com
+                .aparencia(objeto.malha.aparencias[i])
+                .expect("aparência do triângulo");
+            assert!(perto(ap.cor_base, FOTO), "aparência {:?}", ap.cor_base);
+            conferidos += 1;
+        }
+        assert!(conferidos > 0, "nenhum triângulo conferido");
+
+        let sem = montar(p, &ImagensDoCatalogo::new(), modelos);
+        let objeto = sem
+            .objetos
+            .iter()
+            .find(|o| o.referencia == refer)
+            .expect("objeto na cena sem foto");
+        for (i, cor) in objeto.malha.cores.iter().enumerate() {
+            if Some(*cor) == ignora {
+                continue;
+            }
+            assert_eq!(*cor, nome, "triângulo {i} sem a foto");
+        }
+    }
+
+    #[test]
+    fn chapa_de_movel_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, ambiente, _) = projeto_com();
+        let (movel, chapa) = com_movel(&mut p, ambiente, mat, false);
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &MalhasDoModeloLivre::new(),
+            ReferenciaObjeto::Chapa { chapa, movel },
+            None,
+        );
+    }
+
+    #[test]
+    fn bancada_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, ambiente, _) = projeto_com();
+        let (movel, _) = com_movel(&mut p, ambiente, mat, true);
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &MalhasDoModeloLivre::new(),
+            ReferenciaObjeto::Bancada { movel },
+            None,
+        );
+    }
+
+    #[test]
+    fn face_de_parede_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, ambiente, _) = projeto_com();
+        let (parede, _) = p
+            .transacao("parede", |tx| {
+                Ok(tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: modelo::PontoPlanta { x: 0.0, y: 0.0 },
+                    fim: modelo::PontoPlanta { x: 3000.0, y: 0.0 },
+                    espessura: 150.0,
+                    altura: 2800.0,
+                    lado_referencia: modelo::LadoReferencia::Esquerdo,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: Some(mat),
+                }))
+            })
+            .expect("parede");
+        // O miolo da parede segue com a cor padrão; só a face com o material muda.
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &MalhasDoModeloLivre::new(),
+            ReferenciaObjeto::Parede { parede },
+            Some(COR_PADRAO_PAREDE),
+        );
+    }
+
+    #[test]
+    fn pilar_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, _, nivel) = projeto_com();
+        let (pilar, _) = p
+            .transacao("pilar", |tx| {
+                Ok(tx.inserir(modelo::Pilar {
+                    nome: "Pilar".into(),
+                    nivel,
+                    ambiente: None,
+                    material: Some(mat),
+                    perfil: modelo::PerfilPilar::Retangular {
+                        centro: modelo::PontoPlanta { x: 0.0, y: 0.0 },
+                        largura: 200.0,
+                        profundidade: 200.0,
+                        angulo_graus: 0.0,
+                    },
+                    elevacao_base: 0.0,
+                    altura: 2800.0,
+                    fase: modelo::Fase::default(),
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .expect("pilar");
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &MalhasDoModeloLivre::new(),
+            ReferenciaObjeto::Pilar { pilar },
+            None,
+        );
+    }
+
+    #[test]
+    fn face_pintada_de_modelo_livre_com_material_sem_cor_mostra_a_cor_da_foto() {
+        let (mut p, mat, recurso, ambiente, _) = projeto_com();
+        let (objeto, _) = p
+            .transacao("modelo livre", |tx| {
+                Ok(tx.inserir(modelo::ObjetoLivre {
+                    ambiente,
+                    nome: "Tampo".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    geometria: modelo::GeometriaLivre::vazia(),
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .expect("objeto");
+        // Um triângulo de 600 mm, pintado com o material do projeto (a reserva é madeira).
+        let malha = MalhaDoModeloLivre {
+            malha: MalhaMundo {
+                posicoes: vec![[0.0, 0.0, 0.0], [600.0, 0.0, 0.0], [0.0, 600.0, 0.0]],
+                triangulos: vec![[0, 1, 2]],
+                cores: vec![[200, 100, 50, 255]],
+                aparencias: vec![1],
+                uvs: Vec::new(),
+                arestas: vec![[0, 1]],
+            },
+            aparencias: vec![Aparencia::opaca("Madeira", [200, 100, 50], 0.5, 0.0)],
+            do_projeto: vec![Some(mat)],
+            soltas: Vec::new(),
+        };
+        let modelos = BTreeMap::from([(objeto, Arc::new(malha))]);
+        confere_objeto(
+            &p,
+            mat,
+            recurso,
+            &modelos,
+            ReferenciaObjeto::ModeloLivre { objeto },
+            None,
         );
     }
 }

@@ -88,7 +88,11 @@ pub fn pintar(
                 .get_mut(id)
                 .ok_or_else(|| anyhow::anyhow!("a face {id} sumiu antes de pintar"))?;
             face.material = tinta.map(|t| t.nome.clone());
+            // imagem, coordenadas e cor por vértice eram do material antigo: saem com ele (como em `copiar_com`)
             face.tex = None;
+            face.uv = None;
+            face.uv2 = None;
+            face.vcol = None;
         }
         Ok(())
     })?;
@@ -145,6 +149,7 @@ pub(crate) fn tirar_sem_uso(m: &mut Model) {
         return;
     }
     // String e não &str: a tabela é alterada logo depois, e a conta não pode segurar o empréstimo dela.
+    // As `cages` (subdivisão) não entram na conta: o programa não as usa.
     let mut citados = BTreeSet::new();
     recolher_citados(m, &mut citados);
     m.materials.retain(|nome, _| {
@@ -152,10 +157,14 @@ pub(crate) fn tirar_sem_uso(m: &mut Model) {
     });
 }
 
-/// Põe em `citados` o material de cada face do modelo e, recursivamente, o das definições.
+/// Põe em `citados` o material de cada face do modelo e, recursivamente, o das definições. Só o do projeto
+/// (com o prefixo) interessa à faxina, e cada nome entra uma vez.
 fn recolher_citados(md: &Model, citados: &mut BTreeSet<String>) {
     for face in md.faces.values() {
-        if let Some(nome) = &face.material {
+        if let Some(nome) = &face.material
+            && nome.starts_with(PREFIXO_DO_MATERIAL_DO_PROJETO)
+            && !citados.contains(nome)
+        {
             citados.insert(nome.clone());
         }
     }

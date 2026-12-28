@@ -18,7 +18,7 @@ use modelo_livre::pintar::{Pintado, Quais, Tinta, pintar};
 use modelo_livre::puxar::puxar;
 use modelo_livre::{caixa_em_mm, de_geometria, para_geometria};
 use sketchcraft::csg::{prism, to_group};
-use sketchcraft::model::{Definition, Material, Model};
+use sketchcraft::model::{Definition, FaceUv, Material, Model, TexPlace};
 
 fn caixa(lados_mm: [f64; 3]) -> ModeloLivre {
     let geometria = caixa_em_mm(lados_mm).expect("caixa de teste");
@@ -259,6 +259,87 @@ fn pintar_de_novo_com_o_mesmo_nao_muda_nada() {
         Pintado::default()
     );
     assert_eq!(para_geometria(&m).expect("geometria"), antes);
+}
+
+/// Pintar a face tira a imagem, as coordenadas e a cor por vértice dela: tudo era do material antigo.
+#[test]
+fn pintar_tira_imagem_coordenadas_e_cores_da_face() {
+    let mut m = caixa([600.0, 400.0, 300.0]);
+    let face = todas_as_faces(&m)[0];
+    let quadro = FaceUv {
+        outer: vec![[0.0, 0.0]; 4],
+        holes: vec![],
+    };
+    m.operar(None, |md| {
+        let f = md.faces.get_mut(&face).expect("a face");
+        f.tex = Some(TexPlace {
+            material: "x".into(),
+            u: [1.0, 0.0, 0.0],
+            v: [0.0, 1.0, 0.0],
+            origin: [0.0; 3],
+        });
+        f.uv = Some(quadro.clone());
+        f.uv2 = Some(quadro.clone());
+        f.vcol = Some(Default::default());
+        Ok(())
+    })
+    .expect("põe imagem, coordenadas e cor na face");
+    let f = &m.modelo().faces[&face];
+    assert!(
+        f.tex.is_some() && f.uv.is_some() && f.uv2.is_some() && f.vcol.is_some(),
+        "a porta deixou a face sem um dos quatro"
+    );
+
+    let a: Id<MaterialDoProjeto> = Id::novo();
+    pintar(
+        &mut m,
+        &[face],
+        Some(&Tinta::do_projeto(a, [200, 100, 50])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta");
+    let f = &m.modelo().faces[&face];
+    assert_eq!(f.material.as_deref(), Some(nome_de(a).as_str()));
+    assert!(f.tex.is_none(), "a imagem era do material antigo");
+    assert!(f.uv.is_none(), "as coordenadas da imagem também");
+    assert!(f.uv2.is_none(), "a segunda coordenada também");
+    assert!(f.vcol.is_none(), "a cor por vértice também");
+}
+
+/// Pintar outra face com o mesmo material e outra cor de reserva troca a cor da entrada que já existe, sem
+/// criar outra.
+#[test]
+fn outra_face_com_o_mesmo_material_e_outra_cor_atualiza_a_entrada() {
+    let mut m = caixa([600.0, 400.0, 300.0]);
+    let a: Id<MaterialDoProjeto> = Id::novo();
+    let faces = todas_as_faces(&m);
+    let (primeira, segunda) = (faces[0], faces[1]);
+    pintar(
+        &mut m,
+        &[primeira],
+        Some(&Tinta::do_projeto(a, [200, 100, 50])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta a primeira");
+    let r = pintar(
+        &mut m,
+        &[segunda],
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta a segunda");
+    assert_eq!(r.mudaram, 1);
+    let nome = nome_de(a);
+    assert_eq!(entradas_do_projeto(&m), vec![nome.clone()]);
+    assert_eq!(
+        m.modelo().materials[&nome].color,
+        [10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]
+    );
+    assert_eq!(material_da_face(&m, primeira), Some(nome.clone()));
+    assert_eq!(material_da_face(&m, segunda), Some(nome));
 }
 
 #[test]

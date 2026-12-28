@@ -603,12 +603,17 @@ fn converter(malha: &MalhaLivre) -> MalhaDoModeloLivre {
             triangulos,
             cores,
             aparencias: ids,
-            uvs: Vec::new(),
+            uvs: malha.uvs.clone(),
             arestas: malha.arestas.clone(),
         },
+        // O material do projeto de cada aparência (a mesma ordem de `materiais`): a cena lê a cor e a
+        // aparência dele. Nome que não é de material do projeto vale `None`.
+        do_projeto: malha
+            .materiais
+            .iter()
+            .map(|m| modelo::material_do_projeto_pelo_nome(&m.nome))
+            .collect(),
         aparencias,
-        // Provisório até o passo 2 do P8b (o material do projeto de cada aparência).
-        do_projeto: Vec::new(),
         soltas: malha.soltas.clone(),
     }
 }

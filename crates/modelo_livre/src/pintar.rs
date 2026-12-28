@@ -1,6 +1,5 @@
 //! Pintura de faces do modelo livre com um material do projeto (etapa 2E, P7a): a face passa a citar a entrada da
 //! tabela `materials` do núcleo, que leva o nome `mat-projeto:<uuid>` (ver `modelo::nome_do_material_do_projeto`).
-//! Só o modelo; a tela ainda não usa isto.
 //!
 //! - `pintar`: muda o material das faces pedidas, pela porta `ModeloLivre::operar`. Nada a mudar: o modelo fica igual.
 //! - `tirar_sem_uso`: tira da tabela da raiz as entradas do projeto que nenhuma face cita (a porta chama depois de

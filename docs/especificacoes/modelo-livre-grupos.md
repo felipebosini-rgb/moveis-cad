@@ -29,7 +29,7 @@ Como o clique e as ferramentas do modelo livre tratam os grupos. O código da re
 | Juntar | Une todas as peças do grupo, e o resultado continua nele. Entre grupos diferentes, ou com peça solta, o resultado fica solto. Componente não entra na união. | Une as peças das faces escolhidas. | Não se aplica. |
 | Agrupar | Grupo com peça solta vira um grupo só. | Recusa: feche o grupo antes. | Não se aplica. |
 | Desagrupar | Desfaz o grupo. | Tira do grupo só as peças escolhidas. | Não se aplica. |
-| Pintar | Pinta as faces do grupo que ainda não têm material; Shift, todas. | Pinta a face; Shift, a peça inteira. | Recusa, com aviso. |
+| Pintar | Pinta as faces do grupo que ainda não têm material, inclusive o que está oculto nele; Shift, todas. | Pinta a face; Shift, a peça inteira. | Recusa, com aviso. |
 | Trena | Como sempre. | Como sempre. | Como sempre. |
 
 No Pintar, Alt copia o material da face para o balde em qualquer caso, e o modelo não muda. Detalhes em `modelo-livre-pintar.md`.

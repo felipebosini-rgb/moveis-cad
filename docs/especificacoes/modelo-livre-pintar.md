@@ -4,7 +4,7 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 
 ## O que faz
 
-- Dentro do modo de edição, a tecla B ou o botão "Aplicar material" liga o Pintar, e o painel da direita lista os materiais do projeto. O escolhido fica no balde. Sem material no balde, o clique avisa e não muda nada.
+- Dentro do modo de edição, a tecla B ou o botão "Aplicar material" liga o Pintar, e o painel da direita lista os materiais do projeto. O escolhido fica no balde. Com o balde vazio, o clique avisa e não muda nada. Numa superfície curva, o clique pinta a curva inteira.
 - Clique numa face: ela recebe o material. Shift pinta a peça inteira. Alt copia para o balde o material da face.
 - "Sem material" no balde tira a pintura da face.
 - Esc sai do Pintar. O balde fica na sessão: sobrevive a fechar e abrir o modo, e não vai para o arquivo.
@@ -39,6 +39,6 @@ Superfície dobrada (cilindro, arredondado): faces do mesmo material, do mesmo g
 ## Limites
 
 - Em cilindro baixo, com altura entre a largura da faceta e o diâmetro, o veio depende do número de lados do círculo.
-- Componente (peça repetida) não se pinta: o clique avisa.
+- Componente (peça repetida) não se pinta: o clique avisa "Componente não se pinta." (grupo sem faces ou componente solto). Num grupo fechado que pintou o resto, a frase diz "O componente ficou como estava.".
 - O veio sai da regra acima. Não há como girá-lo à mão.
 - A pintura ainda não entra no orçamento.

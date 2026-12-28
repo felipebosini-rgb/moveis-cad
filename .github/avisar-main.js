@@ -19,6 +19,8 @@ const USUARIO_DO_AVISO = 'github-actions[bot]';
 const LIMITE_CORPO = 60000;
 const LIMITE_LINHAS_LOG = 80;
 const LIMITE_LINHA = 300;
+const LIMITE_BLOCO_TESTE = 20; // linhas de um `not ok` do TAP, sem o ... que o encerra
+const LIMITE_ANTES_DO_ERRO = 40; // linhas não vazias antes do primeiro ##[error], quando o passo só tem ele
 const LIMITE_ENTRADA = 150; // linhas da entrada sorteada, fora das 80 do resumo
 const AVISO_ENTRADA = '… entrada cortada, veja o log';
 const LIMITE_BLOCO_PANICO = 7; // a linha do `panicked at` e até 6 seguintes
@@ -61,6 +63,15 @@ const BLOCOS = [
     para: (l) => l.trim() === '',
   },
   {
+    // Falha de teste no TAP (node --test sem terminal): o `not ok` e o YAML até a linha `...`, incluída.
+    // `# SKIP` e `# TODO` na linha não são falha.
+    tipo: 'teste',
+    inicio: (l) => /^\s*not ok \d+ /.test(l) && !/#\s*(skip|todo)\b/i.test(l),
+    max: LIMITE_BLOCO_TESTE,
+    para: (l) => l.trim() === '...',
+    incluiParada: true,
+  },
+  {
     tipo: 'panico',
     inicio: (l) => l.includes('panicked at'),
     max: LIMITE_BLOCO_PANICO,
@@ -79,7 +90,10 @@ function lerBloco(linhas, i, bloco) {
   const trecho = [linhas[i]];
   let j = i + 1;
   for (; j < linhas.length && trecho.length < bloco.max; j++) {
-    if (bloco.para(linhas[j])) break;
+    if (bloco.para(linhas[j])) {
+      if (bloco.incluiParada) trecho.push(linhas[j]);
+      break;
+    }
     trecho.push(linhas[j]);
   }
   const cortado = trecho.length === bloco.max && j < linhas.length && !bloco.para(linhas[j]);
@@ -92,6 +106,7 @@ const PANICOS_NO_RESUMO = 3;
 
 function classificarLinha(linha) {
   if (/^test .* FAILED\s*$/.test(linha) || linha.startsWith('FALHOU')) return 'teste';
+  if (linha.trimStart().startsWith('✖ ')) return 'teste';
   if (linha.startsWith('error') || linha.startsWith('##[error]')) return 'erro';
   return null;
 }
@@ -120,6 +135,25 @@ function resumirLog(texto) {
       entradas.push({ tipo, linhas: [linhas[i]] });
     }
     i++;
+  }
+
+  // Passo que só terminou com o erro genérico do GitHub (`##[error]Process completed...`), sem nenhuma
+  // outra linha de falha: sai o fim do que veio antes do primeiro ##[error], e as linhas ##[error].
+  // A limpeza do job, depois delas, fica de fora.
+  const soFimDoPasso =
+    entradas.length > 0 && entradas.every((e) => e.tipo === 'erro' && e.linhas[0].startsWith('##[error]'));
+  if (soFimDoPasso) {
+    const primeiro = linhas.findIndex((l) => l.startsWith('##[error]'));
+    const antes = linhas
+      .slice(0, primeiro)
+      .filter((l) => l.trim() !== '')
+      .slice(-LIMITE_ANTES_DO_ERRO);
+    const erros = entradas.map((e) => e.linhas[0]);
+    return [...antes, ...erros]
+      .slice(0, LIMITE_LINHAS_LOG)
+      .map((l) => cortarLinha(l))
+      .join('\n')
+      .replace(/```/g, "'''");
   }
 
   if (entradas.length === 0) {

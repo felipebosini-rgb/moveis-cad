@@ -721,6 +721,7 @@ mod testes {
             fase: Fase::Existente,
             distancia,
             altura,
+            cano: Vec::new(),
         }
     }
 

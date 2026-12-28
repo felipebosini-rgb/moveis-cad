@@ -1602,6 +1602,7 @@ mod testes {
                 fase: Fase::Existente,
                 distancia: 1000.0,
                 altura: None,
+                cano: Vec::new(),
             }],
             ..face_com(4000.0, 2700.0, vec![])
         };

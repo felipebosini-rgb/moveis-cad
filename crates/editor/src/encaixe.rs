@@ -26,7 +26,7 @@ pub const TOLERANCIA_DE_PONTA_MM: f64 = 1.0;
 /// Quanto o ângulo entre as duas paredes pode fugir de 90°, em graus.
 pub const TOLERANCIA_DE_ANGULO_GRAUS: f64 = 0.5;
 /// Folga, em mm, que os avisos de medida toleram antes de falar.
-const TOLERANCIA_DE_AVISO_MM: f64 = 0.5;
+pub(crate) const TOLERANCIA_DE_AVISO_MM: f64 = 0.5;
 
 type P = [f64; 2];
 
@@ -117,16 +117,16 @@ pub struct CantoDeParede {
 
 /// Eixo de uma parede no plano: início, fim, direção, normal à esquerda, comprimento e faces
 /// (offsets ao longo da normal à esquerda).
-struct Eixo {
-    inicio: P,
-    fim: P,
-    d: P,
-    n: P,
-    comprimento: f64,
-    faces: [f64; 2],
+pub(crate) struct Eixo {
+    pub(crate) inicio: P,
+    pub(crate) fim: P,
+    pub(crate) d: P,
+    pub(crate) n: P,
+    pub(crate) comprimento: f64,
+    pub(crate) faces: [f64; 2],
 }
 
-fn eixo(p: &Parede) -> Option<Eixo> {
+pub(crate) fn eixo(p: &Parede) -> Option<Eixo> {
     let (dx, dy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
     let c = (dx * dx + dy * dy).sqrt();
     if !c.is_finite() || c <= 1e-9 {
@@ -149,16 +149,16 @@ fn eixo(p: &Parede) -> Option<Eixo> {
     })
 }
 
-fn produto(a: P, b: P) -> f64 {
+pub(crate) fn produto(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-fn distancia(a: P, b: P) -> f64 {
+pub(crate) fn distancia(a: P, b: P) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
 /// Quanto o produto escalar de duas direções unitárias pode valer e ainda ser "perpendicular".
-fn limite_de_perpendicular() -> f64 {
+pub(crate) fn limite_de_perpendicular() -> f64 {
     TOLERANCIA_DE_ANGULO_GRAUS.to_radians().sin()
 }
 
@@ -348,11 +348,11 @@ pub fn encaixes_no_canto_com_aberturas(
 
 /// O que o encaixe enxerga do ambiente: as paredes com os eixos e os cantos já achados, e as
 /// aberturas (portas e janelas) das paredes.
-struct Vizinhanca<'a> {
-    paredes: &'a [(Id<Parede>, &'a Parede)],
-    eixos: &'a [Option<Eixo>],
-    cantos: &'a [CantoDeParede],
-    aberturas: &'a [&'a Abertura],
+pub(crate) struct Vizinhanca<'a> {
+    pub(crate) paredes: &'a [(Id<Parede>, &'a Parede)],
+    pub(crate) eixos: &'a [Option<Eixo>],
+    pub(crate) cantos: &'a [CantoDeParede],
+    pub(crate) aberturas: &'a [&'a Abertura],
 }
 
 /// Os avisos de um encaixe (sem impedi-lo). Cada trecho é conferido contra a parede em que ele
@@ -442,7 +442,7 @@ fn encostes_do_encaixe<'c>(
 /// topo do móvel, na parede em que ele encosta. Cobre quando a faixa do trecho na parede (ao longo
 /// do eixo) e a da abertura se cruzam, e a altura do móvel e a da abertura também. Vão sem folha
 /// não entra. Só avisa; o encaixe não é impedido.
-fn avisos_das_aberturas(
+pub(crate) fn avisos_das_aberturas(
     v: &Vizinhanca<'_>,
     caixa: &CaixaDoMovel,
     encostes: &[(&TrechoDoMovel, f64, Id<Parede>)],
@@ -616,7 +616,7 @@ fn asa_da_oposta(
     melhor.map(|(perto, id)| (perto - largura, id))
 }
 
-fn arredondado(v: f64) -> i64 {
+pub(crate) fn arredondado(v: f64) -> i64 {
     v.round() as i64
 }
 

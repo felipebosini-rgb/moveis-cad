@@ -47,6 +47,7 @@ pub mod configuracao;
 pub mod correr;
 pub mod edicao_movel;
 pub mod encaixe;
+pub mod encaixe_ao_lado;
 pub mod escolha;
 pub mod exemplo;
 pub mod faxina;

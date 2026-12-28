@@ -200,6 +200,7 @@ pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
 pub(crate) use eletro::apagar_eletro_no_tx;
 mod elevacao;
+mod encostar;
 mod fusivel;
 mod gaveteiro;
 #[cfg(feature = "ifc_leitura")]

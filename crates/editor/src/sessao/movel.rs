@@ -3349,11 +3349,28 @@ impl Sessao {
         let Some(m) = self.projeto.obter(movel) else {
             return Vec::new();
         };
+        let Some(caixa) = self.caixa_do_encaixe(movel) else {
+            return Vec::new();
+        };
+        let (paredes, aberturas) = self.paredes_e_aberturas_do_encaixe(m.ambiente);
+        crate::encaixe::encaixes_no_canto_com_aberturas(&paredes, &aberturas, &caixa, &m.posicao)
+    }
+
+    /// As paredes em que o encaixe pensa (as do ambiente, ou todas se o ambiente não tem nenhuma)
+    /// e as portas e janelas que ficam (a demolida some da obra e não conta). Quem encaixa no canto
+    /// e quem encosta ao lado usam as mesmas.
+    pub(super) fn paredes_e_aberturas_do_encaixe(
+        &self,
+        ambiente: Id<Ambiente>,
+    ) -> (
+        Vec<(Id<modelo::Parede>, &modelo::Parede)>,
+        Vec<&modelo::Abertura>,
+    ) {
         let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
             self.projeto.paredes().iter().collect();
         let do_ambiente: Vec<_> = todas
             .iter()
-            .filter(|(_, p)| p.ambiente == m.ambiente)
+            .filter(|(_, p)| p.ambiente == ambiente)
             .copied()
             .collect();
         let paredes = if do_ambiente.is_empty() {
@@ -3361,10 +3378,6 @@ impl Sessao {
         } else {
             do_ambiente
         };
-        let Some(caixa) = self.caixa_do_encaixe(movel) else {
-            return Vec::new();
-        };
-        // As portas e janelas que ficam (a demolida some da obra e não conta).
         let aberturas: Vec<&modelo::Abertura> = self
             .projeto
             .aberturas()
@@ -3372,7 +3385,7 @@ impl Sessao {
             .map(|(_, a)| a)
             .filter(|a| !matches!(a.fase, modelo::Fase::Demolir))
             .collect();
-        crate::encaixe::encaixes_no_canto_com_aberturas(&paredes, &aberturas, &caixa, &m.posicao)
+        (paredes, aberturas)
     }
 
     /// O único móvel selecionado (ou o aberto em contexto); `None` se não há ou se há mais de um.

@@ -3,13 +3,17 @@
 //!
 //! Aqui se guarda só a **escolha** da pessoa e se monta o [`PedidoDeInsercao`]; quem confere o
 //! pedido contra o catálogo, copia o que falta para o projeto e gera as chapas é
-//! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
+//! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Quando o pedido é mais largo que a
+//! chapa, a pergunta "Dividir em módulos?" guarda o pedido e as medidas, e a inserção em módulos é
+//! `Sessao::inserir_em_modulos`. Nada aqui toca no Slint.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{Ambiente, Id, Medida, Projeto, RegraFuracao, TipoFerragemDeCanto};
+use editor::modulos_em_texto;
+use editor::{FamiliaDePartida, OfertaDeInsercao, PedidoDeInsercao, PontoDePartida, Sessao};
+use modelo::{Ambiente, Id, Medida, Movel, Projeto, RegraFuracao, TipoFerragemDeCanto};
 
 use crate::movel_ui::medida_positiva;
 
@@ -145,6 +149,147 @@ pub struct CampoTela {
     pub pode_trocar: bool,
 }
 
+/// Quanto tempo a pergunta espera antes de aceitar o "Inserir N módulos" (contra o clique duplo do
+/// "Inserir móvel", que cai no mesmo lugar do botão novo).
+const ESPERA_DA_PERGUNTA: Duration = Duration::from_millis(500);
+
+/// A pergunta "Dividir em módulos?" na janela. Guarda o pedido já conferido: o que se insere é o que
+/// foi perguntado, e os campos da janela (cobertos) não mudam nada.
+#[derive(Clone, Debug)]
+pub struct PerguntaDeInsercao {
+    oferta: OfertaDeInsercao,
+    pedido: PedidoDeInsercao,
+    medidas: [Option<Medida>; 2],
+    modulos: u32,
+    aberta_em: Instant,
+}
+
+impl PerguntaDeInsercao {
+    /// A pergunta com a oferta, com o número de módulos no mínimo.
+    fn nova(
+        oferta: OfertaDeInsercao,
+        pedido: PedidoDeInsercao,
+        medidas: [Option<Medida>; 2],
+        agora: Instant,
+    ) -> Self {
+        let modulos = oferta.minimo;
+        Self {
+            oferta,
+            pedido,
+            medidas,
+            modulos,
+            aberta_em: agora,
+        }
+    }
+
+    /// Se "−" ainda tira um módulo (não está no mínimo).
+    pub fn pode_menos(&self) -> bool {
+        self.modulos > self.oferta.minimo
+    }
+
+    /// Se "+" ainda põe um módulo (não está no máximo).
+    pub fn pode_mais(&self) -> bool {
+        self.modulos < self.oferta.maximo
+    }
+
+    /// Tira um módulo; no mínimo, nada.
+    pub fn menos(&mut self) {
+        if self.pode_menos() {
+            self.modulos -= 1;
+        }
+    }
+
+    /// Põe um módulo; no máximo, nada.
+    pub fn mais(&mut self) {
+        if self.pode_mais() {
+            self.modulos += 1;
+        }
+    }
+
+    /// A posição, em `frases()`, da frase da pergunta (a que vai em negrito): 2 com o refilo, senão 1.
+    pub fn indice_da_pergunta(&self) -> usize {
+        1 + usize::from(self.oferta.cada_ate.is_some())
+    }
+
+    /// As frases da pergunta, na ordem: o total e o limite; "Contando o refilo..." (só com
+    /// `cada_ate`); a pergunta com as larguras; o limite do padrão (só com `sem_aviso`); e a ferragem
+    /// de união, que ainda não é gerada.
+    pub fn frases(&self) -> Vec<String> {
+        let oferta = &self.oferta;
+        let mut frases = vec![modulos_em_texto::frase_do_total(
+            oferta.total.mm(),
+            &oferta.limite,
+        )];
+        if let Some(cada) = oferta.cada_ate {
+            frases.push(modulos_em_texto::frase_do_maximo(cada.mm()));
+        }
+        frases.push(self.pergunta());
+        if let Some(n) = oferta.sem_aviso {
+            frases.push(self.frase_do_padrao(n));
+        }
+        frases.push(modulos_em_texto::UNIAO_NAO_GERADA.to_owned());
+        frases
+    }
+
+    /// "2 módulos".
+    pub fn contagem(&self) -> String {
+        modulos_em_texto::quantos_modulos(self.modulos)
+    }
+
+    /// "Inserir 2 módulos de 1500 mm" (com todas as larguras iguais no texto); senão "Inserir 3 módulos".
+    pub fn inserir(&self) -> String {
+        let textos: Vec<String> = self
+            .oferta
+            .larguras(self.modulos)
+            .into_iter()
+            .map(|m| modulos_em_texto::numero_mm(m.mm()))
+            .collect();
+        let quantos = modulos_em_texto::quantos_modulos(self.modulos);
+        match textos.first() {
+            Some(primeira) if textos.iter().all(|t| t == primeira) => {
+                format!("Inserir {quantos} de {primeira} mm")
+            }
+            _ => format!("Inserir {quantos}"),
+        }
+    }
+
+    /// "Dividir em 2 módulos de 1500 mm?" e as variantes de `com_as_larguras`.
+    fn pergunta(&self) -> String {
+        let larguras: Vec<f64> = self
+            .oferta
+            .larguras(self.modulos)
+            .into_iter()
+            .map(Medida::mm)
+            .collect();
+        let inicio = format!(
+            "Dividir em {}",
+            modulos_em_texto::quantos_modulos(self.modulos)
+        );
+        modulos_em_texto::com_as_larguras(&inicio, &larguras)
+    }
+
+    /// A frase do limite do padrão para `n` módulos (ver `frase_do_padrao` em `chapas`).
+    fn frase_do_padrao(&self, n: u32) -> String {
+        let larguras: Vec<f64> = self
+            .oferta
+            .larguras(n)
+            .into_iter()
+            .map(Medida::mm)
+            .collect();
+        modulos_em_texto::frase_do_padrao(n, self.modulos, &larguras, self.quem())
+    }
+
+    /// Quem o padrão deixa dentro do limite: as portas, as prateleiras ou as duas. Sem porta nem
+    /// prateleira não há o que avisar (a oferta não traz `sem_aviso`); o caso cai nas duas.
+    fn quem(&self) -> &'static str {
+        match (self.oferta.com_porta, self.oferta.com_prateleira) {
+            (true, false) => "as portas ficam",
+            (false, true) => "as prateleiras ficam",
+            _ => "portas e prateleiras ficam",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EstadoDeInsercao {
     pub aberta: bool,
@@ -164,6 +309,8 @@ pub struct EstadoDeInsercao {
     ambientes: Vec<(Id<Ambiente>, String)>,
     /// O índice escolhido em `ambientes`.
     ambiente: usize,
+    /// A pergunta "Dividir em módulos?", quando o pedido é mais largo que a chapa e se divide.
+    dividindo: Option<PerguntaDeInsercao>,
 }
 
 impl Default for EstadoDeInsercao {
@@ -178,6 +325,7 @@ impl Default for EstadoDeInsercao {
             erro: String::new(),
             ambientes: Vec::new(),
             ambiente: 0,
+            dividindo: None,
         }
     }
 }
@@ -250,7 +398,32 @@ impl EstadoDeInsercao {
         self.erro.clear();
         self.ambientes.clear();
         self.ambiente = 0;
+        self.dividindo = None;
         self.aberta = true;
+    }
+
+    /// A pergunta "Dividir em módulos?", se está aberta.
+    pub fn pergunta(&self) -> Option<&PerguntaDeInsercao> {
+        self.dividindo.as_ref()
+    }
+
+    /// Volta da pergunta para os campos, com o que foi digitado.
+    pub fn voltar_dos_modulos(&mut self) {
+        self.dividindo = None;
+    }
+
+    /// Tira um módulo da pergunta (no mínimo, nada). Sem pergunta, nada.
+    pub fn menos_modulos(&mut self) {
+        if let Some(p) = self.dividindo.as_mut() {
+            p.menos();
+        }
+    }
+
+    /// Põe um módulo na pergunta (no máximo, nada). Sem pergunta, nada.
+    pub fn mais_modulos(&mut self) {
+        if let Some(p) = self.dividindo.as_mut() {
+            p.mais();
+        }
     }
 
     /// Repõe a lista de ambientes do campo: o inicial (o do móvel selecionado) se está na lista,
@@ -269,6 +442,9 @@ impl EstadoDeInsercao {
     /// Passa para o ambiente seguinte (`+1`) ou anterior (`-1`), dando a volta. Sem dois ambientes
     /// não muda nada.
     pub fn ciclar_ambiente(&mut self, passo: i32) {
+        if self.dividindo.is_some() {
+            return;
+        }
         let n = self.ambientes.len();
         if n < 2 {
             return;
@@ -336,6 +512,7 @@ impl EstadoDeInsercao {
     pub fn fechar(&mut self) {
         self.aberta = false;
         self.erro.clear();
+        self.dividindo = None;
     }
 
     pub fn partida(&self) -> PontoDePartida {
@@ -360,6 +537,9 @@ impl EstadoDeInsercao {
 
     /// Escolhe o ponto pelo índice em `PontoDePartida::TODOS`; a família passa a ser a dele.
     pub fn escolher_partida(&mut self, i: usize) {
+        if self.dividindo.is_some() {
+            return;
+        }
         if let Some(p) = PontoDePartida::TODOS.get(i) {
             self.partida = *p;
             self.familia = p.familia();
@@ -370,6 +550,9 @@ impl EstadoDeInsercao {
     /// Troca de aba. Se o ponto escolhido já é da família, ele fica; senão vai o primeiro da
     /// família.
     pub fn escolher_familia(&mut self, i: usize) {
+        if self.dividindo.is_some() {
+            return;
+        }
         let Some(familia) = FamiliaDePartida::TODAS.get(i).copied() else {
             return;
         };
@@ -386,6 +569,9 @@ impl EstadoDeInsercao {
     }
 
     pub fn definir_nome(&mut self, nome: &str) {
+        if self.dividindo.is_some() {
+            return;
+        }
         self.nome = nome.to_owned();
     }
 
@@ -452,6 +638,9 @@ impl EstadoDeInsercao {
     /// Passa para a opção seguinte (`+1`) ou anterior (`-1`) do campo. Os campos opcionais têm
     /// "(nenhum)" entre a última e a primeira opção.
     pub fn ciclar(&mut self, campo: usize, passo: i32) {
+        if self.dividindo.is_some() {
+            return;
+        }
         if let Some(c) = self.campos.get_mut(campo) {
             c.ciclar(passo);
         }
@@ -609,6 +798,122 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::arquivo_ui::Ctx;
 use crate::{CampoInserirUi, Estado, InserirUi, Janela};
 
+/// Confere o que a pessoa digitou e insere. Devolve o móvel que ficou selecionado e as pendências dele,
+/// quando inseriu. Se o pedido é mais largo que a chapa e se divide em módulos, não insere: abre a
+/// pergunta "Dividir em módulos?" (`None`). Erro: fica no diálogo, com o campo que falhou.
+/// `textos` é a largura A, a altura, a profundidade, a largura B e a largura C, como digitadas.
+fn confirmar(
+    insercao: &mut EstadoDeInsercao,
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    textos: [&str; 5],
+    agora: Instant,
+) -> Option<(Id<Movel>, Vec<String>)> {
+    let [largura_a, altura, profundidade, largura_b, largura_c] = textos;
+    let mut pedido = match insercao.pedido() {
+        Ok(p) => p,
+        Err(erro) => {
+            insercao.definir_erro(erro);
+            return None;
+        }
+    };
+    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas. Só contam os
+    // trechos do ponto escolhido: um B digitado num L, depois trocado por um ponto reto, não barra a
+    // inserção.
+    let trechos = insercao.partida().trechos();
+    let texto_b = if trechos > 1 { largura_b } else { "" };
+    let texto_c = if trechos > 2 { largura_c } else { "" };
+    pedido.larguras = match insercao.larguras([largura_a, texto_b, texto_c]) {
+        Ok(larguras) => larguras,
+        Err(erro) => {
+            insercao.definir_erro(erro);
+            return None;
+        }
+    };
+    let medidas = match EstadoDeInsercao::medidas([altura, profundidade]) {
+        Ok(medidas) => medidas,
+        Err(erro) => {
+            insercao.definir_erro(erro);
+            return None;
+        }
+    };
+    match sessao.oferta_de_insercao(&pedido, catalogo, medidas) {
+        Err(erro) => {
+            sessao.definir_mensagem(format!("Não foi possível inserir o móvel: {erro}"));
+            insercao.definir_erro(format!("Não foi possível inserir: {erro}"));
+            None
+        }
+        Ok(Some(oferta)) => {
+            insercao.erro.clear();
+            insercao.dividindo = Some(PerguntaDeInsercao::nova(oferta, pedido, medidas, agora));
+            None
+        }
+        // A inserção de hoje: um móvel só.
+        Ok(None) => match sessao.inserir_movel_com_medidas(&pedido, catalogo, medidas) {
+            Ok((movel, resultado)) => {
+                insercao.fechar();
+                let pendencias = resultado
+                    .pendencias()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                Some((movel, pendencias))
+            }
+            // A sessão já deixou a frase na barra de status; o diálogo mostra também.
+            Err(erro) => {
+                insercao.definir_erro(format!("Não foi possível inserir: {erro}"));
+                None
+            }
+        },
+    }
+}
+
+/// Insere os módulos da pergunta, com o número escolhido, do pedido e das medidas guardados. Antes de
+/// `ESPERA_DA_PERGUNTA` desde que a pergunta abriu, não faz nada (clique duplo). Deu certo: fecha a
+/// janela e devolve o primeiro módulo com as pendências dele. Falhou: a pergunta sai e a frase "Não foi
+/// possível inserir: ..." fica no erro, com os campos como estavam.
+fn inserir_modulos(
+    insercao: &mut EstadoDeInsercao,
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    agora: Instant,
+) -> Option<(Id<Movel>, Vec<String>)> {
+    let pergunta = insercao.dividindo.as_ref()?;
+    if agora.saturating_duration_since(pergunta.aberta_em) < ESPERA_DA_PERGUNTA {
+        return None;
+    }
+    let (pedido, medidas, modulos) = (pergunta.pedido.clone(), pergunta.medidas, pergunta.modulos);
+    match sessao.inserir_em_modulos(&pedido, catalogo, medidas, modulos) {
+        Ok(inseridos) => {
+            let primeiro = inseridos.modulos.into_iter().next();
+            insercao.fechar();
+            primeiro.map(|(movel, resultado)| {
+                let pendencias = resultado
+                    .pendencias()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                (movel, pendencias)
+            })
+        }
+        Err(erro) => {
+            insercao.dividindo = None;
+            insercao.definir_erro(format!("Não foi possível inserir: {erro}"));
+            None
+        }
+    }
+}
+
+/// Os textos num modelo de strings do Slint.
+fn textos_do_slint(textos: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        textos
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
 /// A largura que a última medida da fita sugere para o móvel e a folga descontada dela, ambas
 /// em mm e como texto de campo ("1995,0" e "5,0"); a largura vem vazia se não há medida servível
 /// (ver [`Sessao::largura_de_encaixe`]).
@@ -626,6 +931,19 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     ui.set_aberta(i.aberta);
     if !i.aberta {
         return;
+    }
+    // A pergunta "Dividir em módulos?" cobre os campos (que continuam lá, para "Voltar").
+    match i.pergunta() {
+        Some(p) => {
+            ui.set_dividindo(true);
+            ui.set_frases_modulos(textos_do_slint(p.frases()));
+            ui.set_indice_da_pergunta(p.indice_da_pergunta() as i32);
+            ui.set_contagem_modulos(p.contagem().into());
+            ui.set_inserir_modulos(p.inserir().into());
+            ui.set_pode_menos_modulos(p.pode_menos());
+            ui.set_pode_mais_modulos(p.pode_mais());
+        }
+        None => ui.set_dividindo(false),
     }
     ui.set_familias(ModelRc::new(VecModel::from(
         FamiliaDePartida::TODAS
@@ -706,11 +1024,13 @@ pub fn ligar(ctx: &Ctx) {
 
     // Só em compilações de teste (capturas de tela sob Xvfb, onde ninguém clica):
     // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida;
-    // `=abrir_l` abre o diálogo já no balcão em L (a captura do diálogo com "Largura A/B").
+    // `=abrir_l` abre o diálogo já no balcão em L (a captura do diálogo com "Largura A/B");
+    // `=abrir_modulos` abre o diálogo com a pergunta do balcão de 3000 mm.
     if cfg!(debug_assertions)
         && let Some(modo) = std::env::var_os("AXIORDOS_TESTE_INSERIR")
     {
-        let confirmar = modo == "inserir";
+        let inserir_ja = modo == "inserir";
+        let abrir_modulos = modo == "abrir_modulos";
         let em_l = modo == "abrir_l";
         // `=abrir_f<N>`: abre o diálogo já na família N (capturas das famílias com nomes longos).
         let familia = modo
@@ -737,7 +1057,17 @@ pub fn ligar(ctx: &Ctx) {
                 e.insercao
                     .preferir_corredica(&corredica.codigo, &corredica.nome);
             }
-            if confirmar
+            if abrir_modulos {
+                let textos = ["3000", "", "", "", ""];
+                confirmar(
+                    &mut e.insercao,
+                    &mut e.projeto.sessao,
+                    e.catalogo.catalogo(),
+                    textos,
+                    Instant::now(),
+                );
+            }
+            if inserir_ja
                 && let Ok(p) = e.insercao.pedido()
                 && e.projeto
                     .sessao
@@ -816,62 +1146,56 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_confirmar(
             move |largura_a, altura, profundidade, largura_b, largura_c| {
                 mudar(&ctx, |e| {
-                    let mut pedido = match e.insercao.pedido() {
-                        Ok(p) => p,
-                        Err(erro) => {
-                            e.insercao.definir_erro(erro);
-                            return;
-                        }
-                    };
-                    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas.
-                    // Só contam os trechos do ponto escolhido: um B digitado num L, depois trocado por
-                    // um ponto reto, não barra a inserção.
-                    let trechos = e.insercao.partida().trechos();
-                    let texto_b = if trechos > 1 { largura_b.as_str() } else { "" };
-                    let texto_c = if trechos > 2 { largura_c.as_str() } else { "" };
-                    pedido.larguras =
-                        match e.insercao.larguras([largura_a.as_str(), texto_b, texto_c]) {
-                            Ok(larguras) => larguras,
-                            Err(erro) => {
-                                e.insercao.definir_erro(erro);
-                                return;
-                            }
-                        };
-                    let medidas =
-                        match EstadoDeInsercao::medidas([altura.as_str(), profundidade.as_str()]) {
-                            Ok(medidas) => medidas,
-                            Err(erro) => {
-                                e.insercao.definir_erro(erro);
-                                return;
-                            }
-                        };
-                    match e.projeto.sessao.inserir_movel_com_medidas(
-                        &pedido,
+                    let textos = [
+                        largura_a.as_str(),
+                        altura.as_str(),
+                        profundidade.as_str(),
+                        largura_b.as_str(),
+                        largura_c.as_str(),
+                    ];
+                    if let Some((movel, pendencias)) = confirmar(
+                        &mut e.insercao,
+                        &mut e.projeto.sessao,
                         e.catalogo.catalogo(),
-                        medidas,
+                        textos,
+                        Instant::now(),
                     ) {
-                        Ok((movel, resultado)) => {
-                            e.insercao.fechar();
-                            e.projeto.sessao.enquadrar_selecao();
-                            // As pendências do motor vão para o painel do móvel que ficou
-                            // selecionado, como numa edição.
-                            e.painel_movel.mostrar_pendencias(
-                                movel,
-                                resultado
-                                    .pendencias()
-                                    .iter()
-                                    .map(ToString::to_string)
-                                    .collect(),
-                            );
-                        }
-                        // A sessão já deixou a frase na barra de status; o diálogo mostra também.
-                        Err(erro) => e
-                            .insercao
-                            .definir_erro(format!("Não foi possível inserir: {erro}")),
+                        e.projeto.sessao.enquadrar_selecao();
+                        // As pendências do motor vão para o painel do móvel que ficou
+                        // selecionado, como numa edição.
+                        e.painel_movel.mostrar_pendencias(movel, pendencias);
                     }
                 });
             },
         );
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_menos_modulos(move || mudar(&ctx, |e| e.insercao.menos_modulos()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_mais_modulos(move || mudar(&ctx, |e| e.insercao.mais_modulos()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_voltar_dos_modulos(move || mudar(&ctx, |e| e.insercao.voltar_dos_modulos()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_confirmar_modulos(move || {
+            mudar(&ctx, |e| {
+                if let Some((movel, pendencias)) = inserir_modulos(
+                    &mut e.insercao,
+                    &mut e.projeto.sessao,
+                    e.catalogo.catalogo(),
+                    Instant::now(),
+                ) {
+                    e.projeto.sessao.enquadrar_selecao();
+                    e.painel_movel.mostrar_pendencias(movel, pendencias);
+                }
+            });
+        });
     }
 }
 
@@ -1564,5 +1888,477 @@ mod testes {
         e.definir_ambientes(opcoes_de_ambiente(&projeto), None);
         e.abrir(&catalogo());
         assert_eq!(e.ambiente_escolhido(), None);
+    }
+
+    /// A oferta de um pedido de `total` (em décimos de mm), com o padrão de porta e prateleira.
+    fn oferta(total: i32, minimo: u32, maximo: u32, sem_aviso: Option<u32>) -> OfertaDeInsercao {
+        OfertaDeInsercao {
+            total: Medida::de_decimos(total),
+            limite: "da chapa (2750 × 1850 mm)".into(),
+            cada_ate: None,
+            minimo,
+            maximo,
+            sem_aviso,
+            com_porta: true,
+            com_prateleira: true,
+        }
+    }
+
+    /// O pedido do ponto `partida` com a largura de `largura` (em décimos de mm), do catálogo de teste.
+    fn pedido_na_partida(partida: PontoDePartida, largura: i32) -> PedidoDeInsercao {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let i = PontoDePartida::TODOS
+            .iter()
+            .position(|p| *p == partida)
+            .unwrap();
+        e.escolher_partida(i);
+        let mut p = e.pedido().unwrap();
+        p.larguras[0] = Some(Medida::de_decimos(largura));
+        p
+    }
+
+    /// O diálogo com só a largura A digitada (`largura`, em mm) e confirmada.
+    fn confirmar_com(
+        e: &mut EstadoDeInsercao,
+        s: &mut Sessao,
+        c: &CatalogoDaEmpresa,
+        largura: &str,
+        agora: Instant,
+    ) -> Option<(Id<Movel>, Vec<String>)> {
+        confirmar(e, s, c, [largura, "", "", "", ""], agora)
+    }
+
+    /// Um diálogo com o balcão de 3000 mm confirmado: a pergunta aberta às `t0`.
+    fn com_pergunta_de_3000(t0: Instant) -> (EstadoDeInsercao, Sessao, CatalogoDaEmpresa) {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", t0).is_none());
+        assert!(e.pergunta().is_some(), "{}", e.erro());
+        (e, s, c)
+    }
+
+    /// O catálogo de teste com refilo de 10 mm em todas as chapas.
+    fn catalogo_com_refilo() -> CatalogoDaEmpresa {
+        let mut c = catalogo();
+        for m in c.materiais.iter_mut() {
+            if let TipoMaterial::Chapa { refilo, .. } = &mut m.tipo {
+                *refilo = Medida::de_decimos(100);
+            }
+        }
+        c
+    }
+
+    /// O diálogo no ponto `partida`, com a largura A `largura` (mm) confirmada: a pergunta aberta.
+    fn pergunta_em(
+        partida: PontoDePartida,
+        largura: &str,
+        c: &CatalogoDaEmpresa,
+    ) -> EstadoDeInsercao {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(c);
+        let i = PontoDePartida::TODOS
+            .iter()
+            .position(|p| *p == partida)
+            .unwrap();
+        e.escolher_partida(i);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, c, largura, Instant::now()).is_none());
+        assert!(e.pergunta().is_some(), "{}", e.erro());
+        e
+    }
+
+    #[test]
+    fn balcao_de_3000_pela_janela_tem_as_frases_com_2_e_com_3() {
+        let c = catalogo();
+        let mut e = pergunta_em(PontoDePartida::Balcao, "3000", &c);
+        assert_eq!(
+            e.pergunta().unwrap().frases(),
+            vec![
+                "3000 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Dividir em 2 módulos de 1500 mm?".to_owned(),
+                "Com 3 módulos de 1000 mm, portas e prateleiras ficam dentro do limite do padrão."
+                    .to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+        e.mais_modulos();
+        assert_eq!(
+            e.pergunta().unwrap().frases(),
+            vec![
+                "3000 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Dividir em 3 módulos de 1000 mm?".to_owned(),
+                "Nessa largura, portas e prateleiras ficam dentro do limite do padrão.".to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn torre_de_3000_pela_janela_tem_a_frase_do_padrao_com_5() {
+        let c = catalogo();
+        let e = pergunta_em(PontoDePartida::Torre, "3000", &c);
+        assert_eq!(
+            e.pergunta().unwrap().frases(),
+            vec![
+                "3000 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Dividir em 2 módulos de 1500 mm?".to_owned(),
+                "Com 5 módulos de 600 mm, portas e prateleiras ficam dentro do limite do padrão."
+                    .to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn balcao_de_pia_de_3000_pela_janela_tem_a_frase_so_das_portas() {
+        let c = catalogo();
+        let e = pergunta_em(PontoDePartida::BalcaoDePia, "3000", &c);
+        assert_eq!(
+            e.pergunta().unwrap().frases(),
+            vec![
+                "3000 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Dividir em 2 módulos de 1500 mm?".to_owned(),
+                "Com 3 módulos de 1000 mm, as portas ficam dentro do limite do padrão.".to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn nicho_de_3000_pela_janela_tem_a_lista_inteira() {
+        let c = catalogo();
+        let e = pergunta_em(PontoDePartida::Nicho, "3000", &c);
+        assert_eq!(
+            e.pergunta().unwrap().frases(),
+            vec![
+                "3000 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Dividir em 2 módulos de 1500 mm?".to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn balcao_de_5480_com_refilo_pela_janela_abre_com_3_modulos() {
+        let c = catalogo_com_refilo();
+        let e = pergunta_em(PontoDePartida::Balcao, "5480", &c);
+        let p = e.pergunta().unwrap();
+        assert_eq!(p.contagem(), "3 módulos");
+        assert_eq!(
+            p.frases(),
+            vec![
+                "5480 mm passa da chapa (2750 × 1850 mm).".to_owned(),
+                "Contando o refilo e a chapa do fundo, cada módulo vai até 2730 mm.".to_owned(),
+                "Dividir em 3 módulos: 1827, 1827 e 1826 mm?".to_owned(),
+                "Com 6 módulos de até 914 mm, portas e prateleiras ficam dentro do limite do padrão."
+                    .to_owned(),
+                modulos_em_texto::UNIAO_NAO_GERADA.to_owned(),
+            ]
+        );
+        assert_eq!(p.indice_da_pergunta(), 2);
+    }
+
+    #[test]
+    fn balcao_de_5490_e_5491_pela_janela_inserem_3_modulos() {
+        let c = catalogo();
+        let mut e = pergunta_em(PontoDePartida::Balcao, "5490", &c);
+        if e.pergunta().unwrap().contagem() == "2 módulos" {
+            e.mais_modulos();
+        }
+        assert_eq!(e.pergunta().unwrap().contagem(), "3 módulos");
+        assert_eq!(
+            e.pergunta().unwrap().inserir(),
+            "Inserir 3 módulos de 1830 mm"
+        );
+        let mut e = pergunta_em(PontoDePartida::Balcao, "5491", &c);
+        if e.pergunta().unwrap().contagem() == "2 módulos" {
+            e.mais_modulos();
+        }
+        assert_eq!(e.pergunta().unwrap().contagem(), "3 módulos");
+        assert_eq!(e.pergunta().unwrap().inserir(), "Inserir 3 módulos");
+    }
+
+    #[test]
+    fn o_negrito_e_a_pergunta_do_balcao_de_3000() {
+        let c = catalogo();
+        let e = pergunta_em(PontoDePartida::Balcao, "3000", &c);
+        let p = e.pergunta().unwrap();
+        assert_eq!(
+            p.frases()[p.indice_da_pergunta()],
+            "Dividir em 2 módulos de 1500 mm?"
+        );
+    }
+
+    /// Altura e profundidade digitadas chegam a todos os módulos, e também ao móvel único.
+    #[test]
+    fn altura_e_profundidade_chegam_aos_modulos_e_ao_movel_unico() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        let medidas = ["3000", "800", "500", "", ""];
+        assert!(confirmar(&mut e, &mut s, &c, medidas, t0).is_none());
+        let (primeiro, _) = inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(500))
+            .expect("insere os módulos");
+        let ids: Vec<Id<Movel>> = s.projeto().moveis().iter().map(|(id, _)| id).collect();
+        assert_eq!(ids.len(), 2);
+        for id in ids {
+            let p = s.parametros_do_movel(id).unwrap();
+            assert_eq!(p.altura_total.mm(), 800.0);
+            assert_eq!(p.profundidade.mm(), 500.0);
+        }
+        assert!(s.parametros_do_movel(primeiro).is_some());
+
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        let medidas = ["2000", "800", "500", "", ""];
+        let (unico, _) = confirmar(&mut e, &mut s, &c, medidas, t0).expect("insere o móvel só");
+        let p = s.parametros_do_movel(unico).unwrap();
+        assert_eq!(p.altura_total.mm(), 800.0);
+        assert_eq!(p.profundidade.mm(), 500.0);
+    }
+
+    /// Em 3001 mm, em dois módulos: o primeiro (1501 mm) é o que fica devolvido e selecionado.
+    #[test]
+    fn o_devolvido_e_o_primeiro_modulo() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "3001", t0).is_none());
+        assert_eq!(e.pergunta().unwrap().contagem(), "2 módulos");
+        let (devolvido, _) =
+            inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(500)).expect("insere");
+        assert_eq!(s.movel_unico_selecionado(), Some(devolvido));
+        assert_eq!(
+            s.parametros_do_movel(devolvido).unwrap().largura.mm(),
+            1501.0
+        );
+    }
+
+    /// Com a pergunta de 24500 que não cabe, o erro some quando o 3000 é confirmado.
+    #[test]
+    fn o_erro_antigo_some_ao_confirmar_de_novo() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "24500", Instant::now()).is_none());
+        assert!(!e.erro().is_empty());
+        assert!(
+            s.mensagem()
+                .starts_with("Não foi possível inserir o móvel: "),
+            "{}",
+            s.mensagem()
+        );
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", Instant::now()).is_none());
+        assert!(e.pergunta().is_some(), "{}", e.erro());
+        assert_eq!(e.erro(), "");
+    }
+
+    #[test]
+    fn menos_e_mais_param_nas_pontas() {
+        let agora = Instant::now();
+        let mut p = PerguntaDeInsercao::nova(
+            oferta(30000, 2, 8, None),
+            pedido_na_partida(PontoDePartida::Balcao, 30000),
+            [None; 2],
+            agora,
+        );
+        assert!(!p.pode_menos() && p.pode_mais());
+        p.menos();
+        assert_eq!(p.modulos, 2, "no mínimo, o − não muda nada");
+        for _ in 0..10 {
+            p.mais();
+        }
+        assert_eq!(p.modulos, 8);
+        assert!(!p.pode_mais() && p.pode_menos());
+    }
+
+    #[test]
+    fn confirmar_com_3000_abre_a_pergunta_e_nao_insere() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        let r = confirmar_com(&mut e, &mut s, &c, "3000", Instant::now());
+        assert!(r.is_none());
+        assert!(e.pergunta().is_some(), "{}", e.erro());
+        assert_eq!(e.erro(), "");
+        assert!(s.projeto().moveis().is_empty());
+    }
+
+    #[test]
+    fn confirmar_com_2000_insere_como_hoje() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        let r = confirmar_com(&mut e, &mut s, &c, "2000", Instant::now());
+        assert!(r.is_some());
+        assert!(e.pergunta().is_none() && !e.aberta);
+        assert_eq!(s.projeto().moveis().len(), 1);
+    }
+
+    #[test]
+    fn confirmar_com_24500_e_com_altura_2900_da_erro_e_nao_abre_a_pergunta() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "24500", Instant::now()).is_none());
+        assert!(e.pergunta().is_none());
+        assert!(
+            e.erro().starts_with("Não foi possível inserir: "),
+            "{}",
+            e.erro()
+        );
+        let r = confirmar(
+            &mut e,
+            &mut s,
+            &c,
+            ["3000", "2900", "", "", ""],
+            Instant::now(),
+        );
+        assert!(r.is_none() && e.pergunta().is_none());
+        assert!(
+            e.erro().starts_with("Não foi possível inserir: "),
+            "{}",
+            e.erro()
+        );
+        assert!(s.projeto().moveis().is_empty());
+    }
+
+    #[test]
+    fn inserir_modulos_a_499_ms_nao_faz_nada_e_a_500_insere() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let (mut e, mut s, _) = com_pergunta_de_3000(t0);
+        assert!(inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(499)).is_none());
+        assert!(e.pergunta().is_some(), "a 499 ms a pergunta segue aberta");
+        assert!(s.projeto().moveis().is_empty());
+        let (primeiro, _) = inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(500))
+            .expect("a 500 ms insere");
+        assert_eq!(s.projeto().moveis().len(), 2);
+        assert!(!e.aberta && e.pergunta().is_none());
+        assert!(s.projeto().obter(primeiro).is_some());
+    }
+
+    #[test]
+    fn inserir_modulos_insere_o_numero_escolhido_e_nao_o_minimo() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let (mut e, mut s, _) = com_pergunta_de_3000(t0);
+        e.mais_modulos();
+        assert_eq!(e.pergunta().map(|p| p.modulos), Some(3));
+        inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(500))
+            .expect("insere os três");
+        assert_eq!(
+            s.projeto().moveis().len(),
+            3,
+            "o escolhido, e não o mínimo de 2"
+        );
+    }
+
+    #[test]
+    fn voltar_abrir_e_fechar_tiram_a_pergunta() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let (mut e, _, _) = com_pergunta_de_3000(t0);
+        let campos = e.campos();
+        e.voltar_dos_modulos();
+        assert!(e.pergunta().is_none());
+        assert_eq!(e.campos(), campos, "Voltar devolve os campos como estavam");
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", t0).is_none());
+        e.abrir(&c);
+        assert!(e.pergunta().is_none());
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", t0).is_none());
+        e.fechar();
+        assert!(e.pergunta().is_none());
+    }
+
+    #[test]
+    fn com_a_pergunta_aberta_os_campos_nao_mudam_e_se_insere_o_pedido_guardado() {
+        let c = catalogo();
+        let t0 = Instant::now();
+        let projeto = projeto_com_ambientes(&[("Cozinha", 0, None), ("Quarto", 1, None)]);
+        let opcoes = opcoes_de_ambiente(&projeto);
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        e.definir_ambientes(opcoes, None);
+        // A sessão tem o projeto dos ambientes, para o pedido com o ambiente escolhido inserir.
+        let mut s = Sessao::com_projeto(projeto);
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", t0).is_none());
+        assert!(e.pergunta().is_some(), "{}", e.erro());
+        let campos = e.campos();
+        let familia = e.familia();
+        let ambiente = e.ambiente_escolhido();
+        e.ciclar(FRENTE, 1);
+        e.definir_nome("Outro");
+        e.escolher_partida(3);
+        e.escolher_familia(3);
+        e.ciclar_ambiente(1);
+        assert_eq!(e.campos(), campos);
+        assert_eq!(e.partida(), PontoDePartida::Balcao);
+        assert_eq!(e.familia(), familia);
+        assert_eq!(e.ambiente_escolhido(), ambiente);
+        assert_eq!(e.campo_ambiente().valor, "Cozinha");
+        e.voltar_dos_modulos();
+        assert_ne!(e.pedido().unwrap().nome.as_deref(), Some("Outro"));
+        assert_eq!(e.familia(), familia);
+        assert_eq!(e.ambiente_escolhido(), ambiente);
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", t0).is_none());
+        let (primeiro, _) =
+            inserir_modulos(&mut e, &mut s, &c, t0 + Duration::from_millis(500)).expect("insere");
+        let nome = s.parametros_do_movel(primeiro).unwrap().nome;
+        assert_ne!(nome, "Outro");
+    }
+
+    #[test]
+    fn falha_ao_inserir_os_modulos_tira_a_pergunta_e_mostra_o_erro() {
+        let t0 = Instant::now();
+        let (mut e, mut s, _) = com_pergunta_de_3000(t0);
+        let antes = s.projeto().clone();
+        // Sem a chapa na hora de inserir: o pedido não se divide mais.
+        let sem_chapa = CatalogoDaEmpresa {
+            materiais: vec![fita("F1")],
+            ..CatalogoDaEmpresa::default()
+        };
+        let r = inserir_modulos(&mut e, &mut s, &sem_chapa, t0 + Duration::from_millis(500));
+        assert!(r.is_none());
+        assert!(e.pergunta().is_none());
+        assert!(
+            e.erro().starts_with("Não foi possível inserir: "),
+            "{}",
+            e.erro()
+        );
+        assert_eq!(*s.projeto(), antes);
+    }
+
+    #[test]
+    fn gaveteiro_de_3000_continua_com_a_recusa_de_hoje() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let i = PontoDePartida::TODOS
+            .iter()
+            .position(|p| *p == PontoDePartida::Gaveteiro)
+            .unwrap();
+        e.escolher_partida(i);
+        let mut s = Sessao::nova();
+        assert!(confirmar_com(&mut e, &mut s, &c, "3000", Instant::now()).is_none());
+        assert!(e.pergunta().is_none());
+        assert!(
+            e.erro().contains("passa do tamanho da chapa"),
+            "{}",
+            e.erro()
+        );
     }
 }

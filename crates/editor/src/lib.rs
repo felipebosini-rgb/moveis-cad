@@ -56,6 +56,7 @@ pub mod importacao;
 pub mod inferencia;
 pub mod leitura_de_modelo;
 pub use chapas::limites;
+pub use chapas::modulos_em_texto;
 pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
@@ -121,6 +122,7 @@ pub use peso::{
     peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
 pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
     CalculoCorrecaoBloco, CamposADefinir, ComodoParaRevestimento, CopiasNoProjeto, DadosDeForro,

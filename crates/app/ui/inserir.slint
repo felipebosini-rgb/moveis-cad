@@ -37,6 +37,15 @@ export global InserirUi {
     // Os textos dos trechos B e C: no global, para o botão lê-los mesmo com o campo fora da linha.
     in-out property <string> largura-b-texto;
     in-out property <string> largura-c-texto;
+    // A pergunta "Dividir em módulos?": cobre a rolagem dos campos (que seguem por baixo, para "Voltar").
+    // `frases-modulos` são os parágrafos; `indice-da-pergunta` é o que vai em negrito.
+    in property <bool> dividindo: false;
+    in property <[string]> frases-modulos;
+    in property <int> indice-da-pergunta: 0;
+    in property <string> contagem-modulos;
+    in property <string> inserir-modulos;
+    in property <bool> pode-menos-modulos: false;
+    in property <bool> pode-mais-modulos: false;
 
     callback abrir-tela();
     callback escolher-familia(int);
@@ -46,6 +55,10 @@ export global InserirUi {
     callback nome-editado(string);
     callback confirmar(string, string, string, string, string);
     callback cancelar();
+    callback menos-modulos();
+    callback mais-modulos();
+    callback confirmar-modulos();
+    callback voltar-dos-modulos();
 }
 
 export component Seta inherits Rectangle {
@@ -200,12 +213,27 @@ component BotaoEscolha inherits Rectangle {
 export component TelaInserir inherits Dialogo {
     largura: 660px;
     altura: 960px;
+    // Ao abrir a pergunta, o foco sai do campo de texto: o teclado não escreve no campo coberto.
+    property <bool> pergunta: InserirUi.dividindo;
+    changed pergunta => {
+        if (self.pergunta) {
+            esc.focus();
+        }
+    }
     esc := FocusScope {
         height: root.altura-util;
         init => { self.focus(); }
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
-                InserirUi.cancelar();
+                if (InserirUi.dividindo) {
+                    InserirUi.voltar-dos-modulos();
+                } else {
+                    InserirUi.cancelar();
+                }
+                return accept;
+            }
+            // Com a pergunta aberta, o Tab não leva o teclado para o campo coberto.
+            if (InserirUi.dividindo && (ev.text == Key.Tab || ev.text == Key.Backtab)) {
                 return accept;
             }
             reject
@@ -229,108 +257,167 @@ export component TelaInserir inherits Dialogo {
             // Tudo o que a pessoa escolhe ou digita fica nesta rolagem; o título, a explicação, a
             // mensagem de erro e os botões Cancelar/Inserir ficam sempre à vista. A folga à direita
             // (padding-right) deixa a barra de rolagem fora das setas ‹ ›.
-            ScrollView {
+            Rectangle {
                 vertical-stretch: 1;
                 min-height: 90px;
-                horizontal-scrollbar-policy: always-off;
-                VerticalLayout {
+                ScrollView {
                     width: parent.width;
-                    padding-right: 12px;
-                    spacing: 10px;
-                    RotuloGrupo { text: "FAMÍLIA"; font-size: 11px; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        for nome[i] in InserirUi.familias: BotaoEscolha {
-                            texto: nome;
-                            altura: 36px;
-                            ativo: i == InserirUi.familia;
-                            clicado => { InserirUi.escolher-familia(i); }
-                        }
-                    }
-                    RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-                    // Grade de 3 colunas de larguras iguais, com ceil(pontos / 3) linhas. A casa vazia
-                    // da última linha fica invisível, mas ocupa o lugar (as colunas seguem iguais), e
-                    // não lê o índice fora da lista.
+                    height: parent.height;
+                    horizontal-scrollbar-policy: always-off;
                     VerticalLayout {
-                        spacing: 8px;
-                        for linha in (InserirUi.partidas.length + 2) / 3: HorizontalLayout {
+                        width: parent.width;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        RotuloGrupo { text: "FAMÍLIA"; font-size: 11px; }
+                        HorizontalLayout {
                             spacing: 8px;
-                            for coluna in 3: BotaoEscolha {
-                                property <int> casa: linha * 3 + coluna;
-                                visible: casa < InserirUi.partidas.length;
-                                texto: casa < InserirUi.partidas.length ? InserirUi.partidas[casa] : "";
-                                altura: 44px;
-                                ativo: casa < InserirUi.partidas.length && InserirUi.partidas-indices[casa] == InserirUi.partida;
-                                clicado => {
-                                    if (casa < InserirUi.partidas.length) {
-                                        InserirUi.escolher-partida(InserirUi.partidas-indices[casa]);
+                            for nome[i] in InserirUi.familias: BotaoEscolha {
+                                texto: nome;
+                                altura: 36px;
+                                ativo: i == InserirUi.familia;
+                                clicado => { InserirUi.escolher-familia(i); }
+                            }
+                        }
+                        RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
+                        // Grade de 3 colunas de larguras iguais, com ceil(pontos / 3) linhas. A casa vazia
+                        // da última linha fica invisível, mas ocupa o lugar (as colunas seguem iguais), e
+                        // não lê o índice fora da lista.
+                        VerticalLayout {
+                            spacing: 8px;
+                            for linha in (InserirUi.partidas.length + 2) / 3: HorizontalLayout {
+                                spacing: 8px;
+                                for coluna in 3: BotaoEscolha {
+                                    property <int> casa: linha * 3 + coluna;
+                                    visible: casa < InserirUi.partidas.length;
+                                    texto: casa < InserirUi.partidas.length ? InserirUi.partidas[casa] : "";
+                                    altura: 44px;
+                                    ativo: casa < InserirUi.partidas.length && InserirUi.partidas-indices[casa] == InserirUi.partida;
+                                    clicado => {
+                                        if (casa < InserirUi.partidas.length) {
+                                            InserirUi.escolher-partida(InserirUi.partidas-indices[casa]);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
-                    Rectangle {
-                        height: 38px;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: nome-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
-                        background: Paleta.campo;
-                        nome-entrada := TextInput {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: parent.height;
-                            font-family: Paleta.sans;
-                            font-size: 14px;
-                            color: Paleta.texto;
-                            vertical-alignment: center;
-                            single-line: true;
-                            edited => { InserirUi.nome-editado(self.text); }
+                        RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
+                        Rectangle {
+                            height: 38px;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: nome-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                            background: Paleta.campo;
+                            nome-entrada := TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: parent.height;
+                                font-family: Paleta.sans;
+                                font-size: 14px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                                single-line: true;
+                                edited => { InserirUi.nome-editado(self.text); }
+                            }
+                            Text {
+                                visible: nome-entrada.text == "";
+                                x: 10px;
+                                text: "Em branco usa o nome do ponto de partida";
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.rotulo;
+                                vertical-alignment: center;
+                            }
                         }
-                        Text {
-                            visible: nome-entrada.text == "";
-                            x: 10px;
-                            text: "Em branco usa o nome do ponto de partida";
-                            font-family: Paleta.sans;
-                            font-size: 13px;
-                            color: Paleta.rotulo;
-                            vertical-alignment: center;
+                        RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            largura := EntradaDimensao { rotulo: InserirUi.rotulo-largura; }
+                            altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
+                            profundidade := EntradaDimensao { rotulo: "Profundidade"; }
+                        }
+                        // As larguras dos trechos B e C: só nos pontos em L e U. Com `if` o campo sai da
+                        // linha (um `visible: false` ainda ocuparia o lugar); no L, o espaço do C fica vazio.
+                        if InserirUi.trechos > 1 : HorizontalLayout {
+                            spacing: 8px;
+                            EntradaDimensao { rotulo: "Largura B"; valor <=> InserirUi.largura-b-texto; }
+                            if InserirUi.trechos > 2 : EntradaDimensao { rotulo: "Largura C"; valor <=> InserirUi.largura-c-texto; }
+                            if InserirUi.trechos == 2 : Rectangle { horizontal-stretch: 2; }
+                        }
+                        if InserirUi.referencia != "": Botao {
+                            texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
+                            altura: 32px;
+                            clicado => { largura.preencher(InserirUi.referencia); }
+                        }
+                        // O ambiente do móvel: o primeiro campo da lista de campos (com as setas dos outros).
+                        RotuloGrupo { text: "AMBIENTE"; font-size: 11px; }
+                        LinhaDeCampo {
+                            campo: InserirUi.campo-ambiente;
+                            indice: -1;
+                            de-ambiente: true;
+                        }
+                        RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
+                        // Os campos do catálogo seguem direto no rolável (sem rolagem própria).
+                        VerticalLayout {
+                            spacing: 2px;
+                            for campo[i] in InserirUi.campos: LinhaDeCampo {
+                                campo: campo;
+                                indice: i;
+                            }
                         }
                     }
-                    RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        largura := EntradaDimensao { rotulo: InserirUi.rotulo-largura; }
-                        altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
-                        profundidade := EntradaDimensao { rotulo: "Profundidade"; }
+                }
+                // A pergunta cobre a rolagem dos campos: o retângulo opaco e um TouchArea por baixo do
+                // conteúdo, para nenhum clique passar. Os campos seguem por baixo, com o que foi digitado.
+                if InserirUi.dividindo: Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: Paleta.papel;
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
                     }
-                    // As larguras dos trechos B e C: só nos pontos em L e U. Com `if` o campo sai da
-                    // linha (um `visible: false` ainda ocuparia o lugar); no L, o espaço do C fica vazio.
-                    if InserirUi.trechos > 1 : HorizontalLayout {
-                        spacing: 8px;
-                        EntradaDimensao { rotulo: "Largura B"; valor <=> InserirUi.largura-b-texto; }
-                        if InserirUi.trechos > 2 : EntradaDimensao { rotulo: "Largura C"; valor <=> InserirUi.largura-c-texto; }
-                        if InserirUi.trechos == 2 : Rectangle { horizontal-stretch: 2; }
-                    }
-                    if InserirUi.referencia != "": Botao {
-                        texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
-                        altura: 32px;
-                        clicado => { largura.preencher(InserirUi.referencia); }
-                    }
-                    // O ambiente do móvel: o primeiro campo da lista de campos (com as setas dos outros).
-                    RotuloGrupo { text: "AMBIENTE"; font-size: 11px; }
-                    LinhaDeCampo {
-                        campo: InserirUi.campo-ambiente;
-                        indice: -1;
-                        de-ambiente: true;
-                    }
-                    RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
-                    // Os campos do catálogo seguem direto no rolável (sem rolagem própria).
-                    VerticalLayout {
-                        spacing: 2px;
-                        for campo[i] in InserirUi.campos: LinhaDeCampo {
-                            campo: campo;
-                            indice: i;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        horizontal-scrollbar-policy: always-off;
+                        VerticalLayout {
+                            width: parent.width;
+                            padding-right: 12px;
+                            spacing: 12px;
+                            alignment: start;
+                            padding-top: 8px;
+                            for frase[i] in InserirUi.frases-modulos: Text {
+                                text: frase;
+                                wrap: word-wrap;
+                                font-family: Paleta.sans;
+                                font-size: i == InserirUi.indice-da-pergunta ? 16px : (i == 0 ? 14px : 13px);
+                                font-weight: i == InserirUi.indice-da-pergunta ? 600 : 400;
+                                color: i == InserirUi.indice-da-pergunta ? Paleta.petroleo : Paleta.texto-suave;
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: center;
+                                Seta {
+                                    texto: "−";
+                                    habilitada: InserirUi.pode-menos-modulos;
+                                    clicado => { InserirUi.menos-modulos(); }
+                                }
+                                Text {
+                                    width: 140px;
+                                    text: InserirUi.contagem-modulos;
+                                    font-family: Paleta.sans;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    color: Paleta.texto;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                Seta {
+                                    texto: "+";
+                                    habilitada: InserirUi.pode-mais-modulos;
+                                    clicado => { InserirUi.mais-modulos(); }
+                                }
+                            }
                         }
                     }
                 }
@@ -353,15 +440,24 @@ export component TelaInserir inherits Dialogo {
                 spacing: 10px;
                 height: 44px;
                 Rectangle { horizontal-stretch: 1; }
+                if InserirUi.dividindo: Botao {
+                    texto: "Voltar";
+                    clicado => { InserirUi.voltar-dos-modulos(); }
+                }
                 Botao {
                     texto: "Cancelar";
                     clicado => { InserirUi.cancelar(); }
                 }
-                Botao {
+                if !InserirUi.dividindo: Botao {
                     texto: "Inserir móvel";
                     ativo: true;
                     habilitado: !InserirUi.sem-chapas;
                     clicado => { InserirUi.confirmar(largura.valor, altura.valor, profundidade.valor, InserirUi.largura-b-texto, InserirUi.largura-c-texto); }
+                }
+                if InserirUi.dividindo: Botao {
+                    texto: InserirUi.inserir-modulos;
+                    ativo: true;
+                    clicado => { InserirUi.confirmar-modulos(); }
                 }
             }
         }

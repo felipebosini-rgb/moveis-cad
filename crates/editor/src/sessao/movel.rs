@@ -1563,7 +1563,7 @@ impl PontoDePartida {
 
 /// A receita de fábrica do ponto de partida com identificadores de mentira, só para ler o que
 /// ela define antes de tocar no projeto (a base, o fundo). Nada dela entra no projeto.
-fn receita_de_prova(partida: PontoDePartida) -> Receita {
+pub(super) fn receita_de_prova(partida: PontoDePartida) -> Receita {
     let material = Id::<Material>::novo();
     let m = MateriaisPartida {
         caixa: material,
@@ -2665,7 +2665,7 @@ impl Sessao {
         resultado
     }
 
-    fn inserir_sem_mensagem(
+    pub(super) fn inserir_sem_mensagem(
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,

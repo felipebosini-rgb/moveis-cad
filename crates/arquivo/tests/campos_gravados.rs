@@ -11,6 +11,10 @@
 //! Quando a lista muda de propósito, a mensagem do teste diz os dois caminhos: subir a versão
 //! ou registrar a exceção em `excecoes.txt`. Em ambos, regrave com `ATUALIZAR_DADOS=1`.
 //!
+//! Exceções: `+ linha | motivo` e `- linha | motivo` cobrem uma linha exata. `+ modelo Tipo.* |
+//! motivo` cobre só um tipo novo por inteiro, sem nenhuma linha na lista gravada; campo novo em
+//! tipo que já está na lista exige a linha exata de cada campo, mesmo com uma exceção `.*` antiga.
+//!
 //! O que a trava NÃO vê (não há teste para isso; a revisão precisa olhar):
 //! - o corpo dos `impl Serialize` manuais (`Medida`, `Id`, `DataHora`...): a lista mostra só os
 //!   campos da struct, não a forma gravada;
@@ -549,13 +553,16 @@ fn itens_de_variantes(corpo: &str) -> Vec<Item> {
 }
 
 /// Lê o `struct` ou `enum` que começa em `inicio`. Devolve o tipo e o fim do item. Dentro de
-/// macro (`macro_`), o nome pode ser uma variável (`$nome`): o tipo sai sem nome e não rende
-/// linha, mas conta na conferência de derives.
+/// macro (`macro_`), o nome pode ser uma variável (`$nome`): a linha leva `$nome` no lugar do
+/// nome, e os campos ou variantes escritos por extenso rendem as suas linhas.
 fn ler_item(texto: &str, inicio: usize, atributos: &[&str], macro_: Option<&str>) -> (Tipo, usize) {
     let b = texto.as_bytes();
     let e_enum = texto[inicio..].starts_with("enum");
     let mut i = pular_espacos(b, inicio + if e_enum { 4 } else { 6 });
     let inicio_nome = i;
+    if b.get(i) == Some(&b'$') {
+        i += 1;
+    }
     while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
         i += 1;
     }
@@ -825,7 +832,7 @@ enum Sinal {
 }
 
 /// Uma linha de `excecoes.txt`: `+ linha | motivo`, `- linha | motivo`, ou `+ modelo Tipo.* |
-/// motivo` (todas as linhas novas do tipo, só com `+`).
+/// motivo` (tipo novo inteiro, só com `+`).
 #[derive(Debug, PartialEq)]
 struct Excecao {
     sinal: Sinal,
@@ -930,7 +937,8 @@ fn mensagem(gravada: &Lista, atual: &Lista, mais: &[String], menos: &[String]) -
         texto.push_str(
             "(2) Se a perda do campo não estraga o projeto, registre cada linha acima em \
              crates/arquivo/tests/campos_gravados/excecoes.txt (\"+ linha | motivo\", \"- linha | \
-             motivo\" ou \"+ modelo Tipo.* | motivo\") e regrave com:\n",
+             motivo\" ou \"+ modelo Tipo.* | motivo\", que só vale para tipo novo inteiro) e \
+             regrave com:\n",
         );
         texto.push_str(&format!("    {COMANDO}\n"));
         texto.push_str(&format!(
@@ -940,6 +948,12 @@ fn mensagem(gravada: &Lista, atual: &Lista, mais: &[String], menos: &[String]) -
         ));
     }
     texto
+}
+
+/// Tipo novo é o que a lista gravada não tem nenhuma linha. Só ele aceita `modelo Tipo.*`: campo
+/// novo em tipo que já está na lista pede a linha exata de cada campo.
+fn tipo_novo(gravada: &Lista, alvo: &str) -> bool {
+    !gravada.linhas.iter().any(|l| cobre_tipo(alvo, l))
 }
 
 /// A decisão do teste, sem tocar em arquivo: passa, falha, ou grava (só com `atualizar`).
@@ -975,7 +989,7 @@ fn decidir(
         excecoes.iter().any(|e| {
             e.sinal == sinal
                 && if e.todo_tipo {
-                    cobre_tipo(&e.linha, linha)
+                    tipo_novo(gravada, &e.linha) && cobre_tipo(&e.linha, linha)
                 } else {
                     e.linha == *linha
                 }
@@ -1355,26 +1369,26 @@ fn decisao_mudou_com_excecao_so_grava_se_cobre_tudo() {
 }
 
 #[test]
-fn excecao_por_tipo_cobre_so_o_tipo_e_so_mais() {
+fn excecao_por_tipo_cobre_so_tipo_novo_inteiro_e_so_mais() {
     let gravada = lista(29, &["modelo Material.nome: String"]);
     let excecoes: Result<Vec<Excecao>, String> =
-        ler_excecoes("+ modelo Material.* | campos novos do material, todos opcionais");
+        ler_excecoes("+ modelo Recado.* | tipo novo do recado, todos os campos opcionais");
     let novos = lista(
         29,
         &[
-            "modelo Material #[tag = \"x\"]",
-            "modelo Material.extra: u8",
             "modelo Material.nome: String",
+            "modelo Recado #[tag = \"x\"]",
+            "modelo Recado.texto: String",
         ],
     );
     assert_eq!(
         decidir(Some(&gravada), &novos, &excecoes, true),
         Decisao::Grava
     );
-    // `Material.*` não cobre outro tipo cujo nome começa igual.
+    // `Recado.*` não cobre outro tipo cujo nome começa igual.
     let com_outro = lista(
         29,
-        &["modelo Material.nome: String", "modelo MaterialX.campo: u8"],
+        &["modelo Material.nome: String", "modelo RecadoX.campo: u8"],
     );
     assert!(matches!(
         decidir(Some(&gravada), &com_outro, &excecoes, true),
@@ -1386,7 +1400,91 @@ fn excecao_por_tipo_cobre_so_o_tipo_e_so_mais() {
         decidir(Some(&gravada), &tirado, &excecoes, true),
         Decisao::Falha(_)
     ));
-    assert!(ler_excecoes("- modelo Material.* | campo tirado, motivo longo o bastante").is_err());
+    assert!(ler_excecoes("- modelo Recado.* | campo tirado, motivo longo o bastante").is_err());
+}
+
+#[test]
+fn excecao_por_tipo_nao_cobre_campo_novo_em_tipo_ja_gravado() {
+    let gravada = lista(29, &["modelo Material.nome: String"]);
+    let atual = lista(
+        29,
+        &["modelo Material.extra: u8", "modelo Material.nome: String"],
+    );
+    // Exceção `.*` antiga: Material já está na lista gravada, então não cobre o campo novo.
+    let antiga: Result<Vec<Excecao>, String> =
+        ler_excecoes("+ modelo Material.* | exceção antiga, de quando o material era novo");
+    assert!(matches!(
+        decidir(Some(&gravada), &atual, &antiga, true),
+        Decisao::Falha(_)
+    ));
+    // A linha exata, sim.
+    let exata: Result<Vec<Excecao>, String> =
+        ler_excecoes("+ modelo Material.extra: u8 | campo opcional novo, ausente não muda nada");
+    assert_eq!(
+        decidir(Some(&gravada), &atual, &exata, true),
+        Decisao::Grava
+    );
+}
+
+#[test]
+fn macro_com_nome_variavel_aparece_com_campo_por_extenso() {
+    let sem_novo = linhas_de(
+        r#"macro_rules! gera {
+    ($nome:ident, $campo:ident, $tipo:ty) => {
+        #[derive(Serialize)]
+        pub struct $nome {
+            pub campo_fixo: u8,
+            pub $campo: $tipo,
+        }
+    };
+}
+"#,
+    );
+    assert_eq!(
+        sem_novo,
+        vec![
+            "modelo macro gera! $nome",
+            "modelo macro gera! $nome.campo_fixo: u8",
+        ]
+    );
+    let com_novo = linhas_de(
+        r#"macro_rules! gera {
+    ($nome:ident, $campo:ident, $tipo:ty) => {
+        #[derive(Serialize)]
+        pub struct $nome {
+            pub campo_fixo: u8,
+            pub novo: u8,
+            pub $campo: $tipo,
+        }
+    };
+}
+"#,
+    );
+    assert!(com_novo.contains(&"modelo macro gera! $nome.novo: u8".to_string()));
+}
+
+#[test]
+fn enum_com_nome_variavel_rende_variantes_por_extenso() {
+    let linhas = linhas_de(
+        r#"macro_rules! gera {
+    ($nome:ident) => {
+        #[derive(Serialize)]
+        pub enum $nome {
+            Um,
+            Dois(u8),
+        }
+    };
+}
+"#,
+    );
+    assert_eq!(
+        linhas,
+        vec![
+            "modelo macro gera! $nome",
+            "modelo macro gera! $nome::Dois.0: u8",
+            "modelo macro gera! $nome::Um",
+        ]
+    );
 }
 
 #[test]

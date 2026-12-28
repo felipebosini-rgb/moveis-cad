@@ -3,6 +3,8 @@
 # Uma linha por campo que mudou sem subir modelo::VERSAO_FORMATO:
 #   + <linha da lista> | motivo         (campo novo ou mudado)
 #   - <linha da lista> | motivo         (campo tirado)
-#   + modelo Tipo.* | motivo            (todas as linhas novas do tipo; só com +)
+#   + modelo Tipo.* | motivo            (tipo novo inteiro, sem nenhuma linha na lista
+#                                       gravada; só com +. Campo novo em tipo que já está
+#                                       na lista pede a linha exata de cada campo)
 # O motivo tem pelo menos 15 caracteres. Mudança que afeta medida, chapa, ferragem, usinagem ou
 # desenho sobe a versão, e não entra aqui.

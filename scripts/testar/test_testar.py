@@ -227,10 +227,10 @@ class TemposETempoTeste(unittest.TestCase):
             testar.Programa("b", "y", ("test",), "/e/b", "/r/b", "1.0.0"),
             testar.Programa("c", "z", ("test",), "/e/c", "/r/c", "1.0.0"),
         ]
-        tempos = {"a::x": 1.0}
+        tempos = {"a::x (lib)": 1.0}
         pesados = {("c", "z")}
         ordem = [p.chave for p in testar.ordenar_fila(programas, tempos, pesados)]
-        self.assertEqual(ordem, ["a::x", "c::z", "b::y"])
+        self.assertEqual(ordem, ["a::x (lib)", "c::z", "b::y"])
 
     def test_comando_para_repetir_conforme_o_tipo_do_alvo(self):
         self.assertEqual(
@@ -245,6 +245,54 @@ class TemposETempoTeste(unittest.TestCase):
             testar.comando_para_repetir("app", "axiordos-arq", ("bin",)),
             "cargo test -p app --locked --bin axiordos-arq",
         )
+
+
+class ProgramasDeMesmoNomeTeste(unittest.TestCase):
+    def test_biblioteca_e_teste_de_mesmo_nome_tem_chave_e_log_diferentes(self):
+        biblioteca = testar.Programa("croqui", "croqui", ("lib",), "/e/lib", "/r/croqui", "1.0.0")
+        teste = testar.Programa("croqui", "croqui", ("test",), "/e/teste", "/r/croqui", "1.0.0")
+        self.assertEqual(biblioteca.chave, "croqui::croqui (lib)")
+        self.assertEqual(teste.chave, "croqui::croqui")
+        self.assertEqual(testar.nome_do_log("croqui", "croqui", ("lib",)), "croqui__croqui__lib.log")
+        self.assertEqual(testar.nome_do_log("croqui", "croqui", ("test",)), "croqui__croqui.log")
+
+    def test_binario_ganha_sufixo_bin(self):
+        self.assertEqual(testar.rotulo("app", "axiordos-arq", ("bin",)), "app::axiordos-arq (bin)")
+        self.assertEqual(testar.nome_do_log("app", "axiordos-arq", ("bin",)), "app__axiordos-arq__bin.log")
+
+    def test_cdylib_conta_como_biblioteca(self):
+        self.assertEqual(testar.rotulo("web", "web", ("cdylib", "rlib")), "web::web (lib)")
+
+
+class FalharamTeste(unittest.TestCase):
+    def test_programa_que_caiu_sem_nome_conta_um(self):
+        self.assertEqual(testar.total_falharam(0, [], False), 1)
+
+    def test_programa_que_passou_do_limite_sem_nome_conta_um(self):
+        self.assertEqual(testar.total_falharam(0, [], False), 1)
+
+    def test_com_nomes_vale_a_contagem_dos_testes(self):
+        self.assertEqual(testar.total_falharam(2, ["a", "b"], False), 2)
+
+    def test_programa_ok_nao_conta(self):
+        self.assertEqual(testar.total_falharam(0, [], True), 0)
+
+
+class SaidaPorLinhaTeste(unittest.TestCase):
+    class FluxoComReconfigure:
+        def __init__(self):
+            self.argumentos = None
+
+        def reconfigure(self, **argumentos):
+            self.argumentos = argumentos
+
+    def test_fluxo_com_reconfigure_sai_por_linha(self):
+        fluxo = self.FluxoComReconfigure()
+        testar.preparar_saida(fluxo)
+        self.assertEqual(fluxo.argumentos, {"line_buffering": True})
+
+    def test_fluxo_sem_reconfigure_nao_quebra(self):
+        testar.preparar_saida(object())
 
 
 if __name__ == "__main__":

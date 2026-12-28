@@ -71,6 +71,36 @@ PESADOS = (
 )
 
 
+def sufixo_do_tipo(tipos):
+    """Diferencia a biblioteca e o binário de mesmo nome no pacote; os de tests/ não ganham sufixo."""
+    if set(tipos) & set(TIPOS_DE_BIBLIOTECA):
+        return "lib"
+    if "bin" in tipos:
+        return "bin"
+    return ""
+
+
+def rotulo(pacote, alvo, tipos):
+    sufixo = sufixo_do_tipo(tipos)
+    return f"{pacote}::{alvo}" + (f" ({sufixo})" if sufixo else "")
+
+
+def nome_do_log(pacote, alvo, tipos):
+    sufixo = sufixo_do_tipo(tipos)
+    return f"{pacote}__{alvo}" + (f"__{sufixo}" if sufixo else "") + ".log"
+
+
+def total_falharam(falhas_contadas, nomes, ok):
+    """Testes que falharam. Programa que falhou sem nome de teste (caiu, passou do limite) conta 1."""
+    return falhas_contadas + (0 if ok or nomes else 1)
+
+
+def preparar_saida(fluxo):
+    """Com a saída indo para arquivo, o Python guarda o texto; isto faz cada linha sair logo."""
+    if hasattr(fluxo, "reconfigure"):
+        fluxo.reconfigure(line_buffering=True)
+
+
 class ErroDeTestes(Exception):
     """Motivo claro para quem roda o script. Vira mensagem na saída de erro, com saída 2."""
 
@@ -102,7 +132,7 @@ class Programa:
 
     @property
     def chave(self):
-        return f"{self.pacote}::{self.alvo}"
+        return rotulo(self.pacote, self.alvo, self.tipos)
 
 
 @dataclass
@@ -479,10 +509,10 @@ def _executar_capturando(comando, cwd, ambiente):
     return processo.returncode, saida or "", estouro, time.monotonic() - inicio
 
 
-def _resultado(rotulo, codigo, saida, estouro, segundos, pasta_saida, nome_do_log, repetir_base):
+def _resultado(titulo, codigo, saida, estouro, segundos, pasta_saida, arquivo_do_log, repetir_base):
     contagem = contar_resultados(saida)
     nomes = nomes_que_falharam(saida)
-    log = pasta_saida / nome_do_log
+    log = pasta_saida / arquivo_do_log
     log.write_text(saida, encoding="utf-8")
     if estouro:
         motivo = "passou de 30 min"
@@ -492,10 +522,10 @@ def _resultado(rotulo, codigo, saida, estouro, segundos, pasta_saida, nome_do_lo
         motivo = ""
     repetir = repetir_base + (f" -- {nomes[0]}" if nomes else "")
     return Resultado(
-        rotulo=rotulo,
+        rotulo=titulo,
         ok=codigo == 0 and not estouro,
         passaram=contagem.passaram,
-        falharam=contagem.falharam,
+        falharam=total_falharam(contagem.falharam, nomes, codigo == 0 and not estouro),
         ignorados=contagem.ignorados,
         nomes_que_falharam=nomes,
         motivo=motivo,
@@ -661,7 +691,7 @@ def _executar(argumentos, inicio):
             estouro,
             segundos,
             pasta_saida,
-            f"{programa.pacote}__{programa.alvo}.log",
+            nome_do_log(programa.pacote, programa.alvo, programa.tipos),
             comando_para_repetir(programa.pacote, programa.alvo, programa.tipos),
         )
         resultados.append(resultado)
@@ -700,6 +730,7 @@ def _executar(argumentos, inicio):
 
 
 def principal(argv=None):
+    preparar_saida(sys.stdout)
     analisador = montar_analisador()
     argumentos = analisador.parse_args(argv)
     if argumentos.tudo and argumentos.pacote:

@@ -1493,15 +1493,35 @@ fn curva_de_uma_peca_nao_mexe_na_outra_peca_que_fica() {
     );
 }
 
-/// Registra o que a conversão faz hoje com uma peça num grupo próprio de topo, com outra peça sobrando: a chapa sai
-/// certa, a outra peça fica igual, e o arquivo grava e reabre. Não afirma que o grupo vazio fica no modelo.
+/// Uma peça num grupo de topo (sem pai nem filho), montado à mão no modelo, com outra peça sobrando: a chapa sai certa,
+/// a outra peça fica igual, e o arquivo grava e reabre sem avisos. Não afirma que o grupo vazio fica no modelo.
 #[test]
 fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
     let mut m = ModeloLivre::novo();
+    let antes = m.modelo().edges.keys().copied().collect::<BTreeSet<u32>>();
     let primeira = caixa_em(&mut m, 0.0, 600.0, 400.0, 18.0);
+    let arestas_da_primeira = arestas_novas(&m, &antes);
     caixa_em(&mut m, 1000.0, 600.0, 400.0, 18.0);
-    let alvos: Vec<AlvoRef> = primeira.iter().map(|f| AlvoRef::Face(*f)).collect();
-    modelo_livre::agrupar::agrupar(&mut m, &alvos, None).expect("agrupa a primeira caixa");
+    m.operar(None, |modelo| {
+        modelo.next_id = modelo.next_id.checked_add(1).expect("id livre");
+        let grupo = modelo.next_id;
+        modelo.groups.insert(grupo, Default::default());
+        if let Some(g) = modelo.groups.get_mut(&grupo) {
+            g.name = "Grupo".into();
+        }
+        for f in &primeira {
+            if let Some(face) = modelo.faces.get_mut(f) {
+                face.group = Some(grupo);
+            }
+        }
+        for e in &arestas_da_primeira {
+            if let Some(aresta) = modelo.edges.get_mut(e) {
+                aresta.group = Some(grupo);
+            }
+        }
+        Ok(())
+    })
+    .expect("monta o grupo de topo");
 
     let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
     let todas = c
@@ -1510,7 +1530,7 @@ fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
         .expect("prepara");
     assert_eq!(todas.linhas().len(), 2, "duas peças");
     let faces_da_outra = todas.linhas()[1].faces.clone();
-    let antes: Vec<Vec<[i64; 3]>> = faces_da_outra
+    let antes_da_outra: Vec<Vec<[i64; 3]>> = faces_da_outra
         .iter()
         .map(|f| assinatura_da_face(&m, *f))
         .collect();
@@ -1546,10 +1566,10 @@ fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
         .iter()
         .map(|f| assinatura_da_face(&depois, *f))
         .collect();
-    assert_eq!(antes, agora, "a outra peça fica igual");
+    assert_eq!(antes_da_outra, agora, "a outra peça fica igual");
 
     let pasta = std::env::temp_dir().join(format!(
-        "axiordos-grupo-vazio-{}-{}",
+        "axiordos-grupo-de-topo-{}-{}",
         std::process::id(),
         modelo::Uuid::new_v4().simple()
     ));
@@ -1561,10 +1581,10 @@ fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
     doc.fechar().expect("fecha");
     let reaberto = Documento::abrir(&caminho, ConfigArquivo::padrao()).expect("reabre");
     let _ = std::fs::remove_dir_all(&pasta);
-    assert!(
-        matches!(reaberto, Abertura::Aberto(_)),
-        "o arquivo reabre sem aviso de recusa"
-    );
+    match reaberto {
+        Abertura::Aberto(aberto) => assert!(aberto.avisos.is_empty(), "sem avisos ao reabrir"),
+        _ => panic!("esperava Abertura::Aberto"),
+    }
 }
 
 /// Uma caixa com outra caixa dentro (no topo): depois de converter todas as peças marcadas, o que sobra no desenho são

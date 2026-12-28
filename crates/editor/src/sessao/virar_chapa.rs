@@ -168,11 +168,6 @@ impl Sessao {
             pares.push((linha, chapa));
         }
         // A geometria que fica: o desenho sem as peças marcadas.
-        // Outro objeto em edição sai do modo antes da transação: se ficou sem geometria, o passo do vazio é gravado
-        // aqui, e não dentro da transação desta conversão.
-        if self.editando_livre().is_some_and(|outro| outro != objeto) {
-            self.sair_da_edicao_livre();
-        }
         let base = self.base_em_cache(objeto);
         let mut m = match &base {
             Some((pronto, _)) => ModeloLivre::clone(pronto),
@@ -238,6 +233,11 @@ impl Sessao {
             nome => nome.to_string(),
         };
 
+        // Outro objeto em edição sai do modo antes da transação: se ficou sem geometria, o passo do vazio é gravado
+        // aqui, e não dentro da transação desta conversão. Vem depois de tudo o que pode recusar.
+        if self.editando_livre().is_some_and(|outro| outro != objeto) {
+            self.sair_da_edicao_livre();
+        }
         let nova_para_tx = nova.clone();
         let ((movel, chapas), registro) = self
             .projeto

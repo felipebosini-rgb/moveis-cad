@@ -478,9 +478,15 @@ fn desenhar_legenda_da_planta(
             (camadas::PAREDE_DEMOLIR, "Demolir".to_owned()),
             (camadas::PAREDE_CONSTRUIR, "Construir".to_owned()),
         ],
-        modelo::ConteudoDaPlanta::Pontos => {
+        modelo::ConteudoDaPlanta::Pontos
+        | modelo::ConteudoDaPlanta::Luz
+        | modelo::ConteudoDaPlanta::Forca
+        | modelo::ConteudoDaPlanta::DadosETv
+        | modelo::ConteudoDaPlanta::Hidraulica => {
+            let dados_em_folha = projeto.meta().dados_e_tv_em_folha_propria;
             let mut tipos: Vec<(&str, &str)> = pontos_do_nivel(projeto, nivel)
                 .iter()
+                .filter(|pt| conteudo.mostra_ponto(pt.tipo, dados_em_folha))
                 .map(|pt| (pt.tipo.sigla(), pt.tipo.nome()))
                 .collect();
             // Ordem fixa (a da sigla): a tabela de pontos não tem ordem estável entre execuções.

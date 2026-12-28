@@ -114,6 +114,8 @@ fn com_a_casa_e_a_tomada() -> Sessao {
                     },
                     altura: Some(1100.0),
                     cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: FaseDaObra::Existente,

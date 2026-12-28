@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 use modelo::{ApoioDoPonto, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
 
-use super::construtor::{Construtor, camadas};
+use super::construtor::{Construtor, Padrao, camadas};
 use super::parede::ParedeGeo;
 use super::rotulos::{ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato};
 use super::vertical::Olhar;
@@ -21,6 +21,20 @@ fn texto_altura(altura: Option<f64>) -> String {
             format!("h={cm}cm")
         }
         _ => "A DEFINIR".to_owned(),
+    }
+}
+
+/// Nome do ponto no rótulo: a sigla. No quadro (QD) é a observação: a primeira linha, sem espaços nas
+/// pontas e cortada em 12 caracteres (não bytes). Observação vazia: `QD`.
+fn nome_no_rotulo(ponto: &Ponto) -> String {
+    if ponto.tipo != TipoDePonto::Quadro {
+        return ponto.tipo.sigla().to_owned();
+    }
+    let primeira = ponto.observacao.trim().lines().next().unwrap_or("").trim();
+    if primeira.is_empty() {
+        "QD".to_owned()
+    } else {
+        primeira.chars().take(12).collect()
     }
 }
 
@@ -161,6 +175,20 @@ fn desenhar_simbolo(
             let id_h = c.id(base, "ponto.lig", 0);
             c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.2, 0.0));
         }
+        TipoDePonto::Quadro => {
+            // Retângulo com a metade preenchida (quadro de distribuição, QD).
+            let q = [
+                pt(0.0, -r * 1.2),
+                pt(0.0, r * 1.2),
+                pt(r * 1.2, r * 1.2),
+                pt(r * 1.2, -r * 1.2),
+            ];
+            let id_q = c.id(base, "ponto.quadro", 0);
+            c.polilinha(id_q, camadas::PONTOS, &q, true);
+            let metade = [pt(0.0, -r * 1.2), pt(0.0, r * 1.2), pt(r * 1.2, -r * 1.2)];
+            let id_c = c.id(base, "ponto.quadro_cheio", 0);
+            c.hachura(id_c, camadas::PONTOS, &[metade.to_vec()], Padrao::Solido);
+        }
         TipoDePonto::RegistroDeAgua | TipoDePonto::RegistroDeGas => {
             // Haste até o corpo + dois triângulos ponta com ponta (símbolo de válvula).
             let id_h = c.id(base, "ponto.lig", 0);
@@ -177,7 +205,7 @@ fn desenhar_simbolo(
     }
 
     // Rótulo com sigla + altura em cm ou "A DEFINIR".
-    let rotulo = format!("{} {}", ponto.tipo.sigla(), texto_altura(ponto.altura));
+    let rotulo = format!("{} {}", nome_no_rotulo(ponto), texto_altura(ponto.altura));
     // D7: a etiqueta vai para o fim da vista, para desviar de textos e cotas (rotulos.rs). Altura
     // mínima de 2,5 mm de papel; "A DEFINIR" sai em vermelho.
     etiquetas.push(Etiqueta {
@@ -207,7 +235,16 @@ pub(crate) fn desenhar_pontos_na_planta(
     let por_parede: HashMap<Id<Parede>, &ParedeGeo> =
         desenhadas.iter().map(|g| (g.id, *g)).collect();
 
+    // A planta do conteúdo só desenha os pontos que ele mostra (ver `ConteudoDaPlanta::mostra_ponto`).
+    let dados_em_folha = projeto.meta().dados_e_tv_em_folha_propria;
     for (id, ponto) in projeto.pontos().iter() {
+        if !c
+            .p
+            .legenda
+            .is_none_or(|conteudo| conteudo.mostra_ponto(ponto.tipo, dados_em_folha))
+        {
+            continue;
+        }
         match ponto.apoio {
             ApoioDoPonto::Parede {
                 parede,

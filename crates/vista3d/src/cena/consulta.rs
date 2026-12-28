@@ -1,5 +1,6 @@
 //! Consultar, filtrar e editar a cena: achar objetos, registrar aparências, texturas e malhas-base,
-//! acrescentar ferragens e copiar a cena sem uma parte dela.
+//! acrescentar ferragens, mover e transformar a cena, dar a malha do corte e copiar a cena sem uma
+//! parte dela.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;

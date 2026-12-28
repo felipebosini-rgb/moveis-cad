@@ -48,7 +48,7 @@ impl CenaVista {
     /// 1. a **foto** do catálogo, se o recurso está em `imagens` (cobre a chapa inteira:
     ///    `[comprimento, largura]`; fita: `[1000, largura da fita]`; outro: `[600, 600]` mm);
     /// 2. senão o **padrão gerado** de [`modelo::AparenciaMaterial::padrao`];
-    /// 3. senão uma regra pelo **nome** do material ([`padrao_pelo_nome`]);
+    /// 3. senão uma regra pelo **nome** do material ([`padrao_pelo_nome`](super::padrao_pelo_nome));
     /// 4. senão, só a cor do material (liso).
     ///
     /// As chapas levam UV em mm com o veio no `Chapa::veio` e as bordas com fita levam a aparência

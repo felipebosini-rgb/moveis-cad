@@ -1568,6 +1568,8 @@ fn conferir_arco_em_retas(
     let angulo_inicial = angulo((inicio.0, inicio.1), centro);
     let total = varrido(angulo_inicial, angulo((e.fim.0, e.fim.1), centro), horario);
     let limite = total + folga_de_angulo(passo, raio);
+    // O ângulo de um passo do texto andado ao longo da curva.
+    let um_passo = passo as f64 / raio.max(1) as f64;
     let mut andado = 0.0;
     let mut anterior = inicio;
     let mut angulo_anterior = angulo_inicial;
@@ -1627,7 +1629,16 @@ fn conferir_arco_em_retas(
         let z_no_angulo =
             |a: f64| inicio.2 as f64 + (e.fim.2 - inicio.2) as f64 * (a / total).clamp(0.0, 1.0);
         let fora_do_z = |z: i64, a: f64| (z as f64 - z_no_angulo(a)).abs() > (2 * passo) as f64;
-        if fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco) {
+        // No meio do arco o gerador calcula o Z no ângulo do ponto já arredondado, e bastam os 2 passos.
+        // O último ponto é o fim pedido, com X, Y e Z arredondados cada um por si: o ângulo dele pode
+        // ficar até um passo antes do fim, e numa descida íngreme isso é mais Z que os 2 passos. O meio
+        // da última reta não precisa de conta: é a média de dois pontos já conferidos.
+        let z_errado = if chegou {
+            fora_do_z(z, andado + avanco + um_passo)
+        } else {
+            fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco)
+        };
+        if z_errado {
             return Err(erro(format!(
                 "a ferramenta está a Z {} mm da chapa neste ponto da curva, e deveria descer por igual até {} mm",
                 mm(z),

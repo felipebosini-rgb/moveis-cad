@@ -5,10 +5,20 @@
 //! lê o texto dos `.rs` de `modelo` (e de `arquivo`: só `pacote.rs`, `recuperacao.rs` e
 //! `data.rs`), monta a lista dos campos que vão para o arquivo e compara com `lista.txt`. Não há
 //! dependência nova: a leitura é de texto, com o formato do rustfmt (um item fecha na linha de
-//! mesmo recuo que a abriu).
+//! mesmo recuo que a abriu). Tipos escritos dentro de `macro_rules!` entram com a linha
+//! `pacote macro NOME! Tipo`; as partes com `$` não rendem linha.
 //!
 //! Quando a lista muda de propósito, a mensagem do teste diz os dois caminhos: subir a versão
 //! ou registrar a exceção em `excecoes.txt`. Em ambos, regrave com `ATUALIZAR_DADOS=1`.
+//!
+//! O que a trava NÃO vê (não há teste para isso; a revisão precisa olhar):
+//! - o corpo dos `impl Serialize` manuais (`Medida`, `Id`, `DataHora`...): a lista mostra só os
+//!   campos da struct, não a forma gravada;
+//! - mudança no valor de `default = "fn"`: o nome da função não entra na lista;
+//! - a geometria interna do SketchCraft (`third_party/sketchcraft-core`), que não é lida;
+//! - arquivo novo em `arquivo/src` que grave dado: só os três da lista são lidos;
+//! - as variantes que vêm da chamada da macro (`tabelas!`): só entram as partes escritas na
+//!   própria macro.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -87,13 +97,16 @@ struct Tipo {
     itens: Vec<Item>,
     /// Tem `derive(Serialize)`.
     derive_serialize: bool,
+    /// Nome da macro que escreve o tipo, quando ele vem de `macro_rules!`.
+    macro_: Option<String>,
 }
 
 struct Extracao {
     tipos: Vec<Tipo>,
     /// Nomes de `impl Serialize for X`.
     impls: Vec<String>,
-    /// Quantos `derive(.. Serialize ..)` o arquivo tem fora dos blocos de teste e de macros.
+    /// Quantos `derive(.. Serialize ..)` o arquivo tem fora dos blocos de teste (dentro de
+    /// macro conta também).
     derives: usize,
 }
 
@@ -113,8 +126,8 @@ struct Variante {
 
 struct Analise {
     linhas: Vec<String>,
-    /// Arquivos com `derive(Serialize)` que não renderam nenhum tipo: o leitor não os entendeu.
-    sem_tipo: Vec<String>,
+    /// Arquivos em que o número de `derive(Serialize)` não bate com o de tipos achados com ele.
+    desencontros: Vec<String>,
 }
 
 /// Remove os blocos `#[cfg(test)] mod x { ... }`: o bloco fecha na linha de mesmo recuo que o
@@ -449,6 +462,37 @@ fn campos(corpo: &str, nomeados: bool) -> Vec<Campo> {
         .collect()
 }
 
+/// Tira os grupos de repetição `$( ... )*` (com o `*`, `+` ou `?` que vem depois) de um corpo de
+/// macro. O que sobra ao redor deles continua lido.
+fn sem_repeticoes(corpo: &str) -> String {
+    let mut saida = String::new();
+    let mut resto = corpo;
+    while let Some(p) = resto.find("$(") {
+        saida.push_str(&resto[..p]);
+        let b = resto.as_bytes();
+        let mut fim = fim_do_grupo(b, p + 1);
+        if matches!(b.get(fim), Some(b'*' | b'+' | b'?')) {
+            fim += 1;
+        }
+        resto = &resto[fim..];
+    }
+    saida.push_str(resto);
+    saida
+}
+
+/// Corpo de um tipo como o leitor o usa. Dentro de `macro_rules!` (`em_macro`), as partes com
+/// `$` (variável da macro) saem: não rendem linha.
+fn corpo_lido(corpo: &str, em_macro: bool) -> String {
+    if !em_macro {
+        return corpo.to_owned();
+    }
+    partes(&sem_repeticoes(corpo))
+        .into_iter()
+        .filter(|p| !p.contains('$'))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn variantes(corpo: &str) -> Vec<Variante> {
     partes(corpo)
         .into_iter()
@@ -504,8 +548,10 @@ fn itens_de_variantes(corpo: &str) -> Vec<Item> {
     itens
 }
 
-/// Lê o `struct` ou `enum` que começa em `inicio`. Devolve o tipo e o fim do item.
-fn ler_item(texto: &str, inicio: usize, atributos: &[&str]) -> (Tipo, usize) {
+/// Lê o `struct` ou `enum` que começa em `inicio`. Devolve o tipo e o fim do item. Dentro de
+/// macro (`macro_`), o nome pode ser uma variável (`$nome`): o tipo sai sem nome e não rende
+/// linha, mas conta na conferência de derives.
+fn ler_item(texto: &str, inicio: usize, atributos: &[&str], macro_: Option<&str>) -> (Tipo, usize) {
     let b = texto.as_bytes();
     let e_enum = texto[inicio..].starts_with("enum");
     let mut i = pular_espacos(b, inicio + if e_enum { 4 } else { 6 });
@@ -518,30 +564,34 @@ fn ler_item(texto: &str, inicio: usize, atributos: &[&str]) -> (Tipo, usize) {
     if b.get(i) == Some(&b'<') {
         i = pular_espacos(b, fim_dos_genericos(b, i));
     }
+    if nome.is_empty() {
+        i += texto[i..].find(['{', '(', ';']).unwrap_or(texto.len() - i);
+    }
     if texto[i..].starts_with("where") {
         i += texto[i..].find(['{', ';']).unwrap_or(texto.len() - i);
     }
     let (mut itens, fim) = match b.get(i).copied() {
         Some(b'(') if !e_enum => {
             let f = fim_do_grupo(b, i);
-            let lista = campos(&texto[i + 1..f - 1], false);
+            let lista = campos(&corpo_lido(&texto[i + 1..f - 1], macro_.is_some()), false);
             let fim = f + texto[f..].find(';').map_or(0, |p| p + 1);
             (itens_de_campos("", lista), fim)
         }
         Some(b'{') => {
             let f = fim_do_grupo(b, i);
-            let corpo = &texto[i + 1..f - 1];
+            let corpo = corpo_lido(&texto[i + 1..f - 1], macro_.is_some());
             let itens = if e_enum {
-                itens_de_variantes(corpo)
+                itens_de_variantes(&corpo)
             } else {
-                itens_de_campos("", campos(corpo, true))
+                itens_de_campos("", campos(&corpo, true))
             };
             (itens, f)
         }
-        _ => (Vec::new(), i + texto[i..].find(';').map_or(0, |p| p + 1)),
+        // `struct X;`: sem campos. Sem `;` logo ali, não consome nada além.
+        _ => (Vec::new(), if b.get(i) == Some(&b';') { i + 1 } else { i }),
     };
     let atributos_do_tipo = atributos_serde(atributos);
-    if !atributos_do_tipo.is_empty() || itens.is_empty() {
+    if !atributos_do_tipo.is_empty() || itens.is_empty() || macro_.is_some() {
         itens.insert(
             0,
             Item {
@@ -557,6 +607,7 @@ fn ler_item(texto: &str, inicio: usize, atributos: &[&str]) -> (Tipo, usize) {
             nome,
             itens,
             derive_serialize,
+            macro_: macro_.map(str::to_owned),
         },
         fim,
     )
@@ -565,12 +616,19 @@ fn ler_item(texto: &str, inicio: usize, atributos: &[&str]) -> (Tipo, usize) {
 /// Lê um arquivo: os tipos, os `impl Serialize` e quantos `derive(Serialize)` ele tem.
 fn extrair(fonte: &Fonte) -> Extracao {
     let texto = sem_comentarios(&sem_modulos_de_teste(&fonte.texto));
-    let b = texto.as_bytes();
     let mut ex = Extracao {
         tipos: Vec::new(),
         impls: Vec::new(),
         derives: 0,
     };
+    varrer(&texto, None, &mut ex);
+    ex
+}
+
+/// Percorre um texto (um arquivo, ou o corpo de uma `macro_rules!` com o nome da macro) e junta
+/// em `ex` os tipos, os `impl Serialize` e os `derive(Serialize)`.
+fn varrer(texto: &str, macro_: Option<&str>, ex: &mut Extracao) {
+    let b = texto.as_bytes();
     let mut pendentes: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -591,10 +649,16 @@ fn extrair(fonte: &Fonte) -> Extracao {
             pendentes.push(atributo);
             i = fim;
         } else if resto.starts_with("macro_rules!") {
-            // Corpo de macro não é lido: os tipos que ela gera ficam fora da trava (ver relatório).
+            let depois = resto.get("macro_rules!".len()..).unwrap_or("").trim_start();
+            let nome_macro: String = depois
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
             let abre = i + texto[i..].find('{').unwrap_or(texto.len() - i);
-            i = fim_do_grupo(b, abre);
+            let fim = fim_do_grupo(b, abre);
+            varrer(&texto[abre + 1..fim - 1], Some(nome_macro.as_str()), ex);
             pendentes.clear();
+            i = fim;
         } else if resto.starts_with("impl")
             && resto[4..].starts_with(|c: char| c.is_whitespace() || c == '<')
         {
@@ -604,7 +668,9 @@ fn extrair(fonte: &Fonte) -> Extracao {
                     .chars()
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
-                ex.impls.push(nome);
+                if !nome.is_empty() {
+                    ex.impls.push(nome);
+                }
             }
             pendentes.clear();
             i += linha.len();
@@ -612,7 +678,7 @@ fn extrair(fonte: &Fonte) -> Extracao {
             let visivel = sem_visibilidade(resto);
             if visivel.starts_with("struct ") || visivel.starts_with("enum ") {
                 let inicio = texto.len() - visivel.len();
-                let (tipo, fim) = ler_item(&texto, inicio, &pendentes);
+                let (tipo, fim) = ler_item(texto, inicio, &pendentes, macro_);
                 ex.tipos.push(tipo);
                 pendentes.clear();
                 i = fim;
@@ -622,7 +688,6 @@ fn extrair(fonte: &Fonte) -> Extracao {
             }
         }
     }
-    ex
 }
 
 /// Monta as linhas da lista a partir de todos os arquivos lidos.
@@ -636,22 +701,22 @@ fn analisar(fontes: &[Fonte]) -> Analise {
             .extend(ex.impls.iter().map(String::as_str));
     }
     let mut incluidos: Vec<(&Fonte, &Tipo)> = Vec::new();
-    let mut sem_tipo = Vec::new();
+    let mut desencontros = Vec::new();
     for (fonte, ex) in fontes.iter().zip(&extracoes) {
-        let mut com_derive = 0;
         for tipo in &ex.tipos {
             let em_impl = impls
                 .get(fonte.pacote)
                 .is_some_and(|nomes| nomes.contains(tipo.nome.as_str()));
-            if tipo.derive_serialize || em_impl {
+            if (tipo.derive_serialize || em_impl) && !tipo.nome.is_empty() {
                 incluidos.push((fonte, tipo));
             }
-            if tipo.derive_serialize {
-                com_derive += 1;
-            }
         }
-        if ex.derives > 0 && com_derive == 0 {
-            sem_tipo.push(fonte.caminho.clone());
+        let com_derive = ex.tipos.iter().filter(|t| t.derive_serialize).count();
+        if ex.derives != com_derive {
+            desencontros.push(format!(
+                "{}: {} derive(Serialize) fora de bloco de teste, mas {} tipos achados com derive",
+                fonte.caminho, ex.derives, com_derive
+            ));
         }
     }
     // Nome repetido no mesmo pacote: a linha leva o módulo, para os dois.
@@ -669,8 +734,12 @@ fn analisar(fontes: &[Fonte]) -> Analise {
         } else {
             tipo.nome.clone()
         };
+        let cabeca = match &tipo.macro_ {
+            Some(macro_nome) => format!("{} macro {macro_nome}! {base}", fonte.pacote),
+            None => format!("{} {base}", fonte.pacote),
+        };
         for item in &tipo.itens {
-            let mut linha = format!("{} {base}{}", fonte.pacote, item.sufixo);
+            let mut linha = format!("{cabeca}{}", item.sufixo);
             if let Some(tipo_do_campo) = &item.tipo {
                 linha.push_str(": ");
                 linha.push_str(tipo_do_campo);
@@ -684,7 +753,10 @@ fn analisar(fontes: &[Fonte]) -> Analise {
     }
     linhas.sort();
     linhas.dedup();
-    Analise { linhas, sem_tipo }
+    Analise {
+        linhas,
+        desencontros,
+    }
 }
 
 fn recolher_rs(pasta: &Path, saida: &mut Vec<PathBuf>) {
@@ -752,12 +824,15 @@ enum Sinal {
     Menos,
 }
 
-/// Uma linha de `excecoes.txt`: `+ linha | motivo` ou `- linha | motivo`.
+/// Uma linha de `excecoes.txt`: `+ linha | motivo`, `- linha | motivo`, ou `+ modelo Tipo.* |
+/// motivo` (todas as linhas novas do tipo, só com `+`).
 #[derive(Debug, PartialEq)]
 struct Excecao {
     sinal: Sinal,
+    /// A linha; com `todo_tipo`, o nome do tipo sem o `.*` (`modelo Material`).
     linha: String,
     motivo: String,
+    todo_tipo: bool,
 }
 
 fn ler_excecoes(texto: &str) -> Result<Vec<Excecao>, String> {
@@ -781,10 +856,20 @@ fn ler_excecoes(texto: &str) -> Result<Vec<Excecao>, String> {
         if motivo.chars().count() < 15 {
             return Err(format!("motivo com menos de 15 caracteres: {linha}"));
         }
+        let (alvo, todo_tipo) = match campo.trim().strip_suffix(".*") {
+            Some(tipo) => {
+                if sinal != Sinal::Mais {
+                    return Err(format!("`.*` vale só com +: {linha}"));
+                }
+                (tipo.to_owned(), true)
+            }
+            None => (campo.trim().to_owned(), false),
+        };
         saida.push(Excecao {
             sinal,
-            linha: campo.trim().to_owned(),
+            linha: alvo,
             motivo: motivo.to_owned(),
+            todo_tipo,
         });
     }
     Ok(saida)
@@ -804,6 +889,15 @@ fn diferenca(gravada: &[String], atual: &[String]) -> (Vec<String>, Vec<String>)
     let mais = depois.difference(&antes).map(|s| s.to_string()).collect();
     let menos = antes.difference(&depois).map(|s| s.to_string()).collect();
     (mais, menos)
+}
+
+/// `alvo` é o tipo de `modelo Tipo.*`: cobre a própria linha e as que começam por ele seguido de
+/// `.`, `:` ou espaço. `Material` não cobre `MaterialX.campo`.
+fn cobre_tipo(alvo: &str, linha: &str) -> bool {
+    linha == alvo
+        || linha
+            .strip_prefix(alvo)
+            .is_some_and(|resto| resto.starts_with(['.', ':', ' ']))
 }
 
 fn mensagem(gravada: &Lista, atual: &Lista, mais: &[String], menos: &[String]) -> String {
@@ -835,10 +929,15 @@ fn mensagem(gravada: &Lista, atual: &Lista, mais: &[String], menos: &[String]) -
         texto.push_str(&format!("    {COMANDO}\n"));
         texto.push_str(
             "(2) Se a perda do campo não estraga o projeto, registre cada linha acima em \
-             crates/arquivo/tests/campos_gravados/excecoes.txt (\"+ linha | motivo\" ou \
-             \"- linha | motivo\") e regrave com:\n",
+             crates/arquivo/tests/campos_gravados/excecoes.txt (\"+ linha | motivo\", \"- linha | \
+             motivo\" ou \"+ modelo Tipo.* | motivo\") e regrave com:\n",
         );
         texto.push_str(&format!("    {COMANDO}\n"));
+        texto.push_str(&format!(
+            "Se este ramo já subiu a versão, volte a lista da main antes de regravar: \
+             `git checkout origin/main -- crates/arquivo/tests/campos_gravados/lista.txt` \
+             e depois `{COMANDO}`.\n"
+        ));
     }
     texto
 }
@@ -873,9 +972,14 @@ fn decidir(
         };
     }
     let coberta = |sinal: Sinal, linha: &String| {
-        excecoes
-            .iter()
-            .any(|e| e.sinal == sinal && e.linha == *linha)
+        excecoes.iter().any(|e| {
+            e.sinal == sinal
+                && if e.todo_tipo {
+                    cobre_tipo(&e.linha, linha)
+                } else {
+                    e.linha == *linha
+                }
+        })
     };
     let todas = mais.iter().all(|l| coberta(Sinal::Mais, l))
         && menos.iter().all(|l| coberta(Sinal::Menos, l));
@@ -928,8 +1032,8 @@ fn lista_tem_os_campos_de_referencia() {
 }
 
 #[test]
-fn todo_arquivo_com_derive_serialize_rende_tipo() {
-    assert_eq!(analisar(&fontes_reais()).sem_tipo, Vec::<String>::new());
+fn derive_serialize_bate_com_os_tipos_achados_em_cada_arquivo() {
+    assert_eq!(analisar(&fontes_reais()).desencontros, Vec::<String>::new());
 }
 
 fn linhas_de(texto: &str) -> Vec<String> {
@@ -1114,6 +1218,82 @@ fn impl_generico_com_seta_no_tipo() {
 }
 
 #[test]
+fn macro_com_serialize_vira_linha_propria() {
+    let linhas = linhas_de(
+        r#"macro_rules! tabelas {
+    ($($variante:ident,)*) => {
+        #[derive(Serialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum NomeTabela {
+            $( $variante, )*
+            Extra,
+        }
+    };
+}
+"#,
+    );
+    assert_eq!(
+        linhas,
+        vec![
+            "modelo macro tabelas! NomeTabela #[rename_all = \"snake_case\"]",
+            "modelo macro tabelas! NomeTabela::Extra",
+        ]
+    );
+}
+
+#[test]
+fn mudar_rename_all_de_macro_aparece() {
+    let linhas = linhas_de(
+        r#"macro_rules! tabelas {
+    ($($variante:ident,)*) => {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub enum NomeTabela {
+            $( $variante, )*
+        }
+    };
+}
+"#,
+    );
+    assert_eq!(
+        linhas,
+        vec!["modelo macro tabelas! NomeTabela #[rename_all = \"camelCase\"]"]
+    );
+}
+
+#[test]
+fn derive_sem_tipo_vira_desencontro() {
+    let analise = analisar(&[Fonte {
+        pacote: "modelo",
+        modulo: String::new(),
+        caminho: "solto.rs".into(),
+        texto: "#[derive(Serialize)]\nconst X: u8 = 1;\n".into(),
+    }]);
+    assert_eq!(analise.desencontros.len(), 1, "{:?}", analise.desencontros);
+    assert!(analise.desencontros[0].contains("solto.rs"));
+    assert!(analise.desencontros[0].contains("1 derive(Serialize)"));
+    assert!(analise.desencontros[0].contains("0 tipos"));
+}
+
+#[test]
+fn nome_repetido_em_modulos_diferentes_leva_o_modulo() {
+    let fonte = |modulo: &str| Fonte {
+        pacote: "modelo",
+        modulo: modulo.into(),
+        caminho: format!("{modulo}.rs"),
+        texto: "#[derive(Serialize)]\npub struct Linha {\n    pub x: u8,\n}\n".into(),
+    };
+    let linhas = analisar(&[fonte("desenho2d"), fonte("geometria")]).linhas;
+    assert_eq!(
+        linhas,
+        vec![
+            "modelo desenho2d::Linha.x: u8",
+            "modelo geometria::Linha.x: u8",
+        ]
+    );
+}
+
+#[test]
 fn decisao_igual_passa() {
     let l = lista(29, &["modelo X.a: u8"]);
     assert_eq!(
@@ -1131,6 +1311,7 @@ fn decisao_mudou_com_mesma_versao_falha_mesmo_regravando() {
             Decisao::Falha(msg) => {
                 assert!(msg.contains("+ modelo X.b: u8"), "{msg}");
                 assert!(msg.contains("(1)") && msg.contains("(2)"), "{msg}");
+                assert!(msg.contains("git checkout origin/main"), "{msg}");
             }
             outra => panic!("esperava falha, veio {outra:?}"),
         }
@@ -1167,12 +1348,45 @@ fn decisao_mudou_com_excecao_so_grava_se_cobre_tudo() {
     ));
     // Saiu um campo e a exceção só cobre o que entrou: não grava.
     let tirado = lista(29, &["modelo X.b: u8"]);
-    let so_mais: Result<Vec<Excecao>, String> =
-        ler_excecoes("+ modelo X.b: u8 | campo novo, não perde nada no projeto");
     assert!(matches!(
-        decidir(Some(&gravada), &tirado, &so_mais, true),
+        decidir(Some(&gravada), &tirado, &cobre, true),
         Decisao::Falha(_)
     ));
+}
+
+#[test]
+fn excecao_por_tipo_cobre_so_o_tipo_e_so_mais() {
+    let gravada = lista(29, &["modelo Material.nome: String"]);
+    let excecoes: Result<Vec<Excecao>, String> =
+        ler_excecoes("+ modelo Material.* | campos novos do material, todos opcionais");
+    let novos = lista(
+        29,
+        &[
+            "modelo Material #[tag = \"x\"]",
+            "modelo Material.extra: u8",
+            "modelo Material.nome: String",
+        ],
+    );
+    assert_eq!(
+        decidir(Some(&gravada), &novos, &excecoes, true),
+        Decisao::Grava
+    );
+    // `Material.*` não cobre outro tipo cujo nome começa igual.
+    let com_outro = lista(
+        29,
+        &["modelo Material.nome: String", "modelo MaterialX.campo: u8"],
+    );
+    assert!(matches!(
+        decidir(Some(&gravada), &com_outro, &excecoes, true),
+        Decisao::Falha(_)
+    ));
+    // A exceção por tipo não cobre linha `-`: tirar o campo continua falhando.
+    let tirado = lista(29, &[]);
+    assert!(matches!(
+        decidir(Some(&gravada), &tirado, &excecoes, true),
+        Decisao::Falha(_)
+    ));
+    assert!(ler_excecoes("- modelo Material.* | campo tirado, motivo longo o bastante").is_err());
 }
 
 #[test]

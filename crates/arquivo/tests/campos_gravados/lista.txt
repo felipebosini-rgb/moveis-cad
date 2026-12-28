@@ -1422,3 +1422,10 @@ modelo Viga.largura: f64
 modelo Viga.material: Option<Id<Material>>
 modelo Viga.nivel: Id<Nivel>
 modelo Viga.nome: String
+modelo macro tabelas! Alteracao #[rename_all = "snake_case"] #[tag = "tabela"]
+modelo macro tabelas! Alteracao::DiferencaDesenho.0: Box<AlteracaoDesenho>
+modelo macro tabelas! Alteracao::DiferencaModeloLivre.0: Box<AlteracaoModeloLivre>
+modelo macro tabelas! Alteracao::Meta.antes: Box<Meta>
+modelo macro tabelas! Alteracao::Meta.depois: Box<Meta>
+modelo macro tabelas! NomeTabela #[rename_all = "snake_case"]
+modelo macro tabelas! NomeTabela::Meta

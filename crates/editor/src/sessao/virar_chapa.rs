@@ -1,17 +1,26 @@
 //! Virar chapa, a preparação (V1b): lê o modelo livre do projeto e monta as linhas da janela. Só lê: nada é gravado e o
 //! projeto fica como estava.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use modelo::{Id, ObjetoLivre};
+use modelo::{Chapa, Fitas, Id, Movel, ObjetoLivre, Origem, Papel, Transformacao, Veio};
 use modelo_livre::alvos::AlvoAresta;
 use modelo_livre::placa::{PecaDoDesenho, pecas_do_desenho};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
 
 use super::Sessao;
+use super::desenho_livre::PRAZO_DA_ACAO;
 use super::grupos_livres::expandir_para_operar;
 use crate::importacao::LimitesDeEspessura;
-use crate::virar_chapa::{Conversao, ErroVirarChapa, linha_da_peca};
+use crate::selecao::Item;
+use crate::virar_chapa::{
+    ChapaSugerida, Conversao, DestinoDaConversao, ErroVirarChapa, LinhaDeConversao,
+    MaterialDaLinha, PedidoDeMaterial, ResultadoDaConversao, linha_da_peca, materiais_do_desenho,
+};
+
+/// O nome do passo de desfazer da conversão.
+pub(crate) const NOME_DO_PASSO_VIRAR_CHAPA: &str = "Virar chapa";
 
 impl Sessao {
     /// A conversão do modelo livre `objeto` em chapas: as linhas da janela, sem gravar nada. `alvos` é a escolha da
@@ -76,6 +85,282 @@ impl Sessao {
             .collect();
         Ok(Conversao::nova(objeto, dados.geometria.clone(), linhas))
     }
+    /// Os móveis livres (sem receita) do mesmo ambiente do desenho `objeto`, em ordem de número: id e nome com o número.
+    pub fn moveis_para_virar_chapa(&self, objeto: Id<ObjetoLivre>) -> Vec<(Id<Movel>, String)> {
+        let Some(dados) = self.projeto.modelos_livres().obter(objeto) else {
+            return Vec::new();
+        };
+        let mut moveis: Vec<(Id<Movel>, u32, String)> = self
+            .projeto
+            .moveis()
+            .iter()
+            .filter(|(_, m)| m.receita.is_none() && m.ambiente == dados.ambiente)
+            .map(|(id, m)| (id, m.numero, self.nome_com_numero(id)))
+            .collect();
+        moveis.sort_by_key(|(_, numero, _)| *numero);
+        moveis.into_iter().map(|(id, _, nome)| (id, nome)).collect()
+    }
+
+    /// Vira as peças marcadas de `conversao` em chapas, num passo só ("Virar chapa"). Só grava se tudo confere; qualquer
+    /// erro deixa o projeto, o histórico, o modo e a escolha como estavam.
+    pub fn virar_chapa(
+        &mut self,
+        conversao: &Conversao,
+        destino: DestinoDaConversao,
+    ) -> Result<ResultadoDaConversao, ErroVirarChapa> {
+        if self.somente_leitura {
+            return Err(ErroVirarChapa::SomenteLeitura);
+        }
+        let objeto = conversao.objeto();
+        let dados = self
+            .projeto
+            .modelos_livres()
+            .obter(objeto)
+            .ok_or(ErroVirarChapa::Inexistente)?
+            .clone();
+        if dados.geometria != *conversao.geometria() {
+            return Err(ErroVirarChapa::Mudou);
+        }
+        let marcadas: Vec<&LinhaDeConversao> =
+            conversao.linhas().iter().filter(|l| l.marcada).collect();
+        if marcadas.is_empty() {
+            return Err(ErroVirarChapa::NadaMarcado);
+        }
+        // O móvel escolhido: sem receita e do mesmo ambiente. `None`: móvel novo.
+        let posicao_do_movel = match destino {
+            DestinoDaConversao::MovelNovo => None,
+            DestinoDaConversao::Movel(id) => {
+                let movel = self
+                    .projeto
+                    .moveis()
+                    .obter(id)
+                    .filter(|m| m.receita.is_none() && m.ambiente == dados.ambiente)
+                    .ok_or(ErroVirarChapa::DestinoNaoServe)?;
+                Some(movel.posicao)
+            }
+        };
+        // Cada linha marcada tem de ainda bater com o projeto: o material existe e tem a espessura da linha.
+        let mut pares: Vec<(&LinhaDeConversao, &ChapaSugerida)> =
+            Vec::with_capacity(marcadas.len());
+        for linha in &marcadas {
+            let chapa = linha.chapa.as_ref().ok_or(ErroVirarChapa::Mudou)?;
+            match &chapa.material {
+                MaterialDaLinha::DoProjeto(id) => {
+                    let serve = self
+                        .projeto
+                        .materiais()
+                        .obter(*id)
+                        .is_some_and(|m| m.e_chapa() && m.espessura() == Some(chapa.espessura));
+                    if !serve {
+                        return Err(ErroVirarChapa::Mudou);
+                    }
+                }
+                MaterialDaLinha::Provisorio {
+                    origem: Some(id), ..
+                } => {
+                    if self.projeto.materiais().obter(*id).is_none() {
+                        return Err(ErroVirarChapa::Mudou);
+                    }
+                }
+                MaterialDaLinha::Provisorio { origem: None, .. } => {}
+            }
+            pares.push((linha, chapa));
+        }
+        // A geometria que fica: o desenho sem as peças marcadas.
+        let base = self.base_em_cache(objeto);
+        let mut m = match &base {
+            Some((pronto, _)) => ModeloLivre::clone(pronto),
+            None => self
+                .modelo_livre_do_projeto(objeto)
+                .ok_or(ErroVirarChapa::NaoAbre)?,
+        };
+        let alvos = alvos_da_conversao(&m, &marcadas);
+        modelo_livre::desenho::apagar(&mut m, &alvos, Some(PRAZO_DA_ACAO))
+            .map_err(|erro| recusa(&erro.to_string()))?;
+        let desenho_acabou = m.vazio();
+        let nova = if desenho_acabou {
+            None
+        } else {
+            let geometria = match &base {
+                Some((antes, geometria_antes)) => {
+                    modelo_livre::para_geometria_a_partir(antes, geometria_antes, &m)
+                }
+                None => modelo_livre::para_geometria(&m),
+            };
+            Some(geometria.map_err(|erro| recusa(&erro.to_string()))?)
+        };
+        // A posição de cada chapa no móvel: a sugerida no móvel novo; no escolhido, leva do objeto para o móvel.
+        let posicoes: Vec<Transformacao> = pares
+            .iter()
+            .map(|(_, c)| match &posicao_do_movel {
+                None => c.posicao,
+                Some(posicao) => posicao.inversa().compor(&dados.posicao).compor(&c.posicao),
+            })
+            .collect();
+        let pedidos: Vec<PedidoDeMaterial> = pares
+            .iter()
+            .filter_map(|(_, c)| match &c.material {
+                MaterialDaLinha::Provisorio { origem, nome } => Some(PedidoDeMaterial {
+                    nome: nome.clone(),
+                    origem: *origem,
+                    espessura: c.espessura,
+                    tem_veio: c.veio != Veio::Indiferente,
+                }),
+                MaterialDaLinha::DoProjeto(_) => None,
+            })
+            .collect();
+        let nome_do_movel = match dados.nome.trim() {
+            "" => "Móvel".to_string(),
+            nome => nome.to_string(),
+        };
+
+        let nova_para_tx = nova.clone();
+        let ((movel, chapas), registro) = self
+            .projeto
+            .transacao(NOME_DO_PASSO_VIRAR_CHAPA, |tx| {
+                let mut provisorios = materiais_do_desenho(tx, &pedidos).into_iter();
+                // Um material por linha: o do projeto, ou o provisório que a lista de pedidos deu, na mesma ordem.
+                let mut materiais = Vec::with_capacity(pares.len());
+                for (_, c) in &pares {
+                    match &c.material {
+                        MaterialDaLinha::DoProjeto(id) => materiais.push(*id),
+                        MaterialDaLinha::Provisorio { .. } => {
+                            if let Some(id) = provisorios.next() {
+                                materiais.push(id);
+                            }
+                        }
+                    }
+                }
+                let movel = match destino {
+                    DestinoDaConversao::MovelNovo => tx.inserir_movel(Movel {
+                        proximo_numero_peca: 1,
+                        ambiente: dados.ambiente,
+                        nome: nome_do_movel.clone(),
+                        posicao: dados.posicao,
+                        receita: None,
+                        ajustes: vec![],
+                        encostado_em: None,
+                        etiquetas: dados.etiquetas.clone(),
+                        numero: 0,
+                        bancada: None,
+                    }),
+                    DestinoDaConversao::Movel(id) => id,
+                };
+                let mut chapas = Vec::with_capacity(pares.len());
+                for (((linha, c), posicao), material) in pares.iter().zip(&posicoes).zip(materiais)
+                {
+                    chapas.push(tx.inserir(Chapa {
+                        numero: 0,
+                        movel,
+                        nome: None,
+                        origem: Origem::Manual,
+                        papel: Papel::Outro(linha.nome.clone()),
+                        comprimento: c.comprimento,
+                        largura: c.largura,
+                        espessura: c.espessura,
+                        material,
+                        veio: c.veio,
+                        fitas: Fitas::default(),
+                        usinagens: vec![],
+                        posicao: *posicao,
+                        etiquetas: vec![],
+                    }));
+                }
+                match &nova_para_tx {
+                    Some(geometria) => {
+                        tx.alterar(objeto, |o: &mut ObjetoLivre| {
+                            o.geometria = geometria.clone()
+                        })?;
+                    }
+                    None => {
+                        tx.remover(objeto)?;
+                    }
+                }
+                Ok((movel, chapas))
+            })
+            .map_err(|erro| recusa(&erro.to_string()))?;
+
+        self.registrar_passo(registro);
+        match nova {
+            Some(geometria) => self.guardar_modelo_livre(objeto, geometria, m),
+            None => {
+                self.malhas_livres.remove(&objeto);
+                self.falhas_livres.remove(&objeto);
+            }
+        }
+        self.resto_do_arquivo_guardado = None;
+        // Fecha o modo sem gravar outro passo (`sair_da_edicao_livre` gravaria).
+        self.fechar_modo();
+        self.invalidar_cena();
+        self.atualizar_malhas_livres();
+        self.selecao.selecionar_so(Item::Movel(movel));
+
+        let n = marcadas.len();
+        let mut mensagem = if n == 1 {
+            "1 peça virou chapa.".to_string()
+        } else {
+            format!("{n} peças viraram chapa.")
+        };
+        let k = conversao.provisorias();
+        if k > 0 {
+            mensagem.push_str(&format!(
+                " {k} com material a definir: escolha o material antes do corte."
+            ));
+        }
+        self.mensagem = mensagem;
+        Ok(ResultadoDaConversao {
+            movel,
+            chapas,
+            desenho_acabou,
+        })
+    }
+}
+
+/// A frase de recusa do núcleo, com " Nada foi alterado." no fim.
+fn recusa(frase: &str) -> ErroVirarChapa {
+    ErroVirarChapa::Recusado(format!("{frase} Nada foi alterado."))
+}
+
+/// Os alvos que saem com as peças marcadas: as faces delas e as arestas do mesmo grupo com as duas pontas nos vértices
+/// da peça, exceto as que também são lado de uma face que fica.
+fn alvos_da_conversao(m: &ModeloLivre, marcadas: &[&LinhaDeConversao]) -> Vec<AlvoRef> {
+    let modelo = m.modelo();
+    let faces_saem: BTreeSet<u32> = marcadas
+        .iter()
+        .flat_map(|l| l.faces.iter().copied())
+        .collect();
+    let mut alvos: Vec<AlvoRef> = faces_saem.iter().map(|f| AlvoRef::Face(*f)).collect();
+    let faces_ficam: Vec<u32> = modelo
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !faces_saem.contains(f))
+        .collect();
+    for linha in marcadas {
+        let vertices: BTreeSet<u32> = linha
+            .faces
+            .iter()
+            .filter_map(|f| modelo.faces.get(f))
+            .flat_map(|face| face.loops().flat_map(|laco| laco.iter().copied()))
+            .collect();
+        let grupo = linha
+            .faces
+            .first()
+            .and_then(|f| modelo.faces.get(f))
+            .map(|face| face.group);
+        for (id, e) in &modelo.edges {
+            if !(vertices.contains(&e.a) && vertices.contains(&e.b)) || Some(e.group) != grupo {
+                continue;
+            }
+            let lado_de_face_que_fica = faces_ficam
+                .iter()
+                .any(|f| face_usa_a_aresta(m, *f, [e.a, e.b]));
+            if !lado_de_face_que_fica {
+                alvos.push(AlvoRef::Aresta(*id));
+            }
+        }
+    }
+    alvos
 }
 
 /// A peça que a escolha pega: a instância da lista; ou uma face da lista; ou uma face que usa uma aresta da lista, no

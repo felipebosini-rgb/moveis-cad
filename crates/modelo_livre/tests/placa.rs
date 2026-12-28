@@ -917,3 +917,85 @@ fn placa_em_seis_tiras_com_a_veio_nao_corre_no_comprimento() {
         "o veio de cada tira corre nos 400, não nos 600"
     );
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// V1b, item 0: duas lacunas do V1a.
+
+/// Retângulo no plano x–z, em y = `y_mm` (x e z em mm): a face que `puxa` a espessura em Y.
+fn retangulo_xz_mm(m: &mut ModeloLivre, x0: f64, x1: f64, z0: f64, z1: f64, y_mm: f64) -> u32 {
+    let cantos = [
+        pm(x0, y_mm, z0),
+        pm(x1, y_mm, z0),
+        pm(x1, y_mm, z1),
+        pm(x0, y_mm, z1),
+    ];
+    desenho::desenhar_retangulo(m, None, cantos, None)
+        .expect("retângulo em x–z")
+        .faces[0]
+}
+
+#[test]
+fn placa_em_pe_com_espessura_em_y_tem_normal_menos_y_sem_centro_para_decidir() {
+    let mut m = ModeloLivre::novo();
+    // 500 × 500 no plano x–z, 18 mm em Y. Uma peça só: o centro do desenho é o da peça, então não há o que
+    // afastar; a normal sai do sentido padrão, −Y.
+    let f = retangulo_xz_mm(&mut m, 0.0, 500.0, 0.0, 500.0, 0.0);
+    let s = if m.modelo().normal(f).y > 0.0 {
+        0.018
+    } else {
+        -0.018
+    };
+    puxar(&mut m, f, s, None).expect("puxa em Y");
+    let pl = placa_unica(&m);
+    assert!(
+        (pl.comprimento_mm - 500.0).abs() <= TOL_MM,
+        "comprimento {}",
+        pl.comprimento_mm
+    );
+    assert!(
+        (pl.largura_mm - 500.0).abs() <= TOL_MM,
+        "largura {}",
+        pl.largura_mm
+    );
+    assert!(
+        (pl.espessura_mm - 18.0).abs() <= TOL_MM,
+        "espessura {}",
+        pl.espessura_mm
+    );
+    assert!(
+        perto_vec(pl.normal, -DVec3::Y, 1e-9),
+        "normal −Y, sem centro para decidir: {:?}",
+        pl.normal
+    );
+}
+
+#[test]
+fn placa_600_400_50_com_20_tiras_em_cima_e_embaixo_mede_600_400_50() {
+    let mut m = ModeloLivre::novo();
+    let base = retangulo_mm(&mut m, 0.0, 600.0, 0.0, 400.0, 0.0);
+    puxa_mm(&mut m, base, 50.0);
+    // 19 linhas de borda a borda em cada face grande (z = 0 e z = 50): 20 tiras de 30 × 400 mm em cada uma.
+    for z in [0.0, 50.0] {
+        for k in 1..20 {
+            let x = 30.0 * f64::from(k);
+            desenho::desenhar_linha(&mut m, None, pm(x, 0.0, z), pm(x, 400.0, z), None)
+                .expect("linha da tira");
+        }
+    }
+    let pl = placa_unica(&m);
+    assert!(
+        (pl.comprimento_mm - 600.0).abs() <= TOL_MM,
+        "comprimento {}",
+        pl.comprimento_mm
+    );
+    assert!(
+        (pl.largura_mm - 400.0).abs() <= TOL_MM,
+        "largura {}",
+        pl.largura_mm
+    );
+    assert!(
+        (pl.espessura_mm - 50.0).abs() <= TOL_MM,
+        "espessura {}",
+        pl.espessura_mm
+    );
+}

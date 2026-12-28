@@ -78,6 +78,7 @@ pub mod sessao;
 pub use sessao::{Balde, MaterialParaPintar};
 pub mod simplificacao_bloco;
 mod vaos_largos;
+pub mod virar_chapa;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};

@@ -410,7 +410,7 @@ class TestBase(unittest.TestCase):
         self.r.escreve("crates/a/src/x.rs", linhas(1601))
         erros, _, _, _ = self.r.conferir(base="HEAD")
         self.assertEqual(len(erros), 1)
-        self.assertIn("tamanho 1601", erros[0])
+        self.assertIn("1600 na base, 1601 agora", erros[0])
 
     def test_mudou_de_lugar_sem_existir_na_base_vira_erro(self):
         self.r.escreve("crates/a/src/a.rs", linhas(1600))
@@ -491,6 +491,100 @@ class TestApertarChaves(unittest.TestCase):
         codigo, _, erro = self.r.rodar("--apertar", "--base", "HEAD")
         self.assertEqual(codigo, 1)
         self.assertIn("só valem para conferir", erro)
+
+
+class TestTetoNaBase(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_teto_que_sobe_em_relacao_a_base_vira_aviso(self):
+        self.r.lista({"crates/a/src/a.rs": 1800})
+        self.r.escreve("crates/a/src/a.rs", linhas(1800))
+        self.r.commit("base")
+        self.r.lista({"crates/a/src/a.rs": 1900})
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertTrue(
+            any("teto subiu de 1800 para 1900: precisa do ok do Felipe" in a for a in avisos)
+        )
+
+    def test_item_novo_na_lista_vira_aviso(self):
+        self.r.lista({"crates/a/src/a.rs": 1800})
+        self.r.escreve("crates/a/src/a.rs", linhas(1800))
+        self.r.commit("base")
+        self.r.escreve("crates/a/src/b.rs", linhas(2000))
+        self.r.lista({"crates/a/src/a.rs": 1800, "crates/a/src/b.rs": 2000})
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertTrue(
+            any("crates/a/src/b.rs: item novo na lista (teto 2000)" in a for a in avisos)
+        )
+
+    def test_troca_de_caminho_com_mesmo_nome_e_teto_igual_nao_avisa(self):
+        self.r.lista({"crates/a/src/x.rs": 1800})
+        self.r.escreve("crates/a/src/x.rs", linhas(1800))
+        self.r.commit("base")
+        subprocess.run(["git", "-C", str(self.r.raiz), "rm", "-q", "--", "crates/a/src/x.rs"], check=True)
+        self.r.escreve("crates/b/src/x.rs", linhas(1800))
+        self.r.lista({"crates/b/src/x.rs": 1800})
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertFalse(any("item novo na lista" in a for a in avisos))
+
+    def test_troca_de_caminho_com_teto_maior_vira_aviso(self):
+        self.r.lista({"crates/a/src/x.rs": 1800})
+        self.r.escreve("crates/a/src/x.rs", linhas(1800))
+        self.r.commit("base")
+        subprocess.run(["git", "-C", str(self.r.raiz), "rm", "-q", "--", "crates/a/src/x.rs"], check=True)
+        self.r.escreve("crates/b/src/x.rs", linhas(1800))
+        self.r.lista({"crates/b/src/x.rs": 1900})
+        _, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertTrue(any("crates/b/src/x.rs: item novo na lista (teto 1900)" in a for a in avisos))
+
+    def test_funcao_que_trocou_de_arquivo_com_mesmo_nome_nao_avisa(self):
+        self.r.lista({"crates/a/src/f.rs::grande": 250})
+        self.r.escreve("crates/a/src/f.rs", funcao("grande", 250))
+        self.r.commit("base")
+        subprocess.run(["git", "-C", str(self.r.raiz), "rm", "-q", "--", "crates/a/src/f.rs"], check=True)
+        self.r.escreve("crates/b/src/g.rs", funcao("grande", 250))
+        self.r.lista({"crates/b/src/g.rs::grande": 250})
+        erros, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(erros, [])
+        self.assertFalse(any("item novo na lista" in a for a in avisos))
+
+    def test_sem_lista_na_base_nao_diz_nada_sobre_tetos(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1800))
+        self.r.commit("base")
+        self.r.lista({"crates/a/src/x.rs": 1800})
+        _, avisos, _, _ = self.r.conferir(base="HEAD")
+        self.assertFalse(any("item novo na lista" in a or "teto subiu" in a for a in avisos))
+
+    def test_erro_mostra_o_valor_da_base(self):
+        self.r.lista({"crates/a/src/a.rs": 1800})
+        self.r.escreve("crates/a/src/a.rs", linhas(1900))
+        self.r.commit("base")
+        self.r.escreve("crates/a/src/a.rs", linhas(1901))
+        erros, _, _, _ = self.r.conferir(base="HEAD")
+        self.assertEqual(len(erros), 1)
+        self.assertIn("1900 na base, 1901 agora, teto 1800", erros[0])
+
+
+class TestJuncaoSemCommit(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_junção_sem_commit_vira_erro_no_fim(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(10))
+        self.r.lista({})
+        self.r.commit("base")
+        sha = subprocess.run(
+            ["git", "-C", str(self.r.raiz), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        (self.r.raiz / ".git" / "MERGE_HEAD").write_text(sha + "\n", encoding="utf-8")
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(erros[-1], "Há uma junção sem commit: faça o commit dela antes de conferir.")
+        codigo, _, _ = self.r.rodar()
+        self.assertEqual(codigo, 1)
 
 
 class TestCaminhoDoScript(unittest.TestCase):

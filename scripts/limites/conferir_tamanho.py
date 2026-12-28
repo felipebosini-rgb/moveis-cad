@@ -360,34 +360,71 @@ def tamanho_na_base(raiz, sha, chave, cache):
     return funcoes.get(nome)
 
 
-def ler_lista(caminho):
-    """Devolve {chave: teto}. Linha malformada, número não positivo ou chave repetida dão erro com o número da linha."""
-    if not caminho.exists():
-        raise ErroDeUso(f"a lista {LISTA} não existe; crie com --criar")
+def _ler_tetos(texto, origem):
+    """Devolve {chave: teto} do texto de uma lista. origem entra nas mensagens de erro."""
     tetos = {}
-    texto = _decodificar(caminho.read_bytes(), LISTA)
     for numero, linha in enumerate(texto.split("\n"), start=1):
         if linha == "" or linha.startswith("#"):
             continue
         partes = linha.split("\t")
         if len(partes) != 2 or partes[1] == "":
-            raise ErroDeUso(f"{LISTA}, linha {numero}: linha malformada, esperado 'teto<TAB>chave'")
+            raise ErroDeUso(f"{origem}, linha {numero}: linha malformada, esperado 'teto<TAB>chave'")
         teto_texto, chave = partes
         if not RE_NUMERO.fullmatch(teto_texto):
-            raise ErroDeUso(f"{LISTA}, linha {numero}: teto malformado: {teto_texto!r}")
+            raise ErroDeUso(f"{origem}, linha {numero}: teto malformado: {teto_texto!r}")
         teto = int(teto_texto)
         if teto <= 0:
-            raise ErroDeUso(f"{LISTA}, linha {numero}: número não positivo: {teto}")
+            raise ErroDeUso(f"{origem}, linha {numero}: número não positivo: {teto}")
         if chave in tetos:
-            raise ErroDeUso(f"{LISTA}, linha {numero}: chave repetida: {chave}")
+            raise ErroDeUso(f"{origem}, linha {numero}: chave repetida: {chave}")
         tetos[chave] = teto
     return tetos
+
+
+def ler_lista(caminho):
+    """Devolve {chave: teto}. Linha malformada, número não positivo ou chave repetida dão erro com o número da linha."""
+    if not caminho.exists():
+        raise ErroDeUso(f"a lista {LISTA} não existe; crie com --criar")
+    return _ler_tetos(_decodificar(caminho.read_bytes(), LISTA), LISTA)
+
+
+def _lista_na_base(raiz, sha):
+    """Tetos da lista na base, ou None se a lista não existe lá (é este ramo que a cria)."""
+    resultado = subprocess.run(
+        ["git", "-C", str(raiz), "show", f"{sha}:{LISTA}"], capture_output=True, check=False
+    )
+    if resultado.returncode != 0:
+        return None
+    return _ler_tetos(_decodificar(resultado.stdout, f"{LISTA} na base"), f"{LISTA} na base")
+
+
+def _nome_de(chave):
+    """(tipo, nome) para comparar troca de caminho: nome da função, ou o nome do arquivo sem a pasta."""
+    rel, separador, nome = chave.partition("::")
+    if separador:
+        return "funcao", nome
+    return "arquivo", posixpath.basename(rel)
+
+
+def _troca_de_caminho(chave, teto, saiu, tetos_da_base):
+    """Item novo que tomou o lugar de um que saiu da lista, com o mesmo nome e teto igual ou menor."""
+    tipo, nome = _nome_de(chave)
+    return any(
+        _nome_de(velha) == (tipo, nome) and teto <= tetos_da_base[velha] for velha in saiu
+    )
 
 
 def escrever_lista(caminho, tetos):
     linhas = list(CABECALHO) + [f"{tetos[chave]}\t{chave}" for chave in sorted(tetos)]
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_bytes(("\n".join(linhas) + "\n").encode("utf-8"))
+
+
+def _detalhe_do_tamanho(tamanho, antes):
+    """Texto do tamanho com a base, quando ela existe: '1900 na base, 1901 agora'."""
+    if antes is None:
+        return f"não estava na base, {tamanho} agora"
+    return f"{antes} na base, {tamanho} agora"
 
 
 def conferir(raiz, base=None):
@@ -397,16 +434,43 @@ def conferir(raiz, base=None):
     tetos = ler_lista(Path(raiz) / LISTA)
     sha, aviso_da_base = resolver_base(raiz, base)
     avisos.insert(0, aviso_da_base)
+    com_base = sha is not None
+
+    tetos_da_base = None
+    if com_base:
+        try:
+            tetos_da_base = _lista_na_base(raiz, sha)
+        except ErroDeUso as erro:
+            avisos.append(f"aviso: lista da base malformada, não comparei os tetos: {erro}")
+    if tetos_da_base is not None:
+        saiu = [c for c in tetos_da_base if c not in tetos]
+        for chave, teto in sorted(tetos.items()):
+            if chave in tetos_da_base:
+                if teto > tetos_da_base[chave]:
+                    avisos.append(
+                        f"aviso: {chave}: teto subiu de {tetos_da_base[chave]} para {teto}: precisa do ok do Felipe"
+                    )
+            elif not _troca_de_caminho(chave, teto, saiu, tetos_da_base):
+                avisos.append(
+                    f"aviso: {chave}: item novo na lista (teto {teto}): só vale para o que mudou de lugar "
+                    "com o mesmo número; senão, precisa do ok do Felipe"
+                )
+
     cache, erros = {}, []
     for chave, (tipo, tamanho) in sorted(itens.items()):
         limite = limite_de(tipo)
         if tamanho <= limite:
             continue
-        antes = tamanho_na_base(raiz, sha, chave, cache) if sha is not None else None
+        antes = tamanho_na_base(raiz, sha, chave, cache) if com_base else None
         if chave not in tetos:
             if antes is not None and antes >= tamanho:
                 avisos.append(
                     f"aviso: {chave}: já estava acima do teto antes deste ramo ({antes} na base, {tamanho} agora)"
+                )
+            elif com_base:
+                erros.append(
+                    f"erro: {chave}: {_detalhe_do_tamanho(tamanho, antes)}, limite {limite}, "
+                    f"passou {tamanho - limite} do limite (fora da lista)"
                 )
             else:
                 erros.append(
@@ -417,6 +481,11 @@ def conferir(raiz, base=None):
             if antes is not None and antes >= tamanho:
                 avisos.append(
                     f"aviso: {chave}: já estava acima do teto antes deste ramo ({antes} na base, {tamanho} agora)"
+                )
+            elif com_base:
+                erros.append(
+                    f"erro: {chave}: {_detalhe_do_tamanho(tamanho, antes)}, teto {tetos[chave]}, "
+                    f"passou {tamanho - tetos[chave]} do teto"
                 )
             else:
                 erros.append(
@@ -436,6 +505,8 @@ def conferir(raiz, base=None):
                 f"aviso: {chave}: encolheu (teto {tetos[chave]}, tamanho {tamanho}); "
                 f"aperte com --apertar {chave}"
             )
+    if _git_saida(raiz, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]) is not None:
+        erros.append("Há uma junção sem commit: faça o commit dela antes de conferir.")
     return erros, avisos, len(itens), len(tetos)
 
 

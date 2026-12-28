@@ -72,13 +72,13 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v26_para_v27(projeto_v25_para_v26(projeto_v24_para_v25(
-        projeto_v23_para_v24(projeto_v22_para_v23(projeto_v21_para_v22(
-            projeto_v20_para_v21(projeto_v19_para_v20(projeto_v18_para_v19(
-                projeto_v17_para_v18(projeto_v16_para_v17(projeto_v15_para_v16(
-                    projeto_v14_para_v15(projeto_v13_para_v14(projeto_v12_para_v13(
-                        projeto_v11_para_v12(projeto_v10_para_v11(projeto_v9_para_v10(
-                            projeto_v8_para_v9(v),
+    projeto_v27_para_v28(projeto_v26_para_v27(projeto_v25_para_v26(
+        projeto_v24_para_v25(projeto_v23_para_v24(projeto_v22_para_v23(
+            projeto_v21_para_v22(projeto_v20_para_v21(projeto_v19_para_v20(
+                projeto_v18_para_v19(projeto_v17_para_v18(projeto_v16_para_v17(
+                    projeto_v15_para_v16(projeto_v14_para_v15(projeto_v13_para_v14(
+                        projeto_v12_para_v13(projeto_v11_para_v12(projeto_v10_para_v11(
+                            projeto_v9_para_v10(projeto_v8_para_v9(v)),
                         ))),
                     ))),
                 ))),
@@ -237,6 +237,14 @@ pub fn projeto_v25_para_v26(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v26_para_v27(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 26, "não é um projeto v26");
     v["meta"]["versao_formato"] = serde_json::json!(27);
+    v
+}
+
+/// 27 → 28 sobre o JSON de um projeto: a pintura do modelo livre (a face cita o material `mat-projeto:<id>`)
+/// e a versão 28. Nenhum arquivo da versão 27 cita, então nenhum dado existente muda.
+pub fn projeto_v27_para_v28(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 27, "não é um projeto v27");
+    v["meta"]["versao_formato"] = serde_json::json!(28);
     v
 }
 

@@ -10,6 +10,7 @@ Tudo em português: código, comentários, telas, commits e PRs.
 - **Mescla (liberada pelo Felipe em 04/12 e confirmada em 22/12/2026):** dentro do plano ou do pedido que ele aprovou, a thread cria a branch, edita, faz commit e push, abre o PR e o mescla (squash) sem perguntar, quando o Opus já revisou, as correções foram aplicadas e os testes locais passaram. Não precisa esperar o GitHub Actions. Depois, avise que mesclou. PR que diz "só com o ok do Felipe" espera o ok.
 - Continuam precisando do ok dele: o plano de funcionalidade nova, antes de programar; dependência nova ou mudança em dependência fixada; publicar release; apagar dados; permissões; mudar o escopo; e tudo o que esta página não libera. Pergunte sempre por card de decisão, porque ele acompanha pelo celular.
 - Um tema por PR, pequeno e reversível, com teste junto. Se a `main` ficar vermelha depois da sua mescla (o Windows só roda lá), corrigir vem antes da próxima tarefa.
+- **Issue `main vermelha`** (o GitHub abre sozinho quando um fluxo falha na `main`): veja se há alguma aberta antes de começar tarefa nova (`gh api 'repos/felipebosini-rgb/moveis-cad/issues?labels=main-vermelha&state=open'`), e quem for cuidar comenta nela. Só feche com a correção mesclada ou com a causa escrita. Teste de sorteio que falhou e depois passou é defeito, não azar: guarde a entrada que falhou num teste fixo.
 - Descrição do PR: o que muda para quem usa, versões que subiram, testes que rodaram e o resultado, e o que ficou de fora ou não foi testado.
 
 ## Compilar e testar

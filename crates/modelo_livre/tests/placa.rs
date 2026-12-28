@@ -323,7 +323,7 @@ fn peca_dentro_de_grupo_girado_mede_igual() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Segunda sentada: testes 6 a 9 (formas, peças que ficam desenho, tamanhos e pintura).
+// Peças que ficam desenho, tamanhos de peça e pintura.
 
 fn motivo_unico(m: &ModeloLivre) -> MotivoDeFicar {
     let todas = pecas(m);
@@ -997,5 +997,179 @@ fn placa_600_400_50_com_20_tiras_em_cima_e_embaixo_mede_600_400_50() {
         (pl.espessura_mm - 50.0).abs() <= TOL_MM,
         "espessura {}",
         pl.espessura_mm
+    );
+}
+
+// Pintura pelo total das duas faces grandes, sarrafo medido pela cima e o teto de cantos.
+
+fn retangulo_yz_mm(m: &mut ModeloLivre, y0: f64, y1: f64, z0: f64, z1: f64) -> u32 {
+    let cantos = [
+        pm(0.0, y0, z0),
+        pm(0.0, y1, z0),
+        pm(0.0, y1, z1),
+        pm(0.0, y0, z1),
+    ];
+    desenho::desenhar_retangulo(m, None, cantos, None)
+        .expect("retângulo da frente")
+        .faces[0]
+}
+
+#[test]
+fn pintura_vence_pelo_total_das_duas_faces_grandes() {
+    // Cima A 45% e B 55%; baixo A 45% e C 55%. A tem 216.000 mm² (vence); B, 132.000 mm².
+    let mut m = ModeloLivre::novo();
+    desenha_caixa(&mut m, [100.0, 200.0, 300.0], [600.0, 400.0, 18.0]);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(370.0, 200.0, 318.0),
+        pm(370.0, 600.0, 318.0),
+        None,
+    )
+    .expect("linha da cima");
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(370.0, 200.0, 300.0),
+        pm(370.0, 600.0, 300.0),
+        None,
+    )
+    .expect("linha do baixo");
+    let topo = faces_viradas(&m, DVec3::Z);
+    let fundo = faces_viradas(&m, -DVec3::Z);
+    assert_eq!(topo.len(), 2, "cima dividida");
+    assert_eq!(fundo.len(), 2, "baixo dividido");
+    let (topo_a, topo_b): (Vec<u32>, Vec<u32>) = topo
+        .iter()
+        .copied()
+        .partition(|f| m.modelo().center(*f).x < 0.37);
+    let (fundo_a, fundo_c): (Vec<u32>, Vec<u32>) = fundo
+        .iter()
+        .copied()
+        .partition(|f| m.modelo().center(*f).x < 0.37);
+    let a = tinta();
+    pinta(&mut m, &topo_a, &a);
+    pinta(&mut m, &topo_b, &tinta());
+    pinta(&mut m, &fundo_a, &a);
+    pinta(&mut m, &fundo_c, &tinta());
+    let pl = placa_unica(&m);
+    assert_eq!(
+        pl.pintura.expect("pintura").material,
+        nome_de(&m, topo_a[0]),
+        "A pelo total"
+    );
+}
+
+#[test]
+fn pintura_meia_cima_com_a_e_baixo_todo_b_fica_b() {
+    // Cima A em metade (120.000 mm²), baixo todo B (240.000 mm²): B.
+    let mut m = ModeloLivre::novo();
+    desenha_caixa(&mut m, [100.0, 200.0, 300.0], [600.0, 400.0, 18.0]);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(400.0, 200.0, 318.0),
+        pm(400.0, 600.0, 318.0),
+        None,
+    )
+    .expect("linha da metade");
+    let topo = faces_viradas(&m, DVec3::Z);
+    let (metade_a, _resto): (Vec<u32>, Vec<u32>) = topo
+        .iter()
+        .copied()
+        .partition(|f| m.modelo().center(*f).x < 0.4);
+    let fundo = faces_viradas(&m, -DVec3::Z);
+    pinta(&mut m, &metade_a, &tinta());
+    let b = tinta();
+    pinta(&mut m, &fundo, &b);
+    let pl = placa_unica(&m);
+    assert_eq!(
+        pl.pintura.expect("pintura").material,
+        nome_de(&m, fundo[0]),
+        "B, o de maior total"
+    );
+}
+
+#[test]
+fn sarrafo_desenhado_pela_frente_mede_pela_cima() {
+    // 600 × 30 × 30: a face de cima e a de frente têm a mesma área; a de cima (cima = Z) é a principal.
+    let mut m = ModeloLivre::novo();
+    let frente = retangulo_xz_mm(&mut m, 0.0, 600.0, 0.0, 30.0, 0.0);
+    puxar(&mut m, frente, 0.03, None).expect("puxar");
+    let topo = faces_viradas(&m, DVec3::Z);
+    assert_eq!(topo.len(), 1, "uma face de cima");
+    pinta(&mut m, &topo, &tinta());
+    let pl = placa_unica(&m);
+    assert!(
+        perto_vec(pl.normal, DVec3::Z, 1e-9),
+        "a principal é a de cima: {:?}",
+        pl.normal
+    );
+    assert!(
+        (pl.comprimento_mm - 600.0).abs() <= TOL_MM,
+        "comprimento {}",
+        pl.comprimento_mm
+    );
+    assert!(
+        (pl.espessura_mm - 30.0).abs() <= TOL_MM,
+        "espessura {}",
+        pl.espessura_mm
+    );
+    assert_eq!(
+        pl.pintura.expect("A na cima").material,
+        nome_de(&m, topo[0])
+    );
+    assert!(!pl.perde_pintura, "sem perda");
+}
+
+#[test]
+fn sarrafo_desenhado_pelo_lado_mede_pela_cima() {
+    // 30 × 600 × 30: mesmo caso, com o comprimento em Y.
+    let mut m = ModeloLivre::novo();
+    let lado = retangulo_yz_mm(&mut m, 0.0, 600.0, 0.0, 30.0);
+    puxar(&mut m, lado, 0.03, None).expect("puxar");
+    let topo = faces_viradas(&m, DVec3::Z);
+    assert_eq!(topo.len(), 1, "uma face de cima");
+    pinta(&mut m, &topo, &tinta());
+    let pl = placa_unica(&m);
+    assert!(
+        perto_vec(pl.normal, DVec3::Z, 1e-9),
+        "a principal é a de cima: {:?}",
+        pl.normal
+    );
+    assert!(
+        (pl.comprimento_mm - 600.0).abs() <= TOL_MM,
+        "comprimento {}",
+        pl.comprimento_mm
+    );
+    assert!(pl.pintura.is_some(), "A na cima");
+    assert!(!pl.perde_pintura, "sem perda");
+}
+
+#[test]
+fn sarrafo_de_secao_quadrada_em_pe_nao_da_panic() {
+    let mut m = ModeloLivre::novo();
+    desenha_caixa(&mut m, [0.0, 0.0, 0.0], [30.0, 30.0, 600.0]);
+    let pl = placa_unica(&m);
+    assert!(
+        (pl.comprimento_mm - 600.0).abs() <= TOL_MM,
+        "comprimento {}",
+        pl.comprimento_mm
+    );
+    assert!(
+        (pl.espessura_mm - 30.0).abs() <= TOL_MM,
+        "espessura {}",
+        pl.espessura_mm
+    );
+}
+
+#[test]
+fn modelo_acima_do_teto_de_cantos_da_uma_peca_por_instancia() {
+    let m = modelo_livre::casos::modelo_acima_do_teto_de_cantos();
+    let todas = pecas(&m);
+    assert_eq!(todas.len(), 21, "uma peça por instância (21 no caso)");
+    assert!(
+        todas.iter().all(|p| p.medida != Err(MotivoDeFicar::Oculta)),
+        "nenhuma oculta"
     );
 }

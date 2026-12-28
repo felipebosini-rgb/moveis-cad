@@ -16,6 +16,7 @@ use crate::alvos::AlvoRef;
 use crate::juntar::{Escolhida, absorver_vazios, pecas_escolhidas};
 use crate::peca_fechada;
 use crate::seguro::ModeloLivre;
+use crate::transformar::pecas_de;
 use crate::veio;
 
 /// Folga (m) para um vértice estar sobre um plano: o núcleo aceita 0,01 mm fora do plano, para cada lado.
@@ -34,8 +35,8 @@ const QUADRADA_M: f64 = 1e-6;
 const EMPATE_LADO_M: f64 = 1e-9;
 /// Diferença relativa abaixo da qual o grupo de direção que apareceu primeiro continua valendo.
 const EMPATE_DIRECAO: f64 = 1e-6;
-/// Diferença de área (m²) abaixo da qual, num lado, vale o nome de material menor.
-const EMPATE_MATERIAL_M2: f64 = 1e-9;
+/// Diferença de |normal·cima| abaixo da qual vale a direção que apareceu primeiro.
+const EMPATE_COSSENO: f64 = 1e-6;
 /// Diferença de área (m²) entre os dois lados abaixo da qual vale o lado principal.
 const EMPATE_LADO_M2: f64 = 1e-6;
 
@@ -115,7 +116,13 @@ pub struct PecaDoDesenho {
 /// para cima da obra, no sistema do objeto.
 pub fn pecas_do_desenho(objeto: &ModeloLivre, cima: DVec3) -> Vec<PecaDoDesenho> {
     let m = objeto.modelo();
-    let alvos: Vec<AlvoRef> = m.faces.keys().map(|f| AlvoRef::Face(*f)).collect();
+    // Um alvo por peça (a menor face dela): `pecas_escolhidas` acha cada peça pela face.
+    let todas: Vec<u32> = m.faces.keys().copied().collect();
+    let alvos: Vec<AlvoRef> = pecas_de(m, todas)
+        .iter()
+        .filter_map(|p| p.faces.iter().min().copied())
+        .map(AlvoRef::Face)
+        .collect();
     let mut pecas = pecas_escolhidas(m, &alvos);
     absorver_vazios(m, &mut pecas);
     // Peça de uma face só é face solta, não peça.
@@ -242,7 +249,7 @@ fn conta(
 ) -> Result<PlacaPlana, MotivoDeFicar> {
     let faces = faces_da_peca(m, ids, viradas);
     // Sem face não há peça: a conferência de peça fechada já teria recusado.
-    let n0 = direcao_da_espessura(&faces).ok_or(MotivoDeFicar::NaoFechada)?;
+    let n0 = direcao_da_espessura(&faces, cima).ok_or(MotivoDeFicar::NaoFechada)?;
     let (alto, baixo) = extremos(&faces, n0);
     let espessura = alto - baixo;
     if espessura <= ESPESSURA_MINIMA_M {
@@ -327,18 +334,7 @@ fn conta(
         .ok_or(MotivoDeFicar::Recortada)?;
 
     // Pintura: a de cada lado é a de maior área nele; entre os lados, vale a de maior área (empate: a principal).
-    let dom_principal = dominante(&da_principal);
-    let dom_verso = dominante(&da_verso);
-    let escolha: Option<(String, bool)> = match (dom_principal, dom_verso) {
-        (Some((np, ap)), Some((nv, av))) => Some(if av > ap + EMPATE_LADO_M2 {
-            (nv, false)
-        } else {
-            (np, true)
-        }),
-        (Some((np, _)), None) => Some((np, true)),
-        (None, Some((nv, _))) => Some((nv, false)),
-        (None, None) => None,
-    };
+    let escolha = material_da_chapa(&da_principal, &da_verso);
     let pintura = escolha.map(|(nome, na_principal)| {
         let lado = if na_principal {
             &da_principal
@@ -408,9 +404,11 @@ fn pontos_do_laco(m: &Model, laco: &[Id]) -> Vec<(Id, DVec3)> {
         .collect()
 }
 
-/// A direção da espessura: junta as faces por direção (a 1ª de cada grupo é a referência) e fica com o grupo de maior
-/// área (empate: o que apareceu primeiro). A normal da maior face desse grupo é `n0` (empate: menor id).
-fn direcao_da_espessura(faces: &[FaceDaPeca]) -> Option<DVec3> {
+/// A direção da espessura: junta as faces por direção (a 1ª de cada grupo é a referência). Ficam os grupos com área
+/// até `EMPATE_DIRECAO` do maior (cada um comparado com o maior, para o empate não encadear); entre eles, o mais
+/// próximo de `cima` (|normal·cima| maior, diferença acima de `EMPATE_COSSENO`); persistindo, o que apareceu primeiro.
+/// A normal da maior face desse grupo é `n0` (empate: menor id).
+fn direcao_da_espessura(faces: &[FaceDaPeca], cima: DVec3) -> Option<DVec3> {
     // (referência, soma das áreas, índice da maior face)
     let mut grupos: Vec<(DVec3, f64, usize)> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
@@ -428,12 +426,17 @@ fn direcao_da_espessura(faces: &[FaceDaPeca]) -> Option<DVec3> {
             None => grupos.push((f.normal, f.area, i)),
         }
     }
+    let maior_area = grupos.iter().map(|g| g.1).fold(f64::NEG_INFINITY, f64::max);
     let mut escolhido: Option<&(DVec3, f64, usize)> = None;
-    for g in &grupos {
-        match escolhido {
-            Some(e) if g.1 <= e.1 * (1.0 + EMPATE_DIRECAO) => {}
-            _ => escolhido = Some(g),
-        }
+    for g in grupos
+        .iter()
+        .filter(|g| g.1 >= maior_area * (1.0 - EMPATE_DIRECAO))
+    {
+        escolhido = match escolhido {
+            None => Some(g),
+            Some(e) if g.0.dot(cima).abs() > e.0.dot(cima).abs() + EMPATE_COSSENO => Some(g),
+            Some(e) => Some(e),
+        };
     }
     escolhido.map(|g| faces[g.2].normal)
 }
@@ -531,21 +534,52 @@ fn extensao(pontos: &[DVec3], eixo: DVec3) -> (f64, f64) {
         })
 }
 
-/// A pintura que domina um lado: a de maior área nele (empate: o nome menor). `None` se nenhuma face do lado é pintada.
-fn dominante(lado: &[&FaceDaPeca]) -> Option<(String, f64)> {
-    let mut areas: BTreeMap<&str, f64> = BTreeMap::new();
+/// Área (m²) de cada material pintado no lado, pelo nome.
+fn areas_por_material<'a>(lado: &[&'a FaceDaPeca]) -> BTreeMap<&'a str, f64> {
+    let mut areas: BTreeMap<&'a str, f64> = BTreeMap::new();
     for f in lado {
         if let Some(nome) = f.material.as_deref() {
             *areas.entry(nome).or_insert(0.0) += f.area;
         }
     }
-    let mut melhor: Option<(&str, f64)> = None;
-    for (nome, area) in areas {
-        if melhor.is_none_or(|(_, a)| area > a + EMPATE_MATERIAL_M2) {
-            melhor = Some((nome, area));
+    areas
+}
+
+/// A pintura da chapa: o material de maior área somada nas duas faces grandes. Empate na soma: o de maior área na
+/// principal; persistindo, o nome em ordem alfabética. Devolve o nome e se o veio sai do lado da principal, que é o
+/// lado em que esse material tem mais área (empate: principal).
+fn material_da_chapa(principal: &[&FaceDaPeca], verso: &[&FaceDaPeca]) -> Option<(String, bool)> {
+    let na_principal = areas_por_material(principal);
+    let no_verso = areas_por_material(verso);
+    let mut total: BTreeMap<&str, f64> = BTreeMap::new();
+    for (nome, area) in na_principal.iter().chain(no_verso.iter()) {
+        *total.entry(nome).or_insert(0.0) += area;
+    }
+    // Em ordem alfabética: o primeiro que persistir empatado fica.
+    let mut melhor: Option<(&str, f64, f64)> = None;
+    for (nome, soma) in total {
+        let area_principal = na_principal.get(nome).copied().unwrap_or(0.0);
+        let vence = match melhor {
+            None => true,
+            Some((_, soma_melhor, principal_melhor)) => {
+                if soma > soma_melhor + EMPATE_LADO_M2 {
+                    true
+                } else if soma_melhor > soma + EMPATE_LADO_M2 {
+                    false
+                } else {
+                    area_principal > principal_melhor + EMPATE_LADO_M2
+                }
+            }
+        };
+        if vence {
+            melhor = Some((nome, soma, area_principal));
         }
     }
-    melhor.map(|(nome, area)| (nome.to_string(), area))
+    let (nome, _, _) = melhor?;
+    let area_verso = no_verso.get(nome).copied().unwrap_or(0.0);
+    let area_principal = na_principal.get(nome).copied().unwrap_or(0.0);
+    let no_comprimento_da_principal = area_verso <= area_principal + EMPATE_LADO_M2;
+    Some((nome.to_string(), no_comprimento_da_principal))
 }
 
 /// O veio corre no comprimento se, na maior face do lado com essa pintura, `|d·comprimento| ≥ |d·largura|`. Face sem

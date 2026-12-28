@@ -387,6 +387,7 @@ fn circulo_de_24_puxado_18_tampa_em_y_e_lateral_desenrolada_pela_volta() {
     );
     // em cada aresta comum, os dois lados dão o mesmo (u, v), menos a emenda (dois pontos)
     assert!(pontos_com_uv_diferente(&malha, &lateral) <= 2);
+    escala_real(&malha, &lateral);
 }
 
 #[test]
@@ -403,6 +404,19 @@ fn circulo_de_24_puxado_700_lateral_tem_u_em_z() {
         "v desenrola a volta inteira"
     );
     assert!(pontos_com_uv_diferente(&malha, &lateral) <= 2);
+    escala_real(&malha, &lateral);
+}
+
+#[test]
+fn circulo_de_24_puxado_100_lateral_baixa_tem_u_em_z() {
+    // limite conhecido (ver o topo de `veio.rs`): raio 300, altura 100, 24 lados; a faceta tem 78 × 100 mm
+    let mut m = circulo_puxado(0.1);
+    pintar_tudo(&mut m);
+    let malha = malha_do_modelo(&m);
+    let lateral = lateral(&malha);
+    let zmin = extremo(&malha, &lateral, 2, false);
+    confere_eixo(&malha, &lateral, 0, |q| q.z - zmin);
+    escala_real(&malha, &lateral);
 }
 
 #[test]
@@ -458,4 +472,159 @@ fn duas_malhas_do_mesmo_modelo_sao_iguais() {
         malha_do_modelo(&caixa_pintada),
         malha_do_modelo(&caixa_pintada)
     );
+}
+
+/// Um triângulo desenhado no chão (metros), com a face pintada.
+fn triangulo_pintado(a: DVec3, b: DVec3, c: DVec3) -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    for (de, ate) in [(a, b), (b, c), (c, a)] {
+        desenho::desenhar_linha(&mut m, None, de, ate, None).expect("a linha entra");
+    }
+    let face = face_virada_para(&m, DVec3::Z);
+    pintar_ids(&mut m, &[face]);
+    m
+}
+
+/// Os alvos das faces do modelo, para mover a peça com `transformar`.
+fn alvos_das_faces(m: &ModeloLivre) -> Vec<AlvoRef> {
+    m.modelo()
+        .faces
+        .keys()
+        .map(|id| AlvoRef::Face(*id))
+        .collect()
+}
+
+/// Frontão isósceles: base 600 em X, altura 350. A base é o lado alinhado com o contorno: o veio vai nela, e não
+/// na perna (460,9 mm), que é a de menor lado maior.
+fn frontao() -> ModeloLivre {
+    triangulo_pintado(p(0.0, 0.0, 0.0), p(0.6, 0.0, 0.0), p(0.3, 0.35, 0.0))
+}
+
+#[test]
+fn frontao_de_base_600_tem_u_na_base() {
+    let m = frontao();
+    let malha = malha_do_modelo(&m);
+    let tudo = todos(&malha);
+    let xmin = extremo(&malha, &tudo, 0, false);
+    confere_eixo(&malha, &tudo, 0, |q| q.x - xmin);
+    escala_real(&malha, &tudo);
+    assert!(
+        (extremo_uv(&malha, &tudo, 0, true) - 600.0).abs() < TOL,
+        "u vai de 0 a 600"
+    );
+}
+
+#[test]
+fn frontao_girado_30_graus_segue_a_base() {
+    let mut m = frontao();
+    let alvos = alvos_das_faces(&m);
+    transformar(
+        &mut m,
+        &alvos,
+        DMat4::from_rotation_z(30f64.to_radians()),
+        None,
+    )
+    .expect("o frontão gira");
+    let malha = malha_do_modelo(&m);
+    let tudo = todos(&malha);
+    let d = p(30f64.to_radians().cos(), 30f64.to_radians().sin(), 0.0);
+    let m_malha = &malha;
+    let umin = tudo
+        .iter()
+        .flat_map(|&i| (0..3).map(move |k| ponto_mm(m_malha, i, k)))
+        .map(|q| q.dot(d))
+        .fold(f64::MAX, f64::min);
+    confere_eixo(&malha, &tudo, 0, |q| q.dot(d) - umin);
+    escala_real(&malha, &tudo);
+}
+
+#[test]
+fn frontao_movido_tem_os_mesmos_uvs() {
+    let antes = malha_do_modelo(&frontao());
+    let mut m = frontao();
+    let alvos = alvos_das_faces(&m);
+    transformar(
+        &mut m,
+        &alvos,
+        DMat4::from_translation(p(0.1237, -0.0871, 0.0)),
+        None,
+    )
+    .expect("o frontão anda");
+    let depois = malha_do_modelo(&m);
+    let tudo = todos(&depois);
+    // a peça saiu do lugar: o X mínimo foi a 123,7 mm e o Y mínimo, a −87,1 mm
+    assert!(
+        (extremo(&depois, &tudo, 0, false) - 123.7).abs() < TOL,
+        "X mínimo a 123,7 mm"
+    );
+    assert!(
+        (extremo(&depois, &tudo, 1, false) + 87.1).abs() < TOL,
+        "Y mínimo a −87,1 mm"
+    );
+    assert_eq!(antes.uvs.len(), depois.uvs.len());
+    for i in todos(&antes) {
+        for k in 0..3 {
+            let (a, b) = (uv(&antes, i, k), uv(&depois, i, k));
+            assert!(
+                (a[0] - b[0]).abs() < TOL && (a[1] - b[1]).abs() < TOL,
+                "triângulo {i}, canto {k}: {a:?} antes e {b:?} depois"
+            );
+        }
+    }
+}
+
+#[test]
+fn frontao_de_base_400_e_altura_600_tem_u_em_y() {
+    // as pernas (632,5 mm) empatam no alinhamento: vale o menor lado maior, que é a base de 600 mm, em Y
+    let m = triangulo_pintado(p(0.0, 0.0, 0.0), p(0.4, 0.0, 0.0), p(0.2, 0.6, 0.0));
+    let malha = malha_do_modelo(&m);
+    let tudo = todos(&malha);
+    let ymin = extremo(&malha, &tudo, 1, false);
+    confere_eixo(&malha, &tudo, 0, |q| q.y - ymin);
+    escala_real(&malha, &tudo);
+}
+
+/// O cilindro de 24 lados, raio 300 mm, puxado 18 mm, com tudo pintado.
+fn cilindro_pintado_18() -> ModeloLivre {
+    let mut m = circulo_puxado(0.018);
+    pintar_tudo(&mut m);
+    m
+}
+
+#[test]
+fn cilindro_movido_mantem_o_veio_da_lateral() {
+    let antes = malha_do_modelo(&cilindro_pintado_18());
+    let lateral_antes = lateral(&antes);
+    let x_antes = extremo(&antes, &todos(&antes), 0, false);
+    for (dx, dy) in [(0.1237, -0.0871), (1.7013, 0.3331), (-2.2029, 5.1177)] {
+        let mut m = cilindro_pintado_18();
+        let alvos = alvos_das_faces(&m);
+        transformar(
+            &mut m,
+            &alvos,
+            DMat4::from_translation(p(dx, dy, 0.0)),
+            None,
+        )
+        .expect("o cilindro anda");
+        let depois = malha_do_modelo(&m);
+        // a peça saiu do lugar pelo deslocamento, e a lateral é a mesma
+        assert!(
+            (extremo(&depois, &todos(&depois), 0, false) - x_antes - dx * 1000.0).abs() < TOL,
+            "ao mover por ({dx}; {dy}) m, o X mínimo anda {dx} m"
+        );
+        assert_eq!(
+            lateral(&depois),
+            lateral_antes,
+            "mesmos triângulos de lateral"
+        );
+        for &i in &lateral_antes {
+            for k in 0..3 {
+                let (a, b) = (uv(&antes, i, k), uv(&depois, i, k));
+                assert!(
+                    (a[0] - b[0]).abs() < TOL && (a[1] - b[1]).abs() < TOL,
+                    "ao mover por ({dx}; {dy}) m, triângulo {i}, canto {k}: {a:?} antes e {b:?} depois"
+                );
+            }
+        }
+    }
 }

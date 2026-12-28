@@ -2,6 +2,7 @@
 //! O veio corre pelo lado mais comprido da face e acompanha a peça. Face plana tem um referencial só; superfície
 //! dobrada (cilindro, arredondado) se desenrola como papel de parede, sem emenda entre as facetas. Só a conta: a
 //! malha (`malha.rs`) leva o resultado para a cena.
+//! Limite: em cilindro baixo, com altura entre a largura da faceta e o diâmetro, o veio depende do número de lados do círculo.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -19,6 +20,8 @@ const LADOS_MAXIMOS: usize = 512;
 const FOLGA_DE_AREA: f64 = 1.01;
 /// Dois candidatos com direção a menos de 5° (módulo 90°) contam como o mesmo.
 const ANGULO_IGUAL: f64 = 5.0 * std::f64::consts::PI / 180.0;
+/// Lado do contorno de fora a até 1° do veio (ou da perpendicular dele) conta como alinhado.
+const ANGULO_ALINHADO: f64 = std::f64::consts::PI / 180.0;
 /// Todos os candidatos com lado maior até 1,2 × o menor: face redonda.
 const REDONDA: f64 = 1.2;
 /// Lado maior até 1,02 × o menor: face quadrada.
@@ -138,7 +141,7 @@ fn plana(face: &WFace) -> Option<Plana> {
     let e1 = lado_mais_comprido(pontos, n)?;
     let e2 = n.cross(e1);
     let projecao: Vec<[f64; 2]> = pontos.iter().map(|p| [p.dot(e1), p.dot(e2)]).collect();
-    let casco = casco(projecao);
+    let casco = casco(projecao.clone());
     if casco.len() < 3 {
         return None;
     }
@@ -164,11 +167,24 @@ fn plana(face: &WFace) -> Option<Plana> {
         }
         em_pe.normalize_or_zero()
     } else {
-        // o de menor lado maior; empate dentro de 1e-9 m: o primeiro
+        // o que mais se alinha com o contorno, se ele for o único quase no topo; senão, o de menor lado maior
+        // (empate dentro de 1e-9 m: o primeiro)
+        let alinhados: Vec<f64> = candidatos
+            .iter()
+            .map(|c| alinhado(&projecao, c.d))
+            .collect();
+        let topo = alinhados.iter().copied().fold(0.0, f64::max);
+        let fortes: Vec<usize> = (0..candidatos.len())
+            .filter(|&i| alinhados[i] >= topo / FOLGA_DE_AREA)
+            .collect();
         let mut escolhido = melhor;
-        for c in candidatos.iter().skip(1) {
-            if c.maior() < escolhido.maior() - 1e-9 {
-                escolhido = *c;
+        if let [unico] = fortes.as_slice() {
+            escolhido = candidatos[*unico];
+        } else {
+            for c in candidatos.iter().skip(1) {
+                if c.maior() < escolhido.maior() - 1e-9 {
+                    escolhido = *c;
+                }
             }
         }
         let longo = if escolhido.ao_longo >= escolhido.atraves {
@@ -305,6 +321,18 @@ fn distancia_modulo_90(a: [f64; 2], b: [f64; 2]) -> f64 {
     diff.min(meia_volta - diff)
 }
 
+/// Quanto do contorno de fora (metros) corre no veio `d` ou na perpendicular dele, a até 1°. `pontos` é o contorno
+/// projetado no plano da face, na ordem original; lado de comprimento zero não conta.
+fn alinhado(pontos: &[[f64; 2]], d: [f64; 2]) -> f64 {
+    pontos
+        .iter()
+        .zip(pontos.iter().cycle().skip(1))
+        .filter(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]) > 1e-12)
+        .filter(|(a, b)| distancia_modulo_90([b[0] - a[0], b[1] - a[1]], d) <= ANGULO_ALINHADO)
+        .map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]))
+        .sum()
+}
+
 /// Direção 2D girada 90° (anti-horário).
 fn perpendicular(d: [f64; 2]) -> [f64; 2] {
     [-d[1], d[0]]
@@ -437,13 +465,18 @@ fn desdobrar(
     ligadas: &[Vec<usize>],
     superficie: &[usize],
 ) -> Vec<(usize, Referencial)> {
-    let Some(partida) = superficie.iter().copied().min_by(|&a, &b| {
-        let area_a = planas[a].map_or(0.0, |p| p.area);
-        let area_b = planas[b].map_or(0.0, |p| p.area);
-        area_b
-            .total_cmp(&area_a)
-            .then(id_da(&faces[a]).cmp(&id_da(&faces[b])))
-    }) else {
+    // a partida é a de maior área; entre as de área quase igual (1e-6, ruído do arredondamento), a de menor id:
+    // sem isso, a escolha mudaria com o deslocamento da peça
+    let maior = superficie
+        .iter()
+        .filter_map(|&i| planas[i].map(|p| p.area))
+        .fold(0.0, f64::max);
+    let Some(partida) = superficie
+        .iter()
+        .copied()
+        .filter(|&i| planas[i].is_some_and(|p| p.area >= maior * (1.0 - 1e-6)))
+        .min_by_key(|&i| id_da(&faces[i]))
+    else {
         return Vec::new();
     };
     let Some(plana_partida) = planas[partida] else {

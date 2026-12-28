@@ -192,6 +192,7 @@ impl PedidoDeImportacao {
             acomp,
             inspecao::inspecionar_acompanhado,
             autorizar,
+            OrigemDaLeitura::DeFora,
         )
     }
 
@@ -222,6 +223,7 @@ impl PedidoDeImportacao {
             acomp,
             examinador,
             &mut |_: u64| true,
+            OrigemDaLeitura::DeFora,
         )
     }
 
@@ -237,6 +239,7 @@ impl PedidoDeImportacao {
         acomp: &Acompanhamento,
         examinador: F,
         autorizar: &mut dyn FnMut(u64) -> bool,
+        origem: OrigemDaLeitura,
     ) -> Result<Importacao, ErroImportar>
     where
         F: FnOnce(
@@ -335,7 +338,7 @@ impl PedidoDeImportacao {
             formato,
             bytes,
             &registrador,
-            &opcoes_de_leitura(formato, None),
+            &opcoes_de_origem(formato, origem),
             acomp,
             std::time::Duration::MAX,
         )
@@ -428,7 +431,18 @@ impl PedidoDeImportacao {
         if acomp.cancelado() {
             return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
         }
-        let mut importacao = self.preparar(glb, arquivo, &SemRecursos, acomp)?;
+        let bytes: Arc<[u8]> = Arc::from(glb);
+        let fonte = FonteDoOriginal::Memoria(Arc::clone(&bytes));
+        let mut importacao = self.preparar_com_fonte_e_aviso(
+            bytes,
+            fonte,
+            arquivo,
+            &SemRecursos,
+            acomp,
+            inspecao::inspecionar_acompanhado,
+            &mut |_: u64| true,
+            OrigemDaLeitura::DoPrograma,
+        )?;
         importacao.definir_nome(nome.to_owned());
         // O crédito gravado no item vale mais que o achado pelo hash no projeto (ver `confirmar_sem_mensagem`).
         importacao.definir_credito(credito);
@@ -442,6 +456,23 @@ impl PedidoDeImportacao {
             aviso: None,
         })
     }
+}
+
+/// De onde vem o GLB que se lê: de fora (o limite de 4 milhões) ou gravado pelo próprio programa (a versão
+/// limpa de um item da biblioteca, com o limite de 10 milhões de `da_versao_limpa`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrigemDaLeitura {
+    DeFora,
+    DoPrograma,
+}
+
+/// As opções de leitura do arquivo, pela origem.
+fn opcoes_de_origem(formato: Formato, origem: OrigemDaLeitura) -> importador::Opcoes {
+    let mut opcoes = opcoes_de_leitura(formato, None);
+    if origem == OrigemDaLeitura::DoPrograma && matches!(formato, Formato::Glb) {
+        opcoes.limites = importador::cena::Limites::da_versao_limpa();
+    }
+    opcoes
 }
 
 /// O crédito que o objeto leva do item do acervo: só a CC-BY 4.0 exige (CC0 e Apache não gravam nada).

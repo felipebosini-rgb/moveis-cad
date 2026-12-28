@@ -67,6 +67,52 @@ pub(crate) fn opcoes_de_leitura(formato: Formato, mm_por_unidade: Option<f64>) -
     }
 }
 
+/// Confere se a versão limpa cabe num item do projeto (`max_entrada` do `.axarq`). Passou do limite (maior,
+/// não igual), recusa a importação com texto claro, em vez de falhar ao confirmar com um erro técnico.
+pub(crate) fn conferir_tamanho_da_versao_limpa(
+    bytes: u64,
+    limite: u64,
+) -> Result<(), ErroImportar> {
+    if bytes <= limite {
+        return Ok(());
+    }
+    Err(ErroImportar::EscritaVersaoLimpa(format!(
+        "o modelo ocuparia {} dentro do projeto, e o limite é {} por modelo. Apague no programa de origem o que não é usado (no SketchUp: Janela > Informações do modelo > Estatísticas > Limpar não utilizados) ou importe em partes.",
+        formatar_mb(bytes),
+        formatar_mb(limite)
+    )))
+}
+
+/// Megabytes (base 1024) com uma casa e vírgula: 314572800 vira "300,0 MB".
+fn formatar_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0).replace('.', ",")
+}
+
+/// Relê a versão limpa que o próprio programa gravou (um `.glb`), com os limites de [`opcoes_da_versao_limpa`] e
+/// sem prazo. Quem chama trata o erro do seu jeito.
+pub(crate) fn reler_versao_limpa(
+    bytes: &[u8],
+    acomp: &Acompanhamento,
+) -> Result<Cena, importador::ErroImportacao> {
+    crate::leitura_de_modelo::ler_com_prazo(
+        Formato::Glb,
+        bytes,
+        &importador::recursos::SemRecursos,
+        &opcoes_da_versao_limpa(),
+        acomp,
+        std::time::Duration::MAX,
+    )
+}
+
+/// As opções da releitura da versão limpa que o próprio programa gravou: os limites de
+/// [`importador::cena::Limites::da_versao_limpa`], com a unidade padrão do `.glb`.
+pub(crate) fn opcoes_da_versao_limpa() -> Opcoes {
+    Opcoes {
+        limites: importador::cena::Limites::da_versao_limpa(),
+        ..opcoes_de_leitura(Formato::Glb, None)
+    }
+}
+
 /// Tamanho da chapa inteira dos materiais provisórios (proposta do programador, por ser o
 /// tamanho comercial mais comum: 2750 × 1850 mm).
 const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
@@ -495,6 +541,10 @@ where
 
     let bytes_limpos = importador::escrita_glb::escrever_glb(&cena_corrigida)
         .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
+    conferir_tamanho_da_versao_limpa(
+        bytes_limpos.len() as u64,
+        arquivo::Limites::default().max_entrada,
+    )?;
     // Só o B17 lê a cena corrigida. Ela fica guardada só quando alguma decisão precisa dela; senão
     // sai da memória antes da releitura do `.glb`, para não haver duas cenas grandes ao mesmo tempo.
     let cena_corrigida = if precisa_da_cena_corrigida(laudo.as_ref()) {
@@ -508,15 +558,7 @@ where
     }
     acomp.avancar(2);
 
-    let cena_limpa = crate::leitura_de_modelo::ler_com_prazo(
-        Formato::Glb,
-        &bytes_limpos,
-        &importador::recursos::SemRecursos,
-        &opcoes_de_leitura(Formato::Glb, None),
-        acomp,
-        std::time::Duration::MAX,
-    )
-    .map_err(|e| match e {
+    let cena_limpa = reler_versao_limpa(&bytes_limpos, acomp).map_err(|e| match e {
         importador::ErroImportacao::Cancelado => ErroImportar::Arquivo(e),
         outro => ErroImportar::EscritaVersaoLimpa(outro.to_string()),
     })?;
@@ -2519,5 +2561,144 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             remover_pontos_perdidos(&cena, tudo, None),
             Err(ErroImportar::PontosPerdidosNaoRemovidos)
         ));
+    }
+}
+
+#[cfg(test)]
+mod testes_da_versao_limpa {
+    use super::*;
+
+    const MB: u64 = 1024 * 1024;
+
+    #[test]
+    fn versao_limpa_igual_ao_limite_passa() {
+        assert!(conferir_tamanho_da_versao_limpa(256 * MB, 256 * MB).is_ok());
+    }
+
+    #[test]
+    fn versao_limpa_um_byte_acima_do_limite_falha_com_o_texto_final() {
+        let erro =
+            conferir_tamanho_da_versao_limpa(300 * MB + 1, 256 * MB).expect_err("passa do limite");
+        assert!(matches!(erro, ErroImportar::EscritaVersaoLimpa(_)));
+        assert_eq!(
+            erro.to_string(),
+            "Não foi possível gerar a versão limpa do bloco: o modelo ocuparia 300,0 MB dentro do projeto, e o limite é 256,0 MB por modelo. Apague no programa de origem o que não é usado (no SketchUp: Janela > Informações do modelo > Estatísticas > Limpar não utilizados) ou importe em partes."
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes_do_glb_grande {
+    use super::*;
+    use importador::recursos::SemRecursos;
+
+    /// GLB pequeno com `malhas` malhas que apontam para os MESMOS acessores (um triângulo repetido por índice) e
+    /// um nó por malha. Triângulos lidos: `malhas × triangulos_por_malha`. Monta o JSON e o binário à mão.
+    fn glb_com_malhas_que_compartilham_acessores(
+        malhas: usize,
+        triangulos_por_malha: usize,
+    ) -> Vec<u8> {
+        // Posições: um triângulo (3 vértices de 3 floats), 36 bytes no começo do binário.
+        let mut binario: Vec<u8> = Vec::new();
+        for vertice in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for coordenada in vertice {
+                binario.extend_from_slice(&coordenada.to_le_bytes());
+            }
+        }
+        // Índices u32 0, 1, 2 repetidos: `triangulos_por_malha` triângulos (3 índices cada).
+        let inicio_dos_indices = binario.len();
+        for _ in 0..triangulos_por_malha {
+            for indice in [0u32, 1, 2] {
+                binario.extend_from_slice(&indice.to_le_bytes());
+            }
+        }
+        let bytes_dos_indices = triangulos_por_malha * 3 * 4;
+        let raizes: Vec<String> = (0..malhas).map(|m| m.to_string()).collect();
+        let nos: Vec<String> = (0..malhas).map(|m| format!(r#"{{"mesh":{m}}}"#)).collect();
+        let meshes: Vec<&str> = (0..malhas)
+            .map(|_| r#"{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}"#)
+            .collect();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},{{"bufferView":1,"componentType":5125,"count":{},"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":{},"byteLength":{}}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            raizes.join(","),
+            nos.join(","),
+            meshes.join(","),
+            triangulos_por_malha * 3,
+            inicio_dos_indices,
+            bytes_dos_indices,
+            binario.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let mut bin = binario;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn item_da_biblioteca_com_4_2_milhoes_entra_e_o_mesmo_glb_de_fora_e_recusado() {
+        let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
+        let sessao = crate::sessao::Sessao::nova();
+        let pedido = sessao
+            .pedido_de_importacao()
+            .unwrap_or_else(|_| panic!("pedido de importação"));
+        match pedido.preparar_objeto_da_biblioteca(
+            &glb,
+            "Bloco grande",
+            "bloco.glb",
+            None,
+            &Acompanhamento::default(),
+        ) {
+            Ok(_) => {}
+            Err(erro) => panic!("a biblioteca recusou o item de 4,2 milhões: {erro:?}"),
+        }
+        let pedido = sessao
+            .pedido_de_importacao()
+            .unwrap_or_else(|_| panic!("pedido de importação"));
+        match pedido.preparar(&glb, "bloco.glb", &SemRecursos, &Acompanhamento::default()) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("LimiteExcedido"),
+                "o arquivo de fora devia ser recusado por triângulos: {erro:?}"
+            ),
+            Ok(_) => panic!("o arquivo de fora devia ser recusado com 4 milhões"),
+        }
+    }
+
+    /// A releitura da versão limpa aceita 4,2 milhões de triângulos (42 malhas de 100 mil, com os mesmos
+    /// acessores), e a leitura com o padrão de 4 milhões recusa o mesmo GLB. Quebra com `Opcoes::default()`.
+    #[test]
+    fn releitura_da_versao_limpa_le_4_2_milhoes_e_a_leitura_padrao_recusa() {
+        let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
+        let cena = reler_versao_limpa(&glb, &Acompanhamento::default())
+            .unwrap_or_else(|erro| panic!("a releitura da versão limpa recusou: {erro:?}"));
+        assert_eq!(total_triangulos_visiveis(&cena), 4_200_000);
+        match crate::leitura_de_modelo::ler(
+            Formato::Glb,
+            &glb,
+            &SemRecursos,
+            &opcoes_de_leitura(Formato::Glb, None),
+            &Acompanhamento::default(),
+        ) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("LimiteExcedido"),
+                "a leitura padrão devia recusar por triângulos: {erro:?}"
+            ),
+            Ok(_) => panic!("a leitura padrão devia recusar 4,2 milhões"),
+        }
     }
 }

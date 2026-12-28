@@ -1068,3 +1068,21 @@ fn mensagem_de_recurso_nao_suportado_em_portugues() {
     let texto = e.to_string();
     assert!(texto.contains("nó 3") && texto.contains("pele (skin)") && texto.contains("suportado"));
 }
+
+#[test]
+fn padrao_continua_4_milhoes_e_a_versao_limpa_so_muda_os_triangulos() {
+    // O padrão (arquivo recebido de fora) não muda. A versão limpa do programa muda só o número de triângulos.
+    let padrao = importador::cena::Limites::default();
+    let limpa = importador::cena::Limites::da_versao_limpa();
+    assert_eq!(padrao.max_triangulos_lidos, 4_000_000);
+    assert_eq!(limpa.max_triangulos_lidos, 10_000_000);
+    assert_eq!(
+        limpa.max_triangulos_lidos,
+        importador::cena::TRIANGULOS_DA_VERSAO_LIMPA
+    );
+    assert_eq!(limpa.tamanho_max_bytes, padrao.tamanho_max_bytes);
+    assert_eq!(limpa.max_nos, padrao.max_nos);
+    assert_eq!(limpa.max_triangulos_medidos, padrao.max_triangulos_medidos);
+    assert_eq!(importador::cena::Opcoes::da_versao_limpa().limites, limpa);
+    assert_eq!(importador::cena::Opcoes::default().limites, padrao);
+}

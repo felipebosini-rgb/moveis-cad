@@ -7,7 +7,8 @@
 //! Como a leitura é protegida:
 //!
 //! 1. O arquivo é lido **inteiro** para um `Vec<u8>`, depois de conferir que é um arquivo comum e o
-//!    tamanho pelos metadados contra [`Opcoes::tamanho_maximo_arquivo`]. A leitura do disco acontece
+//!    tamanho pelos metadados contra [`limite_do_arquivo`] (o de `tamanho_maximo_arquivo`, ou o menor
+//!    com `tamanho_maximo_classico` quando o cabeçalho é de clássico). A leitura do disco acontece
 //!    na thread de quem chamou e **não entra** no [`Opcoes::tempo_maximo`].
 //! 2. O cabeçalho é conferido (`FF FE FF 0E`) antes de criar a thread. Num VFF (o ZIP dentro do
 //!    arquivo), a soma dos tamanhos **declarados** das entradas é conferida contra
@@ -99,7 +100,7 @@ mod memoria_livre;
 
 mod duas_passadas;
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -360,6 +361,19 @@ impl Drop for Vaga {
     }
 }
 
+/// Limite de tamanho, em bytes, para o arquivo cujo começo é `comeco`: o menor entre
+/// `tamanho_maximo_classico` e `tamanho_maximo_arquivo` quando o cabeçalho é de clássico (até 2020),
+/// senão `tamanho_maximo_arquivo`. O cabeçalho cabe nos primeiros 4096 bytes, então basta passar esse começo.
+pub fn limite_do_arquivo(comeco: &[u8], opcoes: &Opcoes) -> u64 {
+    if vff::is_legacy(comeco) {
+        opcoes
+            .tamanho_maximo_classico
+            .min(opcoes.tamanho_maximo_arquivo)
+    } else {
+        opcoes.tamanho_maximo_arquivo
+    }
+}
+
 /// Lê o arquivo do disco com as mesmas recusas do `leitor_dwg`: não é arquivo comum, está
 /// ocupado, passa do limite de tamanho, ou muda durante a leitura. Devolve os bytes e o tempo do disco.
 fn ler_do_disco(caminho: &Path, opcoes: &Opcoes) -> Result<(Vec<u8>, Duration), Erro> {
@@ -379,10 +393,24 @@ fn ler_do_disco(caminho: &Path, opcoes: &Opcoes) -> Result<(Vec<u8>, Duration), 
         return Err(Erro::NaoEArquivo);
     }
     let tamanho = metadados.len();
-    let limite = opcoes.tamanho_maximo_arquivo;
+    if tamanho > opcoes.tamanho_maximo_arquivo {
+        return Err(Erro::ArquivoGrande {
+            tamanho,
+            limite: opcoes.tamanho_maximo_arquivo,
+        });
+    }
+    // O cabeçalho diz se é clássico, e o clássico tem limite menor. Lê só o começo, confere o
+    // tamanho antes de reservar o vetor e volta ao início do arquivo.
+    let mut comeco = Vec::new();
+    (&mut arquivo)
+        .take(4096)
+        .read_to_end(&mut comeco)
+        .map_err(nao_abriu)?;
+    let limite = limite_do_arquivo(&comeco, opcoes);
     if tamanho > limite {
         return Err(Erro::ArquivoGrande { tamanho, limite });
     }
+    arquivo.seek(SeekFrom::Start(0)).map_err(nao_abriu)?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(usize::try_from(tamanho).unwrap_or(usize::MAX))
@@ -434,10 +462,11 @@ fn ler_com(
     injecao: Injecao,
     acomp: &Acompanhamento,
 ) -> Result<Saida, Erro> {
-    if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
+    let limite = limite_do_arquivo(&bytes, opcoes);
+    if bytes.len() as u64 > limite {
         return Err(Erro::ArquivoGrande {
             tamanho: bytes.len() as u64,
-            limite: opcoes.tamanho_maximo_arquivo,
+            limite,
         });
     }
     if !vff::valid_header(&bytes) {
@@ -515,7 +544,7 @@ fn ler_com(
                     })
                 }
             });
-            // Os bytes do arquivo (até 256 MB) saem antes da vaga: a vaga libera a próxima leitura,
+            // Os bytes do arquivo (até 500 MB) saem antes da vaga: a vaga libera a próxima leitura,
             // e ela não pode começar enquanto esta ainda segura a memória.
             drop(bytes);
             // O resultado fica numa `Option`: sai (`take`) se a leitura foi abandonada, ou segue para a entrega.
@@ -732,7 +761,7 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         Formato::Glb,
         &glb,
         &SemRecursos,
-        &importador::Opcoes::default(),
+        &importador::Opcoes::da_versao_limpa(),
         &acomp,
     )
     .map_err(|e| match e {
@@ -825,11 +854,11 @@ const FATOR_LIDO_INTEIRO: u64 = 5;
 /// clássico. Satura em `u64::MAX`. Não descomprime nada: só lê o diretório do ZIP.
 ///
 /// Devolve `None` quando a leitura recusaria o arquivo antes de ler: tamanho acima de
-/// `opcoes.tamanho_maximo_arquivo`, cabeçalho que não é de .skp, ou declarado acima de
-/// `opcoes.bytes_descomprimidos_maximos`. Quem pergunta ao usuário não deve perguntar por um arquivo que
-/// não será lido.
+/// `limite_do_arquivo(bytes, opcoes)` (o do formato do próprio arquivo), cabeçalho que não é de .skp, ou
+/// declarado acima de `opcoes.bytes_descomprimidos_maximos`. Quem pergunta ao usuário não deve perguntar
+/// por um arquivo que não será lido.
 pub fn memoria_estimada(bytes: &[u8], opcoes: &Opcoes) -> Option<u64> {
-    if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
+    if bytes.len() as u64 > limite_do_arquivo(bytes, opcoes) {
         return None;
     }
     if !vff::valid_header(bytes) {

@@ -1340,3 +1340,155 @@ fn conversao_tira_do_modo_o_outro_objeto_que_ficou_vazio() {
     );
     assert!(s.editando_livre().is_none(), "o modo sai de B");
 }
+
+/// As arestas que apareceram no modelo desde `antes` (ids que não estavam em `antes`).
+fn arestas_novas(m: &ModeloLivre, antes: &BTreeSet<u32>) -> Vec<u32> {
+    m.modelo()
+        .edges
+        .keys()
+        .copied()
+        .filter(|e| !antes.contains(e))
+        .collect()
+}
+
+/// Põe as `arestas` na mesma curva `curva` (é o que um círculo faz: as arestas dele levam o mesmo id de curva). Se o
+/// núcleo recusasse a conta, o teste cairia aqui, e o desenho teria de sair de `desenho::circulo`.
+fn marcar_curva(m: &mut ModeloLivre, arestas: &[u32], curva: u32) {
+    m.operar(None, |modelo| {
+        for id in arestas {
+            if let Some(e) = modelo.edges.get_mut(id) {
+                e.curve = Some(curva);
+            }
+        }
+        Ok(())
+    })
+    .expect("marca a curva");
+}
+
+/// Imita um círculo que cruza a borda do topo de uma caixa: a aresta que divide o topo (dentro) e a aresta solta de
+/// fora levam a mesma curva. Converter a caixa não pode levar a aresta de fora.
+#[test]
+fn curva_que_cruza_a_borda_nao_leva_as_arestas_de_fora_da_peca() {
+    let mut m = caixa(600.0, 400.0, 18.0);
+    let antes = m.modelo().edges.keys().copied().collect::<BTreeSet<u32>>();
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(0.0, 200.0, 18.0),
+        pm(600.0, 200.0, 18.0),
+        None,
+    )
+    .expect("divisória");
+    let dentro = arestas_novas(&m, &antes);
+    let antes = m.modelo().edges.keys().copied().collect::<BTreeSet<u32>>();
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(800.0, 100.0, 18.0),
+        pm(900.0, 300.0, 18.0),
+        None,
+    )
+    .expect("solta");
+    let fora = arestas_novas(&m, &antes);
+    marcar_curva(&mut m, &dentro, 7);
+    marcar_curva(&mut m, &fora, 7);
+
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let r = virar_tudo(&mut c);
+    assert!(!r.desenho_acabou, "a aresta de fora fica");
+    let o = c
+        .sessao
+        .projeto()
+        .modelos_livres()
+        .obter(c.objeto)
+        .expect("o objeto fica");
+    let (depois, _) = de_geometria(&o.geometria).expect("abre");
+    assert_eq!(
+        depois.modelo().edges.len(),
+        fora.len(),
+        "só as arestas de fora sobram"
+    );
+    let pontas: Vec<DVec3> = depois.modelo().vertices.values().map(|v| v.p).collect();
+    assert!(
+        pontas
+            .iter()
+            .any(|p| (*p - v(0.8, 0.1, 0.018)).length() < 1e-9),
+        "a ponta de fora fica"
+    );
+}
+
+/// Imita um círculo que cruza os topos de duas caixas separadas: as duas têm arestas na mesma curva. Converter só a
+/// caixa 1 não pode mexer na caixa 2, que fica com as mesmas faces.
+#[test]
+fn curva_de_uma_peca_nao_mexe_na_outra_peca_que_fica() {
+    let mut m = ModeloLivre::novo();
+    caixa_em(&mut m, 0.0, 600.0, 400.0, 18.0);
+    caixa_em(&mut m, 1000.0, 600.0, 400.0, 18.0);
+    let antes = m.modelo().edges.keys().copied().collect::<BTreeSet<u32>>();
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(0.0, 200.0, 18.0),
+        pm(600.0, 200.0, 18.0),
+        None,
+    )
+    .expect("divisória 1");
+    let dentro_1 = arestas_novas(&m, &antes);
+    let antes = m.modelo().edges.keys().copied().collect::<BTreeSet<u32>>();
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(1000.0, 200.0, 18.0),
+        pm(1600.0, 200.0, 18.0),
+        None,
+    )
+    .expect("divisória 2");
+    let dentro_2 = arestas_novas(&m, &antes);
+    marcar_curva(&mut m, &dentro_1, 7);
+    marcar_curva(&mut m, &dentro_2, 7);
+
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let todas = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, None)
+        .expect("prepara");
+    assert_eq!(todas.linhas().len(), 2, "duas peças");
+    let faces_da_outra = todas.linhas()[1].faces.clone();
+    let assinaturas_antes: Vec<Vec<[i64; 3]>> = faces_da_outra
+        .iter()
+        .map(|f| assinatura_da_face(&m, *f))
+        .collect();
+
+    let so_a_primeira = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, Some(&[AlvoRef::Face(todas.linhas()[0].faces[0])]))
+        .expect("prepara a primeira");
+    assert_eq!(so_a_primeira.linhas().len(), 1, "só a caixa 1");
+    c.sessao
+        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo)
+        .expect("vira a caixa 1");
+
+    let depois_geometria = c
+        .sessao
+        .projeto()
+        .modelos_livres()
+        .obter(c.objeto)
+        .expect("o objeto fica")
+        .geometria
+        .clone();
+    let (depois, _) = de_geometria(&depois_geometria).expect("abre");
+    let assinaturas_depois: Vec<Vec<[i64; 3]>> = faces_da_outra
+        .iter()
+        .map(|f| {
+            assert!(
+                depois.modelo().faces.contains_key(f),
+                "a face {f} da caixa 2 sumiu"
+            );
+            assinatura_da_face(&depois, *f)
+        })
+        .collect();
+    assert_eq!(
+        assinaturas_antes, assinaturas_depois,
+        "a caixa 2 fica com as mesmas faces"
+    );
+}

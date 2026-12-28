@@ -181,6 +181,24 @@ impl Sessao {
                 .ok_or(ErroVirarChapa::NaoAbre)?,
         };
         let alvos = alvos_da_conversao(&m, &marcadas);
+        // `apagar` estende cada aresta à curva inteira (o mesmo id de curva e grupo): sem tirar a curva das arestas
+        // alvo, levaria as de fora da peça e as da outra peça que fica. A curva sai só da cópia `m`.
+        let arestas_alvo: Vec<u32> = alvos
+            .iter()
+            .filter_map(|a| match a {
+                AlvoRef::Aresta(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        m.operar(Some(PRAZO_DA_ACAO), |modelo| {
+            for id in &arestas_alvo {
+                if let Some(e) = modelo.edges.get_mut(id) {
+                    e.curve = None;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|erro| recusa(&erro.to_string()))?;
         modelo_livre::desenho::apagar(&mut m, &alvos, Some(PRAZO_DA_ACAO))
             .map_err(|erro| recusa(&erro.to_string()))?;
         let desenho_acabou = m.vazio();

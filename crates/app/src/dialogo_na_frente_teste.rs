@@ -123,4 +123,8 @@ fn a_pergunta_de_salvar_fica_por_cima_da_configuracao() {
     let (botoes, cancelou) = registrar(&app);
     varrer_a_janela(&app);
     conferir(&botoes, &cancelou);
+    assert!(
+        app.get_mostrar_config(),
+        "o clique fechou a configuração, que está atrás"
+    );
 }

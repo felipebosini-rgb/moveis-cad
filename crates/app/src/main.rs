@@ -1024,8 +1024,8 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
-    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
-    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). G e Shift + G são de grupo, e vêm antes.
+    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q, S e B trocam de ferramenta (linha,
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar, escala e pintar). G e Shift + G são de grupo, e vêm antes.
     // O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl

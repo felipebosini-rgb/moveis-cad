@@ -33,7 +33,7 @@ import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
-import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi } from "decoracao.slint";
+import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
@@ -55,7 +55,7 @@ import { PainelDeObra, BlocoDeAmbientes, ObraUi, NivelObraUi, ComodoObraUi, Ambi
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { DecoracaoUi, ModeloLivreUi }
+export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi }
 export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
@@ -1305,9 +1305,10 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/pintar.svg");
-                                titulo: "Aplicar material (B)";
+                                titulo: root.livre-editando || root.modo-planta ? "Aplicar material (B)" : "Aplicar material (B): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: !root.modo-planta && root.ferramenta-id == "pintar";
-                                habilitada: !root.modo-planta && false;
+                                habilitada: !root.modo-planta && root.livre-editando;
                                 clicado => { root.escolher-ferramenta("pintar"); }
                             }
                         }

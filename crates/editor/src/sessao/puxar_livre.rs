@@ -455,8 +455,10 @@ pub(crate) enum FaceDoClique {
     Nenhuma,
     /// A face (id) e o ponto do acerto (mm, no mundo).
     Pega(u32, V3),
-    /// A face é de um grupo que a regra de grupo não deixa mexer.
-    Recusada,
+    /// A face é de um grupo que a regra de grupo não deixa mexer. Leva o alvo que a regra recusou.
+    Recusada(AlvoRef),
+    /// Um componente que a regra deixa escolher; não tem face para pegar.
+    Componente,
 }
 
 /// A face do modelo em edição que o clique pega (C2), com a regra de grupo (G5b). Entre as faces que o raio acerta,
@@ -482,8 +484,10 @@ pub(crate) fn face_do_clique(
             AlvoDaCaptura::DoObjeto(a @ AlvoRef::Instancia(_))
                 if !regra.editavel(&pecas.alvos, a) =>
             {
-                return FaceDoClique::Recusada;
+                return FaceDoClique::Recusada(a);
             }
+            // Componente editável: a regra o deixa escolher, mas não tem face (o Pintar avisa; o resto ignora).
+            AlvoDaCaptura::DoObjeto(AlvoRef::Instancia(_)) => return FaceDoClique::Componente,
             _ => return FaceDoClique::Nenhuma,
         },
         inferencia::FaceSob::Nada | inferencia::FaceSob::Tampa => {}
@@ -533,7 +537,7 @@ pub(crate) fn face_do_clique(
         return FaceDoClique::Nenhuma;
     }
     if !editavel {
-        return FaceDoClique::Recusada;
+        return FaceDoClique::Recusada(AlvoRef::Face(id));
     }
     FaceDoClique::Pega(id, ponto)
 }
@@ -590,13 +594,13 @@ impl Sessao {
         let regra = self.regra_de_grupo();
         let (face, ponto_do_acerto) = match face_do_clique(pecas, regra, pos) {
             FaceDoClique::Pega(face, ponto) => (face, ponto),
-            FaceDoClique::Recusada => {
+            FaceDoClique::Recusada(_) => {
                 self.mensagem = super::grupos_livres::frase_de_recusa(regra).to_owned();
                 // O movimento que vem logo depois do clique não a apaga.
                 self.guardar_aviso_do_comando();
                 return;
             }
-            FaceDoClique::Nenhuma => {
+            FaceDoClique::Nenhuma | FaceDoClique::Componente => {
                 self.mensagem = "Clique numa face deste modelo para puxar.".to_owned();
                 return;
             }

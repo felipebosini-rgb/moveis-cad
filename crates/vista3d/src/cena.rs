@@ -3384,7 +3384,7 @@ fn aparencia_do_material(
 }
 
 /// Cor de um material: a dele, ou um tom de madeira tirado do nome; sem material, a cor padrão.
-fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
+pub fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
     match material {
         Some(m) => match m.cor {
             Some([r, g, b]) => [r, g, b, 255],

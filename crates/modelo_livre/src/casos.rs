@@ -147,6 +147,17 @@ fn caixas_em(posicoes: impl IntoIterator<Item = (f64, f64)>) -> ModeloLivre {
 /// Um componente: instância de uma caixa de 0,6 m com o canto na origem, dentro do grupo `pai`, com a origem em
 /// `origem` (m). Tudo num só `operar`, para valer de uma vez. Devolve o id da instância.
 pub fn componente_no_grupo(m: &mut ModeloLivre, pai: u32, origem: DVec3) -> u32 {
+    inserir_componente(m, Some(pai), origem)
+}
+
+/// Um componente solto, sem grupo: a mesma caixa de 0,6 m de `componente_no_grupo`, com a origem em `origem` (m).
+/// Devolve o id da instância.
+pub fn componente_solto(m: &mut ModeloLivre, origem: DVec3) -> u32 {
+    inserir_componente(m, None, origem)
+}
+
+/// Insere a instância da caixa de 0,6 m, com `pai` (grupo) ou sem pai, em `origem`. Num só `operar`.
+fn inserir_componente(m: &mut ModeloLivre, pai: Option<u32>, origem: DVec3) -> u32 {
     m.operar(None, |r| {
         let mut caixa = Model::default();
         caixa_em_modelo(&mut caixa, 0.0, 0.0);
@@ -172,12 +183,12 @@ pub fn componente_no_grupo(m: &mut ModeloLivre, pai: u32, origem: DVec3) -> u32 
                 tag: None,
                 hidden: false,
                 attrs: BTreeMap::new(),
-                parent: Some(pai),
+                parent: pai,
             },
         );
         Ok(id)
     })
-    .expect("o componente entra no grupo")
+    .expect("o componente entra no modelo")
 }
 
 /// A geometria, como o projeto a guarda, de uma caixa de 600 mm com uma linha solta presa ao canto do topo (para fora

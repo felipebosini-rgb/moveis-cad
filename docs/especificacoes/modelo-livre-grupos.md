@@ -29,7 +29,10 @@ Como o clique e as ferramentas do modelo livre tratam os grupos. O código da re
 | Juntar | Une todas as peças do grupo, e o resultado continua nele. Entre grupos diferentes, ou com peça solta, o resultado fica solto. Componente não entra na união. | Une as peças das faces escolhidas. | Não se aplica. |
 | Agrupar | Grupo com peça solta vira um grupo só. | Recusa: feche o grupo antes. | Não se aplica. |
 | Desagrupar | Desfaz o grupo. | Tira do grupo só as peças escolhidas. | Não se aplica. |
+| Pintar | Pinta as faces do grupo que ainda não têm material, inclusive o que está oculto nele; Shift, todas. | Pinta a face; Shift, a peça inteira. | Recusa, com aviso. |
 | Trena | Como sempre. | Como sempre. | Como sempre. |
+
+No Pintar, Alt copia o material da face para o balde em qualquer caso, e o modelo não muda. Detalhes em `modelo-livre-pintar.md`.
 
 Ao desagrupar ou tirar peças, a que encosta em outra fica separada, em grupo de peça; a que não encosta volta a ser solta, menos a que tem etiqueta, está oculta ou contém componente ou outro grupo: essa continua em grupo de peça. A peça sem etiqueta leva a do grupo de onde saiu, e a de grupo oculto continua oculta.
 
@@ -38,3 +41,4 @@ Ao desagrupar ou tirar peças, a que encosta em outra fica separada, em grupo de
 - Grupo bloqueado se escolhe, mas não abre, e nenhum comando o muda nem o copia.
 - Grupo com uma peça bloqueada abre, mas, fechado, recusa mover, girar, escalar, copiar, apagar, agrupar, desagrupar e juntar.
 - O Juntar recusa um grupo com peça oculta.
+- O Pintar pula a peça bloqueada: pinta o resto e a frase diz que ela ficou como estava. Num grupo bloqueado, nada muda.

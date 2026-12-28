@@ -7,7 +7,7 @@
 //! desfazer ("Mover <nome>"); o campo digitado e não aplicado fica até o valor mudar por fora.
 
 use editor::bandejas::{ResumoSelecao, TipoSelecao};
-use editor::{Alvo, Item, Sessao, ler_posicao};
+use editor::{Alvo, Balde, Item, Sessao, ler_posicao};
 use modelo::{Id, ObjetoMalha};
 use slint::ComponentHandle;
 
@@ -79,6 +79,15 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        ui.on_escolher_material(move |indice| {
+            ctx.com_estado_e_janela(|app, e| {
+                escolher_material_do_balde(&mut e.projeto.sessao, indice);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
         ui.on_desagrupar(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.projeto.sessao.desagrupar_escolhidos_livres();
@@ -129,6 +138,22 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+}
+
+/// O clique numa linha da lista do Pintar: 0 é "Sem material" (`Balde::SemMaterial`); `i` é o material de índice `i - 1`
+/// de `materiais_para_pintar()`. Fora da faixa, não muda nada.
+pub fn escolher_material_do_balde(s: &mut Sessao, indice: i32) {
+    if indice == 0 {
+        s.escolher_no_balde(Balde::SemMaterial);
+        return;
+    }
+    let Some(posicao) = indice.checked_sub(1).and_then(|p| usize::try_from(p).ok()) else {
+        return;
+    };
+    let Some(material) = s.materiais_para_pintar().get(posicao).map(|m| m.id) else {
+        return;
+    };
+    s.escolher_no_balde(Balde::Material(material));
 }
 
 /// Uma recusa vai para a barra de status (a sessão já não mudou nada); o desenho segue.
@@ -386,6 +411,50 @@ mod testes {
                 "{gancho} não redesenha: {corpo}"
             );
         }
+    }
+
+    /// Prova de fonte (P9b): o clique da lista do Pintar chama a sessão e redesenha, como os botões de grupo.
+    #[test]
+    fn escolher_material_chama_a_sessao_e_redesenha() {
+        let codigo = include_str!("decoracao_ui.rs");
+        let inicio = codigo
+            .find("ui.on_escolher_material(")
+            .expect("on_escolher_material existe");
+        let resto = &codigo[inicio..];
+        let corpo = &resto[..resto.find("});").expect("o fim do callback")];
+        assert!(
+            corpo.contains("escolher_material_do_balde(&mut e.projeto.sessao, indice);"),
+            "não chama a sessão: {corpo}"
+        );
+        assert!(
+            corpo.contains("crate::redesenhar(app, e);"),
+            "não redesenha: {corpo}"
+        );
+    }
+
+    /// O clique da lista do Pintar: 0 é "Sem material", `i` é o material `i - 1` da lista por nome; fora da faixa e
+    /// negativo não mudam o balde.
+    #[test]
+    fn clique_na_lista_do_pintar_escolhe_no_balde() {
+        let mut s = crate::edicao_livre_ui::testes::sessao_com_dois_materiais();
+        escolher_material_do_balde(&mut s, 1);
+        assert_eq!(
+            s.balde(),
+            Balde::Material(s.materiais_para_pintar()[0].id),
+            "a linha 1 é Tinta A"
+        );
+        escolher_material_do_balde(&mut s, 0);
+        assert_eq!(s.balde(), Balde::SemMaterial, "a linha 0 é Sem material");
+        escolher_material_do_balde(&mut s, 3);
+        assert_eq!(s.balde(), Balde::SemMaterial, "fora da faixa não muda");
+        escolher_material_do_balde(&mut s, -1);
+        assert_eq!(s.balde(), Balde::SemMaterial, "negativo não muda");
+        escolher_material_do_balde(&mut s, 2);
+        assert_eq!(
+            s.balde(),
+            Balde::Material(s.materiais_para_pintar()[1].id),
+            "a linha 2 é Tinta B"
+        );
     }
 
     #[test]

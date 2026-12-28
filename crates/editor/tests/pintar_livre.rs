@@ -2,12 +2,14 @@
 //! cor no projeto muda a face sem tesselar de novo (e o desfazer volta), material apagado vale a cor de reserva, e
 //! a malha da cena traz uma entrada de UV por triângulo.
 
-use editor::Sessao;
+use editor::{Balde, Ferramenta, Modificadores, Sessao};
 use modelo::{
-    Ambiente, GeometriaLivre, Material, Medida, ObjetoLivre, Projeto, TipoMaterial, Transformacao,
+    Ambiente, GeometriaLivre, Material, Medida, Nivel, ObjetoLivre, Projeto, TipoMaterial,
+    Transformacao, nome_do_material_do_projeto,
 };
 use modelo_livre::pintar::{Quais, Tinta, pintar};
-use modelo_livre::{caixa_em_mm, de_geometria, para_geometria};
+use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, desenho, para_geometria, puxar};
+use std::collections::BTreeSet;
 use vista3d::{Aparencia, ReferenciaObjeto};
 
 /// Cor de reserva da tinta (vale só quando o material some do projeto): [200, 100, 50].
@@ -427,4 +429,1248 @@ fn trocar_a_foto_e_o_nome_do_material_mudam_a_aparencia_sem_tesselar() {
     let renomeada = aparencia_da_cor(&mut s, id, [10, 20, 30, 255]).expect("a face tem aparência");
     assert_eq!(renomeada.nome, "Tinta verde");
     assert_eq!(s.tesselacoes_de_modelos_livres(), tesselacoes);
+}
+
+// ---- P9a, primeira sentada: a ferramenta Pintar no modo de edição (clique, Shift e balde) ----
+
+/// Sessão com uma caixa de 600 mm solta, no modo de edição, e o material "Tinta azul" (cor [10, 20, 30]) no projeto.
+/// A vista é enquadrada, e o clique passa pela ferramenta (como em `grupos_livres.rs`).
+fn sessao_com_caixa_e_material() -> (Sessao, modelo::Id<ObjetoLivre>, modelo::Id<Material>) {
+    let m = de_geometria(&caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa"))
+        .expect("abre a caixa")
+        .0;
+    let geometria: GeometriaLivre = para_geometria(&m).expect("geometria");
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().expect("objeto");
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).expect("objeto").ambiente;
+    let (mat, _) = projeto
+        .transacao("t", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = Transformacao::identidade();
+            })?;
+            Ok(tx.inserir(material("Tinta azul", Some([10, 20, 30]))))
+        })
+        .expect("transacao");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("na cena");
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    s.enquadrar_selecao();
+    s.definir_ferramenta(Ferramenta::Pintar);
+    (s, id, mat)
+}
+
+/// O modelo livre do objeto, como está no projeto.
+fn modelo_do(s: &Sessao, id: modelo::Id<ObjetoLivre>) -> ModeloLivre {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    de_geometria(&o.geometria).expect("abre").0
+}
+
+/// O centro (metros, no objeto) da face `f`: a média dos vértices do contorno.
+fn centro_da_face(m: &ModeloLivre, f: u32) -> DVec3 {
+    let md = m.modelo();
+    let face = &md.faces[&f];
+    let soma = face
+        .outer
+        .iter()
+        .fold(DVec3::ZERO, |acc, i| acc + md.vertices[i].p);
+    soma / face.outer.len() as f64
+}
+
+/// O pixel (lógico) onde o ponto `p` (metros, no objeto) aparece na vista.
+fn pixel_do_ponto(s: &mut Sessao, id: modelo::Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).expect("objeto"),
+    );
+    let (w, h) = s.viewport();
+    let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+    let (x, y, _) =
+        vista3d::projetar_com(&matriz, editor::inferencia::mundo_de_metros(&t, p), w, h)
+            .expect("na vista");
+    (x, y)
+}
+
+/// Clica com Pintar no centro da primeira face do modelo, com os modificadores dados.
+fn clicar_no_centro_da_face(s: &mut Sessao, id: modelo::Id<ObjetoLivre>, mods: Modificadores) {
+    let m = modelo_do(s, id);
+    let f = *m.modelo().faces.keys().next().expect("uma face");
+    let pos = pixel_do_ponto(s, id, centro_da_face(&m, f));
+    s.clicar_em(0, pos.0, pos.1, mods);
+}
+
+/// Quantas faces do modelo do objeto citam o material `mat`.
+fn faces_pintadas(s: &Sessao, id: modelo::Id<ObjetoLivre>, mat: modelo::Id<Material>) -> usize {
+    let nome = nome_do_material_do_projeto(mat);
+    modelo_do(s, id)
+        .modelo()
+        .faces
+        .values()
+        .filter(|f| f.material.as_deref() == Some(nome.as_str()))
+        .count()
+}
+
+#[test]
+fn pintar_uma_face_pinta_so_ela_faz_um_passo_e_desfaz_e_refaz() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    assert_eq!(s.balde(), Balde::Material(mat));
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    assert_eq!(faces_pintadas(&s, id, mat), 1);
+    assert!(cor_do_objeto(&mut s, id, [10, 20, 30, 255]).is_some());
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+    assert_eq!(s.refazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 1);
+}
+
+#[test]
+fn shift_numa_caixa_pinta_as_seis_faces_num_passo_so() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_centro_da_face(&mut s, id, shift);
+    assert_eq!(faces_pintadas(&s, id, mat), 6);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+}
+
+#[test]
+fn balde_vazio_nao_muda_nada_e_avisa() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    assert_eq!(s.balde(), Balde::Vazio);
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+    assert_eq!(
+        s.mensagem(),
+        "Escolha um material no painel antes de pintar."
+    );
+}
+
+// ---- P9a, segunda sentada: cilindro, grupos, peça bloqueada, Alt, só leitura e modo ----
+
+fn v(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+
+/// Projeto com os materiais "Tinta A" (cor [10, 20, 30]) e "Tinta B" (cor [200, 100, 50]).
+fn projeto_com_dois_materiais() -> (Projeto, modelo::Id<Material>, modelo::Id<Material>) {
+    let mut p = Projeto::novo("Teste");
+    let ((a, b), _) = p
+        .transacao("materiais", |tx| {
+            let a = tx.inserir(material("Tinta A", Some([10, 20, 30])));
+            let b = tx.inserir(material("Tinta B", Some([200, 100, 50])));
+            Ok((a, b))
+        })
+        .expect("materiais");
+    (p, a, b)
+}
+
+/// Põe o modelo `m` num objeto do projeto `p` e o abre em edição, com a ferramenta Pintar.
+fn sessao_de(mut p: Projeto, m: &ModeloLivre) -> (Sessao, modelo::Id<ObjetoLivre>) {
+    let geometria = para_geometria(m).expect("geometria");
+    let (id, _) = p
+        .transacao("objeto", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+            });
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: "Caixa".into(),
+                posicao: Transformacao::identidade(),
+                geometria: geometria.clone(),
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("objeto");
+    let mut s = Sessao::com_projeto(p);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    entrar_no_modo(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Pintar);
+    (s, id)
+}
+
+/// Dá duplo clique no objeto, como a tela, e enquadra: deixa o modo de edição aberto nele.
+fn entrar_no_modo(s: &mut Sessao, id: modelo::Id<ObjetoLivre>) {
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("na cena");
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    s.enquadrar_selecao();
+}
+
+/// Uma caixa de 600 mm solta na raiz (como `caixa_solta` de `grupos_livres.rs`).
+fn caixa_solta(m: &mut ModeloLivre, o: DVec3) {
+    let r = [
+        o,
+        o + v(0.6, 0.0, 0.0),
+        o + v(0.6, 0.6, 0.0),
+        o + v(0.0, 0.6, 0.0),
+    ];
+    let f = desenho::desenhar_retangulo(m, None, r, None)
+        .expect("retângulo")
+        .faces[0];
+    let sinal = m.modelo().normal(f).z.signum();
+    puxar::puxar(m, f, 0.6 * sinal, None).expect("puxa");
+}
+
+/// Uma caixa como peça (grupo automático). Devolve o id do grupo.
+fn peca(m: &mut ModeloLivre, o: DVec3) -> u32 {
+    let antes: BTreeSet<u32> = m.modelo().faces.keys().copied().collect();
+    caixa_solta(m, o);
+    let novas: Vec<u32> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect();
+    m.operar(None, |x| x.group(&novas, "Peça".to_string()))
+        .expect("peça")
+}
+
+/// Põe `ids` num grupo do usuário (fechado). Devolve o id dele.
+fn agrupar_em(m: &mut ModeloLivre, ids: &[u32]) -> u32 {
+    m.operar(None, |x| x.group(ids, "Conjunto".to_string()))
+        .expect("grupo")
+}
+
+/// A primeira face do modelo cujo centro tem x que satisfaz `pred`.
+fn face_onde(m: &ModeloLivre, pred: impl Fn(f64) -> bool) -> u32 {
+    m.modelo()
+        .faces
+        .keys()
+        .copied()
+        .find(|f| pred(centro_da_face(m, *f).x))
+        .expect("face")
+}
+
+/// Duas caixas de 600 mm num grupo fechado (a em x 0, c em x 2), com uma face de A pintada na caixa a.
+fn grupo_fechado_com_uma_face_de_a(a: modelo::Id<Material>) -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    let f_a = face_onde(&m, |x| x < 1.0);
+    pintar(
+        &mut m,
+        &[f_a],
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta A");
+    m
+}
+
+/// Uma caixa com todas as faces pintadas de `a`.
+fn caixa_toda_de(a: modelo::Id<Material>) -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let todas: Vec<u32> = m.modelo().faces.keys().copied().collect();
+    pintar(
+        &mut m,
+        &todas,
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta tudo");
+    m
+}
+
+/// Clica com a ferramenta em volta do ponto `p` (metros, no objeto), com os modificadores dados.
+fn clicar_no_ponto(s: &mut Sessao, id: modelo::Id<ObjetoLivre>, p: DVec3, mods: Modificadores) {
+    let pos = pixel_do_ponto(s, id, p);
+    s.clicar_em(0, pos.0, pos.1, mods);
+}
+
+/// As faces do modelo do objeto que citam `mat`.
+fn faces_com_material(
+    s: &Sessao,
+    id: modelo::Id<ObjetoLivre>,
+    mat: modelo::Id<Material>,
+) -> BTreeSet<u32> {
+    let nome = nome_do_material_do_projeto(mat);
+    modelo_do(s, id)
+        .modelo()
+        .faces
+        .iter()
+        .filter(|(_, f)| f.material.as_deref() == Some(nome.as_str()))
+        .map(|(k, _)| *k)
+        .collect()
+}
+
+/// As faces laterais e as tampas de um cilindro (tampas: centro na menor ou na maior altura).
+fn laterais_e_tampas(m: &ModeloLivre) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let centros: Vec<(u32, DVec3)> = m
+        .modelo()
+        .faces
+        .keys()
+        .map(|&f| (f, centro_da_face(m, f)))
+        .collect();
+    let minz = centros.iter().map(|c| c.1.z).fold(f64::INFINITY, f64::min);
+    let maxz = centros
+        .iter()
+        .map(|c| c.1.z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut laterais = BTreeSet::new();
+    let mut tampas = BTreeSet::new();
+    for (f, c) in centros {
+        if (c.z - minz).abs() < 1e-6 || (c.z - maxz).abs() < 1e-6 {
+            tampas.insert(f);
+        } else {
+            laterais.insert(f);
+        }
+    }
+    (laterais, tampas)
+}
+
+#[test]
+fn cilindro_um_clique_pinta_a_lateral_inteira_e_nao_a_tampa() {
+    let mut m = ModeloLivre::novo();
+    let disco = desenho::desenhar_circulo(
+        &mut m,
+        None,
+        v(0.0, 0.0, 0.0),
+        DVec3::Z,
+        DVec3::X,
+        0.3,
+        24,
+        None,
+    )
+    .expect("círculo")
+    .faces[0];
+    puxar::puxar(&mut m, disco, 0.6, None).expect("puxa");
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let (laterais, tampas) = laterais_e_tampas(&m);
+    assert!(!laterais.is_empty() && tampas.len() == 2);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    let f = *laterais.iter().next().expect("lateral");
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, f), Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, a), laterais);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert!(faces_com_material(&s, id, a).is_empty());
+}
+
+#[test]
+fn grupo_fechado_pinta_as_sem_material_respeita_a_de_a_e_o_shift_troca_todas() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let m = grupo_fechado_com_uma_face_de_a(a);
+    let (mut s, id) = sessao_de(p, &m);
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 1.0));
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    assert_eq!(faces_com_material(&s, id, a).len(), 1);
+    assert_eq!(s.mensagem(), "Pintado com Tinta B.");
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    assert_eq!(
+        s.mensagem(),
+        "Todas as faces do grupo já têm material. Shift + clique troca todas."
+    );
+    clicar_no_ponto(&mut s, id, ponto, shift);
+    assert_eq!(faces_com_material(&s, id, b).len(), 12);
+    assert!(faces_com_material(&s, id, a).is_empty());
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    s.escolher_no_balde(Balde::SemMaterial);
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Shift + clique tira a pintura do grupo inteiro."
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    clicar_no_ponto(&mut s, id, ponto, shift);
+    assert_eq!(s.mensagem(), "Pintura retirada.");
+    assert!(faces_com_material(&s, id, b).is_empty());
+}
+
+#[test]
+fn grupo_aberto_pinta_dentro_e_recusa_fora_com_a_frase() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    peca(&mut m, v(5.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x < 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 1);
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 4.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 1);
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
+}
+
+#[test]
+fn peca_bloqueada_dentro_do_grupo_fica_como_estava_e_a_frase_diz() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 6);
+    assert_eq!(
+        s.mensagem(),
+        "Pintado com Tinta B. A peça bloqueada ficou como estava."
+    );
+}
+
+#[test]
+fn alt_copia_o_material_da_face_pintada_e_nao_faz_passo() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let m = caixa_toda_de(a);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, face_onde(&m, |_| true)), alt);
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(s.mensagem(), "Material copiado: Tinta A.");
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn alt_numa_face_sem_material_poe_o_balde_em_tirar_e_nao_faz_passo() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, face_onde(&m, |_| true)), alt);
+    assert_eq!(s.balde(), Balde::SemMaterial);
+    assert_eq!(
+        s.mensagem(),
+        "A face está sem material. O balde agora tira a pintura."
+    );
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn alt_dentro_de_grupo_fechado_copia_e_nao_faz_passo() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let m = grupo_fechado_com_uma_face_de_a(a);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x < 1.0)),
+        alt,
+    );
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(s.mensagem(), "Material copiado: Tinta A.");
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn shift_mais_alt_vale_como_alt() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let m = caixa_toda_de(a);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    let shift_alt = Modificadores {
+        shift: true,
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        shift_alt,
+    );
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(faces_com_material(&s, id, a).len(), 6);
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn projeto_so_para_leitura_nao_entra_a_ferramenta_pintar() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.definir_somente_leitura(true);
+    s.definir_ferramenta(Ferramenta::Pintar);
+    assert_ne!(s.ferramenta(), Ferramenta::Pintar);
+    assert_eq!(
+        s.mensagem(),
+        "O projeto está aberto só para leitura: não dá para pintar."
+    );
+}
+
+#[test]
+fn pintar_fora_do_modo_nao_entra() {
+    let mut s = Sessao::nova();
+    s.definir_ferramenta(Ferramenta::Pintar);
+    assert_ne!(s.ferramenta(), Ferramenta::Pintar);
+    assert_eq!(
+        s.mensagem(),
+        "Entre num modelo livre (duplo clique) para pintar."
+    );
+}
+
+#[test]
+fn balde_sobrevive_a_fechar_e_abrir_o_modo() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    s.sair_da_edicao_livre();
+    assert_eq!(s.balde(), Balde::Material(a));
+    entrar_no_modo(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Pintar);
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert!(faces_com_material(&s, id, a).is_empty());
+}
+
+// ---- P9a, balde e desfazer: o material do balde vem do catálogo (passo desfazível) ----
+
+/// Catálogo com uma chapa, "MDF-B18" (MDF Branco 18), para trazer ao projeto por `trazer_material_do_catalogo`.
+fn catalogo_com_uma_chapa() -> catalogo::CatalogoDaEmpresa {
+    catalogo::CatalogoDaEmpresa {
+        materiais: vec![Material {
+            nome: "MDF Branco 18".into(),
+            codigo: "MDF-B18".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: Medida::de_decimos(180),
+                comprimento: Medida::de_decimos(27500),
+                largura: Medida::de_decimos(18500),
+                tem_veio: false,
+                refilo: Medida::ZERO,
+            },
+            cor: Some([200, 200, 200]),
+            textura: None,
+            aparencia: None,
+        }],
+        ..catalogo::CatalogoDaEmpresa::default()
+    }
+}
+
+#[test]
+fn material_do_balde_que_sai_no_desfazer_volta_a_vazio_e_o_refazer_mantem() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    assert_eq!(s.balde(), Balde::Material(mat));
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+    assert_eq!(
+        s.mensagem(),
+        "O material que estava no balde saiu do projeto. Escolha outro."
+    );
+    assert!(s.refazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+}
+
+#[test]
+fn desfazer_so_a_pintura_mantem_o_material_no_balde() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, mat).len(), 1);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_com_material(&s, id, mat).len(), 0);
+    assert_eq!(s.balde(), Balde::Material(mat));
+}
+
+// ---- P9 correções, sentada 1: mensagens de nada mudou, componente, realce e balde ----
+
+#[test]
+fn grupo_bloqueado_sem_mudanca_diz_grupo_bloqueado() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&grupo).expect("grupo").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia o grupo");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.mensagem(), "Grupo bloqueado.");
+}
+
+#[test]
+fn nada_mudou_com_peca_bloqueada_no_grupo_diz_o_motivo_na_ordem_certa() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    let na_peca_c = centro_da_face(&m, face_onde(&m, |x| x > 1.0));
+    clicar_no_ponto(&mut s, id, na_peca_c, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Pintado com Tinta B. A peça bloqueada ficou como estava."
+    );
+    // A de A está bloqueada e sem material; a de C já tem: sem Shift, vale a frase do Shift.
+    clicar_no_ponto(&mut s, id, na_peca_c, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Todas as faces do grupo já têm material. Shift + clique troca todas."
+    );
+    // Com Shift, nada muda e a peça bloqueada é o motivo.
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, na_peca_c, shift);
+    assert_eq!(s.mensagem(), "Há uma peça bloqueada no grupo.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 6);
+}
+
+#[test]
+fn componente_no_grupo_fechado_pinta_o_resto_e_diz_que_o_componente_ficou() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_no_grupo(&mut m, grupo, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    // O topo da caixa do componente (0,6 m a partir da origem dele).
+    clicar_no_ponto(&mut s, id, v(4.3, 0.3, 0.6), Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 12);
+    assert_eq!(
+        s.mensagem(),
+        "Pintado com Tinta B. O componente ficou como estava."
+    );
+}
+
+/// Topo da caixa do componente de origem (4; 0; 0) m (caixa de 0,6 m): onde o clique cai nele.
+const TOPO_DO_COMPONENTE_EM_4: (f64, f64, f64) = (4.3, 0.3, 0.6);
+
+#[test]
+fn componente_solto_sem_grupo_aberto_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    peca(&mut m, v(0.0, 0.0, 0.0));
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn componente_dentro_do_grupo_aberto_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_no_grupo(&mut m, grupo, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn componente_solto_com_grupo_aberto_diz_a_frase_de_fora_do_grupo_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn grupo_fechado_so_com_componentes_diz_componente_nao_se_pinta_sem_passo() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let c1 = modelo_livre::casos::componente_solto(&mut m, v(0.0, 0.0, 0.0));
+    let c2 = modelo_livre::casos::componente_solto(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[c1, c2]);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(&mut s, id, v(0.3, 0.3, 0.6), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Componente não se pinta.");
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn puxar_sobre_componente_solto_diz_aponte_para_uma_face_sem_passo() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    peca(&mut m, v(0.0, 0.0, 0.0));
+    modelo_livre::casos::componente_solto(&mut m, v(4.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.definir_ferramenta(Ferramenta::Puxar);
+    let (x, y, z) = TOPO_DO_COMPONENTE_EM_4;
+    clicar_no_ponto(&mut s, id, v(x, y, z), Modificadores::NENHUM);
+    assert_eq!(s.mensagem(), "Aponte para uma face deste modelo.");
+    assert_eq!(s.desfazer(), None, "sem passo");
+}
+
+#[test]
+fn com_pintar_o_realce_das_faces_escolhidas_some_e_volta_ao_trocar_de_ferramenta() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert!(
+        !s.destaques_livres().is_empty(),
+        "a face escolhida tem realce"
+    );
+    s.definir_ferramenta(Ferramenta::Pintar);
+    assert!(
+        s.destaques_livres().is_empty(),
+        "com Pintar, a face escolhida não tem realce"
+    );
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(!s.destaques_livres().is_empty(), "o realce volta");
+}
+
+#[test]
+fn balde_com_material_que_sai_no_desfazer_fora_do_pintar_nao_escreve_a_frase() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, _id) = sessao_de(p, &m);
+    let (mat, _) = s
+        .trazer_material_do_catalogo(&catalogo_com_uma_chapa(), "MDF-B18", None)
+        .expect("traz do catálogo");
+    s.escolher_no_balde(Balde::Material(mat));
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.balde(), Balde::Vazio);
+    assert_ne!(
+        s.mensagem(),
+        "O material que estava no balde saiu do projeto. Escolha outro."
+    );
+}
+
+#[test]
+fn grupo_com_todas_as_pecas_bloqueadas_sem_mudanca_diz_ha_peca_bloqueada() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        x.groups.get_mut(&pc).expect("c").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia as duas");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.mensagem(), "Há uma peça bloqueada no grupo.");
+}
+
+// ---- P9b, sentada 2: caminho do programa (soltar com desenho), repetições, grupos, bloqueio e Alt ----
+
+/// Arrasta com Pintar do ponto `a` ao ponto `b` (metros, no objeto), como o programa faz no soltar (`soltar_com_desenho`).
+fn arrastar_no_pintar(
+    s: &mut Sessao,
+    id: modelo::Id<ObjetoLivre>,
+    a: DVec3,
+    b: DVec3,
+    mods: Modificadores,
+) {
+    let pa = pixel_do_ponto(s, id, a);
+    let pb = pixel_do_ponto(s, id, b);
+    s.soltar_com_desenho(0, pa, pb, mods, 4.0);
+}
+
+#[test]
+fn shift_pelo_soltar_com_desenho_pinta_a_peca_inteira_num_passo() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    let m = modelo_do(&s, id);
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 0.3));
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    arrastar_no_pintar(&mut s, id, ponto, ponto, shift);
+    assert_eq!(faces_pintadas(&s, id, mat), 6);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+}
+
+#[test]
+fn arrasto_da_face_a_a_b_pinta_so_a_b_num_passo() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    let m = modelo_do(&s, id);
+    let fb = face_onde(&m, |x| x > 0.5);
+    let a = centro_da_face(&m, face_onde(&m, |x| x < 0.1));
+    arrastar_no_pintar(&mut s, id, a, centro_da_face(&m, fb), Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, mat), BTreeSet::from([fb]));
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert!(faces_com_material(&s, id, mat).is_empty());
+}
+
+#[test]
+fn repetir_o_clique_na_mesma_face_nao_faz_passo() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    assert_eq!(faces_pintadas(&s, id, mat), 1);
+    assert_eq!(s.mensagem(), "A face já tem esse material.");
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(s.desfazer(), None);
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+}
+
+#[test]
+fn face_solta_sem_material_tira_a_pintura_num_passo() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let m = caixa_toda_de(a);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, a).len(), 5);
+    assert_eq!(s.mensagem(), "Pintura retirada.");
+    assert_eq!(s.desfazer().as_deref(), Some("Tirar a pintura"));
+    assert_eq!(faces_com_material(&s, id, a).len(), 6);
+}
+
+#[test]
+fn grupo_fechado_segundo_clique_nao_faz_passo_e_desfazer_volta_a_pintura_anterior() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let m = grupo_fechado_com_uma_face_de_a(a);
+    let (mut s, id) = sessao_de(p, &m);
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 1.0));
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Todas as faces do grupo já têm material. Shift + clique troca todas."
+    );
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert!(faces_com_material(&s, id, b).is_empty());
+    assert_eq!(faces_com_material(&s, id, a).len(), 1);
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn grupo_fechado_tirar_sem_shift_nao_faz_passo_e_desfazer_volta_a_pintura_anterior() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let m = grupo_fechado_com_uma_face_de_a(a);
+    let (mut s, id) = sessao_de(p, &m);
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 1.0));
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    s.escolher_no_balde(Balde::SemMaterial);
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(
+        s.mensagem(),
+        "Shift + clique tira a pintura do grupo inteiro."
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 11);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert!(faces_com_material(&s, id, b).is_empty());
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn peca_bloqueada_numa_face_solta_diz_peca_bloqueada() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(s.mensagem(), "Peça bloqueada.");
+}
+
+#[test]
+fn peca_oculta_no_grupo_fechado_e_pintada() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").hidden = true;
+        Ok(())
+    })
+    .expect("oculta a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 12);
+    assert_eq!(s.mensagem(), "Pintado com Tinta B.");
+}
+
+#[test]
+fn shift_fora_do_grupo_aberto_recusa_e_alt_copia_o_material() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let grupo = agrupar_em(&mut m, &[pa, pc]);
+    peca(&mut m, v(5.0, 0.0, 0.0));
+    let fora = face_onde(&m, |x| x > 4.0);
+    pintar(
+        &mut m,
+        &[fora],
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta A fora");
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(grupo);
+    s.escolher_no_balde(Balde::Material(b));
+    let ponto = centro_da_face(&m, fora);
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, ponto, shift);
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(
+        s.mensagem(),
+        "Isso está fora do grupo aberto. Para sair dele, feche o grupo."
+    );
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, ponto, alt);
+    assert_eq!(s.balde(), Balde::Material(a));
+    assert_eq!(s.mensagem(), "Material copiado: Tinta A.");
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn grupo_dentro_de_grupo_fechado_pinta_todos_os_niveis() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let dentro = agrupar_em(&mut m, &[pa, pc]);
+    let pe = peca(&mut m, v(5.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[dentro, pe]);
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0 && x < 3.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 18);
+}
+
+#[test]
+fn esc_com_pintar_volta_a_selecionar_com_o_modo_aberto_e_o_balde_igual() {
+    let (p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(a));
+    s.definir_ferramenta(Ferramenta::Pintar);
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert_eq!(s.editando_livre(), Some(id));
+    assert_eq!(s.balde(), Balde::Material(a));
+}
+
+#[test]
+fn alt_numa_face_de_material_que_saiu_do_projeto_avisa_e_nao_copia() {
+    let (_p, a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let f = face_onde(&m, |_| true);
+    pintar(
+        &mut m,
+        &[f],
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta");
+    let mut so_b = Projeto::novo("Teste");
+    so_b.transacao("materiais", |tx| {
+        Ok(tx.inserir(material("Tinta B", Some([200, 100, 50]))))
+    })
+    .expect("material");
+    let (mut s, id) = sessao_de(so_b, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, f), alt);
+    assert_eq!(s.balde(), Balde::SemMaterial);
+    assert_eq!(
+        s.mensagem(),
+        "O material desta face não está mais no projeto."
+    );
+    assert_eq!(s.desfazer(), None);
+}
+
+#[test]
+fn peca_bloqueada_sem_material_com_a_outra_pintada_diz_o_aviso_do_shift() {
+    let (p, a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    agrupar_em(&mut m, &[pa, pc]);
+    let de_c: Vec<u32> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| centro_da_face(&m, *f).x > 1.0)
+        .collect();
+    pintar(
+        &mut m,
+        &de_c,
+        Some(&Tinta::do_projeto(a, [10, 20, 30])),
+        Quais::Todas,
+        None,
+    )
+    .expect("pinta a peça C");
+    m.operar(None, |x| {
+        x.groups.get_mut(&pa).expect("a").locked = true;
+        Ok(())
+    })
+    .expect("bloqueia a");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::Material(b));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |x| x > 1.0)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, b).len(), 0);
+    assert_eq!(faces_com_material(&s, id, a).len(), 6);
+    assert_eq!(
+        s.mensagem(),
+        "Todas as faces do grupo já têm material. Shift + clique troca todas."
+    );
+}
+
+#[test]
+fn grupo_de_dentro_com_o_de_fora_aberto_pinta_a_face() {
+    let (p, _a, b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    let pa = peca(&mut m, v(0.0, 0.0, 0.0));
+    let pc = peca(&mut m, v(2.0, 0.0, 0.0));
+    let dentro = agrupar_em(&mut m, &[pa, pc]);
+    let pe = peca(&mut m, v(5.0, 0.0, 0.0));
+    let fora = agrupar_em(&mut m, &[dentro, pe]);
+    let (mut s, id) = sessao_de(p, &m);
+    s.abrir_grupo(fora);
+    s.escolher_no_balde(Balde::Material(b));
+    let ponto = centro_da_face(&m, face_onde(&m, |x| x > 1.0 && x < 3.0));
+    clicar_no_ponto(&mut s, id, ponto, Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, b).len(), 1);
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, ponto, shift);
+    assert_eq!(faces_com_material(&s, id, b).len(), 6);
+    assert_eq!(s.mensagem(), "Pintado com Tinta B.");
+}
+
+#[test]
+fn alt_numa_face_com_material_que_nao_e_do_projeto_nao_copia() {
+    let (p, _a, _b) = projeto_com_dois_materiais();
+    let mut m = ModeloLivre::novo();
+    caixa_solta(&mut m, v(0.0, 0.0, 0.0));
+    let f = face_onde(&m, |_| true);
+    m.operar(None, |md| {
+        md.materials
+            .insert("madeira".to_string(), Default::default());
+        md.faces.get_mut(&f).expect("face").material = Some("madeira".to_string());
+        Ok(())
+    })
+    .expect("marca a face com madeira");
+    let (mut s, id) = sessao_de(p, &m);
+    s.escolher_no_balde(Balde::SemMaterial);
+    let alt = Modificadores {
+        alt: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, f), alt);
+    assert_eq!(s.balde(), Balde::SemMaterial);
+    assert_eq!(
+        s.mensagem(),
+        "O material desta face não é do projeto e não dá para copiar."
+    );
+    assert_eq!(s.desfazer(), None);
 }

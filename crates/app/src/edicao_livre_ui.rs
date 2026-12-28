@@ -4,12 +4,58 @@
 
 use editor::fita::EixoMundo;
 use editor::inferencia::{AlvoDaCaptura, TipoCaptura};
-use editor::{Ferramenta, Sessao};
+use editor::{Balde, Ferramenta, Sessao};
 use slint::platform::Key;
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::teclado::tecla_do_slint;
-use crate::{DecoracaoUi, Janela};
+use crate::{DecoracaoUi, Janela, MaterialDoBaldeUi};
+
+/// Uma linha da lista do Pintar no painel: "Sem material" (`sem`, sem cor) ou um material do projeto. `ativo` marca
+/// o que está no balde.
+#[derive(Debug, PartialEq)]
+pub struct LinhaDoBalde {
+    pub nome: String,
+    pub cor: [u8; 3],
+    pub sem: bool,
+    pub ativo: bool,
+}
+
+/// O painel do Pintar: a lista (primeiro "Sem material", depois os materiais na ordem de `materiais_para_pintar`) e o
+/// texto do balde. Função pura, sem Slint, para o teste. Com o projeto sem materiais, a lista só tem "Sem material" e o
+/// texto diz que não há materiais.
+pub fn painel_do_balde(sessao: &Sessao) -> (Vec<LinhaDoBalde>, String) {
+    let materiais = sessao.materiais_para_pintar();
+    let balde = sessao.balde();
+    let mut linhas = vec![LinhaDoBalde {
+        nome: "Sem material".into(),
+        cor: [0, 0, 0],
+        sem: true,
+        ativo: balde == Balde::SemMaterial,
+    }];
+    for m in &materiais {
+        linhas.push(LinhaDoBalde {
+            nome: m.nome.clone(),
+            cor: m.cor,
+            sem: false,
+            ativo: balde == Balde::Material(m.id),
+        });
+    }
+    let texto = if materiais.is_empty() {
+        "O projeto ainda não tem materiais.".into()
+    } else {
+        match balde {
+            Balde::Vazio => "Nenhum: escolha um na lista.".into(),
+            Balde::SemMaterial => "Sem material: tira a pintura.".into(),
+            Balde::Material(id) => materiais
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.nome.clone())
+                .unwrap_or_else(|| "Nenhum: escolha um na lista.".into()),
+        }
+    };
+    (linhas, texto)
+}
 
 fn cor(c: [u8; 4]) -> Color {
     Color::from_rgb_u8(c[0], c[1], c[2])
@@ -65,6 +111,32 @@ fn espelhar_painel(app: &Janela, sessao: &Sessao) {
     let pode = juntar_no_painel(sessao.pode_juntar_livres(), sessao.escolhidos_para_juntar());
     if ui.get_pode_juntar() != pode {
         ui.set_pode_juntar(pode);
+    }
+    // O balde do Pintar (P9b): só com a ferramenta Pintar a lista e o texto do balde existem; fora dela, nada.
+    let pintando = sessao.ferramenta() == Ferramenta::Pintar;
+    if ui.get_pintando() != pintando {
+        ui.set_pintando(pintando);
+    }
+    let (linhas_do_balde, texto_do_balde) = if pintando {
+        painel_do_balde(sessao)
+    } else {
+        (Vec::new(), String::new())
+    };
+    let lista_do_balde: Vec<MaterialDoBaldeUi> = linhas_do_balde
+        .into_iter()
+        .map(|l| MaterialDoBaldeUi {
+            nome: l.nome.into(),
+            cor: Color::from_rgb_u8(l.cor[0], l.cor[1], l.cor[2]),
+            sem: l.sem,
+            ativo: l.ativo,
+        })
+        .collect();
+    let atuais_do_balde: Vec<MaterialDoBaldeUi> = ui.get_materiais_do_balde().iter().collect();
+    if atuais_do_balde != lista_do_balde {
+        ui.set_materiais_do_balde(ModelRc::new(VecModel::from(lista_do_balde)));
+    }
+    if ui.get_balde_texto().as_str() != texto_do_balde {
+        ui.set_balde_texto(texto_do_balde.into());
     }
     let Some(painel) = sessao.painel_da_escolha() else {
         ui.set_em_edicao_livre(false);
@@ -176,7 +248,7 @@ pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
 }
 
 /// A letra de atalho de uma ferramenta do modo, com a caixa do rodapé vazia: L (linha), R (retângulo), C (círculo), E
-/// (borracha), P (puxar), F (contorno), M (mover), Q (girar) e S (escala). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
+/// (borracha), P (puxar), F (contorno), M (mover), Q (girar), S (escala) e B (pintar). `None` fora disso: com texto na caixa a letra é da caixa, e fora do modo ela segue como antes.
 pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
     if sessao.editando_livre().is_none()
         || sessao
@@ -197,6 +269,8 @@ pub fn ferramenta_da_letra(sessao: &Sessao, texto: &str) -> Option<Ferramenta> {
         // Q (Girar) e S (Escala): com a caixa vazia e sem Ctrl. O Ctrl+S é o de salvar, e não chega aqui (ver `ao_digitar`).
         "q" | "Q" => Ferramenta::Girar,
         "s" | "S" => Ferramenta::Escala,
+        // B (Pintar): com a caixa vazia e sem Ctrl. Pinta a face com o material do balde.
+        "b" | "B" => Ferramenta::Pintar,
         _ => return None,
     })
 }
@@ -317,7 +391,7 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::*;
 
     fn seta(k: Key) -> String {
@@ -567,6 +641,8 @@ mod testes {
         assert_eq!(ferramenta_da_letra(&s, "m"), None, "fora do modo");
         assert_eq!(ferramenta_da_letra(&s, "q"), None, "fora do modo");
         assert_eq!(ferramenta_da_letra(&s, "S"), None, "fora do modo");
+        assert_eq!(ferramenta_da_letra(&s, "b"), None, "fora do modo");
+        assert_eq!(ferramenta_da_letra(&s, "B"), None, "fora do modo");
         s.entrar_na_edicao_livre(id).expect("entrar");
         assert_eq!(ferramenta_da_letra(&s, "L"), Some(Ferramenta::Linha));
         assert_eq!(ferramenta_da_letra(&s, "r"), Some(Ferramenta::Retangulo));
@@ -580,6 +656,8 @@ mod testes {
         assert_eq!(ferramenta_da_letra(&s, "Q"), Some(Ferramenta::Girar));
         assert_eq!(ferramenta_da_letra(&s, "s"), Some(Ferramenta::Escala));
         assert_eq!(ferramenta_da_letra(&s, "S"), Some(Ferramenta::Escala));
+        assert_eq!(ferramenta_da_letra(&s, "b"), Some(Ferramenta::Pintar));
+        assert_eq!(ferramenta_da_letra(&s, "B"), Some(Ferramenta::Pintar));
         assert_eq!(ferramenta_da_letra(&s, "x"), None);
         assert_eq!(
             ferramenta_da_letra(&s, "\u{13}"),
@@ -863,6 +941,70 @@ mod testes {
         s.definir_ferramenta(Ferramenta::Linha);
         assert!(tecla(&mut s, &seta(Key::UpArrow)));
         assert_eq!(s.trava_livre(), Some(EixoMundo::Z));
+    }
+
+    /// Projeto com "Tinta B" e "Tinta A", inseridos nessa ordem. A lista do Pintar sai por nome: "Tinta A" primeiro.
+    pub(crate) fn sessao_com_dois_materiais() -> Sessao {
+        use modelo::{Material, Medida, Projeto, TipoMaterial};
+        fn material(nome: &str, cor: [u8; 3]) -> Material {
+            Material {
+                nome: nome.into(),
+                codigo: nome.into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Chapa {
+                    espessura: Medida::de_decimos(180),
+                    comprimento: Medida::de_decimos(27500),
+                    largura: Medida::de_decimos(18500),
+                    tem_veio: false,
+                    refilo: Medida::ZERO,
+                },
+                cor: Some(cor),
+                textura: None,
+                aparencia: None,
+            }
+        }
+        let mut p = Projeto::novo("Teste");
+        p.transacao("materiais", |tx| {
+            tx.inserir(material("Tinta B", [200, 100, 50]));
+            tx.inserir(material("Tinta A", [10, 20, 30]));
+            Ok(())
+        })
+        .expect("materiais");
+        Sessao::com_projeto(p)
+    }
+
+    /// O painel do Pintar nos casos vazio, sem material, material ativo e projeto sem materiais (P9b).
+    #[test]
+    fn painel_do_balde_cobre_vazio_sem_material_material_ativo_e_projeto_sem_materiais() {
+        let vazio = Sessao::nova();
+        let (linhas, texto) = painel_do_balde(&vazio);
+        assert_eq!(linhas.len(), 1, "só Sem material");
+        assert_eq!(linhas[0].nome, "Sem material");
+        assert_eq!(texto, "O projeto ainda não tem materiais.");
+
+        let mut s = sessao_com_dois_materiais();
+        let (linhas, texto) = painel_do_balde(&s);
+        assert_eq!(
+            linhas.iter().map(|l| l.nome.as_str()).collect::<Vec<_>>(),
+            ["Sem material", "Tinta A", "Tinta B"],
+            "por nome"
+        );
+        assert!(linhas[0].sem && !linhas[1].sem);
+        assert!(linhas.iter().all(|l| !l.ativo), "balde vazio");
+        assert_eq!(texto, "Nenhum: escolha um na lista.");
+
+        s.escolher_no_balde(Balde::SemMaterial);
+        let (linhas, texto) = painel_do_balde(&s);
+        assert!(linhas[0].ativo && !linhas[1].ativo);
+        assert_eq!(texto, "Sem material: tira a pintura.");
+
+        let id_b = s.materiais_para_pintar()[1].id;
+        s.escolher_no_balde(Balde::Material(id_b));
+        let (linhas, texto) = painel_do_balde(&s);
+        assert!(!linhas[0].ativo && !linhas[1].ativo && linhas[2].ativo);
+        assert_eq!(texto, "Tinta B");
+        assert_eq!(linhas[2].cor, [200, 100, 50]);
     }
 
     /// Prova de fonte (G4b): o painel preenche e limpa o grupo aberto e o botão Abrir; fora do modo, nada fica.

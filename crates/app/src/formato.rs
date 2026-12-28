@@ -177,6 +177,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "mover" => Ferramenta::Mover,
         "girar" => Ferramenta::Girar,
         "escala" => Ferramenta::Escala,
+        "pintar" => Ferramenta::Pintar,
         _ => return None,
     })
 }
@@ -324,6 +325,19 @@ mod testes {
             "{}",
             escala.dica
         );
+    }
+
+    #[test]
+    fn pintar_tem_o_id_da_paleta_e_a_medida_de_medidas() {
+        // O Pintar (B) é o botão "pintar" da paleta; a caixa do rodapé diz "Medidas", como a do Selecionar.
+        assert_eq!(ferramenta_do_id("pintar"), Some(Ferramenta::Pintar));
+        let info = info(Ferramenta::Pintar, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("pintar", "Aplicar material", "Medidas")
+        );
+        assert!(info.dica.contains("Shift"), "{}", info.dica);
+        assert!(info.dica.contains("Alt"), "{}", info.dica);
     }
 
     #[test]

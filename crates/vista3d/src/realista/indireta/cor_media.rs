@@ -26,11 +26,18 @@
 //! inteiro: a BVH é refeita a cada mudança da cena e a média de uma textura não muda. Uma textura
 //! que não pode ser lida (foto ruim) também fica guardada (`None`) e a aparência cai na `cor_base`,
 //! como a fase A.
+//!
+//! # Outros usos
+//!
+//! A mesma média dá a cor de um material sem cor cadastrada na Maquete e no painel do Pintar
+//! (`cor_na_cena`, em `cena.rs`): a média da foto, em luz linear, volta para sRGB ao guardar
+//! ([`cor_srgb`]). O preparo (`preparar_cores_das_fotos`, em `cena.rs`) enche este cache ao abrir o projeto, para
+//! a primeira montagem não ler as fotos uma a uma.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::realista::texturas::mips::srgb8_para_linear;
+use crate::realista::texturas::mips::{linear_para_srgb8, srgb8_para_linear};
 use crate::realista::texturas::{FonteTextura, TexturaCena, gerar, imagem};
 
 /// O lado da grade em que as texturas geradas são avaliadas. 512 dá um texel de ~2 mm nas peças de
@@ -90,6 +97,12 @@ static CACHE: OnceLock<CacheDeCores> = OnceLock::new();
 /// A cor média da textura, do cache do processo (calculada na primeira vez).
 pub fn cor_media(textura: &TexturaCena) -> Option<CorMedia> {
     cor_media_em(CACHE.get_or_init(Default::default), textura, &calcular)
+}
+
+/// A cor média da textura em sRGB de 8 bits por canal, para a cor de uma aparência (a média é em luz
+/// linear; só volta para sRGB ao guardar). `None` se a textura não pôde ser lida.
+pub fn cor_srgb(textura: &TexturaCena) -> Option<[u8; 3]> {
+    cor_media(textura).map(|m| m.base.map(linear_para_srgb8))
 }
 
 /// [`cor_media`] com o cache e a conta dados (os testes passam um cache local e uma conta que

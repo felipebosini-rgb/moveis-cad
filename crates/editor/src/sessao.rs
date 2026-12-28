@@ -832,7 +832,7 @@ pub struct Sessao {
     /// A impressão de geometria de cada malha limpa já medida (ver `importar::buscar_com_cache`).
     impressoes_de_geometria: importar::ImpressoesDeGeometria,
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
-    chaves_das_texturas: vista3d::ChavesDasTexturas,
+    chaves_das_texturas: std::cell::RefCell<vista3d::ChavesDasTexturas>,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
     /// Bytes JSON opacos dos laudos carregados do `.axarq` ou registrados na sessão
     /// (nome `<hash>-<mm>-v<versao>.json` → bytes).
@@ -1390,6 +1390,13 @@ impl Sessao {
             }
         }
         s.invalidar_cena();
+        // As médias das fotos saem em paralelo aqui, na thread da abertura, inclusive as dos materiais
+        // sem uso, para ligar o Pintar não parar a tela.
+        vista3d::cena::preparar_cores_das_fotos(
+            &s.projeto,
+            &s.imagens,
+            s.chaves_das_texturas.get_mut(),
+        );
         s.enquadrar_tudo();
         s.atualizar_malhas_livres();
         for (nome, motivo) in s.modelos_livres_ilegiveis() {
@@ -1827,7 +1834,7 @@ impl Sessao {
             &self.importadas,
             &self.imagens,
             &malhas_livres,
-            &mut self.chaves_das_texturas,
+            self.chaves_das_texturas.get_mut(),
         );
         // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
         if self.configuracao.modo_de_trabalho() == crate::configuracao::ModoDeTrabalho::Arquitetura

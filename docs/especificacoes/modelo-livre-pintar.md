@@ -15,7 +15,11 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 ## Como o arquivo guarda
 
 - A face cita o material pelo nome `mat-projeto:<id>` (`modelo::nome_do_material_do_projeto`). A entrada fica na tabela `materials` do modelo livre.
-- A entrada leva uma cor de reserva: a cor que a vista usa para o material (`cor_do_material`), atualizada a cada pintura.
+- A entrada leva uma cor de reserva: a cor que a vista usa para o material, atualizada a cada pintura. O painel do Pintar mostra a mesma cor. Ela sai de `cor_na_cena`, nesta ordem:
+  1. a cor cadastrada no material (`cor`);
+  2. sem cor cadastrada, mas com foto do catálogo que se pode ler: a média da foto, em luz linear, de volta para sRGB (`cor_media`);
+  3. senão, a cor que o nome do material dá.
+  O porquê da média em luz linear: a média dos bytes escurece, porque a tela não soma luz de forma proporcional ao byte. Meio preto e meio branco reflete metade da luz, que é o cinza 188 e não o 128.
 - O arquivo segue o formato 28 (`modelo::VERSAO_FORMATO`).
 - Faxina: depois de cada operação, saem da tabela as entradas `mat-projeto:` que nenhuma face cita. Entrada sem esse prefixo nunca sai. O desfazer devolve a entrada.
 
@@ -24,6 +28,9 @@ Como o Pintar aplica material nas faces, o que o arquivo guarda e o que a vista 
 - Cor, foto e tamanho vêm do material do projeto, lidos ao montar a cena. Trocar um deles no projeto muda a face sem refazer a malha, porque a malha guarda a referência ao material e não a cor.
 - Foto: em tamanho real, com a medida cadastrada no material (`aparencia.tamanho_mm`); sem ela, a do tipo de material (`vista3d::cena::tamanho_padrao_da_foto`). É a mesma regra da chapa.
 - Material apagado do projeto: a face usa a aparência de reserva da malha (a cor de reserva).
+- Piso e forro do cômodo têm cor fixa (`COR_PISO` e `COR_FORRO`, em `obra.rs`) e não mudam com o material.
+- No iPad (`web`), a cena é montada sem as fotos (`CenaVista::montar`, sem imagens do catálogo): lá a face pintada continua com a cor do nome, como antes.
+- A média de cada foto é calculada uma vez, ao abrir o projeto (`vista3d::cena::preparar_cores_das_fotos`) ou ao trazer o material, e fica guardada no cache do processo (`cor_media`) até fechar o programa.
 
 ## O veio
 

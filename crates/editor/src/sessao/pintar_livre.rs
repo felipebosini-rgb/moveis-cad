@@ -8,7 +8,7 @@ use modelo::{Id, Material, PREFIXO_DO_MATERIAL_DO_PROJETO, nome_do_material_do_p
 use modelo_livre::AlvoRef;
 use modelo_livre::grupos::{Bloqueio, bloqueio_do_grupo, expandir_grupo};
 use modelo_livre::pintar::{Pintado, Quais, Tinta, pintar};
-use vista3d::cena::cor_do_material;
+use vista3d::cena::cor_na_cena;
 
 use crate::escolha::RegraDeGrupo;
 use crate::mouse::Modificadores;
@@ -76,6 +76,16 @@ impl Sessao {
         self.mensagem.clear();
     }
 
+    /// A cor de um material na vista (painel e tinta): a cadastrada; senão a média da foto do catálogo; senão a do
+    /// nome. As chaves das fotos ficam na sessão, porque o painel se refaz a cada mudança da tela.
+    fn cor_do_material_na_vista(&self, m: &Material) -> [u8; 4] {
+        cor_na_cena(
+            Some(m),
+            &self.imagens,
+            &mut self.chaves_das_texturas.borrow_mut(),
+        )
+    }
+
     /// Os materiais do projeto para o painel do Pintar: por nome (sem diferença de maiúscula; empate, pelo id), com a
     /// cor que a vista usa para eles.
     pub fn materiais_para_pintar(&self) -> Vec<MaterialParaPintar> {
@@ -84,7 +94,7 @@ impl Sessao {
             .materiais()
             .iter()
             .map(|(id, m)| {
-                let c = cor_do_material(Some(m));
+                let c = self.cor_do_material_na_vista(m);
                 MaterialParaPintar {
                     id,
                     nome: m.nome.clone(),
@@ -150,7 +160,7 @@ impl Sessao {
                     self.mensagem = FRASE_SAIU_DO_PROJETO.to_owned();
                     return;
                 };
-                let c = cor_do_material(Some(material));
+                let c = self.cor_do_material_na_vista(material);
                 (
                     Some(Tinta::do_projeto(id, [c[0], c[1], c[2]])),
                     Some(material.nome.clone()),

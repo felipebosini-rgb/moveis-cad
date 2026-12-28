@@ -9,7 +9,10 @@ textos inventados no lugar dos .rs.
 
 import importlib.util
 import json
+import os
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -265,17 +268,14 @@ class ProgramasDeMesmoNomeTeste(unittest.TestCase):
 
 
 class FalharamTeste(unittest.TestCase):
-    def test_programa_que_caiu_sem_nome_conta_um(self):
-        self.assertEqual(testar.total_falharam(0, [], False), 1)
+    def test_programa_que_falhou_com_contagem_zero_conta_um(self):
+        self.assertEqual(testar.total_falharam(0, False), 1)
 
-    def test_programa_que_passou_do_limite_sem_nome_conta_um(self):
-        self.assertEqual(testar.total_falharam(0, [], False), 1)
-
-    def test_com_nomes_vale_a_contagem_dos_testes(self):
-        self.assertEqual(testar.total_falharam(2, ["a", "b"], False), 2)
+    def test_com_contagem_do_libtest_vale_a_contagem(self):
+        self.assertEqual(testar.total_falharam(2, False), 2)
 
     def test_programa_ok_nao_conta(self):
-        self.assertEqual(testar.total_falharam(0, [], True), 0)
+        self.assertEqual(testar.total_falharam(0, True), 0)
 
 
 class SaidaPorLinhaTeste(unittest.TestCase):
@@ -308,6 +308,189 @@ class ListasDeMedicaoTeste(unittest.TestCase):
         self.assertIn(("vista3d", "indireta_vista_gpu"), testar.SOZINHOS)
         self.assertIn(("vista3d", "indireta_gpu"), testar.SOZINHOS)
         self.assertNotIn(("vista3d", "indireta_vista_gpu"), testar.PESADOS)
+
+
+class ProgramasDoJsonTeste(unittest.TestCase):
+    def test_so_entra_o_executavel_de_teste_de_pacote_conhecido(self):
+        caminho = str(Path("/r/crates/croqui/Cargo.toml").resolve())
+        pacote_croqui = testar.Pacote("croqui", "crates/croqui", "1.0.0", manifesto=caminho)
+        base = {"reason": "compiler-artifact", "manifest_path": caminho, "profile": {"test": True}}
+        bom = dict(base, executable="/t/croqui-abc", target={"name": "croqui", "kind": ["lib"]})
+        sem_executavel = dict(base, executable=None, target={"name": "x", "kind": ["test"]})
+        sem_teste = dict(base, profile={"test": False}, executable="/t/y", target={"name": "y", "kind": ["test"]})
+        desconhecido = dict(
+            bom, manifest_path="/outro/Cargo.toml", executable="/t/z", target={"name": "z", "kind": ["test"]}
+        )
+        saida = "\n".join(
+            [
+                json.dumps(bom),
+                json.dumps(sem_executavel),
+                json.dumps(sem_teste),
+                "{não é json",
+                json.dumps(desconhecido),
+                json.dumps({"reason": "compiler-build-finished"}),
+            ]
+        )
+        programas = testar.programas_do_json(saida, {caminho: pacote_croqui})
+        self.assertEqual([(p.pacote, p.alvo, p.executavel) for p in programas], [("croqui", "croqui", "/t/croqui-abc")])
+
+
+class AlvosQueFaltaramTeste(unittest.TestCase):
+    def pacote_app(self):
+        alvos = (
+            testar.Alvo("axiordos-arq", ("bin",)),
+            testar.Alvo("quebrou", ("test",)),
+            testar.Alvo("leitura_rvt", ("test",), exige=("rvt",)),
+            testar.Alvo("desligado", ("test",), testa=False),
+            testar.Alvo("exemplo", ("example",)),
+        )
+        return testar.Pacote("app", "crates/app", alvos=alvos)
+
+    def test_alvo_sem_exige_que_nao_virou_programa_conta_como_nao_compilou(self):
+        programas = [testar.Programa("app", "axiordos-arq", ("bin",), "/e/a", "/r/app", "1.0.0")]
+        sem, com = testar.alvos_que_faltaram(["app"], [self.pacote_app()], programas)
+        self.assertEqual([(p, a.nome) for p, a in sem], [("app", "quebrou")])
+        self.assertEqual(com, [("app", self.pacote_app().alvos[2])])
+
+    def test_alvo_com_exige_sem_programa_e_so_nao_rodou(self):
+        programas = [
+            testar.Programa("app", "axiordos-arq", ("bin",), "/e/a", "/r/app", "1.0.0"),
+            testar.Programa("app", "quebrou", ("test",), "/e/q", "/r/app", "1.0.0"),
+        ]
+        sem, com = testar.alvos_que_faltaram(["app"], [self.pacote_app()], programas)
+        self.assertEqual(sem, [])
+        self.assertEqual([a.nome for _, a in com], ["leitura_rvt"])
+        self.assertEqual(
+            testar.linha_nao_rodou(testar.rotulo("app", "leitura_rvt", ("test",)), ("rvt",)),
+            "NÃO RODOU: app::leitura_rvt (precisa de --features rvt)",
+        )
+
+    def test_pacote_nao_escolhido_nao_conta(self):
+        sem, com = testar.alvos_que_faltaram(["outro"], [self.pacote_app()], [])
+        self.assertEqual((sem, com), ([], []))
+
+
+class ResultadoDeUmProgramaTeste(unittest.TestCase):
+    LOG = Path("/tmp/nao-usado.log")
+    REPETIR = "cargo test -p x --locked"
+
+    def test_caiu_com_codigo_menos_onze(self):
+        res = testar._resultado("x::y", -11, "running 2 tests\n", False, 1.0, self.LOG, self.REPETIR)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.motivo, "terminou com código -11")
+        self.assertEqual(res.falharam, 1)
+
+    def test_codigo_zero_sem_linha_de_resultado_falha(self):
+        res = testar._resultado("x::y", 0, "olá\n", False, 1.0, self.LOG, self.REPETIR)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.motivo, "não mostrou resultado de teste")
+        self.assertEqual(res.falharam, 1)
+
+    def test_nenhum_teste_rodou_continua_ok_com_aviso(self):
+        saida = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        res = testar._resultado("x::y", 0, saida, False, 1.0, self.LOG, self.REPETIR)
+        self.assertTrue(res.ok)
+        self.assertEqual(res.aviso, "nenhum teste rodou")
+        self.assertEqual(res.falharam, 0)
+
+    def test_documentacao_nao_leva_o_aviso(self):
+        saida = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        res = testar._resultado("documentação", 0, saida, False, 1.0, self.LOG, self.REPETIR, documentacao=True)
+        self.assertEqual(res.aviso, "")
+
+    def test_passou_do_limite_conta_um_e_diz_o_motivo(self):
+        res = testar._resultado("x::y", -9, "", True, 1800.0, self.LOG, self.REPETIR)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.motivo, "passou de 30 min")
+        self.assertEqual(res.falharam, 1)
+
+    def test_falha_com_nome_leva_o_nome_no_comando(self):
+        saida = (
+            "test a ... FAILED\n"
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+        res = testar._resultado("x::y", 101, saida, False, 1.0, self.LOG, self.REPETIR)
+        self.assertEqual(res.falharam, 1)
+        self.assertEqual(res.repetir, self.REPETIR + " -- a")
+
+
+class NomesQueFalharamTeste(unittest.TestCase):
+    def test_bloco_de_falhas_entra_sem_repetir(self):
+        saida = (
+            "running 2 tests\n"
+            "test a ... FAILED\n"
+            "test x - should panic ... FAILED\n"
+            "\n"
+            "failures:\n"
+            "\n"
+            "---- a stdout ----\n"
+            "erro\n"
+            "\n"
+            "failures:\n"
+            "    a\n"
+            "    x - should panic\n"
+            "\n"
+            "test result: FAILED. 0 passed; 2 failed; 0 ignored\n"
+        )
+        self.assertEqual(testar.nomes_que_falharam(saida), ["a", "x"])
+
+    def test_nome_so_no_bloco_de_falhas_entra(self):
+        saida = "failures:\n    b\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"
+        self.assertEqual(testar.nomes_que_falharam(saida), ["b"])
+
+
+class ComandoDeRepetirTeste(unittest.TestCase):
+    def test_no_maximo_cinco_nomes_e_com_aspas_quando_precisa(self):
+        base = "cargo test -p x --locked --test y"
+        nomes = ["a b", "c", "d", "e", "f", "g"]
+        self.assertEqual(testar.comando_de_repetir(base, nomes), base + " -- 'a b' c d e f")
+
+    def test_sem_nomes_fica_so_a_base(self):
+        base = "cargo test -p x --locked --test y"
+        self.assertEqual(testar.comando_de_repetir(base, []), base)
+
+    def test_prefixo_de_pilha_so_no_linux(self):
+        prefixo = testar.prefixo_de_repetir()
+        if sys.platform == "linux":
+            self.assertIn("RUST_MIN_STACK=524288", prefixo)
+        else:
+            self.assertEqual(prefixo, "")
+
+    def test_compilacao_so_com_tests(self):
+        comando = testar.comando_de_compilacao(["modelo"])
+        self.assertIn("--tests", comando)
+        self.assertNotIn("--lib", comando)
+        self.assertNotIn("--bins", comando)
+
+
+class LimiteDeTempoTeste(unittest.TestCase):
+    ROTEIRO_COM_NETO = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "time.sleep(60)\n"
+    )
+
+    def test_filho_que_herda_a_saida_nao_segura_o_limite(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            log = Path(pasta) / "saida.log"
+            inicio = time.monotonic()
+            _, estouro, _ = testar.executar_com_limite(
+                [sys.executable, "-c", self.ROTEIRO_COM_NETO], pasta, dict(os.environ), 1, log
+            )
+            decorrido = time.monotonic() - inicio
+        self.assertTrue(estouro)
+        self.assertLess(decorrido, 10)
+
+    def test_programa_que_termina_grava_a_saida_no_log(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            log = Path(pasta) / "saida.log"
+            codigo, estouro, _ = testar.executar_com_limite(
+                [sys.executable, "-c", "print('oi')"], pasta, dict(os.environ), 30, log
+            )
+            texto = log.read_text(encoding="utf-8")
+        self.assertEqual(codigo, 0)
+        self.assertFalse(estouro)
+        self.assertEqual(texto.strip(), "oi")
 
 
 if __name__ == "__main__":

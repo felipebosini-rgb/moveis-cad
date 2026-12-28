@@ -7,13 +7,15 @@ Sem opção, testa os pacotes afetados pelos arquivos mudados em relação a --b
 os commits do ramo, o que está preparado e o que não está, e os arquivos novos. Com -p, só os pacotes
 citados, sem os dependentes. Com --tudo, todos menos o openskp. --listar mostra os pacotes e sai.
 
-Compila tudo de uma vez (cargo test --no-run), roda cada programa na pasta do pacote dele, --vez de
-cada vez; os da lista SOZINHOS (que medem tempo com limite curto) rodam depois, um por vez; por fim os
-testes de documentação. Só biblioteca padrão do Python.
+Compila tudo de uma vez (cargo test --no-run --tests), roda cada programa na pasta do pacote dele, --vez
+de cada vez; os da lista SOZINHOS (que medem tempo com limite curto, ou o tempo da placa de vídeo) rodam
+depois, um por vez; por fim os testes de documentação. Alvo de teste que não virou programa aparece como
+NÃO COMPILOU (conta como falha) ou, se pede uma chave (required-features), como NÃO RODOU (não conta).
+Só biblioteca padrão do Python.
 
 Saída 0: tudo passou ou nenhum pacote foi afetado. Saída 1: algo falhou. Saída 2: erro de uso ou de
 ambiente (sem git, base inexistente, pacote que não existe, nome da lista SOZINHOS ou PESADOS que não
-existe mais no cargo metadata).
+existe mais no cargo metadata). Saída 130: interrompido com Ctrl+C (os programas abertos são mortos).
 """
 
 import argparse
@@ -21,8 +23,11 @@ import concurrent.futures
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -35,6 +40,8 @@ TIPOS_DE_BIBLIOTECA = ("lib", "rlib", "cdylib")
 TEMPO_LIMITE_SEGUNDOS = 1800
 VEZ_MAXIMO_PADRAO = 4
 PILHA_DO_GITHUB = "524288"
+PREFIXO_DE_PILHA_NO_LINUX = 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env RUST_MIN_STACK=524288" '
+MAXIMO_NOMES_NO_COMANDO = 5
 LINHAS_DO_LOG_NO_ERRO = 40
 VARIAVEIS_DE_BUILD = {
     "CARGO_INCREMENTAL": "0",
@@ -71,6 +78,10 @@ PESADOS = (
     ("reconhecimento", "sinteticos"), ("croqui", "gestos"), ("modelo_livre", "transformar"),
 )
 
+# Processos vivos, para o Ctrl+C matar antes de sair.
+_VIVOS = set()
+_TRAVA_DOS_VIVOS = threading.Lock()
+
 
 def sufixo_do_tipo(tipos):
     """Diferencia a biblioteca e o binário de mesmo nome no pacote; os de tests/ não ganham sufixo."""
@@ -91,9 +102,11 @@ def nome_do_log(pacote, alvo, tipos):
     return f"{pacote}__{alvo}" + (f"__{sufixo}" if sufixo else "") + ".log"
 
 
-def total_falharam(falhas_contadas, nomes, ok):
-    """Testes que falharam. Programa que falhou sem nome de teste (caiu, passou do limite) conta 1."""
-    return falhas_contadas + (0 if ok or nomes else 1)
+def total_falharam(falhas_contadas, ok):
+    """Testes que falharam. Programa que falhou com a contagem do libtest zerada conta 1."""
+    if ok:
+        return 0
+    return falhas_contadas if falhas_contadas else 1
 
 
 def preparar_saida(fluxo):
@@ -110,6 +123,9 @@ class ErroDeTestes(Exception):
 class Alvo:
     nome: str
     tipos: tuple
+    testa: bool = True
+    documenta: bool = True
+    exige: tuple = ()  # required-features: sem elas o alvo não é compilado
 
 
 @dataclass(frozen=True)
@@ -149,6 +165,7 @@ class Resultado:
     segundos: float
     ultimas_linhas: str
     repetir: str
+    aviso: str = ""
 
 
 @dataclass
@@ -156,6 +173,7 @@ class Contagem:
     passaram: int
     falharam: int
     ignorados: int
+    achou: bool = False  # houve pelo menos uma linha `test result:`
 
 
 # ---------- Leitura do cargo metadata ----------
@@ -177,7 +195,16 @@ def pacotes_do_metadata(meta, raiz):
             tipo = "dev" if d.get("kind") == "dev" else "normal"
             if dependencias.get(d["name"]) != "normal":
                 dependencias[d["name"]] = tipo
-        alvos = tuple(Alvo(t["name"], tuple(t["kind"])) for t in p["targets"])
+        alvos = tuple(
+            Alvo(
+                nome=t["name"],
+                tipos=tuple(t["kind"]),
+                testa=t.get("test", True),
+                documenta=t.get("doctest", True),
+                exige=tuple(t.get("required-features") or ()),
+            )
+            for t in p["targets"]
+        )
         pacotes.append(
             Pacote(
                 nome=p["name"],
@@ -300,8 +327,8 @@ def afetados(arquivos, pacotes, le_texto):
     Regras: (1) raiz do cargo ou rust-toolchain muda tudo menos openskp; (2) arquivo na pasta de um
     pacote muda esse pacote; (3) arquivo fora de pacote muda os que citam o nome dele ou a primeira
     pasta; (4) fecho: quem depende (normal) entra, depois quem depende por dev, uma vez só;
-    (5) quem lê, pelo nome da pasta, um pacote com arquivo mudado na própria pasta entra, sem
-    continuar a partir dele. O openskp só entra se um arquivo dele mudou.
+    (5) quem lê, pelo nome da pasta, um pacote com arquivo mudado na própria pasta (regra 2) entra,
+    sem continuar a partir dele. O openskp só entra se um arquivo dele mudou.
     """
     por_nome = {p.nome: p for p in pacotes}
     muda_tudo = False
@@ -360,6 +387,35 @@ def afetados(arquivos, pacotes, le_texto):
     return sorted(conjunto)
 
 
+def _e_alvo_de_teste(tipos):
+    return bool(set(tipos) & set(TIPOS_DE_BIBLIOTECA)) or "bin" in tipos or "test" in tipos
+
+
+def alvos_que_faltaram(escolhidos, pacotes, programas):
+    """(sem_exige, com_exige): alvos dos pacotes escolhidos (biblioteca, bin ou test, com testa) que deviam
+    ter programa e não têm. Cada um é (nome do pacote, Alvo). Com exige, é só falta de chave."""
+    prontos = {(p.pacote, p.alvo, sufixo_do_tipo(p.tipos)) for p in programas}
+    sem_exige, com_exige = [], []
+    for pacote in pacotes:
+        if pacote.nome not in escolhidos:
+            continue
+        for alvo in pacote.alvos:
+            if not alvo.testa or not _e_alvo_de_teste(alvo.tipos):
+                continue
+            if (pacote.nome, alvo.nome, sufixo_do_tipo(alvo.tipos)) in prontos:
+                continue
+            (com_exige if alvo.exige else sem_exige).append((pacote.nome, alvo))
+    return sem_exige, com_exige
+
+
+def linha_nao_compilou(titulo):
+    return f"NÃO COMPILOU: {titulo}"
+
+
+def linha_nao_rodou(titulo, exige):
+    return f"NÃO RODOU: {titulo} (precisa de --features {','.join(exige)})"
+
+
 # ---------- Fila, tempos e formatação ----------
 
 
@@ -396,14 +452,39 @@ def contar_resultados(saida):
         passaram=sum(int(p) for p, _, _ in achados),
         falharam=sum(int(f) for _, f, _ in achados),
         ignorados=sum(int(i) for _, _, i in achados),
+        achou=bool(achados),
     )
 
 
-def nomes_que_falharam(saida):
+def _sem_should_panic(nome):
+    return re.sub(r" - should panic$", "", nome)
+
+
+def _nomes_do_ultimo_bloco_de_falhas(saida):
+    """Nomes do último bloco `failures:` do libtest: linhas com 4 espaços, até a linha em branco."""
+    linhas = saida.splitlines()
+    inicio = None
+    for i, linha in enumerate(linhas):
+        if linha == "failures:":
+            inicio = i
+    if inicio is None:
+        return []
     nomes = []
-    for achado in re.finditer(r"^test (.+?) \.\.\. FAILED\s*$", saida, re.M):
-        nomes.append(re.sub(r" - should panic$", "", achado.group(1)))
+    for linha in linhas[inicio + 1:]:
+        if not linha.startswith("    ") or not linha.strip():
+            break
+        nomes.append(_sem_should_panic(linha.strip()))
     return nomes
+
+
+def nomes_que_falharam(saida):
+    """Linhas `test NOME ... FAILED` e o último bloco `failures:`, sem repetir nomes."""
+    nomes = [
+        _sem_should_panic(achado.group(1))
+        for achado in re.finditer(r"^test (.+?) \.\.\. FAILED\s*$", saida, re.M)
+    ]
+    nomes += _nomes_do_ultimo_bloco_de_falhas(saida)
+    return list(dict.fromkeys(nomes))
 
 
 def formatar_segundos(segundos):
@@ -438,11 +519,21 @@ def comando_para_repetir(pacote, alvo, tipos):
     return f"cargo test -p {pacote} --locked {escolha}"
 
 
-def comando_de_compilacao(escolhidos, tem_lib):
-    comando = ["cargo", "test", "--no-run", "--locked"]
-    if tem_lib:
-        comando.append("--lib")
-    comando += ["--bins", "--tests"]
+def prefixo_de_repetir():
+    """No Linux, a pilha de 512 KiB vai pelo runner do cargo (a variável solta chegaria ao rustc)."""
+    return PREFIXO_DE_PILHA_NO_LINUX if sys.platform == "linux" else ""
+
+
+def comando_de_repetir(base, nomes):
+    if not nomes:
+        return base
+    return base + " -- " + " ".join(shlex.quote(nome) for nome in nomes[:MAXIMO_NOMES_NO_COMANDO])
+
+
+def comando_de_compilacao(escolhidos):
+    """Só `--tests`: já inclui a biblioteca e os binários como programas de teste, e não força `--lib`
+    (que passaria por cima de `test = false`, como no openskp)."""
+    comando = ["cargo", "test", "--no-run", "--locked", "--tests"]
     for nome in escolhidos:
         comando += ["-p", nome]
     comando += ["--message-format", "json-render-diagnostics"]
@@ -492,68 +583,108 @@ def ambiente_de_build():
     return ambiente
 
 
-def _executar_capturando(comando, cwd, ambiente):
-    """Roda o comando com stdout e stderr juntos. Passou do limite: mata e devolve estouro=True."""
-    inicio = time.monotonic()
+def _matar(processo):
+    """Mata o grupo do processo (no Linux, ele abre uma sessão própria); nos outros sistemas, só o processo."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(processo.pid, signal.SIGKILL)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
     try:
-        processo = subprocess.Popen(
-            comando,
-            cwd=cwd,
-            env=ambiente,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError as erro:
-        return 127, f"não consegui rodar {comando[0]}: {erro}", False, time.monotonic() - inicio
-    try:
-        saida, _ = processo.communicate(timeout=TEMPO_LIMITE_SEGUNDOS)
-        estouro = False
-    except subprocess.TimeoutExpired:
         processo.kill()
-        saida, _ = processo.communicate()
-        estouro = True
-    return processo.returncode, saida or "", estouro, time.monotonic() - inicio
+    except OSError:
+        pass
 
 
-def _resultado(titulo, codigo, saida, estouro, segundos, pasta_saida, arquivo_do_log, repetir_base):
+def matar_vivos():
+    with _TRAVA_DOS_VIVOS:
+        vivos = list(_VIVOS)
+    for processo in vivos:
+        _matar(processo)
+
+
+def executar_com_limite(comando, cwd, ambiente, limite, caminho_log):
+    """Roda o comando com stdout e stderr no arquivo `caminho_log`, sem pipe: um neto que herda a saída
+    não segura a espera. Passou do limite: mata e devolve estouro=True. Devolve (código, estouro, segundos)."""
+    inicio = time.monotonic()
+    with open(caminho_log, "w", encoding="utf-8", errors="replace") as saida:
+        try:
+            processo = subprocess.Popen(
+                comando,
+                cwd=cwd,
+                env=ambiente,
+                stdout=saida,
+                stderr=subprocess.STDOUT,
+                start_new_session=hasattr(os, "killpg"),
+            )
+        except OSError as erro:
+            saida.write(f"não consegui rodar {comando[0]}: {erro}\n")
+            return 127, False, time.monotonic() - inicio
+        with _TRAVA_DOS_VIVOS:
+            _VIVOS.add(processo)
+        try:
+            try:
+                processo.wait(timeout=limite)
+                estouro = False
+            except subprocess.TimeoutExpired:
+                _matar(processo)
+                processo.wait()
+                estouro = True
+            except KeyboardInterrupt:
+                _matar(processo)
+                processo.wait()
+                raise
+        finally:
+            with _TRAVA_DOS_VIVOS:
+                _VIVOS.discard(processo)
+    return processo.returncode, estouro, time.monotonic() - inicio
+
+
+def _resultado(titulo, codigo, saida, estouro, segundos, log, repetir_base, documentacao=False):
     contagem = contar_resultados(saida)
     nomes = nomes_que_falharam(saida)
-    log = pasta_saida / arquivo_do_log
-    log.write_text(saida, encoding="utf-8")
+    ok = codigo == 0 and not estouro and contagem.achou
     if estouro:
         motivo = "passou de 30 min"
     elif codigo != 0 and not nomes:
         motivo = f"terminou com código {codigo}"
+    elif codigo == 0 and not contagem.achou:
+        motivo = "não mostrou resultado de teste"
     else:
         motivo = ""
-    repetir = repetir_base + (f" -- {nomes[0]}" if nomes else "")
+    aviso = ""
+    if ok and not documentacao and contagem.passaram == contagem.falharam == contagem.ignorados == 0:
+        aviso = "nenhum teste rodou"
     return Resultado(
         rotulo=titulo,
-        ok=codigo == 0 and not estouro,
+        ok=ok,
         passaram=contagem.passaram,
-        falharam=total_falharam(contagem.falharam, nomes, codigo == 0 and not estouro),
+        falharam=total_falharam(contagem.falharam, ok),
         ignorados=contagem.ignorados,
         nomes_que_falharam=nomes,
         motivo=motivo,
         log=log,
         segundos=segundos,
         ultimas_linhas="\n".join(saida.splitlines()[-LINHAS_DO_LOG_NO_ERRO:]),
-        repetir=repetir,
+        repetir=comando_de_repetir(repetir_base, nomes),
+        aviso=aviso,
     )
 
 
-def rodar_programa(programa, ambiente):
-    """Roda o executável de teste na pasta do pacote. Devolve (código, saída, estouro, segundos)."""
+def rodar_programa(programa, ambiente, pasta_saida):
+    """Roda o executável de teste na pasta do pacote. Devolve (código, estouro, segundos, caminho do log)."""
     env = dict(ambiente)
     env["CARGO_MANIFEST_DIR"] = programa.pasta
     env["CARGO_PKG_NAME"] = programa.pacote
     env["CARGO_PKG_VERSION"] = programa.versao
-    if programa.pacote != OPENSKP:
+    if sys.platform == "linux" and programa.pacote != OPENSKP:
         env.setdefault("RUST_MIN_STACK", PILHA_DO_GITHUB)
-    return _executar_capturando([programa.executavel], programa.pasta, env)
+    log = pasta_saida / nome_do_log(programa.pacote, programa.alvo, programa.tipos)
+    codigo, estouro, segundos = executar_com_limite(
+        [programa.executavel], programa.pasta, env, TEMPO_LIMITE_SEGUNDOS, log
+    )
+    return codigo, estouro, segundos, log
 
 
 def linha_de_resultado(resultado):
@@ -564,6 +695,8 @@ def linha_de_resultado(resultado):
     )
     if resultado.motivo:
         texto += f"  {resultado.motivo}"
+    if resultado.aviso:
+        texto += f"  {resultado.aviso}"
     return texto
 
 
@@ -578,12 +711,13 @@ def imprimir_falha(resultado):
 
 
 def rodar_documentacao(pacotes, pasta_saida, ambiente):
-    comando = ["cargo", "test", "--doc", "--locked"]
+    comando = ["cargo", "test", "--doc", "--locked", "--no-fail-fast"]
     for nome in pacotes:
         comando += ["-p", nome]
-    codigo, saida, estouro, segundos = _executar_capturando(comando, RAIZ, ambiente)
-    repetir_base = " ".join(comando)
-    return _resultado("documentação", codigo, saida, estouro, segundos, pasta_saida, "doc.log", repetir_base)
+    log = pasta_saida / "doc.log"
+    codigo, estouro, segundos = executar_com_limite(comando, RAIZ, ambiente, TEMPO_LIMITE_SEGUNDOS, log)
+    saida = log.read_text(encoding="utf-8", errors="replace")
+    return _resultado("documentação", codigo, saida, estouro, segundos, log, " ".join(comando), documentacao=True)
 
 
 # ---------- Principal ----------
@@ -652,18 +786,12 @@ def _executar(argumentos, inicio):
 
     vez = argumentos.vez or max(1, min(VEZ_MAXIMO_PADRAO, os.cpu_count() or 1))
     escolhidos_set = set(escolhidos)
-    tem_lib = any(
-        set(alvo.tipos) & set(TIPOS_DE_BIBLIOTECA)
-        for pacote in pacotes
-        if pacote.nome in escolhidos_set
-        for alvo in pacote.alvos
-    )
     ambiente = ambiente_de_build()
     print("Compilando...")
     inicio_compilacao = time.monotonic()
     try:
         compilacao = subprocess.run(
-            comando_de_compilacao(escolhidos, tem_lib),
+            comando_de_compilacao(escolhidos),
             cwd=RAIZ,
             env=ambiente,
             stdout=subprocess.PIPE,
@@ -680,6 +808,15 @@ def _executar(argumentos, inicio):
 
     por_manifesto = {str(Path(p.manifesto).resolve()): p for p in pacotes if p.manifesto}
     programas = programas_do_json(compilacao.stdout, por_manifesto)
+    sem_exige, com_exige = alvos_que_faltaram(escolhidos, pacotes, programas)
+    for pacote, alvo in sem_exige:
+        print(linha_nao_compilou(rotulo(pacote, alvo.nome, alvo.tipos)))
+    for pacote, alvo in com_exige:
+        print(linha_nao_rodou(rotulo(pacote, alvo.nome, alvo.tipos), alvo.exige))
+    if not programas and not sem_exige and not com_exige:
+        print(f"Nenhum teste para rodar em: {', '.join(escolhidos)}.")
+        return 0
+
     pasta_saida = Path(meta["target_directory"]) / "testar"
     pasta_saida.mkdir(parents=True, exist_ok=True)
     arquivo_tempos = pasta_saida / "tempos.json"
@@ -693,35 +830,40 @@ def _executar(argumentos, inicio):
     resultados = []
 
     def registrar(programa, execucao):
-        codigo, saida, estouro, segundos = execucao
+        codigo, estouro, segundos, log = execucao
         tempos[programa.chave] = segundos
         resultado = _resultado(
             programa.chave,
             codigo,
-            saida,
+            log.read_text(encoding="utf-8", errors="replace"),
             estouro,
             segundos,
-            pasta_saida,
-            nome_do_log(programa.pacote, programa.alvo, programa.tipos),
-            comando_para_repetir(programa.pacote, programa.alvo, programa.tipos),
+            log,
+            prefixo_de_repetir() + comando_para_repetir(programa.pacote, programa.alvo, programa.tipos),
         )
         resultados.append(resultado)
         print(linha_de_resultado(resultado))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=vez) as piscina:
-        futuros = {piscina.submit(rodar_programa, p, ambiente): p for p in fila}
-        for futuro in concurrent.futures.as_completed(futuros):
-            registrar(futuros[futuro], futuro.result())
+        futuros = {piscina.submit(rodar_programa, p, ambiente, pasta_saida): p for p in fila}
+        try:
+            for futuro in concurrent.futures.as_completed(futuros):
+                registrar(futuros[futuro], futuro.result())
+        except KeyboardInterrupt:
+            piscina.shutdown(wait=False, cancel_futures=True)
+            matar_vivos()
+            raise
     for programa in sozinhos:
-        registrar(programa, rodar_programa(programa, ambiente))
+        registrar(programa, rodar_programa(programa, ambiente, pasta_saida))
 
-    com_lib = sorted(
+    com_doc = sorted(
         pacote.nome
         for pacote in pacotes
-        if pacote.nome in escolhidos_set and any(set(a.tipos) & set(TIPOS_DE_BIBLIOTECA) for a in pacote.alvos)
+        if pacote.nome in escolhidos_set
+        and any(set(a.tipos) & set(TIPOS_DE_BIBLIOTECA) and a.documenta for a in pacote.alvos)
     )
-    if com_lib:
-        resultado = rodar_documentacao(com_lib, pasta_saida, ambiente)
+    if com_doc:
+        resultado = rodar_documentacao(com_doc, pasta_saida, ambiente)
         resultados.append(resultado)
         print(linha_de_resultado(resultado))
 
@@ -730,17 +872,21 @@ def _executar(argumentos, inicio):
     falhas = [r for r in resultados if not r.ok]
     for resultado in falhas:
         imprimir_falha(resultado)
+    for pacote, alvo in sem_exige:
+        print(linha_nao_compilou(rotulo(pacote, alvo.nome, alvo.tipos)))
+    for pacote, alvo in com_exige:
+        print(linha_nao_rodou(rotulo(pacote, alvo.nome, alvo.tipos), alvo.exige))
     total = time.monotonic() - inicio
     print(
         linha_final(
             sum(r.passaram for r in resultados),
-            sum(r.falharam for r in resultados),
+            sum(r.falharam for r in resultados) + len(sem_exige),
             sum(r.ignorados for r in resultados),
             segundos_compilar,
             max(0.0, total - segundos_compilar),
         )
     )
-    return 1 if falhas else 0
+    return 1 if falhas or sem_exige else 0
 
 
 def principal(argv=None):
@@ -757,6 +903,10 @@ def principal(argv=None):
     except ErroDeTestes as erro:
         print(f"erro: {erro}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        matar_vivos()
+        print("interrompido", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

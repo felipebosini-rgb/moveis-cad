@@ -1937,6 +1937,60 @@ mod testes {
         );
     }
 
+    /// A prévia "Ver versão mais leve" tem o tamanho da importação, não o da unidade do arquivo: um OBJ em milímetros
+    /// (1.0) e em centímetros (10.0), com a caixa de 600 x 400 x 700 mm, tem de sair com essas medidas. Antes, a prévia
+    /// tratava 1 m como 1 mm e a caixa saía mil vezes menor.
+    #[test]
+    fn a_previa_mais_leve_tem_o_tamanho_da_importacao() {
+        use crate::simplificacao_ui::dados_para_a_previa;
+        use editor::simplificacao_bloco::{
+            NivelDeReducao, calcular_previa_simplificacao, montar_cena_vista_de_previa,
+        };
+        use importador::Acompanhamento;
+
+        // (unidade do arquivo em mm, caixa no arquivo): nas duas, a caixa mede 600 x 400 x 700 mm.
+        for (mm_do_arquivo, caixa) in [(1.0, (600.0, 400.0, 700.0)), (10.0, (60.0, 40.0, 70.0))] {
+            let (_sessao, mut tela) = tela(&[("Caixa", caixa.0, caixa.1, caixa.2)]);
+            let indice = UNIDADES
+                .iter()
+                .position(|(_, mm)| *mm == mm_do_arquivo)
+                .expect("a unidade está na tabela");
+            tela.definir_unidade(indice)
+                .expect("trocar a unidade do OBJ");
+            let importacao = tela.importacao();
+            assert_eq!(importacao.mm_por_unidade(), mm_do_arquivo);
+            let total = importacao
+                .tamanho_total_mm()
+                .expect("a caixa tem triângulos");
+            // A ordem dos eixos segue o arquivo (o OBJ tem Y e Z trocados): confere-se as três medidas, em qualquer ordem.
+            let mut medidas = total.to_vec();
+            medidas.sort_by(f64::total_cmp);
+            for (medida, esperada) in medidas.iter().zip([400.0, 600.0, 700.0]) {
+                assert!((medida - esperada).abs() < 0.01, "{total:?}");
+            }
+
+            let (cena, mm, _nome) = dados_para_a_previa(importacao);
+            let vista = montar_cena_vista_de_previa(&cena, mm);
+            let caixa_vista = vista.caixa();
+            for (eixo, esperada) in total.iter().enumerate() {
+                let medida = caixa_vista.max[eixo] - caixa_vista.min[eixo];
+                assert!(
+                    (medida - esperada).abs() < 0.01,
+                    "eixo {eixo}: a vista tem {medida} mm e a importação {esperada}"
+                );
+            }
+
+            let previa = calcular_previa_simplificacao(
+                &cena,
+                mm,
+                NivelDeReducao::Media50,
+                &Acompanhamento::default(),
+            )
+            .expect("a prévia não foi cancelada");
+            assert_eq!(previa.cena_simplificada.mm_por_unidade, 1000.0);
+        }
+    }
+
     /// R1: um modelo com muitos nós. Destacar a raiz e pedir os ids a cada quadro da prévia não
     /// pode custar nós² (a conta era refeita a cada quadro, inclusive a cada movimento do mouse).
     #[test]

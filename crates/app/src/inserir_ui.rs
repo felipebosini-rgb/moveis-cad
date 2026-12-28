@@ -2142,7 +2142,7 @@ mod testes {
         );
     }
 
-    /// Com a pergunta de 24500 que não cabe, o erro some quando o 3000 é confirmado.
+    /// Depois da recusa de 24500, o erro some quando o 3000 abre a pergunta.
     #[test]
     fn o_erro_antigo_some_ao_confirmar_de_novo() {
         let c = catalogo();

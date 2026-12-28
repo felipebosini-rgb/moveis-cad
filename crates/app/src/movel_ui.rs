@@ -12,6 +12,7 @@
 use acervo::Acervos;
 use catalogo::CatalogoDaEmpresa;
 use editor::encaixe::Encaixe;
+use editor::encaixe_ao_lado::{Encosto, LadoDoVizinho, preferido};
 use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
@@ -147,6 +148,13 @@ pub enum Acao {
     EncaixarNoCanto {
         fundo: Id<Parede>,
         lado: Id<Parede>,
+    },
+    /// Sem móvel ao lado para encostar: o botão fica apagado; a frase só protege a chamada direta.
+    SemMovelAoLado,
+    /// Encosta o móvel no lado `lado` do vizinho (a identidade do encosto, não um índice).
+    EncostarAoLado {
+        vizinho: Id<Movel>,
+        lado: LadoDoVizinho,
     },
 }
 
@@ -518,9 +526,11 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             c.botao_com("Encaixar no canto", false, existe, mais_perto),
             c.botao_com("Próximo canto", false, existe, seguinte),
         ];
+        let mut linhas = Construtor::linhas_de("Canto de parede", &detalhe, 0, b, 2);
+        linhas.extend(linhas_do_movel_ao_lado(&mut c, sessao, movel));
         secoes.push(SecaoDoPainel {
             titulo: "POSIÇÃO".into(),
-            linhas: Construtor::linhas_de("Canto de parede", &detalhe, 0, b, 2),
+            linhas,
         });
     }
 
@@ -1176,6 +1186,107 @@ fn canto_de_cada(p: &ParametrosDoMovel) -> Vec<Canto> {
         .collect()
 }
 
+/// O lado do encosto como a frase diz: "à direita de", "vai para a esquerda de".
+fn nome_do_lado(lado: LadoDoVizinho) -> &'static str {
+    match lado {
+        LadoDoVizinho::Esquerda => "esquerda",
+        LadoDoVizinho::Direita => "direita",
+    }
+}
+
+/// As linhas "Móvel ao lado" da seção POSIÇÃO, depois das de "Canto de parede". Os encostos vêm de
+/// uma conta só. "Encostar no móvel ao lado" usa o preferido; "Próximo lado" anda pela ordem dos
+/// encostos sem as posições repetidas (como o "Próximo canto") e vai ao primeiro quando o móvel não
+/// está em nenhum. Um botão por linha: a bandeja é estreita.
+fn linhas_do_movel_ao_lado(
+    c: &mut Construtor,
+    sessao: &Sessao,
+    movel: Id<Movel>,
+) -> Vec<LinhaDoPainel> {
+    let Some(m) = sessao.projeto().obter(movel) else {
+        return Vec::new();
+    };
+    let (posicao, encostado) = (m.posicao, m.encostado_em.is_some());
+    let encostos: Vec<Encosto> = sessao.encostos_ao_lado(movel);
+    // Dois encostos podem dar a mesma posição (o espaço exato entre dois vizinhos). O lugar na
+    // ordem é o do primeiro; o encosto que vale é o primeiro que tem parede, porque o "Próximo"
+    // grava a parede dele. Se nenhum tem, fica o primeiro.
+    let mut em_ordem: Vec<&Encosto> = Vec::new();
+    for e in &encostos {
+        match em_ordem
+            .iter()
+            .position(|v| mesma_posicao(&v.posicao, &e.posicao))
+        {
+            None => em_ordem.push(e),
+            Some(k) if em_ordem[k].parede.is_none() && e.parede.is_some() => em_ordem[k] = e,
+            Some(_) => {}
+        }
+    }
+    let atual = em_ordem
+        .iter()
+        .position(|e| mesma_posicao(&e.posicao, &posicao));
+    let (botoes, detalhe) = match preferido(&encostos, encostado) {
+        None => {
+            let frase = sessao
+                .motivo_sem_encosto(movel)
+                .unwrap_or("não há onde encostar");
+            (
+                vec![
+                    c.botao_com(
+                        "Encostar no móvel ao lado",
+                        false,
+                        false,
+                        Acao::SemMovelAoLado,
+                    ),
+                    c.botao_com("Próximo lado", false, false, Acao::SemMovelAoLado),
+                ],
+                frase.to_owned(),
+            )
+        }
+        Some(preferido_da_lista) => {
+            // O encosto que vale é o de `em_ordem` com a mesma posição do preferido: o que tem
+            // parede, quando há mais de um na posição. Sempre existe; na falta, fica o preferido.
+            let p = em_ordem
+                .iter()
+                .copied()
+                .find(|e| mesma_posicao(&e.posicao, &preferido_da_lista.posicao))
+                .unwrap_or(preferido_da_lista);
+            let seguinte = em_ordem[atual.map_or(0, |k| (k + 1) % em_ordem.len())];
+            let detalhe = match atual {
+                Some(k) => {
+                    let e = em_ordem[k];
+                    format!("à {} de {}", nome_do_lado(e.lado), e.rotulo)
+                }
+                None => format!("vai para a {} de {}", nome_do_lado(p.lado), p.rotulo),
+            };
+            (
+                vec![
+                    c.botao_com(
+                        "Encostar no móvel ao lado",
+                        false,
+                        true,
+                        Acao::EncostarAoLado {
+                            vizinho: p.vizinho,
+                            lado: p.lado,
+                        },
+                    ),
+                    c.botao_com(
+                        "Próximo lado",
+                        false,
+                        true,
+                        Acao::EncostarAoLado {
+                            vizinho: seguinte.vizinho,
+                            lado: seguinte.lado,
+                        },
+                    ),
+                ],
+                detalhe,
+            )
+        }
+    };
+    Construtor::linhas_de("Móvel ao lado", &detalhe, 0, botoes, 1)
+}
+
 /// Se as duas posições são a mesma (translação e rotação, com a tolerância de 1e-6).
 fn mesma_posicao(a: &Transformacao, b: &Transformacao) -> bool {
     a.translacao
@@ -1790,6 +1901,15 @@ fn executar_e_deixar_copias(
                 .map(|e| e.avisos)
                 .map_err(|e| e.to_string());
         }
+        Acao::SemMovelAoLado => {
+            return Err("Não há móvel ao lado para encostar.".into());
+        }
+        Acao::EncostarAoLado { vizinho, lado } => {
+            return sessao
+                .encostar_ao_lado(movel, *vizinho, *lado)
+                .map(|e| e.avisos)
+                .map_err(|e| e.to_string());
+        }
         // Abrir o painel não muda o projeto: quem trata é o `ligar` (precisa do estado da janela).
         Acao::AbrirGaveteiro { .. } | Acao::AbrirCorrer { .. } => return Ok(Vec::new()),
         Acao::PortaNoVao { no } => {
@@ -2114,6 +2234,10 @@ const TITULO_DAS_PENDENCIAS: &str = "O motor não conseguiu gerar tudo:";
 /// O título quando a caixa traz, depois de completar com o catálogo, os avisos e as pendências.
 const TITULO_DEPOIS_DE_COMPLETAR: &str = "Confira depois de completar:";
 
+/// O título quando a caixa traz um aviso da posição (o encaixe no canto ou o encosto ao lado),
+/// que é da posição e não do motor.
+const TITULO_DA_POSICAO: &str = "Confira a posição:";
+
 /// O que a bandeja guarda do painel entre um quadro e outro.
 pub struct EstadoDoPainel {
     painel: Option<Painel>,
@@ -2127,9 +2251,9 @@ pub struct EstadoDoPainel {
     titulo_das_pendencias: &'static str,
     /// O móvel que o painel mostrou por último.
     ultimo_movel: Option<Id<Movel>>,
-    /// A versão do projeto em que o aviso de "Completar com o catálogo" foi mostrado (`None` quando
-    /// não há aviso). Se o projeto muda, o aviso some: a pessoa já resolveu ou desfez. Não é a
-    /// versão da cena: trocar o modo de vista a sobe e não é mudança no projeto.
+    /// A versão do projeto em que o aviso de "Completar com o catálogo" ou de posição foi mostrado
+    /// (`None` quando não há aviso). Se o projeto muda, o aviso some: a pessoa já resolveu ou
+    /// desfez. Não é a versão da cena: trocar o modo de vista a sobe e não é mudança no projeto.
     versao_do_aviso: Option<u64>,
 }
 
@@ -2203,9 +2327,9 @@ impl EstadoDoPainel {
         self.versao_do_aviso = Some(versao);
     }
 
-    /// Se o aviso de "Completar" foi mostrado em outra versão do projeto (o projeto mudou: a pessoa
-    /// resolveu pelo painel da peça, ou desfez), a caixa esvazia e volta ao título de hoje. Sem
-    /// aviso guardado, não muda nada.
+    /// Se o aviso de "Completar com o catálogo" ou o de posição foi mostrado em outra versão do
+    /// projeto (o projeto mudou: a pessoa resolveu pelo painel da peça, ou desfez), a caixa esvazia
+    /// e volta ao título de hoje. Sem aviso guardado, não muda nada.
     fn esquecer_aviso_velho(&mut self, versao: u64) {
         let Some(mostrada) = self.versao_do_aviso else {
             return;
@@ -2234,6 +2358,42 @@ impl EstadoDoPainel {
             }
         }
     }
+
+    /// Como `registrar`, para as ações de posição: se sobrou algum aviso, a caixa diz "Confira a
+    /// posição:" e o aviso vale só para a `versao` do projeto (a de depois da ação).
+    fn registrar_posicao(&mut self, resultado: Result<Vec<String>, String>, versao: u64) {
+        self.registrar(resultado);
+        if !self.pendencias.is_empty() {
+            self.titulo_das_pendencias = TITULO_DA_POSICAO;
+            self.versao_do_aviso = Some(versao);
+        }
+    }
+}
+
+impl EstadoDoPainel {
+    /// Guarda o resultado de um clique: se a ação é de posição, o aviso vai sob "Confira a posição:"
+    /// (`registrar_posicao`, com a `versao` do projeto de depois da ação); as outras, como sempre.
+    fn registrar_da_acao(
+        &mut self,
+        acao: &Acao,
+        resultado: Result<Vec<String>, String>,
+        versao: u64,
+    ) {
+        if e_de_posicao(acao) {
+            self.registrar_posicao(resultado, versao);
+        } else {
+            self.registrar(resultado);
+        }
+    }
+}
+
+/// Se a ação mexe na posição do móvel (o encaixe no canto e o encosto ao lado): o aviso dela vai
+/// sob "Confira a posição:", não sob o título do motor.
+fn e_de_posicao(acao: &Acao) -> bool {
+    matches!(
+        acao,
+        Acao::EncaixarNoCanto { .. } | Acao::EncostarAoLado { .. }
+    )
 }
 
 /// O móvel (com receita) a que a seleção se refere: um móvel só, ou chapas de um móvel só.
@@ -2386,6 +2546,34 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     e.painel_movel.painel = Some(painel);
 }
 
+/// O clique de um botão do painel: as duas ações que abrem painel da janela não mudam o projeto
+/// (quem as trata é a própria janela); as outras rodam no projeto.
+fn executar_do_clique(
+    e: &mut Estado,
+    movel: Id<Movel>,
+    acao: &Acao,
+) -> Result<Vec<String>, String> {
+    if let Acao::AbrirGaveteiro { item } = acao {
+        let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+        e.gaveteiro
+            .abrir(editor::GaveteiroRef { movel, item: *item }, da_selecao);
+        return Ok(Vec::new());
+    }
+    if let Acao::AbrirCorrer { no } = acao {
+        let aberto = e
+            .projeto
+            .sessao
+            .correr_da_frente(movel, *no)
+            .is_some_and(|c| e.projeto.sessao.selecionar_folhas_da_correr(c));
+        return if aberto {
+            Ok(Vec::new())
+        } else {
+            Err("Essa frente não gerou folhas para abrir o painel.".to_owned())
+        };
+    }
+    executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, acao)
+}
+
 /// Liga os callbacks do painel.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
@@ -2406,33 +2594,27 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_acao(move |i| {
-            rodar(&ctx, |e, movel| {
+            ctx.com_estado_e_janela(|app, e| {
+                let Some(movel) = e.painel_movel.painel.as_ref().map(|p| p.movel) else {
+                    return;
+                };
                 let acao = e
                     .painel_movel
                     .painel
                     .as_ref()
                     .and_then(|p| p.acoes.get(usize::try_from(i).ok()?))
-                    .cloned()
-                    .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
-                if let Acao::AbrirGaveteiro { item } = acao {
-                    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
-                    e.gaveteiro
-                        .abrir(editor::GaveteiroRef { movel, item }, da_selecao);
-                    return Ok(Vec::new());
+                    .cloned();
+                match acao {
+                    Some(acao) => {
+                        let resultado = executar_do_clique(e, movel, &acao);
+                        let versao = e.projeto.sessao.versao_do_projeto();
+                        e.painel_movel.registrar_da_acao(&acao, resultado, versao);
+                    }
+                    None => e
+                        .painel_movel
+                        .registrar(Err("Esse botão não vale mais; tente de novo.".to_owned())),
                 }
-                if let Acao::AbrirCorrer { no } = acao {
-                    let aberto = e
-                        .projeto
-                        .sessao
-                        .correr_da_frente(movel, no)
-                        .is_some_and(|c| e.projeto.sessao.selecionar_folhas_da_correr(c));
-                    return if aberto {
-                        Ok(Vec::new())
-                    } else {
-                        Err("Essa frente não gerou folhas para abrir o painel.".to_owned())
-                    };
-                }
-                executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
+                crate::redesenhar(app, e);
             });
         });
     }
@@ -4381,6 +4563,620 @@ pub(crate) mod testes {
     }
 
     // ---------------------------------------------------------------- canto e posição (F2b-2)
+
+    /// Um balcão da largura de `largura_mm`, com a partida dada.
+    fn pedido_com_largura(partida: PontoDePartida, largura_mm: f64) -> PedidoDeInsercao {
+        let mut p = pedido_de(partida);
+        p.larguras[0] = Some(Medida::de_mm(largura_mm).unwrap());
+        p
+    }
+
+    /// Põe o móvel de pé no ponto `x` da parede do fundo (y = 0), sem parede e sem passo de
+    /// desfazer: é o ponto de partida dos testes de encosto.
+    fn pousar(s: &mut Sessao, m: Id<Movel>, x: f64) {
+        pousar_com_parede(s, m, x, 0.0, None);
+    }
+
+    /// Como `pousar`, com o `y` da posição e a parede em que o móvel fica encostado.
+    fn pousar_com_parede(s: &mut Sessao, m: Id<Movel>, x: f64, y: f64, parede: Option<Id<Parede>>) {
+        let mut p = s.projeto().clone();
+        let mut movel = p.obter(m).cloned().expect("o móvel");
+        movel.posicao = Transformacao::translacao(x, y, 0.0);
+        movel.encostado_em = parede;
+        p.transacao("Pousar", |tx| {
+            tx.substituir(m, movel)?;
+            Ok(())
+        })
+        .unwrap();
+        *s = Sessao::com_projeto(p);
+    }
+
+    /// Encaixa o móvel no canto da origem (0, 0), com o fundo na parede de y = 0 e o lado na de
+    /// x = 0: é a ação do botão "Encaixar no canto" nesse par. Os dois encaixes do mesmo canto, que
+    /// empatam, são escolhidos pelo par aqui, para o teste ter sempre a mesma orientação. Devolve os
+    /// avisos do encaixe.
+    fn encaixar_na_origem(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
+        let (fundo, lado) = {
+            let paredes = s.projeto().paredes();
+            let ache = |vertical: bool| {
+                paredes.iter().find_map(|(id, w)| {
+                    let no_eixo = if vertical {
+                        w.inicio.x == 0.0 && w.fim.x == 0.0
+                    } else {
+                        w.inicio.y == 0.0 && w.fim.y == 0.0
+                    };
+                    no_eixo.then_some(id)
+                })
+            };
+            (
+                ache(false).expect("a parede do fundo"),
+                ache(true).expect("a parede do lado"),
+            )
+        };
+        let encaixe = s
+            .encaixes_no_canto(m)
+            .into_iter()
+            .find(|e| e.parede_do_fundo == fundo && e.parede_do_lado == lado)
+            .expect("o canto da origem");
+        s.encaixar_no_canto(m, encaixe.parede_do_fundo, encaixe.parede_do_lado)
+            .map(|e| e.avisos)
+            .unwrap_or_else(|_| panic!("o encaixe no canto da origem"))
+    }
+
+    /// O x do móvel, em mm.
+    fn x_do(s: &Sessao, m: Id<Movel>) -> f64 {
+        s.projeto().obter(m).unwrap().posicao.translacao[0]
+    }
+
+    /// O botão "Encostar no móvel ao lado" ou "Próximo lado" do painel.
+    fn botao_ao_lado<'a>(p: &'a Painel, texto: &str) -> &'a BotaoTela {
+        botao(p, "POSIÇÃO", "Móvel ao lado", texto)
+    }
+
+    /// O detalhe da linha "Móvel ao lado" da seção POSIÇÃO.
+    fn detalhe_ao_lado(p: &Painel) -> String {
+        p.secoes
+            .iter()
+            .find(|s| s.titulo == "POSIÇÃO")
+            .unwrap()
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Móvel ao lado")
+            .unwrap()
+            .detalhe
+            .clone()
+    }
+
+    /// Critério 11, pela tela: o 1 no canto; no 2, "Encostar no móvel ao lado" põe o 2 no encosto
+    /// preferido, de borda a borda com o 1, sem aviso e num passo de desfazer.
+    #[test]
+    fn encostar_no_movel_ao_lado_pela_tela_vai_ao_preferido_sem_aviso_e_desfaz() {
+        let mut s = sala();
+        let c = catalogo();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        pousar(&mut s, m2, 2000.0);
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        let encosto = s.encosto_preferido(m2).expect("há encosto");
+        let pos_antes = s.projeto().obter(m2).unwrap().posicao;
+        let passos = s.historico().passos_desfazer();
+        let p = montar(&s, &c, m2).unwrap();
+        clicar(
+            &mut s,
+            &c,
+            m2,
+            &p,
+            botao_ao_lado(&p, "Encostar no móvel ao lado"),
+        );
+        let depois = s.projeto().obter(m2).unwrap();
+        assert!(
+            mesma_posicao(&depois.posicao, &encosto.posicao),
+            "o 2 não foi para o encosto preferido"
+        );
+        let a_distancia = (x_do(&s, m2) - x_do(&s, m1)).abs();
+        assert!((a_distancia - 1500.0).abs() < 1e-6, "{a_distancia} mm");
+        assert_eq!(
+            depois.encostado_em,
+            s.projeto().obter(m1).unwrap().encostado_em
+        );
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+        s.desfazer();
+        assert!(mesma_posicao(
+            &s.projeto().obter(m2).unwrap().posicao,
+            &pos_antes
+        ));
+    }
+
+    /// O botão "Encostar no móvel ao lado" usa o preferido, mesmo quando ele não é o primeiro da
+    /// ordem fixa. O 2 vai de x = −100 a 1400, quase todo em cima do 1 (de 0 a 1500, no canto da
+    /// origem); aí o preferido é o lado `Direita` e o primeiro da ordem é o `Esquerda`. Com o 2 em
+    /// x = 1400 o preferido é o outro lado.
+    #[test]
+    fn encostar_usa_o_preferido_mesmo_quando_nao_e_o_primeiro_da_ordem() {
+        let c = catalogo();
+        let mut s = nicho(2800.0);
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        pousar(&mut s, m2, -100.0);
+        let preferido = s.encosto_preferido(m2).expect("há encosto");
+        let primeiro = s.encostos_ao_lado(m2)[0].lado;
+        assert_ne!(
+            preferido.lado, primeiro,
+            "o caso precisa de um preferido que não é o primeiro da ordem"
+        );
+        let p = montar(&s, &c, m2).unwrap();
+        assert_eq!(
+            detalhe_ao_lado(&p),
+            format!("vai para a direita de {}", s.nome_com_numero(m1))
+        );
+        let acao = p.acoes[botao_ao_lado(&p, "Encostar no móvel ao lado").acao].clone();
+        assert_eq!(
+            acao,
+            Acao::EncostarAoLado {
+                vizinho: preferido.vizinho,
+                lado: preferido.lado
+            }
+        );
+        executar(&mut s, &c, m2, &acao).unwrap();
+        let p = montar(&s, &c, m2).unwrap();
+        assert_eq!(
+            detalhe_ao_lado(&p),
+            format!("à direita de {}", s.nome_com_numero(m1))
+        );
+    }
+
+    /// O detalhe da linha antes do encosto começa com "vai para a"; depois, com "à direita de" ou
+    /// "à esquerda de" e o nome do vizinho, do lado do encosto em que o móvel está.
+    #[test]
+    fn detalhe_da_linha_ao_lado_diz_o_lado_antes_e_depois() {
+        let mut s = sala();
+        let c = catalogo();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        pousar(&mut s, m2, 2000.0);
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        let p = montar(&s, &c, m2).unwrap();
+        // Aqui o 2 vai ao lado "esquerda" do 1: a palavra é fixa nas duas frases.
+        assert_eq!(
+            detalhe_ao_lado(&p),
+            format!("vai para a esquerda de {}", s.nome_com_numero(m1))
+        );
+        clicar(
+            &mut s,
+            &c,
+            m2,
+            &p,
+            botao_ao_lado(&p, "Encostar no móvel ao lado"),
+        );
+        let p = montar(&s, &c, m2).unwrap();
+        assert_eq!(
+            detalhe_ao_lado(&p),
+            format!("à esquerda de {}", s.nome_com_numero(m1))
+        );
+    }
+
+    /// "Próximo lado" com três balcões de 800: o 3 tem 4 encostos (dois vizinhos, dois lados); a
+    /// 1ª batida vai ao primeiro da ordem fixa, 8 batidas visitam os 4 na mesma ordem e a 5ª repete
+    /// a 1ª.
+    #[test]
+    fn proximo_lado_anda_pelos_encostos_na_ordem_fixa_e_da_a_volta() {
+        let mut s = sala();
+        let c = catalogo();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m3 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        pousar(&mut s, m1, 0.0);
+        pousar(&mut s, m2, 1000.0);
+        pousar(&mut s, m3, 2200.0);
+        let ordem: Vec<Transformacao> = s.encostos_ao_lado(m3).iter().map(|e| e.posicao).collect();
+        assert_eq!(ordem.len(), 4, "{} encostos", ordem.len());
+        for k in 0..8 {
+            let p = montar(&s, &c, m3).unwrap();
+            let acao = p.acoes[botao_ao_lado(&p, "Próximo lado").acao].clone();
+            executar(&mut s, &c, m3, &acao).unwrap();
+            let pos = s.projeto().obter(m3).unwrap().posicao;
+            assert!(
+                mesma_posicao(&pos, &ordem[k % 4]),
+                "aperto {}: {:?}",
+                k + 1,
+                pos.translacao
+            );
+        }
+    }
+
+    /// O espaço do 3 é exatamente o do vão entre o 1 e o 2: a direita do 1 e a esquerda do 2 dão a
+    /// mesma posição. O "Próximo lado" não para no repetido: visita as 3 posições distintas, na
+    /// ordem, e volta.
+    #[test]
+    fn proximo_lado_nao_para_na_posicao_repetida() {
+        let mut s = sala();
+        let c = catalogo();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m3 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        pousar(&mut s, m1, 0.0);
+        pousar(&mut s, m2, 1600.0);
+        pousar(&mut s, m3, 1200.0);
+        let ordem: Vec<Transformacao> = s.encostos_ao_lado(m3).iter().map(|e| e.posicao).collect();
+        assert_eq!(ordem.len(), 4, "{} encostos", ordem.len());
+        let mut distintas: Vec<Transformacao> = Vec::new();
+        for pos in &ordem {
+            if !distintas.iter().any(|d| mesma_posicao(d, pos)) {
+                distintas.push(*pos);
+            }
+        }
+        assert_eq!(distintas.len(), 3, "{} posições", distintas.len());
+        for k in 0..6 {
+            let p = montar(&s, &c, m3).unwrap();
+            let acao = p.acoes[botao_ao_lado(&p, "Próximo lado").acao].clone();
+            executar(&mut s, &c, m3, &acao).unwrap();
+            let pos = s.projeto().obter(m3).unwrap().posicao;
+            assert!(
+                mesma_posicao(&pos, &distintas[k % 3]),
+                "aperto {}: {:?}",
+                k + 1,
+                pos.translacao
+            );
+        }
+    }
+
+    /// Sem vizinho que sirva, os dois botões ficam apagados com a frase; o clique só explica e não
+    /// muda o projeto. Os três casos: um móvel só; um L (que não encosta) com um balcão; um balcão
+    /// com só um L de vizinho.
+    #[test]
+    fn sem_vizinho_os_botoes_ficam_apagados_com_a_frase() {
+        let c = catalogo();
+        let mut s = sala();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        confere_apagado(&mut s, &c, m, "o ambiente não tem outro móvel");
+
+        let mut s = sala();
+        let l = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        s.inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        confere_apagado(&mut s, &c, l, "só para móvel de um trecho");
+
+        let mut s = sala();
+        s.inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        confere_apagado(&mut s, &c, m, "nenhum móvel do ambiente serve de vizinho");
+    }
+
+    /// Confere que os dois botões do móvel estão apagados com a `frase`, com a ação
+    /// `SemMovelAoLado`, e que executá-la dá a mensagem e não muda o projeto.
+    fn confere_apagado(s: &mut Sessao, c: &CatalogoDaEmpresa, m: Id<Movel>, frase: &str) {
+        let p = montar(s, c, m).unwrap();
+        assert_eq!(detalhe_ao_lado(&p), frase);
+        for texto in ["Encostar no móvel ao lado", "Próximo lado"] {
+            let b = botao_ao_lado(&p, texto);
+            assert!(!b.habilitado, "{texto}");
+            assert_eq!(p.acoes[b.acao], Acao::SemMovelAoLado, "{texto}");
+        }
+        let posicao = s.projeto().obter(m).unwrap().posicao;
+        let passos = s.historico().passos_desfazer();
+        let erro = executar(s, c, m, &Acao::SemMovelAoLado).unwrap_err();
+        assert_eq!(erro, "Não há móvel ao lado para encostar.");
+        assert!(mesma_posicao(
+            &s.projeto().obter(m).unwrap().posicao,
+            &posicao
+        ));
+        assert_eq!(s.historico().passos_desfazer(), passos);
+    }
+
+    /// Com aviso ("passa 200 mm do fim da parede"), o encosto vai mesmo assim: o 2 (1500) vai à
+    /// direita do 1 (1500) numa parede de 2800.
+    #[test]
+    fn encostar_que_passa_do_fim_da_parede_avisa_e_vai_mesmo_assim() {
+        let c = catalogo();
+        let mut s = nicho(2800.0);
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        pousar(&mut s, m2, 1400.0);
+        let p = montar(&s, &c, m2).unwrap();
+        let acao = p.acoes[botao_ao_lado(&p, "Encostar no móvel ao lado").acao].clone();
+        assert!(
+            matches!(acao, Acao::EncostarAoLado { vizinho, .. } if vizinho == m1),
+            "{acao:?}"
+        );
+        let avisos = executar(&mut s, &c, m2, &acao).unwrap();
+        assert_eq!(avisos, vec!["passa 200 mm do fim da parede".to_string()]);
+        let a_distancia = x_do(&s, m2) - x_do(&s, m1);
+        assert!((a_distancia - 1500.0).abs() < 1e-6, "{a_distancia} mm");
+    }
+
+    /// Apertar "Encostar…" de novo, com um vizinho só, não cria passo de desfazer.
+    #[test]
+    fn apertar_encostar_de_novo_nao_cria_passo_de_desfazer() {
+        let c = catalogo();
+        let mut s = sala();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        pousar(&mut s, m2, 2000.0);
+        let p = montar(&s, &c, m2).unwrap();
+        let acao = p.acoes[botao_ao_lado(&p, "Encostar no móvel ao lado").acao].clone();
+        executar(&mut s, &c, m2, &acao).unwrap();
+        let passos = s.historico().passos_desfazer();
+        executar(&mut s, &c, m2, &acao).unwrap();
+        assert_eq!(s.historico().passos_desfazer(), passos);
+    }
+
+    /// O título do aviso da posição é "Confira a posição:" e vale só para a versão do projeto em
+    /// que foi mostrado; sem aviso, com erro ou depois de outro registro, volta o título de hoje.
+    #[test]
+    fn aviso_da_posicao_tem_o_titulo_proprio_e_vale_so_na_versao() {
+        let mut p = EstadoDoPainel::default();
+        p.registrar_posicao(Ok(vec!["passa 200 mm do fim da parede".into()]), 5);
+        assert_eq!(p.titulo_das_pendencias, "Confira a posição:");
+        assert_eq!(p.versao_do_aviso, Some(5));
+
+        // Mesma versão: o aviso fica.
+        p.esquecer_aviso_velho(5);
+        assert_eq!(p.titulo_das_pendencias, "Confira a posição:");
+        assert_eq!(
+            p.pendencias,
+            vec!["passa 200 mm do fim da parede".to_string()]
+        );
+
+        // Outra versão do projeto: esvazia e volta o título de hoje.
+        p.esquecer_aviso_velho(6);
+        assert!(p.pendencias.is_empty());
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+
+        // Sem aviso, e com erro: o título de hoje.
+        p.registrar_posicao(Ok(Vec::new()), 6);
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        p.registrar_posicao(Err("recusa".into()), 6);
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+        assert_eq!(p.erro, "recusa");
+
+        // Um registro comum depois do aviso de posição volta o título de hoje.
+        p.registrar_posicao(Ok(vec!["aviso".into()]), 7);
+        p.registrar(Ok(vec!["pendência".into()]));
+        assert_eq!(p.titulo_das_pendencias, "O motor não conseguiu gerar tudo:");
+    }
+
+    /// Só o encaixe no canto e o encosto ao lado são de posição.
+    #[test]
+    fn e_de_posicao_so_pega_o_encaixe_e_o_encosto() {
+        assert!(e_de_posicao(&Acao::EncaixarNoCanto {
+            fundo: Id::novo(),
+            lado: Id::novo(),
+        }));
+        assert!(e_de_posicao(&Acao::EncostarAoLado {
+            vizinho: Id::novo(),
+            lado: LadoDoVizinho::Direita,
+        }));
+        assert!(!e_de_posicao(&Acao::CantoAberto));
+        assert!(!e_de_posicao(&Acao::SemMovelAoLado));
+        assert!(!e_de_posicao(&Acao::Editar(EdicaoDoMovel::Nome(
+            "Balcão".into()
+        ))));
+    }
+
+    /// O título do aviso sai da ação do clique: o encosto e o canto são de posição; a edição não.
+    #[test]
+    fn registrar_da_acao_escolhe_o_titulo_pela_acao() {
+        let aviso = || -> Result<Vec<String>, String> {
+            Ok(vec!["passa 200 mm do fim da parede".to_string()])
+        };
+        let encosto = Acao::EncostarAoLado {
+            vizinho: Id::novo(),
+            lado: LadoDoVizinho::Direita,
+        };
+        let canto = Acao::EncaixarNoCanto {
+            fundo: Id::novo(),
+            lado: Id::novo(),
+        };
+        let editar = Acao::Editar(EdicaoDoMovel::Nome("Balcão".into()));
+        for (acao, titulo) in [
+            (encosto, "Confira a posição:"),
+            (canto, "Confira a posição:"),
+            (editar, "O motor não conseguiu gerar tudo:"),
+        ] {
+            let mut p = EstadoDoPainel::default();
+            p.registrar_da_acao(&acao, aviso(), 5);
+            assert_eq!(p.titulo_das_pendencias, titulo, "{acao:?}");
+        }
+    }
+
+    /// No caso dos 2800 mm, o encosto que passa do fim da parede avisa; o aviso fica enquanto a
+    /// versão do projeto é a mesma e some com o desfazer de verdade (a versão muda).
+    #[test]
+    fn aviso_da_posicao_some_com_o_desfazer_de_verdade() {
+        let c = catalogo();
+        let mut s = nicho(2800.0);
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 1500.0), &c)
+            .unwrap();
+        assert!(encaixar_na_origem(&mut s, m1).is_empty());
+        pousar(&mut s, m2, 1400.0);
+        let p = montar(&s, &c, m2).unwrap();
+        let acao = p.acoes[botao_ao_lado(&p, "Encostar no móvel ao lado").acao].clone();
+        let avisos = executar(&mut s, &c, m2, &acao).unwrap();
+        assert_eq!(avisos, vec!["passa 200 mm do fim da parede".to_string()]);
+        let mut painel = EstadoDoPainel::default();
+        painel.registrar_da_acao(&acao, Ok(avisos.clone()), s.versao_do_projeto());
+        painel.esquecer_aviso_velho(s.versao_do_projeto());
+        assert_eq!(painel.pendencias, avisos);
+        assert_eq!(painel.titulo_das_pendencias, "Confira a posição:");
+        s.desfazer();
+        painel.esquecer_aviso_velho(s.versao_do_projeto());
+        assert!(painel.pendencias.is_empty());
+        assert_eq!(
+            painel.titulo_das_pendencias,
+            "O motor não conseguiu gerar tudo:"
+        );
+    }
+
+    /// Posição repetida com paredes diferentes: o 1 e o 2 estão junto à parede de cima (y = 2500),
+    /// o 1 sem parede e o 2 encostado nela. A direita do 1 e a esquerda do 2 dão a mesma posição; o
+    /// lugar na ordem é o do primeiro, mas o encosto que vale é o que tem parede. Depois de duas
+    /// batidas (a do meio), o 3 fica com a parede do 2.
+    #[test]
+    fn proximo_lado_na_posicao_repetida_leva_a_parede_do_encosto_que_tem() {
+        let c = catalogo();
+        let mut s = sala();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m3 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let topo = s
+            .projeto()
+            .paredes()
+            .iter()
+            .find(|(_, w)| w.inicio.y == 2500.0 && w.fim.y == 2500.0)
+            .map(|(id, _)| id)
+            .expect("a parede de cima");
+        // Rotação identidade: o fundo do móvel está em +Y, então a posição fica 2500 − profundidade.
+        let profundidade = s.parametros_do_movel(m1).unwrap().profundidade.mm();
+        let y = 2500.0 - profundidade;
+        pousar_com_parede(&mut s, m1, 0.0, y, None);
+        pousar_com_parede(&mut s, m2, 1600.0, y, Some(topo));
+        pousar(&mut s, m3, 1200.0);
+        let ordem: Vec<Transformacao> = s.encostos_ao_lado(m3).iter().map(|e| e.posicao).collect();
+        let mut distintas: Vec<Transformacao> = Vec::new();
+        for pos in &ordem {
+            if !distintas.iter().any(|d| mesma_posicao(d, pos)) {
+                distintas.push(*pos);
+            }
+        }
+        assert_eq!(ordem.len(), 4, "{} encostos", ordem.len());
+        assert_eq!(distintas.len(), 3, "{} posições", distintas.len());
+        for _ in 0..2 {
+            let p = montar(&s, &c, m3).unwrap();
+            let acao = p.acoes[botao_ao_lado(&p, "Próximo lado").acao].clone();
+            executar(&mut s, &c, m3, &acao).unwrap();
+        }
+        let no_meio = s.projeto().obter(m3).unwrap();
+        assert!(
+            mesma_posicao(&no_meio.posicao, &distintas[1]),
+            "{:?}",
+            no_meio.posicao.translacao
+        );
+        assert_eq!(no_meio.encostado_em, Some(topo));
+    }
+
+    /// O 3 já está na posição repetida (x = 800, o espaço exato entre o 1 e o 2) e encostado na
+    /// parede de cima, que é a do 2. "Encostar no móvel ao lado" não pode tirar essa parede: o
+    /// preferido pode ser o encosto do 1, que não tem parede; na mesma posição, vale o do 2.
+    #[test]
+    fn encostar_na_posicao_repetida_nao_tira_a_parede_de_quem_ja_esta_la() {
+        let c = catalogo();
+        let mut s = sala();
+        let m1 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m2 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let m3 = s
+            .inserir_movel_de_partida(&pedido_com_largura(PontoDePartida::Balcao, 800.0), &c)
+            .unwrap();
+        let topo = s
+            .projeto()
+            .paredes()
+            .iter()
+            .find(|(_, w)| w.inicio.y == 2500.0 && w.fim.y == 2500.0)
+            .map(|(id, _)| id)
+            .expect("a parede de cima");
+        // Rotação identidade: o fundo do móvel está em +Y, então a posição fica 2500 − profundidade.
+        let profundidade = s.parametros_do_movel(m1).unwrap().profundidade.mm();
+        let y = 2500.0 - profundidade;
+        pousar_com_parede(&mut s, m1, 0.0, y, None);
+        pousar_com_parede(&mut s, m2, 1600.0, y, Some(topo));
+        pousar_com_parede(&mut s, m3, 800.0, y, Some(topo));
+        let passos = s.historico().passos_desfazer();
+        let p = montar(&s, &c, m3).unwrap();
+        let acao = p.acoes[botao_ao_lado(&p, "Encostar no móvel ao lado").acao].clone();
+        executar(&mut s, &c, m3, &acao).unwrap();
+        assert_eq!(
+            s.historico().passos_desfazer(),
+            passos,
+            "não pode criar passo de desfazer"
+        );
+        let depois = s.projeto().obter(m3).unwrap();
+        assert_eq!(depois.encostado_em, Some(topo));
+        assert_eq!(x_do(&s, m3), 800.0);
+    }
+
+    /// A linha "Móvel ao lado" vem depois de "Canto de parede", com um botão por linha.
+    #[test]
+    fn a_linha_movel_ao_lado_vem_depois_do_canto_com_um_botao_por_linha() {
+        let c = catalogo();
+        let mut s = sala();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "POSIÇÃO").unwrap();
+        let canto = secao
+            .linhas
+            .iter()
+            .position(|l| l.titulo == "Canto de parede")
+            .unwrap();
+        let ao_lado = secao
+            .linhas
+            .iter()
+            .position(|l| l.titulo == "Móvel ao lado")
+            .unwrap();
+        assert!(canto < ao_lado);
+        let linhas = &secao.linhas[ao_lado..ao_lado + 2];
+        for l in linhas {
+            assert_eq!(l.por_linha, 1);
+            assert_eq!(l.botoes.len(), 1);
+        }
+        assert_eq!(linhas[1].titulo, "");
+    }
 
     /// Uma sala 3000 × 2500 com paredes de 150 (eixos na face de dentro), num ambiente só.
     fn sala() -> Sessao {

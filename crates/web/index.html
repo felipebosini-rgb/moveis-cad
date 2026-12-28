@@ -5,7 +5,7 @@
     <!-- iPad: sem zoom da página (o pinça é da planta, não da página). -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
     <title>Axiordos Arq</title>
-    <meta name="description" content="Abre projetos .axarq do Axiordos Arq no iPad.">
+    <meta name="description" content="Abre projetos .axarq do Axiordos Arq no iPad e no iPhone.">
     <meta name="theme-color" content="#15434d">
 
     <!-- PWA no iPad: instalar na tela inicial, abrir em tela cheia. -->
@@ -131,6 +131,7 @@
         .erro-forte p { margin: 0 0 12px; }
         .erro-forte .acoes { display: flex; flex-wrap: wrap; gap: 10px; }
         button:disabled { opacity: 0.45; }
+        .botao:has(input:disabled) { opacity: 0.45; }
         .avisos { margin: 0; font-size: 15px; color: #5a5a55; }
         .resumo h2 { font-size: 20px; margin: 0 0 8px; }
         .resumo dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }

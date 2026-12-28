@@ -161,7 +161,7 @@ function arquivo(nome, bytes) {
 }
 
 async function esperarLista(pagina) {
-  await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+  await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
 }
 
 async function esperarRodape(pagina, texto, limiteMs = 20_000) {
@@ -498,7 +498,7 @@ await bloco('croqui', async (contexto, erros) => {
   await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
   // A dica é a da caneta, ou a da caneta e do dedo quando "Desenhar com o dedo" está ligado (ver S2, abaixo).
   confere(/^Desenhe as paredes com a caneta( ou o dedo)?\. Elas saem retas\.\nArco na parede vira porta, retângulo vira janela, rabisco apaga\.$/.test((await pagina.innerText('p.dica-folha')).trim()), 'a dica do projeto vazio aparece na folha, com a segunda linha dos gestos (PR 6b)');
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await capturar(pagina, 'croqui-vazio.png');
 
   // 12. Altura da folha (500 px ou mais no iPad 1180 x 820).
@@ -511,7 +511,7 @@ await bloco('croqui', async (contexto, erros) => {
   await pagina.waitForFunction(() => !document.querySelector('p.dica-folha'), null, { timeout: 10_000 });
   let c = await contagem(pagina);
   confere(c.paredes === 4 && c.comodos === 1, `o retângulo vira 4 paredes e 1 cômodo (${c.paredes} e ${c.comodos})`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await capturar(pagina, 'croqui-retangulo.png');
 
   // 3. Divisória no meio: 5 paredes e 2 cômodos.
@@ -537,7 +537,7 @@ await bloco('croqui', async (contexto, erros) => {
   await pagina.getByRole('button', { name: /^Refazer/ }).click();
   c = await contagem(pagina);
   confere(c.paredes === 5 && c.comodos === 2, `dois refazeres trazem tudo de volta (${c.paredes} e ${c.comodos})`);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
 
   // 5. Dedo navega e não desenha; dois dedos pinçam; a palma com a caneta não faz nada.
   await ajustar(pagina);
@@ -621,7 +621,7 @@ await bloco('croqui', async (contexto, erros) => {
 
   // 9. Salvar, recarregar e reabrir: continua. Sem salvar, recarregar oferece recuperar.
   await pagina.getByRole('button', { name: /^Salvar/ }).click();
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
   await pagina.getByRole('button', { name: 'Abrir', exact: true }).first().click();
@@ -635,7 +635,7 @@ await bloco('croqui', async (contexto, erros) => {
     [-1000, 500],
     [-1000, 1000],
   ]);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.waitForTimeout(300);
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -685,7 +685,7 @@ await bloco('croqui', async (contexto, erros) => {
   // Com alteração não salva numa janela, a outra não abre o projeto (recusa, PR 1): salva antes.
   await irParaProjeto(pagina, 'Projeto-novo');
   await pagina.getByRole('button', { name: /^Salvar/ }).click();
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   const outra = await contexto.newPage();
   ligarErros(outra, erros);
   await outra.goto(base, { waitUntil: 'load' });
@@ -698,7 +698,7 @@ await bloco('croqui', async (contexto, erros) => {
   await outra.waitForSelector('svg.folha');
   await tracar(outra, DENTRO_DA_SALA, { tipo: 'pen', id: 6 });
   await outra.waitForSelector('.faixa-folha', { timeout: 10_000 });
-  confere((await outra.innerText('.faixa-folha')).includes('Aberto em outra janela deste iPad: só leitura.'), 'a outra janela, desenhando, vê o aviso de só leitura');
+  confere((await outra.innerText('.faixa-folha')).includes('Aberto em outra janela deste aparelho: só leitura.'), 'a outra janela, desenhando, vê o aviso de só leitura');
   c = await contagem(outra);
   confere(c.paredes === 7, `a outra janela não mudou o projeto (${c.paredes} paredes)`);
   await capturar(outra, 'croqui-so-leitura.png');
@@ -709,7 +709,7 @@ await bloco('croqui', async (contexto, erros) => {
 await bloco('obra do desktop', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', OBRA_BYTES)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') })
     .getByRole('button', { name: /^Abrir/ })
@@ -894,7 +894,7 @@ await bloco('falhas no croqui', async (contexto, erros) => {
   await novoProjeto(pagina);
   await ajustar(pagina);
   await tracar(pagina, RETANGULO);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   // A próxima operação do aparelho quebra; a falha chega depois, e a folha a mostra.
   await testeDoWorker(pagina, { falharProxima: 1 });
   await tracar(pagina, DIVISORIA);
@@ -1386,7 +1386,7 @@ await bloco('recusa com falha na faixa', async (contexto, erros) => {
   await novoProjeto(pagina);
   await ajustar(pagina);
   await tracar(pagina, RETANGULO);
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await testeDoWorker(pagina, { falharProxima: 1 });
   await tracar(pagina, DIVISORIA);
   await pagina.waitForFunction(() => !!document.querySelector('.faixa-folha'), null, { timeout: 15_000 }).catch(() => {});
@@ -1617,7 +1617,7 @@ await bloco('T1 travas que não fecham', async (contexto, erros) => {
 await bloco('T1 obra com móveis pergunta antes', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', OBRA_BYTES)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -1754,7 +1754,7 @@ await bloco('T1 só leitura', async (contexto, erros) => {
   await novoProjeto(pagina, 'So-leitura-5b');
   await salaComDivisoria(pagina, { divisoria: false });
   await pagina.getByRole('button', { name: 'Salvar', exact: false }).first().click().catch(() => {});
-  await esperarRodape(pagina, 'Guardado só neste iPad').catch(() => {});
+  await esperarRodape(pagina, 'Guardado só aqui').catch(() => {});
   const outra = await contexto.newPage();
   ligarErros(outra, erros);
   await outra.goto(base, { waitUntil: 'load' });
@@ -1845,7 +1845,7 @@ await bloco('T1 sala em L salva e reaberta', async (contexto, erros) => {
   const antes = await valoresDasCotas(pagina);
   await capturar(pagina, 'croqui-l-pronta.png');
   await pagina.getByRole('button', { name: /^Salvar/ }).click();
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("Sala-em-L")') }).getByRole('button', { name: /^Abrir/ }).click();
@@ -1901,7 +1901,7 @@ async function tocarNaCota(pagina, cota) {
 await bloco('C1 conferir abre a explicação (B1)', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('trava-vencida.axarq', TRAVA_VENCIDA)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   const nomesNaLista = await pagina.$$eval('article.projeto h3', (hs) => hs.map((h) => h.textContent.trim()));
   confere(nomesNaLista.includes('trava-vencida'), `B1: o arquivo de trava vencida aparece na lista (${JSON.stringify(nomesNaLista)})`);
@@ -2125,7 +2125,7 @@ await bloco('C1 destaque numerado e limpo ao desfazer (9)', async (contexto, err
 await bloco('C1 obra do desktop sem nível e sem traço (10)', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', OBRA_BYTES)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -2343,7 +2343,7 @@ await bloco('C1 projeto com dois níveis: seletor e as duas folhas (captura)', a
   const pagina = await paginaNova(contexto, erros);
   const DOIS = await readFile(join(AQUI, 'dados', 'dois-niveis.axarq'));
   await pagina.setInputFiles('input[type=file]', [arquivo('dois-niveis.axarq', DOIS)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("dois-niveis")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -2492,7 +2492,7 @@ await bloco('C2 D4: a pergunta de apagar destaca o item', async (contexto, erros
 await bloco('C2 D5: conferir diz "Medida travada"', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('trava-vencida.axarq', TRAVA_VENCIDA)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("trava-vencida")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -2923,7 +2923,7 @@ await bloco('PR6b sala desenhada continua sala; com a ferramenta Porta, o traço
 await bloco('PR6b obra do desktop sem nível: arco vira porta sem criar nível', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [arquivo('obra.axarq', OBRA_BYTES)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("obra")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -3087,7 +3087,7 @@ await bloco('S7 gesto em outra janela só leitura: o aviso, e nada muda', async 
   await novoProjeto(pagina, 'So-leitura-gesto');
   await salaComDivisoria(pagina, { divisoria: false });
   await pagina.getByRole('button', { name: /^Salvar/ }).click();
-  await esperarRodape(pagina, 'Guardado só neste iPad');
+  await esperarRodape(pagina, 'Guardado só aqui');
   const outra = await contexto.newPage();
   ligarErros(outra, erros);
   await outra.goto(base, { waitUntil: 'load' });
@@ -3145,7 +3145,7 @@ await bloco('C3 trocar de nível tira o "Era parede"', async (contexto, erros) =
   const pagina = await paginaNova(contexto, erros);
   const DOIS = await readFile(join(AQUI, 'dados', 'dois-niveis.axarq'));
   await pagina.setInputFiles('input[type=file]', [arquivo('dois-niveis.axarq', DOIS)]);
-  await esperarTexto(pagina, 'guardado neste iPad', 30_000).catch(() => {});
+  await esperarTexto(pagina, 'guardado neste aparelho', 30_000).catch(() => {});
   await pagina.waitForSelector('article.projeto', { timeout: 30_000 });
   await pagina.locator('article.projeto', { has: pagina.locator('h3:text-is("dois-niveis")') }).getByRole('button', { name: /^Abrir/ }).click();
   await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
@@ -3470,7 +3470,7 @@ await bloco('P0 contador: tamanho, lugar, toque e só leitura', async (contexto,
   await fecharProximaMedida(pagina);
   // Outra janela deste iPad, só leitura: o contador mostra o aviso e nada abre.
   await pagina.getByRole('button', { name: 'Salvar', exact: false }).first().click().catch(() => {});
-  await esperarRodape(pagina, 'Guardado só neste iPad').catch(() => {});
+  await esperarRodape(pagina, 'Guardado só aqui').catch(() => {});
   const outra = await contexto.newPage();
   ligarErros(outra, erros);
   await outra.goto(base, { waitUntil: 'load' });

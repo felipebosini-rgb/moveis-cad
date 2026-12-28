@@ -225,6 +225,11 @@ pub fn ajustar_ao_teto_de_triangulos(
                 o.soltas.clone()
             },
             afastamento_do_desenho_mm: o.afastamento_do_desenho_mm,
+            grupos_internos: if fora.contains(&i) {
+                Vec::new()
+            } else {
+                o.grupos_internos.clone()
+            },
         })
         .collect();
     let ajustada = CenaVista {

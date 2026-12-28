@@ -47,7 +47,7 @@ pub fn verificar_tamanho(tamanho: u64, limites: &Limites) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "Arquivo grande demais para abrir no iPad ({} MB).",
+            "Arquivo grande demais para abrir neste aparelho ({} MB).",
             tamanho.div_ceil(MIB)
         ))
     }
@@ -83,7 +83,8 @@ pub fn abrir_bytes_com(
         // Diário novo, recém-criado: não há passos para recuperar. Se isto acontecer, o arquivo
         // não deve ser aberto sem conferência, então a tela mostra o motivo.
         AberturaLocal::Recuperacao(_) => Err(
-            "Este arquivo tem alterações não gravadas que o iPad não consegue recuperar.".into(),
+            "Este arquivo tem alterações não gravadas que este aparelho não consegue recuperar."
+                .into(),
         ),
     }
 }
@@ -94,7 +95,7 @@ pub fn texto_do_aviso_com_reserva(aviso: &AvisoLocal) -> String {
     match aviso {
         AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
             "Alterações não salvas de outra gravação já estão na cópia de reserva usada. O diário \
-             anterior ficou guardado neste iPad como “{guardado}”."
+             anterior ficou guardado neste aparelho como “{guardado}”."
         ),
         outro => texto_do_aviso(outro),
     }
@@ -114,16 +115,16 @@ pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
         }
         AvisoLocal::SemProtecao { motivo } => format!("Sem proteção de alterações: {motivo}."),
         AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
-            "Alterações não salvas de outra gravação do projeto ficaram guardadas neste iPad como \
+            "Alterações não salvas de outra gravação do projeto ficaram guardadas neste aparelho como \
              “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
         ),
         AvisoLocal::DiarioDeOutraVersao { versao, guardado } => format!(
             "Alterações não salvas de uma versão antiga do formato ({versao}) ficaram guardadas \
-             neste iPad como “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
+             neste aparelho como “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
         ),
         AvisoLocal::DiarioComDefeito { guardado } => format!(
             "Parte das alterações não salvas estava danificada. O diário original ficou guardado \
-             neste iPad como “{guardado}”; as alterações depois do dano se perderam."
+             neste aparelho como “{guardado}”; as alterações depois do dano se perderam."
         ),
         AvisoLocal::RecuperacaoParcial {
             passo,
@@ -132,7 +133,7 @@ pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
             guardado,
         } => format!(
             "Só {aplicados} alterações não salvas foram recuperadas: a alteração {passo} não pôde \
-             ser aplicada ({motivo}). O diário original ficou guardado neste iPad como “{guardado}”."
+             ser aplicada ({motivo}). O diário original ficou guardado neste aparelho como “{guardado}”."
         ),
         _ => "O arquivo foi aberto com um aviso.".to_owned(),
     }
@@ -187,7 +188,7 @@ mod testes {
         assert!(verificar_tamanho(LIMITES_IPAD.max_arquivo(), &LIMITES_IPAD).is_ok());
         let grande = LIMITES_IPAD.max_arquivo() + 1;
         let erro = verificar_tamanho(grande, &LIMITES_IPAD).expect_err("grande demais");
-        assert!(erro.starts_with("Arquivo grande demais para abrir no iPad ("));
+        assert!(erro.starts_with("Arquivo grande demais para abrir neste aparelho ("));
         assert!(erro.ends_with(" MB)."));
         // Um arquivo de 2 GiB (o caso que trava o iPad) é recusado sem ser lido.
         assert!(verificar_tamanho(2 << 30, &LIMITES_IPAD).is_err());

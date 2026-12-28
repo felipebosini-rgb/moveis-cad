@@ -146,7 +146,7 @@ async function abrirArquivo(pagina, caminho) {
   const voltar = pagina.locator('button:has-text("Projetos")').first();
   if (await voltar.isVisible().catch(() => false)) await voltar.click();
   try {
-    await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+    await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
   } catch (erro) {
     const texto = await pagina.innerText('body').catch(() => '(sem corpo)');
     throw new Error(`a lista de projetos não apareceu; a tela mostra: "${texto.slice(0, 300)}"`);
@@ -356,7 +356,7 @@ const errosGerais = [];
     });
     const textoGrande = await pagina.locator('.erro').innerText();
     confere(
-      textoGrande.includes('Arquivo grande demais para abrir no iPad'),
+      textoGrande.includes('Arquivo grande demais para abrir neste aparelho'),
       `arquivo de 300 MiB recusado pelo tamanho: "${textoGrande.trim()}"`
     );
     await rm(pastaGrande, { recursive: true, force: true });
@@ -663,7 +663,7 @@ const errosGerais = [];
     );
     const mensagens = await mensagensVisiveis(pagina);
     confere(
-      mensagens.some((m) => m.includes('A vista 3D precisa do iPadOS 26 ou de um navegador com WebGPU.')),
+      mensagens.some((m) => m.includes('A vista 3D precisa do iPadOS 26, do iOS 26 ou de um navegador com WebGPU.')),
       `sem WebGPU: mensagem na tela ("${mensagens.join(' | ')}")`
     );
     confere(
@@ -701,7 +701,7 @@ const errosGerais = [];
     );
     const mensagens = await mensagensVisiveis(pagina);
     confere(
-      mensagens.some((m) => m.includes('A vista 3D precisa do iPadOS 26 ou de um navegador com WebGPU.')),
+      mensagens.some((m) => m.includes('A vista 3D precisa do iPadOS 26, do iOS 26 ou de um navegador com WebGPU.')),
       `adaptador nulo: a mesma mensagem na tela ("${mensagens.join(' | ')}")`
     );
     confere(

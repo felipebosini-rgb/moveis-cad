@@ -33,7 +33,7 @@ use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::corte::PlanoDeCorte;
-use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::desenho::{BaseDoGrupo, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::limite_de_malha::{
     BYTES_POR_TRIANGULO, ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
 };
@@ -254,6 +254,14 @@ struct Geometria {
     niveis: Option<NiveisNaGpu>,
 }
 
+impl Geometria {
+    /// A geometria direta que o Realista recebe: `Some` se há bloco direto ou grupo instanciado (o
+    /// sol e os espelhos dependem dela mesmo quando só há cópias), `None` se a cena não tem nada.
+    fn geometria_do_realista(&self) -> Option<&[BlocoNaGpu]> {
+        (!self.blocos.is_empty() || !self.instanciados.is_empty()).then_some(self.blocos.as_slice())
+    }
+}
+
 /// Um bloco da malha completa na GPU: o buffer de vértices (32 bytes por vértice, sem índice) e
 /// quantos vértices ele tem. Os dados por vértice do Realista e as listas de índices dele estão em
 /// [`crate::realista::render`], no mesmo índice do bloco.
@@ -443,6 +451,11 @@ pub struct Renderizador {
     panico_no_envio_da_bvh: bool,
     /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
     ultima_janela: Option<JanelaImagem>,
+    /// Recorta pela câmera nos modos comuns (os testes desligam com `definir_recorte_da_vista`; no
+    /// Realista vale a opção dele).
+    recorte_nos_modos_comuns: bool,
+    /// O que o plano da câmera do último quadro desenhou (`None` sem recorte).
+    estatisticas_da_vista: Option<crate::desenho::EstatisticasDeDesenho>,
 }
 
 fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
@@ -932,6 +945,8 @@ impl Renderizador {
             #[cfg(feature = "exemplos")]
             panico_no_envio_da_bvh: false,
             ultima_janela: None,
+            recorte_nos_modos_comuns: true,
+            estatisticas_da_vista: None,
         }
     }
 
@@ -1041,6 +1056,115 @@ impl Renderizador {
         self.realista
             .as_ref()
             .and_then(RenderRealista::estatisticas)
+    }
+
+    /// O que o plano da câmera do último quadro desenhou (objetos, recortados, triângulos e
+    /// chamadas), em qualquer modo. As chamadas contam só o passe principal: id e cor dos modos comuns
+    /// desenham o plano completo, sem a lista de vidro (por isso `estatisticas(false)`). `None` antes
+    /// do primeiro quadro e quando o quadro não recortou pela câmera. Ao contrário de [`estatisticas_realista`](Self::estatisticas_realista), vale
+    /// também fora do Realista.
+    pub fn estatisticas_da_vista(&self) -> Option<crate::desenho::EstatisticasDeDesenho> {
+        self.estatisticas_da_vista
+    }
+
+    /// Só os testes: liga ou desliga o recorte pela câmera nos modos comuns (no Realista vale a opção
+    /// dele, `recorte_pela_visao`).
+    #[doc(hidden)]
+    pub fn definir_recorte_da_vista(&mut self, ligado: bool) {
+        self.recorte_nos_modos_comuns = ligado;
+    }
+
+    /// Desenha os blocos da malha completa no passe (o pipeline já está escolhido). Com plano, só as
+    /// faixas dele; sem plano, tudo. Usado pela imagem de id e pela cor dos modos comuns.
+    fn desenhar_blocos(&self, p: &mut wgpu::RenderPass<'_>, plano: Option<&PlanoDeDesenho>) {
+        match plano {
+            Some(plano) => {
+                // Um bloco só é religado quando muda (o último ligado fica no passe).
+                let mut ligado = None;
+                for f in &plano.completo {
+                    let b = &self.geometria.blocos[f.bloco as usize];
+                    if ligado != Some(f.bloco) {
+                        p.set_vertex_buffer(0, b.vertices.slice(..));
+                        ligado = Some(f.bloco);
+                    }
+                    p.draw(f.intervalo.clone(), 0..1);
+                }
+            }
+            None => {
+                for b in &self.geometria.blocos {
+                    p.set_vertex_buffer(0, b.vertices.slice(..));
+                    p.draw(0..b.n, 0..1);
+                }
+            }
+        }
+    }
+
+    /// Desenha as cópias dos grupos instanciados no passe (o pipeline já está escolhido). Com plano,
+    /// só as faixas dele, na ordem em que vêm no plano (no Raio X a ordem muda a cor); uma sequência
+    /// seguida do mesmo grupo sai bloco por fora e faixa por dentro. Sem plano, todas. Usado pela
+    /// imagem de id e pela cor dos modos comuns.
+    fn desenhar_grupos(&self, p: &mut wgpu::RenderPass<'_>, plano: Option<&PlanoDeDesenho>) {
+        match plano {
+            Some(plano) => {
+                for deste in plano.instancias.chunk_by(|a, b| a.grupo == b.grupo) {
+                    let g = &self.geometria.instanciados[deste[0].grupo as usize];
+                    p.set_vertex_buffer(1, g.instancias.slice(..));
+                    for b in &g.blocos {
+                        p.set_vertex_buffer(0, b.vertices.slice(..));
+                        for f in deste {
+                            p.draw(0..b.n, f.instancias.clone());
+                        }
+                    }
+                }
+            }
+            None => {
+                for g in &self.geometria.instanciados {
+                    p.set_vertex_buffer(1, g.instancias.slice(..));
+                    for b in &g.blocos {
+                        p.set_vertex_buffer(0, b.vertices.slice(..));
+                        p.draw(0..b.n, 0..g.n_instancias);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Desenha as arestas dos grupos instanciados (o pipeline já está escolhido). As faixas são as
+    /// mesmas de [`desenhar_grupos`](Self::desenhar_grupos); as arestas diretas não passam por aqui.
+    fn desenhar_arestas_dos_grupos(
+        &self,
+        p: &mut wgpu::RenderPass<'_>,
+        plano: Option<&PlanoDeDesenho>,
+    ) {
+        match plano {
+            Some(plano) => {
+                for deste in plano.instancias.chunk_by(|a, b| a.grupo == b.grupo) {
+                    let g = &self.geometria.instanciados[deste[0].grupo as usize];
+                    if g.arestas.is_empty() {
+                        continue;
+                    }
+                    p.set_vertex_buffer(1, g.instancias.slice(..));
+                    for (buf, n) in &g.arestas {
+                        p.set_vertex_buffer(0, buf.slice(..));
+                        for f in deste {
+                            p.draw(0..*n, f.instancias.clone());
+                        }
+                    }
+                }
+            }
+            None => {
+                for g in &self.geometria.instanciados {
+                    if g.arestas.is_empty() {
+                        continue;
+                    }
+                    p.set_vertex_buffer(1, g.instancias.slice(..));
+                    for (buf, n) in &g.arestas {
+                        p.set_vertex_buffer(0, buf.slice(..));
+                        p.draw(0..*n, 0..g.n_instancias);
+                    }
+                }
+            }
+        }
     }
 
     /// Os formatos dos alvos de cor HDR e de oclusão que o Realista está usando (`None` se o modo
@@ -1182,6 +1306,7 @@ impl Renderizador {
         // bloco (no máximo 128 MiB), não da cena inteira.
         let device = &self.device;
         let diretos = &self.layout.diretos;
+        let trechos = &self.layout.trechos;
         let blocos = self
             .layout
             .blocos
@@ -1190,7 +1315,7 @@ impl Renderizador {
                 let n = 3 * r.len();
                 let vertices =
                     criar_buffer_de_faixa(device, "triangulos", n, |f: &mut dyn FnMut(Vertice)| {
-                        para_cada_vertice_direto_do_intervalo(cena, diretos, origem, r.clone(), f);
+                        para_cada_vertice_direto_do_intervalo(cena, trechos, origem, r.clone(), f);
                     });
                 BlocoNaGpu {
                     vertices,
@@ -1205,7 +1330,8 @@ impl Renderizador {
             .instanciados
             .iter()
             .map(|grupo| {
-                let malha_base = &cena.malhas_base[grupo.base as usize];
+                let malha_base = grupo.malha(cena);
+                let inicio = grupo.inicio();
                 let ponto_base = grupo.ponto_base;
                 let blocos_base = grupo
                     .blocos
@@ -1220,6 +1346,7 @@ impl Renderizador {
                                 para_cada_vertice_da_malha_no_intervalo(
                                     malha_base,
                                     ponto_base,
+                                    inicio,
                                     r.clone(),
                                     f,
                                 );
@@ -1231,7 +1358,11 @@ impl Renderizador {
                         }
                     })
                     .collect();
-                let a_base = montar_arestas_da_malha(malha_base, ponto_base);
+                let a_base = if matches!(grupo.base, BaseDoGrupo::Malha(_)) {
+                    montar_arestas_da_malha(malha_base, ponto_base)
+                } else {
+                    Vec::new()
+                };
                 let arestas_base = cortar_em_intervalos(a_base.len(), por_bloco_linha)
                     .into_iter()
                     .map(|r| {
@@ -1703,15 +1834,27 @@ impl Renderizador {
             .profundidade
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let recorte = em_realista
-            && opcoes.realista.map_or(
+        let recorte = if em_realista {
+            opcoes.realista.map_or(
                 OpcoesRealista::default().qualidade.recorte_pela_visao,
                 |o| o.qualidade.recorte_pela_visao,
-            );
-        let plano_id: Option<PlanoDeDesenho> = recorte.then(|| {
+            )
+        } else {
+            self.recorte_nos_modos_comuns
+        };
+        let plano_da_camera: Option<PlanoDeDesenho> = recorte.then(|| {
             let volume = Volume::novo(&vp, self.origem, Planos::TODOS, 1.5, largura.min(altura));
-            self.layout.listar(&[], &|c| volume.pode_ver(c))
+            let mut plano = self.layout.listar(&[], &|c| volume.pode_ver(c));
+            // Fora do Realista, uma vez só: por grupo e pela primeira cópia, a ordem de hoje (no Raio X a cor
+            // depende dela, e a ordem de `listar` muda com a câmera). O Realista segue a ordem em que desenha.
+            if !em_realista {
+                plano
+                    .instancias
+                    .sort_by_key(|f| (f.grupo, f.instancias.start));
+            }
+            plano
         });
+        self.estatisticas_da_vista = plano_da_camera.as_ref().map(|p| p.estatisticas(false));
 
         let mut enc = self
             .device
@@ -1744,57 +1887,17 @@ impl Renderizador {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // A imagem de id é sempre da malha completa (a seleção por clique não pode errar por causa
+            // de um nível simplificado); ela deixa de fora o que a câmera não vê.
             if !self.geometria.blocos.is_empty() {
                 p.set_pipeline(&self.pipeline_id);
                 p.set_bind_group(0, &self.grupo_globais, &[]);
-                // A imagem de id é sempre da malha completa (a seleção por clique não pode errar
-                // por causa de um nível simplificado); no Realista ela só deixa de fora o que a
-                // câmera não vê.
-                match &plano_id {
-                    Some(plano) => {
-                        // Um bloco só é religado quando muda (o último ligado fica no passe).
-                        let mut ligado = None;
-                        for f in &plano.completo {
-                            let b = &self.geometria.blocos[f.bloco as usize];
-                            if ligado != Some(f.bloco) {
-                                p.set_vertex_buffer(0, b.vertices.slice(..));
-                                ligado = Some(f.bloco);
-                            }
-                            p.draw(f.intervalo.clone(), 0..1);
-                        }
-                    }
-                    None => {
-                        for b in &self.geometria.blocos {
-                            p.set_vertex_buffer(0, b.vertices.slice(..));
-                            p.draw(0..b.n, 0..1);
-                        }
-                    }
-                }
+                self.desenhar_blocos(&mut p, plano_da_camera.as_ref());
             }
             if !self.geometria.instanciados.is_empty() {
                 p.set_pipeline(&self.pipeline_id_instanciado);
                 p.set_bind_group(0, &self.grupo_globais, &[]);
-                match &plano_id {
-                    Some(plano) => {
-                        for f in &plano.instancias {
-                            let g = &self.geometria.instanciados[f.grupo as usize];
-                            p.set_vertex_buffer(1, g.instancias.slice(..));
-                            for b in &g.blocos {
-                                p.set_vertex_buffer(0, b.vertices.slice(..));
-                                p.draw(0..b.n, f.instancias.clone());
-                            }
-                        }
-                    }
-                    None => {
-                        for g in &self.geometria.instanciados {
-                            p.set_vertex_buffer(1, g.instancias.slice(..));
-                            for b in &g.blocos {
-                                p.set_vertex_buffer(0, b.vertices.slice(..));
-                                p.draw(0..b.n, 0..g.n_instancias);
-                            }
-                        }
-                    }
-                }
+                self.desenhar_grupos(&mut p, plano_da_camera.as_ref());
             }
         }
 
@@ -1807,8 +1910,7 @@ impl Renderizador {
                 .as_ref()
                 .map(|c| c.caixa())
                 .unwrap_or(crate::matematica::Caixa3::VAZIA);
-            let geometria =
-                (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
+            let geometria = self.geometria.geometria_do_realista();
             let niveis = self
                 .geometria
                 .niveis
@@ -1914,10 +2016,7 @@ impl Renderizador {
                 } else {
                     &self.pipeline_faces
                 });
-                for b in &self.geometria.blocos {
-                    p.set_vertex_buffer(0, b.vertices.slice(..));
-                    p.draw(0..b.n, 0..1);
-                }
+                self.desenhar_blocos(&mut p, plano_da_camera.as_ref());
             }
             if !self.geometria.instanciados.is_empty() {
                 p.set_pipeline(if raio_x {
@@ -1925,13 +2024,7 @@ impl Renderizador {
                 } else {
                     &self.pipeline_faces_instanciadas
                 });
-                for g in &self.geometria.instanciados {
-                    p.set_vertex_buffer(1, g.instancias.slice(..));
-                    for b in &g.blocos {
-                        p.set_vertex_buffer(0, b.vertices.slice(..));
-                        p.draw(0..b.n, 0..g.n_instancias);
-                    }
-                }
+                self.desenhar_grupos(&mut p, plano_da_camera.as_ref());
             }
             // No Sombreado, só as arestas soltas do modelo livre (uma linha sem face) aparecem: as das faces não (B8).
             if opcoes.modo == ModoVista::Sombreado && !self.geometria.arestas_soltas.is_empty() {
@@ -1964,16 +2057,7 @@ impl Renderizador {
                     } else {
                         &self.pipeline_linhas_instanciadas
                     });
-                    for g in &self.geometria.instanciados {
-                        if g.arestas.is_empty() {
-                            continue;
-                        }
-                        p.set_vertex_buffer(1, g.instancias.slice(..));
-                        for (buf, n) in &g.arestas {
-                            p.set_vertex_buffer(0, buf.slice(..));
-                            p.draw(0..*n, 0..g.n_instancias);
-                        }
-                    }
+                    self.desenhar_arestas_dos_grupos(&mut p, plano_da_camera.as_ref());
                 }
             }
         }
@@ -2125,8 +2209,7 @@ impl Renderizador {
             .as_ref()
             .map(|c| c.caixa())
             .unwrap_or(crate::matematica::Caixa3::VAZIA);
-        let geometria =
-            (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
+        let geometria = self.geometria.geometria_do_realista();
         // O `ContextoRealista` pede um destino de cor, mas os passes não desenham nele.
         let destino = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("destino dos passes (não usado)"),

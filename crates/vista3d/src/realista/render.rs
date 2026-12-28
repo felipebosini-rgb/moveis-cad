@@ -31,7 +31,9 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 
 use crate::camera::CameraVista;
 use crate::cena::CenaVista;
-use crate::desenho::{EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::desenho::{
+    BaseDoGrupo, EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume,
+};
 use crate::gpu::{BlocoDeNivelNaGpu, BlocoNaGpu, GrupoInstanciadoNaGpu};
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
 use crate::montagem::DadosInstancia;
@@ -1245,7 +1247,7 @@ impl RenderRealista {
             .map(|r| {
                 let n = 3 * r.len();
                 let (opacos, vidro) = if com_vidro {
-                    indices_diretos_do_intervalo(&cena, &layout.diretos, r.clone())
+                    indices_diretos_do_intervalo(&cena, &layout.trechos, r.clone())
                 } else {
                     (Vec::new(), Vec::new())
                 };
@@ -1257,7 +1259,7 @@ impl RenderRealista {
                         |f: &mut dyn FnMut(DadosVertice)| {
                             para_cada_dados_diretos_do_intervalo(
                                 &cena,
-                                &layout.diretos,
+                                &layout.trechos,
                                 r.clone(),
                                 f,
                             );
@@ -1273,12 +1275,18 @@ impl RenderRealista {
             .instanciados
             .iter()
             .map(|g| {
-                let malha_base = &cena.malhas_base[g.base as usize];
-                let caixa_base = malha_base.caixa();
-                let origem_uv = if caixa_base.e_vazia() {
-                    [0.0; 3]
-                } else {
-                    caixa_base.min
+                let malha_base = g.malha(&cena);
+                let inicio = g.inicio();
+                let origem_uv = match g.base {
+                    BaseDoGrupo::Malha(_) => {
+                        let caixa_base = malha_base.caixa();
+                        if caixa_base.e_vazia() {
+                            [0.0; 3]
+                        } else {
+                            caixa_base.min
+                        }
+                    }
+                    BaseDoGrupo::Trecho { objeto, .. } => cena.objetos[objeto].caixa.min,
                 };
                 n_vertices = n_vertices.saturating_add(3 * g.blocos.last().map_or(0, |r| r.end));
                 g.blocos
@@ -1286,7 +1294,7 @@ impl RenderRealista {
                     .map(|r| {
                         let n = 3 * r.len();
                         let (opacos, vidro) = if com_vidro {
-                            indices_da_malha_no_intervalo(&cena, malha_base, r.clone())
+                            indices_da_malha_no_intervalo(&cena, malha_base, inicio, r.clone())
                         } else {
                             (Vec::new(), Vec::new())
                         };
@@ -1299,6 +1307,7 @@ impl RenderRealista {
                                     para_cada_dados_da_malha_no_intervalo(
                                         &cena,
                                         malha_base,
+                                        inicio,
                                         origem_uv,
                                         r.clone(),
                                         f,

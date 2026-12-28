@@ -22,6 +22,7 @@
 //! projeção por caixa (o eixo dominante da normal). O sombreado é por face.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
@@ -305,6 +306,15 @@ impl Aparencia {
     }
 }
 
+/// Trechos da malha de um objeto que são cópias rígidas um do outro (peça repetida dentro de um modelo importado).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrupoInterno {
+    /// Triângulos da primeira cópia, em `ObjetoVista::malha`.
+    pub base: Range<u32>,
+    /// As outras cópias: os triângulos delas e a transformação que leva a base (no mundo) até elas.
+    pub copias: Vec<(Range<u32>, Transformacao)>,
+}
+
 /// Malha em coordenadas do mundo: vértices soldados, triângulos, cor por triângulo e arestas.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MalhaMundo {
@@ -390,8 +400,7 @@ impl MontadorDeMalha {
         self.normais.push(normalizar(n));
     }
 
-    /// Quantos triângulos foram aceitos até agora. Só os testes usam (o contrato não diz outro uso).
-    #[cfg(test)]
+    /// Quantos triângulos foram aceitos até agora (também os trechos de nó usam).
     fn triangulos(&self) -> u32 {
         self.malha.triangulos.len() as u32
     }
@@ -1726,6 +1735,9 @@ pub struct ObjetoVista {
     /// medida, a vista 2D do corte, a fita, a seleção por raio, a caixa e a exportação usam a malha. Hoje só a
     /// face "A demolir" usa (2 mm), para não piscar sobre a face nova (ver [`crate::reforma`]).
     pub afastamento_do_desenho_mm: f64,
+    /// Dica para o desenho: as cópias rígidas de trechos desta malha (ver [`GrupoInterno`]). O desenho
+    /// confere cada cópia antes de usar. Vazio em quem não é decoração de cópia única.
+    pub grupos_internos: Vec<GrupoInterno>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1802,6 +1814,7 @@ impl CenaVista {
             instancia: None,
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
+            grupos_internos: Vec::new(),
         });
         id
     }
@@ -1809,15 +1822,21 @@ impl CenaVista {
     /// Acrescenta uma decoração que aparece **uma vez só** na cena: a malha local (mm) entra no
     /// objeto já posicionada por `transformacao` (local → mundo), sem clonar, e nada vai para
     /// [`malhas_base`](Self::malhas_base). Por isso o objeto fica sem [`ObjetoVista::instancia`].
+    /// `grupos` são as cópias internas (ver [`GrupoInterno`]); só esta função os guarda.
     pub fn adicionar_decoracao_unica(
         &mut self,
         referencia: ReferenciaObjeto,
         nome: String,
         mut malha_local: MalhaMundo,
         transformacao: &Transformacao,
+        grupos: Vec<GrupoInterno>,
     ) -> u32 {
         transformar_malha_no_lugar(&mut malha_local, transformacao);
-        self.adicionar(referencia, nome, malha_local)
+        let id = self.adicionar(referencia, nome, malha_local);
+        if let Some(o) = self.objetos.last_mut() {
+            o.grupos_internos = grupos;
+        }
+        id
     }
 
     /// Registra uma malha-base no espaço local (mm) para compartilhamento entre instâncias de
@@ -1864,6 +1883,7 @@ impl CenaVista {
             }),
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
+            grupos_internos: Vec::new(),
         });
         id
     }
@@ -2154,6 +2174,8 @@ impl CenaVista {
             if let Some(inst) = &mut o.instancia {
                 inst.transformacao = t.compor(&inst.transformacao);
             }
+            // Os grupos internos são da posição antiga: sem eles, o desenho usa a malha inteira.
+            o.grupos_internos.clear();
             o.caixa = o.malha.caixa();
         }
         nova
@@ -2170,6 +2192,8 @@ impl CenaVista {
             if let Some(inst) = &mut o.instancia {
                 inst.transformacao = translacao.compor(&inst.transformacao);
             }
+            // Os grupos internos são da posição antiga: sem eles, o desenho usa a malha inteira.
+            o.grupos_internos.clear();
             o.caixa = o.malha.caixa();
         }
     }
@@ -2704,7 +2728,7 @@ impl CenaVista {
                                             importada: &Arc<CenaImportada>,
                                             recurso: Id<Recurso>,
                                             omitidas: &[ParteDaMalha]|
-         -> MalhaMundo {
+         -> (MalhaMundo, Vec<TrechoDeNo>) {
             malha_da_decoracao(
                 importada,
                 &Transformacao::identidade(),
@@ -2779,22 +2803,24 @@ impl CenaVista {
             let transformacao = projeto.posicao_da_malha_na_obra(objeto);
             let copias = copias_por_chave.get(&chave_base).copied().unwrap_or(0);
             let id_objeto = if copias < 2 {
-                let malha_local =
+                let (malha_local, trechos) =
                     malha_local_da_decoracao(&mut cena, importada, objeto.recurso, &chave_base.1);
                 if malha_local.triangulos.is_empty() {
                     continue;
                 }
+                let grupos = grupos_internos(&trechos, &transformacao);
                 cena.adicionar_decoracao_unica(
                     referencia,
                     objeto.nome.clone(),
                     malha_local,
                     &transformacao,
+                    grupos,
                 )
             } else {
                 let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
                     existente
                 } else {
-                    let malha_local = malha_local_da_decoracao(
+                    let (malha_local, _) = malha_local_da_decoracao(
                         &mut cena,
                         importada,
                         objeto.recurso,
@@ -3615,7 +3641,7 @@ pub fn cena_vista_de_importada(importada: &CenaImportada) -> CenaVista {
     let mut chaves: ChavesDasTexturas = HashMap::new();
     let mut texturas_do_modelo: HashMap<usize, u32> = HashMap::new();
     let mut por_cor: HashMap<(Option<usize>, Option<usize>), IdAparencia> = HashMap::new();
-    let malha = malha_da_decoracao(
+    let (malha, _) = malha_da_decoracao(
         importada,
         &Transformacao::identidade(),
         &[],
@@ -3686,6 +3712,7 @@ pub fn caixa_da_decoracao(importada: &CenaImportada) -> Caixa3 {
         &[],
         &mut |_, _, _| (0, false),
     )
+    .0
     .caixa()
 }
 
@@ -3949,20 +3976,24 @@ impl Ocultas {
 /// com_uv)` dá a [`IdAparencia`] de um triângulo e se ela é texturizada: recebe o material do arquivo
 /// importado (`None` = sem material), a cor dele e se o triângulo tem coordenadas de textura. Só os
 /// triângulos texturizados levam `uvs` (normalizadas: 1 = uma imagem; com a origem em cima, como a
-/// cena guarda).
+/// cena guarda). Devolve também um [`TrechoDeNo`] por nó que gerou triângulo, para [`grupos_internos`].
 fn malha_da_decoracao(
     importada: &CenaImportada,
     posicao: &Transformacao,
     ocultas: &[ParteDaMalha],
     aparencia_de: &mut dyn FnMut(Option<usize>, [u8; 4], bool) -> (IdAparencia, bool),
-) -> MalhaMundo {
+) -> (MalhaMundo, Vec<TrechoDeNo>) {
     let eixo = matriz_de_unidade_e_eixo(importada);
     let ocultas = Ocultas::de(ocultas);
     // Cada triângulo vai direto ao montador, sem uma lista intermediária: a soldagem e as UV (só as
     // dos texturizados, ver `MontadorDeMalha`) saem iguais às de juntar a sopa antes.
     let mut montador = MontadorDeMalha::default();
+    let mut trechos: Vec<TrechoDeNo> = Vec::new();
     for (i, no) in importada.nos.iter().enumerate() {
-        let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
+        let Some(indice_malha) = no.malha else {
+            continue;
+        };
+        let Some(malha) = importada.malhas.get(indice_malha) else {
             continue;
         };
         if ocultas.nos.contains(&i) {
@@ -3976,7 +4007,17 @@ fn malha_da_decoracao(
             .filter_map(|&c| no.corpos.get(c))
             .flat_map(|c| c.triangulos.iter().copied())
             .collect();
+        let mut corpos_ocultos: Vec<usize> = ocultas
+            .corpos
+            .get(&i)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&c| c < no.corpos.len())
+            .collect();
+        corpos_ocultos.sort_unstable();
         let m = crate::matematica::multiplicar(&eixo, &no.matriz_global);
+        let antes = montador.triangulos();
         for (t, tri) in malha.triangulos.iter().enumerate() {
             if triangulos_ocultos.contains(&t) {
                 continue;
@@ -3989,8 +4030,178 @@ fn malha_da_decoracao(
                 .map(|uvs| uvs.map(|[u, v]| [u as f32, v as f32]));
             montador.empurrar(v, cor, aparencia, uv);
         }
+        let depois = montador.triangulos();
+        if depois > antes {
+            trechos.push(TrechoDeNo {
+                triangulos: antes..depois,
+                malha: indice_malha,
+                corpos_ocultos,
+                matriz: m,
+            });
+        }
     }
-    montador.terminar()
+    (montador.terminar(), trechos)
+}
+
+/// Um nó de uma decoração importada que gerou triângulos: os triângulos dele na malha montada, a malha
+/// do arquivo, os corpos ocultos (ordenados) e a matriz do nó (eixo e matriz global, em mm, coluna-maior).
+#[derive(Clone, Debug)]
+struct TrechoDeNo {
+    triangulos: Range<u32>,
+    malha: usize,
+    corpos_ocultos: Vec<usize>,
+    matriz: Mat4,
+}
+
+/// Bases tentadas em cada balde de [`grupos_internos`]. O que sobra no balde fica direto, sem grupo.
+/// O limite só protege contra arredondamento na chave e contra matrizes estranhas que caem no mesmo
+/// balde sem serem cópias; não é um limite de desempenho para cenas comuns.
+const BASES_POR_BALDE: usize = 8;
+
+/// Chave de balde de um trecho: trechos com chaves diferentes quase nunca são cópias rígidas um do outro;
+/// na divisa do arredondamento só se perde economia.
+/// A forma é G = MᵀM dividida pelo traço de G (M é a parte linear da matriz), arredondada em 1e-4; a
+/// escala é o ln do traço, também em 1e-4. Errar no arredondamento só perde economia: a prova final
+/// é [`transformacao_rigida`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ChaveDeBalde {
+    malha: usize,
+    corpos_ocultos: Vec<usize>,
+    triangulos: usize,
+    sinal_do_determinante: i8,
+    escala: i64,
+    forma: [i64; 6],
+}
+
+/// A chave de balde do trecho, ou `None` se ele fica fora dos baldes (número não finito, traço não
+/// positivo ou determinante zero). Se uma cópia é a base girada (M2 = R·M1), então M2ᵀM2 = M1ᵀM1,
+/// porque RᵀR = I: a forma não muda com a rotação.
+fn chave_de_balde(trecho: &TrechoDeNo) -> Option<ChaveDeBalde> {
+    let m = &trecho.matriz;
+    if !m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Colunas da parte linear (coluna-maior: `m[coluna * 4 + linha]`).
+    let colunas: [V3; 3] = [0, 1, 2].map(|c| [m[c * 4], m[c * 4 + 1], m[c * 4 + 2]]);
+    let determinante = dot(colunas[0], cruz(colunas[1], colunas[2]));
+    let traco: f64 = colunas.iter().map(|c| dot(*c, *c)).sum();
+    if determinante == 0.0 || !traco.is_finite() || traco <= 0.0 {
+        return None;
+    }
+    let mut forma = [0i64; 6];
+    for (k, (a, b)) in [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        forma[k] = (dot(colunas[a], colunas[b]) / traco * 1e4).round() as i64;
+    }
+    Some(ChaveDeBalde {
+        malha: trecho.malha,
+        corpos_ocultos: trecho.corpos_ocultos.clone(),
+        triangulos: trecho.triangulos.len(),
+        sinal_do_determinante: if determinante > 0.0 { 1 } else { -1 },
+        escala: (traco.ln() * 1e4).round() as i64,
+        forma,
+    })
+}
+
+/// Junta os trechos que são cópias rígidas da base (o primeiro, com a mesma malha, os mesmos corpos
+/// ocultos e o mesmo número de triângulos). Uma cópia só entra se a matriz dela, relativa à base, é
+/// rígida (ver [`transformacao_rigida`]). A transformação sai no mundo: `posicao` ∘ relativa ∘ inversa
+/// de `posicao`. Os trechos são separados em baldes por [`chave_de_balde`], para não comparar todos com
+/// todos. Os grupos saem ordenados por `base.start`.
+fn grupos_internos(trechos: &[TrechoDeNo], posicao: &Transformacao) -> Vec<GrupoInterno> {
+    grupos_internos_e_pares(trechos, posicao).0
+}
+
+/// O laço de [`grupos_internos`], com o número de pares comparados (o custo, para o teste). Em cada
+/// balde são tentadas no máximo [`BASES_POR_BALDE`] bases.
+fn grupos_internos_e_pares(
+    trechos: &[TrechoDeNo],
+    posicao: &Transformacao,
+) -> (Vec<GrupoInterno>, usize) {
+    let inversa_posicao = posicao.inversa();
+    let mut baldes: HashMap<ChaveDeBalde, Vec<usize>> = HashMap::new();
+    for (i, trecho) in trechos.iter().enumerate() {
+        if let Some(chave) = chave_de_balde(trecho) {
+            baldes.entry(chave).or_default().push(i);
+        }
+    }
+    let mut usados = vec![false; trechos.len()];
+    let mut grupos = Vec::new();
+    let mut pares = 0;
+    for indices in baldes.values() {
+        let mut bases_tentadas = 0;
+        for (k, &i) in indices.iter().enumerate() {
+            if usados[i] {
+                continue;
+            }
+            if bases_tentadas == BASES_POR_BALDE {
+                break;
+            }
+            let base = &trechos[i];
+            let Some(inversa_base) = crate::matematica::inversa(&base.matriz) else {
+                continue;
+            };
+            bases_tentadas += 1;
+            let mut copias = Vec::new();
+            for &j in &indices[k + 1..] {
+                pares += 1;
+                let outro = &trechos[j];
+                if usados[j]
+                    || outro.malha != base.malha
+                    || outro.corpos_ocultos != base.corpos_ocultos
+                    || outro.triangulos.len() != base.triangulos.len()
+                {
+                    continue;
+                }
+                let relativa = crate::matematica::multiplicar(&outro.matriz, &inversa_base);
+                let Some(rigida) = transformacao_rigida(&relativa) else {
+                    continue;
+                };
+                usados[j] = true;
+                copias.push((
+                    outro.triangulos.clone(),
+                    posicao.compor(&rigida).compor(&inversa_posicao),
+                ));
+            }
+            if !copias.is_empty() {
+                usados[i] = true;
+                grupos.push(GrupoInterno {
+                    base: base.triangulos.clone(),
+                    copias,
+                });
+            }
+        }
+    }
+    grupos.sort_by_key(|g| g.base.start);
+    (grupos, pares)
+}
+
+/// A transformação rígida de uma matriz afim coluna-maior (`m[coluna * 4 + linha]`): a parte linear
+/// tem linhas de norma 1, ortogonais entre si (folga de 1e-6), e determinante positivo. `None` se não é
+/// rígida (espelho, escala, cisalhamento) ou se algum número não é finito.
+fn transformacao_rigida(m: &Mat4) -> Option<Transformacao> {
+    if !m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    const FOLGA: f64 = 1e-6;
+    let linhas: [V3; 3] = [0, 1, 2].map(|i| [m[i], m[4 + i], m[8 + i]]);
+    for i in 0..3 {
+        for j in 0..3 {
+            let esperado = if i == j { 1.0 } else { 0.0 };
+            if (dot(linhas[i], linhas[j]) - esperado).abs() > FOLGA {
+                return None;
+            }
+        }
+    }
+    if dot(linhas[0], cruz(linhas[1], linhas[2])) <= 0.0 {
+        return None;
+    }
+    Some(Transformacao {
+        translacao: [m[12], m[13], m[14]],
+        rotacao: linhas,
+    })
 }
 
 /// Posição de um modelo livre na obra, em mm: a do objeto com a cota do piso do ambiente dele.
@@ -4419,18 +4630,359 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         .unwrap()
     }
 
+    /// Matriz afim coluna-maior (como as do importador): parte linear por linhas e translação.
+    fn afim(linear: [[f64; 3]; 3], t: [f64; 3]) -> [f64; 16] {
+        let mut m = [0.0; 16];
+        for r in 0..3 {
+            for c in 0..3 {
+                m[c * 4 + r] = linear[r][c];
+            }
+            m[12 + r] = t[r];
+        }
+        m[15] = 1.0;
+        m
+    }
+
+    /// O modelo de dois corpos de `cena_de_dois_corpos`, repetido em um nó por matriz (mm, sem escala).
+    fn cena_com_nos(matrizes: &[[f64; 16]]) -> CenaImportada {
+        let mut cena = cena_de_dois_corpos(1.0);
+        let modelo = cena.nos[0].clone();
+        cena.nos.clear();
+        for m in matrizes {
+            let mut no = modelo.clone();
+            no.matriz_global = *m;
+            cena.nos.push(no);
+        }
+        cena
+    }
+
+    const IDENTIDADE_3X3: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const GIRO_90_Z: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    const ESPELHO_X: [[f64; 3]; 3] = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    const ESCALA_2: [[f64; 3]; 3] = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]];
+
+    #[test]
+    fn grupos_achan_a_copia_rigida_e_deixam_de_fora_espelho_escala_e_oculto() {
+        let cena = cena_com_nos(&[
+            afim(IDENTIDADE_3X3, [0.0; 3]),
+            afim(GIRO_90_Z, [1000.0, 0.0, 0.0]),
+            afim(ESPELHO_X, [0.0; 3]),
+            afim(ESCALA_2, [0.0; 3]),
+            afim(IDENTIDADE_3X3, [0.0, 500.0, 0.0]),
+        ]);
+        let posicao = Transformacao::rotacao_z(30.0).com_translacao(200.0, -50.0, 0.0);
+        let ocultas = [ParteDaMalha {
+            no: 4,
+            corpo: Some(0),
+        }];
+        let (malha, trechos) =
+            malha_da_decoracao(&cena, &posicao, &ocultas, &mut |_, _, _| (0, false));
+        assert_eq!(trechos.len(), 5);
+        let grupos = grupos_internos(&trechos, &posicao);
+        assert_eq!(grupos.len(), 1);
+        let grupo = &grupos[0];
+        assert_eq!(grupo.base, trechos[0].triangulos);
+        assert_eq!(grupo.copias.len(), 1);
+        let (faixa, para_a_copia) = &grupo.copias[0];
+        assert_eq!(*faixa, trechos[1].triangulos);
+        for k in 0..(grupo.base.end - grupo.base.start) {
+            let da_base = malha.vertices_do_triangulo((grupo.base.start + k) as usize);
+            let da_copia = malha.vertices_do_triangulo((faixa.start + k) as usize);
+            for (canto, ponto) in da_base.iter().enumerate() {
+                let previsto = para_a_copia.aplicar(*ponto);
+                for eixo in 0..3 {
+                    assert!(
+                        (previsto[eixo] - da_copia[canto][eixo]).abs() < 0.001,
+                        "triângulo {k}, canto {canto}, eixo {eixo}: previsto {previsto:?}, na malha {:?}",
+                        da_copia[canto]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escala_uniforme_no_modelo_inteiro_nao_tira_o_grupo() {
+        let k = 25.4;
+        let escalada = |linear: [[f64; 3]; 3], t: [f64; 3]| {
+            afim(linear.map(|l| l.map(|v| v * k)), t.map(|v| v * k))
+        };
+        let cena = cena_com_nos(&[
+            escalada(IDENTIDADE_3X3, [0.0; 3]),
+            escalada(GIRO_90_Z, [1000.0, 0.0, 0.0]),
+        ]);
+        let id = Transformacao::identidade();
+        let (_, trechos) = malha_da_decoracao(&cena, &id, &[], &mut |_, _, _| (0, false));
+        let grupos = grupos_internos(&trechos, &id);
+        assert_eq!(grupos.len(), 1);
+        assert_eq!(grupos[0].copias.len(), 1);
+    }
+
+    #[test]
+    fn no_totalmente_oculto_nao_quebra_a_conta_dos_trechos() {
+        let cena = cena_com_nos(&[
+            afim(IDENTIDADE_3X3, [0.0; 3]),
+            afim(IDENTIDADE_3X3, [0.0, 300.0, 0.0]),
+            afim(GIRO_90_Z, [1000.0, 0.0, 0.0]),
+        ]);
+        let id = Transformacao::identidade();
+        let ocultas = [ParteDaMalha { no: 1, corpo: None }];
+        let (_, trechos) = malha_da_decoracao(&cena, &id, &ocultas, &mut |_, _, _| (0, false));
+        assert_eq!(trechos.len(), 2);
+        assert_eq!(trechos[1].triangulos, 24..48);
+        let grupos = grupos_internos(&trechos, &id);
+        assert_eq!(grupos.len(), 1);
+        assert_eq!(grupos[0].copias[0].0, 24..48);
+    }
+
+    /// Trecho sintético da malha 0, com 24 triângulos (como a cena de dois corpos) e a matriz dada.
+    fn trecho_sintetico(i: usize, matriz: [f64; 16]) -> TrechoDeNo {
+        let inicio = (i * 24) as u32;
+        TrechoDeNo {
+            triangulos: inicio..inicio + 24,
+            malha: 0,
+            corpos_ocultos: Vec::new(),
+            matriz,
+        }
+    }
+
+    #[test]
+    fn copias_de_escalas_diferentes_nao_se_comparam() {
+        // 20.000 trechos da mesma malha, cada um com escala 1 + i * 0.001: nenhum grupo e poucos pares.
+        let trechos: Vec<TrechoDeNo> = (0..20_000)
+            .map(|i| {
+                let escala = 1.0 + i as f64 * 0.001;
+                let linear = IDENTIDADE_3X3.map(|l| l.map(|v| v * escala));
+                trecho_sintetico(i, afim(linear, [0.0; 3]))
+            })
+            .collect();
+        let (grupos, pares) = grupos_internos_e_pares(&trechos, &Transformacao::identidade());
+        assert!(grupos.is_empty());
+        assert!(pares < 50_000, "pares comparados: {pares}");
+    }
+
+    #[test]
+    fn copias_rigidas_de_20_mil_formam_um_grupo_so() {
+        // Base na identidade; cada cópia gira em z por um ângulo diferente e anda no plano.
+        let trechos: Vec<TrechoDeNo> = (0..20_000)
+            .map(|i| {
+                let a = i as f64 * 0.37;
+                let (c, s) = (a.cos(), a.sin());
+                let linear = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+                let t = [(i % 100) as f64 * 50.0, (i / 100) as f64 * 50.0, 0.0];
+                trecho_sintetico(i, afim(linear, t))
+            })
+            .collect();
+        let (grupos, pares) = grupos_internos_e_pares(&trechos, &Transformacao::identidade());
+        assert_eq!(grupos.len(), 1);
+        assert_eq!(grupos[0].base, trechos[0].triangulos);
+        assert_eq!(grupos[0].copias.len(), 19_999);
+        assert!(pares < 200_000, "pares comparados: {pares}");
+    }
+
+    #[test]
+    fn espelhadas_iguais_formam_grupo_proprio_na_ordem_da_base() {
+        let trechos = vec![
+            trecho_sintetico(0, afim(ESPELHO_X, [0.0; 3])),
+            trecho_sintetico(1, afim(IDENTIDADE_3X3, [0.0; 3])),
+            trecho_sintetico(2, afim(ESPELHO_X, [1000.0, 0.0, 0.0])),
+            trecho_sintetico(3, afim(IDENTIDADE_3X3, [0.0, 500.0, 0.0])),
+        ];
+        let grupos = grupos_internos(&trechos, &Transformacao::identidade());
+        assert_eq!(grupos.len(), 2);
+        assert_eq!(grupos[0].base, trechos[0].triangulos);
+        assert_eq!(grupos[0].copias.len(), 1);
+        assert_eq!(grupos[0].copias[0].0, trechos[2].triangulos);
+        assert_eq!(grupos[1].base, trechos[1].triangulos);
+        assert_eq!(grupos[1].copias.len(), 1);
+        assert_eq!(grupos[1].copias[0].0, trechos[3].triangulos);
+    }
+
+    #[test]
+    fn escala_25_4_com_50_giros_forma_um_grupo_de_49_copias() {
+        // 50 trechos da mesma malha na escala 25,4, cada um com um giro diferente em z.
+        let k = 25.4;
+        let trechos: Vec<TrechoDeNo> = (0..50)
+            .map(|i| {
+                let a = i as f64 * 0.1;
+                let (c, s) = (a.cos(), a.sin());
+                let linear = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]].map(|l| l.map(|v| v * k));
+                trecho_sintetico(i, afim(linear, [i as f64 * 1000.0, 0.0, 0.0]))
+            })
+            .collect();
+        let grupos = grupos_internos(&trechos, &Transformacao::identidade());
+        assert_eq!(grupos.len(), 1);
+        assert_eq!(grupos[0].copias.len(), 49);
+    }
+
+    /// Projeto com uma decoração por posição dada, todas do mesmo recurso (1 mm por unidade), e o id dele.
+    fn projeto_de_decoracoes(posicoes: &[Transformacao]) -> (Projeto, Id<Recurso>) {
+        use modelo::Ambiente;
+        let mut projeto = Projeto::novo("p");
+        let recurso = projeto
+            .transacao("decoracoes", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "par.obj".into(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                for posicao in posicoes {
+                    tx.inserir(ObjetoMalha {
+                        credito: None,
+                        parametrico: None,
+                        ambiente,
+                        recurso,
+                        nome: "par".into(),
+                        posicao: *posicao,
+                        dicas: None,
+                        etiquetas: vec![],
+                        partes_ocultas: vec![],
+                        mm_por_unidade: Some(1.0),
+                        impressoes_das_partes: vec![],
+                        quarentena: None,
+                        partes_em_quarentena: Vec::new(),
+                        impressoes_das_partes_em_quarentena: Vec::new(),
+                        liberado_pela_pessoa: false,
+                        recurso_original: None,
+                        arquivo_original: None,
+                        laudo: None,
+                    });
+                }
+                Ok(recurso)
+            })
+            .unwrap()
+            .0;
+        (projeto, recurso)
+    }
+
+    /// As cenas importadas de um recurso, em 1 mm por unidade.
+    fn cenas_do_recurso(recurso: Id<Recurso>, importada: CenaImportada) -> CenasImportadas {
+        let mut cenas = CenasImportadas::new();
+        cenas.insert(ChaveCena::nova(recurso, Some(1.0)), Arc::new(importada));
+        cenas
+    }
+
+    /// Modelo de dois nós da mesma malha: a identidade e o giro de 90° em z com translação de 1000 mm.
+    fn cena_de_dois_nos() -> CenaImportada {
+        cena_com_nos(&[
+            afim(IDENTIDADE_3X3, [0.0; 3]),
+            afim(GIRO_90_Z, [1000.0, 0.0, 0.0]),
+        ])
+    }
+
+    #[test]
+    fn uma_decoracao_com_copia_interna_tem_grupo_no_caminho_completo() {
+        // Decoração girada 30° e deslocada: a cópia (nó 1, triângulos 24..48) é a base (nó 0) girada 90° em z.
+        let posicao = Transformacao::rotacao_z(30.0).com_translacao(200.0, -50.0, 0.0);
+        let (projeto, recurso) = projeto_de_decoracoes(&[posicao]);
+        let cena = CenaVista::montar(&projeto, &cenas_do_recurso(recurso, cena_de_dois_nos()));
+        assert_eq!(cena.objetos.len(), 1);
+        let objeto = &cena.objetos[0];
+        assert_eq!(objeto.grupos_internos.len(), 1);
+        let grupo = &objeto.grupos_internos[0];
+        assert_eq!(grupo.base, 0..24);
+        assert_eq!(grupo.copias.len(), 1);
+        let (faixa, para_a_copia) = &grupo.copias[0];
+        assert_eq!(*faixa, 24..48);
+        for k in 0..24 {
+            let da_base = objeto.malha.vertices_do_triangulo(k);
+            let da_copia = objeto.malha.vertices_do_triangulo(24 + k);
+            for (canto, ponto) in da_base.iter().enumerate() {
+                let previsto = para_a_copia.aplicar(*ponto);
+                for eixo in 0..3 {
+                    assert!(
+                        (previsto[eixo] - da_copia[canto][eixo]).abs() < 0.001,
+                        "triângulo {k}, canto {canto}, eixo {eixo}: previsto {previsto:?}, na malha {:?}",
+                        da_copia[canto]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn duas_decoracoes_do_mesmo_modelo_nao_tem_grupos_internos() {
+        let posicoes = [
+            Transformacao::translacao(0.0, 0.0, 0.0),
+            Transformacao::translacao(1000.0, 0.0, 0.0),
+        ];
+        let (projeto, recurso) = projeto_de_decoracoes(&posicoes);
+        let cena = CenaVista::montar(&projeto, &cenas_do_recurso(recurso, cena_de_dois_nos()));
+        assert_eq!(cena.objetos.len(), 2);
+        assert!(cena.objetos.iter().all(|o| o.grupos_internos.is_empty()));
+    }
+
+    #[test]
+    fn mesmo_traco_e_sinal_com_forma_diferente_nao_se_comparam() {
+        // 20.000 escalas não uniformes diag(√(1+d), √(1-d), 1), com d = i * 0.00004: o traço de G é
+        // sempre 3 e o sinal do determinante é o mesmo; só a forma muda. Nenhum grupo, e poucos pares.
+        let trechos: Vec<TrechoDeNo> = (0..20_000)
+            .map(|i| {
+                let d = i as f64 * 0.00004;
+                let linear = [
+                    [(1.0 + d).sqrt(), 0.0, 0.0],
+                    [0.0, (1.0 - d).sqrt(), 0.0],
+                    [0.0, 0.0, 1.0],
+                ];
+                trecho_sintetico(i, afim(linear, [0.0; 3]))
+            })
+            .collect();
+        let (grupos, pares) = grupos_internos_e_pares(&trechos, &Transformacao::identidade());
+        assert!(grupos.is_empty());
+        assert!(pares < 50_000, "pares comparados: {pares}");
+    }
+
+    #[test]
+    fn transformada_e_deslocar_tiram_os_grupos_internos() {
+        let sopa = MalhaMundo::de_sopa(vec![
+            (
+                [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+                [200, 100, 50, 255],
+            ),
+            (
+                [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [20.0, 10.0, 0.0]],
+                [200, 100, 50, 255],
+            ),
+        ]);
+        let grupo = GrupoInterno {
+            base: 0..1,
+            copias: vec![(1..2, Transformacao::translacao(20.0, 0.0, 0.0))],
+        };
+        let mut cena = CenaVista::vazia();
+        cena.adicionar_decoracao_unica(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Peça".to_string(),
+            sopa,
+            &Transformacao::identidade(),
+            vec![grupo.clone()],
+        );
+        assert_eq!(cena.objetos[0].grupos_internos, vec![grupo]);
+        let nova = cena.transformada(&Transformacao::translacao(1.0, 0.0, 0.0));
+        assert!(nova.objetos[0].grupos_internos.is_empty());
+        cena.deslocar_objetos(&[1], [1.0, 0.0, 0.0]);
+        assert!(cena.objetos[0].grupos_internos.is_empty());
+    }
+
     #[test]
     fn partes_ocultas_tiram_so_o_corpo_ou_o_no() {
         let cena = cena_de_dois_corpos(10.0);
         assert_eq!(cena.nos.len(), 1);
         assert_eq!(cena.nos[0].corpos.len(), 2);
         let id = Transformacao::identidade();
-        let inteira = malha_da_decoracao(&cena, &id, &[], &mut |_, _, _| (0, false));
+        let (inteira, _) = malha_da_decoracao(&cena, &id, &[], &mut |_, _, _| (0, false));
         assert_eq!(inteira.triangulos.len(), 24);
         // OBJ é Y para cima: o y do arquivo vira z, e o z do arquivo vira -y.
         assert_eq!(inteira.caixa().max, [300.0, 0.0, 100.0]);
 
-        let sem_o_primeiro = malha_da_decoracao(
+        let (sem_o_primeiro, _) = malha_da_decoracao(
             &cena,
             &id,
             &[ParteDaMalha {
@@ -4443,7 +4995,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         // A caixa (e portanto a seleção e a fita) só enxerga o corpo que sobrou.
         assert_eq!(sem_o_primeiro.caixa().min, [200.0, -20.0, 0.0]);
 
-        let sem_o_no = malha_da_decoracao(
+        let (sem_o_no, _) = malha_da_decoracao(
             &cena,
             &id,
             &[ParteDaMalha { no: 0, corpo: None }],
@@ -4452,7 +5004,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         assert!(sem_o_no.triangulos.is_empty());
 
         // Índices que não existem não escondem nada.
-        let sem_efeito = malha_da_decoracao(
+        let (sem_efeito, _) = malha_da_decoracao(
             &cena,
             &id,
             &[

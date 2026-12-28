@@ -2745,8 +2745,8 @@ mod testes_do_glb_grande {
         }
     }
 
-    /// A releitura da versão limpa para no índice 200 (fora dos três vértices), antes de qualquer limite de
-    /// triângulos da versão limpa; a leitura com o padrão de fora recusa o mesmo GLB por triângulos, na contagem.
+    /// A releitura da versão limpa passa da contagem (4,2 milhões) e para no índice 200, fora dos três
+    /// vértices; a leitura com o padrão de fora recusa o mesmo GLB por triângulos, na contagem.
     #[test]
     fn releitura_da_versao_limpa_usa_o_limite_da_versao_limpa() {
         let glb = glb_faixa_grande_e_invalida();

@@ -322,6 +322,8 @@ fn salvar_e_reabrir_com_bloco(glb: &[u8], nome_da_pasta: &str) -> (Sessao, Vec<A
         None,
     )
     .expect("a sessão reabre");
+    // No Windows a pasta não sai enquanto o documento estiver aberto.
+    drop(doc_reaberto);
     let _ = std::fs::remove_dir_all(&pasta);
     (reaberta, avisos)
 }

@@ -59,7 +59,8 @@ jobs:
   windows:
     name: release (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 90
+    # Folga até a primeira medida: job cancelado por tempo não grava o cache, e o seguinte também começaria frio.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -82,6 +83,6 @@ jobs:
           key: rodada-diaria-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       # Os testes levados para a rodada diária rodavam no Windows a cada mescla, e o de 4,1 milhões grava e reabre arquivo.
-      # Por isso o Windows roda aqui só o `editor`, em release e um teste por vez.
+      # O Windows roda aqui só o `editor`, em release e um teste por vez; os marcados do `app`, `reconhecimento` e `preparar-objeto` ficam só no Linux.
       - name: Testes em release
         run: cargo test --release -p editor --locked --no-fail-fast -- --test-threads=1

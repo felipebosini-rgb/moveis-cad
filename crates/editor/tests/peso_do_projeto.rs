@@ -440,7 +440,7 @@ fn confere_excesso(tamanhos: [usize; 3], teto: u64, peso: fn(&Sessao) -> PesoDoP
         "Não aparece na vista: o projeto passou do limite de triângulos"
     );
 
-    // Verifica que apenas o bloco de 5M está marcado como `fora_do_desenho`.
+    // Verifica que apenas o bloco A está marcado como `fora_do_desenho`.
     assert_eq!(peso_sem_cena.blocos[0].nome, "Sofá pesado");
     assert!(peso_sem_cena.blocos[0].fora_do_desenho);
     assert!(!peso_sem_cena.blocos[1].fora_do_desenho);
@@ -449,7 +449,7 @@ fn confere_excesso(tamanhos: [usize; 3], teto: u64, peso: fn(&Sessao) -> PesoDoP
     // 2. Compara diretamente com `vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`.
     let cena = sessao.cena();
     let (_, excesso) = ajustar_ao_teto_de_triangulos(Arc::clone(&cena), teto);
-    let excesso = excesso.expect("cena acima de 8M precisa gerar ExcessoDeMalha");
+    let excesso = excesso.expect("cena acima do teto precisa gerar ExcessoDeMalha");
 
     let omitidos_excesso: Vec<Id<ObjetoMalha>> = excesso
         .omitidos

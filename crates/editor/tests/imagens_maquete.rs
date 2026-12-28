@@ -152,7 +152,7 @@ fn imagens_de_comparacao_da_cozinha_de_exemplo() {
 /// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
 /// (o nome é o número da variante na ordem de `objetos::familias()`).
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_dos_eletrodomesticos_por_tipo() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -195,7 +195,7 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
 /// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
 /// com o prefixo `louca-` e o número na ordem de `objetos::familias_de_loucas()` (com as variantes).
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_das_loucas_por_variante() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -238,7 +238,7 @@ fn imagens_das_loucas_por_variante() {
 /// PR 7 (correção): cada louça em Sombreado e no Realista. No Realista, a peça de vidro (o box) tem uma
 /// bacia atrás dela, para conferir se o vidro deixa ver o que está por trás.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_das_loucas_sombreado_e_realista() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -319,7 +319,7 @@ fn imagens_das_loucas_sombreado_e_realista() {
 /// Sombreado e no Realista. Vão para `target/imagens-eletro-pr7-tras-lado/` (a pasta de telas-pr7 recebe
 /// a cópia). A câmera é a isométrica da peça, com a direção de vista trocada.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_da_bacia_e_do_box_de_tras_e_de_lado() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -421,7 +421,7 @@ fn camera_de_direcao(mut c: vista3d::CameraVista, dir: [f64; 3]) -> vista3d::Cam
 /// M2 (PR 6): as cubas, de cima. A câmera isométrica padrão não alcança a rampa e o ralo numa cuba
 /// de 350 mm de altura; esta é a mesma distância e o mesmo azimute, com a elevação de 60 graus.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagem_dos_tanques_de_cima() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -759,7 +759,7 @@ fn pasta_pr8(nome: &str) -> std::path::PathBuf {
 /// PR 8: cada tipo de folha (1, 2 e 4 folhas) na parede, em Maquete e Realista, de frente e em
 /// perspectiva. Vai para `target/imagens-esquadrias-pr8/`.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_das_folhas_por_tipo_pr8() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let pasta = pasta_pr8("imagens-esquadrias-pr8");
@@ -840,7 +840,7 @@ fn imagens_das_folhas_por_tipo_pr8() {
 /// PR 8: a casa de prova, por fora (de frente e em perspectiva) e por dentro, em Maquete e Realista.
 /// Vai para `target/imagens-esquadrias-pr8/`.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "rodada diária: imagens para olhar")]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha dezenas de imagens")]
 fn imagens_da_casa_por_dentro_e_por_fora_pr8() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let pasta = pasta_pr8("imagens-esquadrias-pr8");

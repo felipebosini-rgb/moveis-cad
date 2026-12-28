@@ -326,6 +326,12 @@ fn aceite_1_vinte_copias_do_mesmo_bloco_contam_bytes_uma_vez_e_triangulos_vinte_
     assert!(!bloco.em_quarentena);
     assert_eq!(peso.faixa, FaixaDePeso::Normal);
     assert!(peso.texto_aviso_status().is_none());
+    assert_eq!(peso.teto_triangulos, TETO_TOTAL_TRIANGULOS);
+    assert_eq!(TETO_TOTAL_TRIANGULOS, 8_000_000);
+    assert!(
+        peso.texto_resumo_topo()
+            .contains("milhões de triângulos de 8")
+    );
 
     // Linha única para móveis: "Móveis (N chapas)".
     assert!(peso.moveis.quantidade_chapas > 0);
@@ -361,11 +367,11 @@ fn aceite_2_em_escala_pequena_bate_com_o_excesso() {
 /// Conta do aceite 2 com três blocos de `tamanhos` triângulos e o `teto` do desenho. `peso` é a conta testada
 /// (a real, ou a de teto pequeno): o bloco A sai da vista, e o peso tem de bater com `ExcessoDeMalha`.
 fn confere_excesso(tamanhos: [usize; 3], teto: u64, peso: fn(&Sessao) -> PesoDoProjeto) {
-    // Monta um projeto com chapas + 3 blocos cujos triângulos passam de 8 milhões:
-    // - Bloco A: 5.000.000 triângulos (deve sair primeiro)
-    // - Bloco B: 3.500.000 triângulos (com A fora, sobram 3.5M + 1.0M + chapas < 8M, então B fica!)
-    // - Bloco C: 1.000.000 triângulos (fica)
-    // Total = 9.500.000 + chapas (> 8.000.000).
+    // Monta um projeto com chapas + os blocos A, B e C, cuja soma passa do teto:
+    // - Bloco A: o maior, deve sair primeiro
+    // - Bloco B: com A fora, B e C com as chapas cabem no teto, então B fica
+    // - Bloco C: fica
+    // Total = A + B + C + chapas passa do teto.
     let mut projeto = projeto_de_exemplo();
     let ambiente = projeto
         .ambientes()
@@ -413,7 +419,7 @@ fn confere_excesso(tamanhos: [usize; 3], teto: u64, peso: fn(&Sessao) -> PesoDoP
         .expect("transação");
 
     let mut sessao = Sessao::com_projeto(projeto);
-    // Registra cenas sintéticas diretamente (sem gastar tempo escrevendo/lendo GLB de 9.5M tris).
+    // Registra cenas sintéticas diretamente (sem gastar tempo escrevendo/lendo GLB do tamanho real).
     for ((id_rec, _), &n) in ids_e_recs.iter().zip(&tamanhos) {
         sessao.registrar_cena_importada(ChaveCena::nova(*id_rec, None), cena_sintetica(n, None));
     }

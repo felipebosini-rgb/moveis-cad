@@ -801,6 +801,8 @@ class LimiteDeTempoTeste(unittest.TestCase):
         self.assertEqual(codigo, 0)
         self.assertFalse(estouro)
         self.assertEqual(texto.strip(), "oi")
+
+
 class RodadaDiariaTeste(unittest.TestCase):
     def test_marca_dentro_de_cfg_attr_de_debug_passa(self):
         texto = '#[test]\n#[cfg_attr(debug_assertions, ignore = "rodada diária: só imprime uma tabela")]\nfn t() {}\n'

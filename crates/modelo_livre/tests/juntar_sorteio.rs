@@ -18,8 +18,7 @@ use sketchcraft::model::Id;
 const PASSO_M: f64 = 0.05;
 /// Volume (m³) de um cubinho.
 const CUBINHO_M3: f64 = 0.000125;
-/// Pares de cada prova, sempre os mesmos para a mesma semente: 500 em debug (dia a dia) e 10 mil em release (rodada diária).
-/// Não depende do relógio, então a prova confere os mesmos casos em qualquer máquina.
+/// A quantidade de casos de cada prova não depende do relógio: 500 em debug e 10 mil em release.
 const PARES: usize = if cfg!(debug_assertions) { 500 } else { 10_000 };
 
 const SEMENTE_S1: u64 = 0x2E4_0001;

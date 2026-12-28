@@ -1492,3 +1492,135 @@ fn curva_de_uma_peca_nao_mexe_na_outra_peca_que_fica() {
         "a caixa 2 fica com as mesmas faces"
     );
 }
+
+/// Registra o que a conversão faz hoje com uma peça num grupo próprio de topo, com outra peça sobrando: a chapa sai
+/// certa, a outra peça fica igual, e o arquivo grava e reabre. Não afirma que o grupo vazio fica no modelo.
+#[test]
+fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
+    let mut m = ModeloLivre::novo();
+    let primeira = caixa_em(&mut m, 0.0, 600.0, 400.0, 18.0);
+    caixa_em(&mut m, 1000.0, 600.0, 400.0, 18.0);
+    let alvos: Vec<AlvoRef> = primeira.iter().map(|f| AlvoRef::Face(*f)).collect();
+    modelo_livre::agrupar::agrupar(&mut m, &alvos, None).expect("agrupa a primeira caixa");
+
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let todas = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, None)
+        .expect("prepara");
+    assert_eq!(todas.linhas().len(), 2, "duas peças");
+    let faces_da_outra = todas.linhas()[1].faces.clone();
+    let antes: Vec<Vec<[i64; 3]>> = faces_da_outra
+        .iter()
+        .map(|f| assinatura_da_face(&m, *f))
+        .collect();
+
+    let so_a_primeira = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, Some(&[AlvoRef::Face(todas.linhas()[0].faces[0])]))
+        .expect("prepara a primeira");
+    let r = c
+        .sessao
+        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo)
+        .expect("vira a primeira");
+    let chapa = c
+        .sessao
+        .projeto()
+        .chapas()
+        .obter(r.chapas[0])
+        .expect("chapa");
+    assert_eq!(chapa.comprimento.um(), 600_000);
+    assert_eq!(chapa.largura.um(), 400_000);
+    assert_eq!(chapa.espessura.um(), 18_000);
+
+    let geometria = c
+        .sessao
+        .projeto()
+        .modelos_livres()
+        .obter(c.objeto)
+        .expect("o objeto fica")
+        .geometria
+        .clone();
+    let (depois, _) = de_geometria(&geometria).expect("abre");
+    let agora: Vec<Vec<[i64; 3]>> = faces_da_outra
+        .iter()
+        .map(|f| assinatura_da_face(&depois, *f))
+        .collect();
+    assert_eq!(antes, agora, "a outra peça fica igual");
+
+    let pasta = std::env::temp_dir().join(format!(
+        "axiordos-grupo-vazio-{}-{}",
+        std::process::id(),
+        modelo::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&pasta).expect("pasta temporária");
+    let caminho = pasta.join("obra.axarq");
+    let mut doc = Documento::novo(c.sessao.projeto(), ConfigArquivo::padrao()).expect("doc novo");
+    doc.salvar_como(&caminho, c.sessao.projeto())
+        .expect("grava");
+    doc.fechar().expect("fecha");
+    let reaberto = Documento::abrir(&caminho, ConfigArquivo::padrao()).expect("reabre");
+    let _ = std::fs::remove_dir_all(&pasta);
+    assert!(
+        matches!(reaberto, Abertura::Aberto(_)),
+        "o arquivo reabre sem aviso de recusa"
+    );
+}
+
+/// Uma caixa com outra caixa dentro (no topo): depois de converter todas as peças marcadas, o que sobra no desenho são
+/// só as linhas que não foram marcadas. Nada de vazio interno sobra marcado.
+#[test]
+fn caixa_dentro_de_caixa_nao_deixa_vazio_interno_para_tras() {
+    let mut m = ModeloLivre::novo();
+    caixa_em(&mut m, 0.0, 600.0, 400.0, 18.0);
+    let cantos = [
+        pm(200.0, 150.0, 0.0),
+        pm(300.0, 150.0, 0.0),
+        pm(300.0, 250.0, 0.0),
+        pm(200.0, 250.0, 0.0),
+    ];
+    let f = desenho::desenhar_retangulo(&mut m, None, cantos, None)
+        .expect("retângulo dentro")
+        .faces[0];
+    puxa_para_cima(&mut m, f, 18.0);
+
+    let mut c = cena(projeto_com(vec![]).0, &m, posicao_de_teste(), vec![], None);
+    let conv = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, None)
+        .expect("prepara");
+    if conv.marcadas() == 0 {
+        assert_eq!(
+            c.sessao.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+            Err(ErroVirarChapa::NadaMarcado)
+        );
+        return;
+    }
+    let r = c
+        .sessao
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .expect("vira as marcadas");
+    if conv.que_ficam() == 0 {
+        assert!(r.desenho_acabou, "tudo marcado: o desenho inteiro sai");
+    } else {
+        let o = c
+            .sessao
+            .projeto()
+            .modelos_livres()
+            .obter(c.objeto)
+            .expect("sobra o que não foi marcado");
+        let (depois, _) = de_geometria(&o.geometria).expect("abre");
+        let que_ficam: BTreeSet<u32> = conv
+            .linhas()
+            .iter()
+            .filter(|l| !l.marcada)
+            .flat_map(|l| l.faces.iter().copied())
+            .collect();
+        for f in depois.modelo().faces.keys() {
+            assert!(
+                que_ficam.contains(f),
+                "a face {f} sobrou sem ser da linha que ficou"
+            );
+        }
+    }
+}

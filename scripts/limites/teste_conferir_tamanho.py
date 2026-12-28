@@ -123,12 +123,30 @@ class TestLimites(unittest.TestCase):
         self.assertEqual(len(erros), 1)
         self.assertIn("fora da lista", erros[0])
 
-    def test_mensagem_de_erro_traz_a_orientacao(self):
+    def test_mensagem_de_erro_traz_o_quanto_passou_e_as_tres_saidas(self):
         self.r.escreve("crates/a/src/novo.rs", linhas(1501))
         codigo, _, erro = self.r.rodar()
         self.assertEqual(codigo, 1)
-        self.assertIn("Não suba o número", erro)
-        self.assertIn("Troque o caminho na lista", erro)
+        self.assertIn("passou 1 do limite de 1500", erro)
+        self.assertIn("mover o código para um arquivo próprio", erro)
+        self.assertIn("trocar o caminho na lista e manter o número", erro)
+        self.assertIn("pedir o ok do Felipe", erro)
+
+    def test_arquivo_listado_que_sumiu_do_disco_vira_aviso(self):
+        self.r.escreve("crates/a/src/sumido.rs", linhas(10))
+        (self.r.raiz / "crates/a/src/sumido.rs").unlink()
+        erros, avisos, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+        self.assertTrue(any("sumido.rs" in aviso and "não existe no disco" in aviso for aviso in avisos))
+
+    def test_funcao_sem_fechamento_vira_aviso_sem_derrubar_a_conferencia(self):
+        self.r.escreve("crates/a/src/s.rs", "    fn sem_fim() {\n        let x = 1;\n")
+        self.r.escreve("crates/a/src/ok.rs", linhas(10))
+        erros, avisos, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+        self.assertTrue(any("s.rs" in aviso and "linha 1" in aviso for aviso in avisos))
+        self.assertNotIn("crates/a/src/s.rs::sem_fim", self.r.itens())
+        self.assertIn("crates/a/src/ok.rs", self.r.itens())
 
     def test_bloco_de_teste_nao_conta(self):
         texto = linhas(1400) + dentro_de_mod_teste(linhas(300))

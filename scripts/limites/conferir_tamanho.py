@@ -36,9 +36,9 @@ CABECALHO = [
 ]
 
 ORIENTACAO = (
-    "Mova código para um arquivo próprio, sem mudar comportamento. "
-    "Não suba o número: isso precisa do ok do Felipe. "
-    "Moveu a função ou o arquivo inteiro? Troque o caminho na lista, com o mesmo número."
+    "Saídas, nesta ordem: 1) mover o código para um arquivo próprio, sem mudar comportamento; "
+    "2) se só mudou de lugar, trocar o caminho na lista e manter o número; "
+    "3) para subir o número, pedir o ok do Felipe. Não suba o número sozinho."
 )
 
 RE_FN = re.compile(
@@ -136,8 +136,8 @@ def _fecha_na_mesma_linha(linha, pos):
     return False
 
 
-def _fim_da_funcao(linhas, inicio, rel):
-    """Última linha da função que começa em inicio. None se a declaração não tem corpo."""
+def _fim_da_funcao(linhas, inicio, rel, avisos):
+    """Última linha da função que começa em inicio. None se não tem corpo ou se não fecha (aviso)."""
     profundidade = 0
     for k in range(inicio, len(linhas)):
         linha = linhas[k]
@@ -153,12 +153,15 @@ def _fim_da_funcao(linhas, inicio, rel):
                     return k
                 fim = _primeira_linha_que_fecha(linhas, k + 1, _indentacao(linhas[inicio]))
                 if fim is None:
-                    raise ErroDeUso(f"{rel}: função da linha {inicio + 1} sem '}}' com a mesma indentação")
+                    avisos.append(
+                        f"aviso: {rel}, linha {inicio + 1}: função sem '}}' com a mesma indentação; "
+                        "não foi medida"
+                    )
                 return fim
     return None
 
 
-def funcoes_de(linhas, mascara, rel):
+def funcoes_de(linhas, mascara, rel, avisos):
     """Lista (nome, tamanho em linhas) das funções com corpo, fora dos blocos de teste."""
     achados = []
     for i, linha in enumerate(linhas):
@@ -167,7 +170,7 @@ def funcoes_de(linhas, mascara, rel):
         m = RE_FN.match(linha)
         if m is None:
             continue
-        fim = _fim_da_funcao(linhas, i, rel)
+        fim = _fim_da_funcao(linhas, i, rel, avisos)
         if fim is not None:
             achados.append((m.group(2), fim - i + 1))
     return achados
@@ -242,9 +245,19 @@ def ler_linhas(raiz, rel):
     return linhas
 
 
-def coletar(raiz):
-    """Devolve {chave: (tipo, tamanho)} de tudo que conta. Tipo: 'arquivo' ou 'funcao'."""
-    caminhos = arquivos_do_git(raiz)
+def coletar(raiz, avisos=None):
+    """Devolve {chave: (tipo, tamanho)} de tudo que conta. Tipo: 'arquivo' ou 'funcao'.
+
+    Avisos (arquivo listado pelo git e sumido do disco, função sem fechamento) vão para a lista avisos.
+    """
+    if avisos is None:
+        avisos = []
+    caminhos = []
+    for rel in arquivos_do_git(raiz):
+        if (Path(raiz) / rel).is_file():
+            caminhos.append(rel)
+        else:
+            avisos.append(f"aviso: {rel}: listado pelo git, mas não existe no disco; ignorado")
     existentes = set(caminhos)
     linhas_de = {rel: ler_linhas(raiz, rel) for rel in caminhos}
 
@@ -269,7 +282,7 @@ def coletar(raiz):
             for k in range(ini, fim + 1):
                 mascara[k] = True
         itens[rel] = ("arquivo", sum(1 for m in mascara if not m))
-        for nome, tamanho in funcoes_de(linhas, mascara, rel):
+        for nome, tamanho in funcoes_de(linhas, mascara, rel, avisos):
             chave = f"{rel}::{nome}"
             atual = itens.get(chave, ("funcao", 0))[1]
             itens[chave] = ("funcao", max(atual, tamanho))
@@ -315,17 +328,23 @@ def escrever_lista(caminho, tetos):
 
 def conferir(raiz):
     """Devolve (erros, avisos, itens conferidos, itens na lista)."""
-    itens = coletar(raiz)
+    avisos_da_coleta = []
+    itens = coletar(raiz, avisos_da_coleta)
     tetos = ler_lista(Path(raiz) / LISTA)
-    erros, avisos = [], []
+    erros, avisos = [], list(avisos_da_coleta)
     for chave, (tipo, tamanho) in sorted(itens.items()):
         limite = limite_de(tipo)
         if tamanho <= limite:
             continue
         if chave not in tetos:
-            erros.append(f"erro: {chave}: tamanho {tamanho}, teto {limite} (fora da lista)")
+            erros.append(
+                f"erro: {chave}: tamanho {tamanho}, passou {tamanho - limite} do limite de {limite} "
+                "(fora da lista)"
+            )
         elif tamanho > tetos[chave]:
-            erros.append(f"erro: {chave}: tamanho {tamanho}, teto {tetos[chave]}")
+            erros.append(
+                f"erro: {chave}: tamanho {tamanho}, teto {tetos[chave]}, passou {tamanho - tetos[chave]} do teto"
+            )
     for chave in sorted(tetos):
         if chave not in itens:
             avisos.append(f"aviso: {chave}: não existe mais; tire da lista")
@@ -354,7 +373,10 @@ def _conferir(raiz):
 def _apertar(raiz):
     caminho = Path(raiz) / LISTA
     tetos = ler_lista(caminho)
-    itens = coletar(raiz)
+    avisos = []
+    itens = coletar(raiz, avisos)
+    for aviso in avisos:
+        print(aviso, file=sys.stderr)
     novos, tirados = {}, 0
     for chave, teto in tetos.items():
         if chave not in itens:
@@ -374,7 +396,10 @@ def _criar(raiz):
     caminho = Path(raiz) / LISTA
     if caminho.exists():
         raise ErroDeUso(f"{LISTA} já existe; --criar não sobrescreve")
-    itens = coletar(raiz)
+    avisos = []
+    itens = coletar(raiz, avisos)
+    for aviso in avisos:
+        print(aviso, file=sys.stderr)
     tetos = {chave: teto_de(t) for chave, (tipo, t) in itens.items() if t > limite_de(tipo)}
     escrever_lista(caminho, tetos)
     print(f"Lista criada: {len(tetos)} itens em {LISTA}.")

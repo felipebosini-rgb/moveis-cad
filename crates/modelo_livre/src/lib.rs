@@ -8,6 +8,7 @@
 //! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
 //! - `pintar`: pinta faces com um material do projeto, guardado na tabela de materiais (etapa 2E, P7a). Só o modelo; sem tela.
 //! - `veio`: o veio da face pintada, em mm: onde a foto do material cai em cada face (etapa 2E, P8a). Só a conta; sem tela.
+//! - `placa`: cada peça do desenho como chapa (V1a): medidas, pintura e veio, ou o motivo de não ser placa. Só a conta.
 //! - `grupos`: os grupos do usuário (de que grupo é cada alvo, o que há dentro, o apagar de um grupo e a limpeza dos
 //!   vazios). Só o modelo; a tela ainda não os usa.
 //! - `casos`: casos de prova (o modelo acima do teto de cantos). Só com a feature `casos`, que os testes ligam.
@@ -29,6 +30,7 @@ pub mod malha;
 mod paralelo;
 pub mod peca_fechada;
 pub mod pintar;
+pub mod placa;
 pub mod puxar;
 pub mod seguro;
 pub mod transformar;

@@ -17,6 +17,7 @@ use modelo::{
     Historico, Id, LadoPorta, LadoReferencia, Nivel, Parede, Ponto, PontoPlanta, Projeto, Registro,
     SentidoAbertura, TipoAbertura, TipoDePonto,
 };
+use modelo::{CaminhoDoCano, SentidoDoCano, TrechoDoCano};
 
 mod comum;
 use comum::Quadro;
@@ -332,6 +333,7 @@ fn com_porta_e_pontos(p: &mut Planta, caso: &Caso) {
                 lado_referencia: esp.referencia,
             },
             altura: None,
+            cano: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -1135,6 +1137,7 @@ fn tomada_em(p: &mut Planta, parede: Id<Parede>, posicao: f64, altura: f64) {
             lado_referencia: true,
         },
         altura: Some(altura),
+        cano: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -2789,7 +2792,7 @@ fn obra_do_windows_so_muda_a_abertura_pedida() {
 // P1c: pontos de instalação na parede.
 
 /// Os tipos que ficam na parede (luz de teto e ralo são recusados).
-const TIPOS_DE_PAREDE: [TipoDePonto; 15] = [
+const TIPOS_DE_PAREDE: [TipoDePonto; 17] = [
     TipoDePonto::TomadaBaixa,
     TipoDePonto::TomadaMedia,
     TipoDePonto::TomadaAlta,
@@ -2805,6 +2808,8 @@ const TIPOS_DE_PAREDE: [TipoDePonto; 15] = [
     TipoDePonto::ArCondicionado,
     TipoDePonto::Dados,
     TipoDePonto::Tv,
+    TipoDePonto::RegistroDeAgua,
+    TipoDePonto::RegistroDeGas,
 ];
 
 /// O ponto `id` do projeto, copiado.
@@ -3210,6 +3215,7 @@ fn recusas_do_ponto() {
                     ponto: PontoPlanta::novo(2000.0, 1500.0),
                 },
                 altura: None,
+                cano: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,
@@ -4304,4 +4310,76 @@ fn largura_maior_que_a_face_recusa_com_a_frase_da_parede_mesmo_pelo_direito() {
         "Uma porta de 2500 mm não cabe nesta parede, que tem 2350 mm."
     );
     assert!(s.projeto == antes, "recusa: projeto idêntico");
+}
+
+#[test]
+fn o_caminho_da_tubulacao_sobrevive_a_distancia_e_a_altura() {
+    // O cano não depende da posição nem da altura: mudar as duas na mesma parede o deixa igual.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (id, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::AguaFria,
+        300.0,
+        Some(900.0),
+    )
+    .expect("o ponto cabe");
+    let cano = vec![
+        CaminhoDoCano {
+            trechos: vec![
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: Some(500.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Inicio,
+                    comprimento: Some(800.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: None,
+                },
+            ],
+        },
+        CaminhoDoCano {
+            trechos: vec![TrechoDoCano {
+                sentido: SentidoDoCano::Baixo,
+                comprimento: None,
+            }],
+        },
+    ];
+    p.projeto
+        .transacao("cano do ponto", |tx| {
+            tx.alterar(id, |q| q.cano = cano.clone())
+        })
+        .expect("o cano grava");
+    let parede_antes = apoio_de_parede(&ponto(&p.projeto, id)).0;
+
+    let fa = face(&p.projeto, p.nivel, &alvo).expect("a face");
+    let mudanca = mudanca_do_ponto(
+        Some(fa.largura / 2.0),
+        Canto::Esquerdo,
+        AlturaDoPonto::Manter,
+    );
+    alterar_ponto(&mut p.projeto, p.nivel, &alvo, id, &mudanca).expect("muda a distância");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        parede_antes,
+        "a distância fica na mesma parede"
+    );
+    assert_eq!(
+        ponto(&p.projeto, id).cano,
+        cano,
+        "mudar a distância não mexe no cano"
+    );
+
+    definir_altura_do_ponto(&mut p.projeto, id, Some(1000.0)).expect("define a altura");
+    assert_eq!(ponto(&p.projeto, id).altura, Some(1000.0));
+    assert_eq!(
+        ponto(&p.projeto, id).cano,
+        cano,
+        "mudar a altura não mexe no cano"
+    );
 }

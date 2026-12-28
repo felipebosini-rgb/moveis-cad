@@ -113,6 +113,7 @@ fn com_a_casa_e_a_tomada() -> Sessao {
                         lado_referencia: true,
                     },
                     altura: Some(1100.0),
+                    cano: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: FaseDaObra::Existente,
@@ -440,6 +441,29 @@ fn ifc_que_nao_abre_vai_para_a_faixa_e_libera_a_tela() {
             "{passo:?}"
         );
     }
+}
+
+/// Um IFC acima do limite é recusado pelo tamanho do arquivo, antes de entrar na memória: o arquivo esparso de 8 TiB
+/// não ocupa disco, e lê-lo inteiro é impossível. A faixa diz que ficou grande demais, não que não conseguiu ler.
+#[cfg(target_os = "linux")]
+#[test]
+fn ifc_acima_do_limite_e_recusado_sem_ir_para_a_memoria() {
+    let _vez = vez();
+    let sessao = vazia();
+    let arquivo = Arquivo::novo("enorme.ifc", b"");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&arquivo.0)
+        .unwrap()
+        .set_len(8 << 40)
+        .unwrap();
+    let mut estado = EstadoIfc::default();
+    estado.ler_ifc(arquivo.0.clone()).unwrap();
+    let passo = ate(&mut estado, &sessao, |e| !e.ocupado());
+    assert!(
+        matches!(&passo, Passo::Faixa(texto) if texto.contains("enorme.ifc") && texto.contains("grande demais")),
+        "{passo:?}"
+    );
 }
 
 /// Cancelar volta mesmo com a conversão presa, e ela só se solta depois; a próxima espera a vaga em vez de falhar.

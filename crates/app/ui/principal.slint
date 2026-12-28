@@ -1938,6 +1938,8 @@ export component Janela inherits Window {
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
                                 spacing: 8px;
                                 Text {
                                     text: "Tipo";
@@ -2764,10 +2766,9 @@ export component Janela inherits Window {
     }
 
     // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
-    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. Os diálogos genéricos logo abaixo
-    // (salvar alterações ao fechar a janela, trava perdida, recuperação, erros) têm de aparecer
-    // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
-    // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
+    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. A pergunta de salvar alterações, os erros e a
+    // trava ficam no fim da raiz, por cima de qualquer tela, inclusive a importação em segundo plano (ver lá).
+    // Há um teste que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
     if ImportacaoUi.aberta: TelaImportacao { }
     if ImportacaoUi.b18-visivel: TelaArquivoNaoAbre { }
     if IfcUi.aberta: TelaIfc { }
@@ -2788,56 +2789,6 @@ export component Janela inherits Window {
     if PranchaUi.imprimir-aberta: TelaImprimirPrancha { }
     if PranchaUi.penas-aberta: TelaPenas { }
     if PranchaUi.carimbo-importar-aberta: TelaImportarCarimbo { }
-
-    // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
-    if root.dlg-visivel: Dialogo {
-        largura: 560px;
-        altura: root.dlg-altura;
-        VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 12px;
-            Text {
-                text: root.dlg-titulo;
-                font-family: Paleta.titulo;
-                font-size: 22px;
-                font-weight: 600;
-                color: Paleta.petroleo;
-                wrap: word-wrap;
-            }
-            Text {
-                text: root.dlg-texto;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                wrap: word-wrap;
-            }
-            if root.dlg-detalhe != "": Rectangle {
-                border-radius: 6px;
-                background: Paleta.campo;
-                height: detalhe.preferred-height + 20px;
-                detalhe := Text {
-                    x: 10px;
-                    y: 10px;
-                    width: parent.width - 20px;
-                    text: root.dlg-detalhe;
-                    font-family: Paleta.mono;
-                    font-size: 12px;
-                    color: Paleta.texto;
-                    wrap: word-wrap;
-                }
-            }
-            Rectangle { vertical-stretch: 1; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 10px;
-                for rotulo[i] in root.dlg-botoes: Botao {
-                    texto: rotulo;
-                    ativo: i == root.dlg-principal;
-                    clicado => { root.dialogo-botao(i); }
-                }
-            }
-    
-        }
-    }
 
     // ---- primeira abertura: qual programa a pessoa usava?
     if root.mostrar-escolha: Dialogo {
@@ -3135,4 +3086,57 @@ export component Janela inherits Window {
     if BibliotecaUi.excluir-aberto: PainelExcluirDaBiblioteca { }
     if DadosEscritorioUi.aberto: PainelDadosEscritorio { }
     if DadosProjetoUi.aberto: PainelDadosProjeto { }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros.
+    // É o ÚLTIMO elemento da raiz de propósito: no Slint, quem vem depois fica por cima. A pergunta de salvar,
+    // os erros e a trava têm de ficar por cima de qualquer tela, inclusive o painel de importação em segundo plano.
+    // Os testes que prendem isso: `contratos_da_interface_no_slint` e `dialogo_na_frente_teste.rs`.
+    if root.dlg-visivel: Dialogo {
+        largura: 560px;
+        altura: root.dlg-altura;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Text {
+                text: root.dlg-titulo;
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.dlg-texto;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            if root.dlg-detalhe != "": Rectangle {
+                border-radius: 6px;
+                background: Paleta.campo;
+                height: detalhe.preferred-height + 20px;
+                detalhe := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: root.dlg-detalhe;
+                    font-family: Paleta.mono;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                for rotulo[i] in root.dlg-botoes: Botao {
+                    texto: rotulo;
+                    ativo: i == root.dlg-principal;
+                    clicado => { root.dialogo-botao(i); }
+                }
+            }
+    
+        }
+    }
 }

@@ -239,6 +239,17 @@ pub fn abrir_para_importacao(
     abrir_previa(app, e, cena, mm_por_unidade, nome, None);
 }
 
+/// Os dados da prévia "Ver versão mais leve" de uma importação: a cena, a unidade e o nome. A cena já está na
+/// unidade da versão limpa (metros, `mm_por_unidade` 1000): a unidade fica `None`, para a prévia usar a da própria
+/// cena. Passar a unidade do arquivo original faria a prévia tratar 1 m como 1 mm (mil vezes menor).
+pub fn dados_para_a_previa(importacao: &editor::Importacao) -> (Arc<Cena>, Option<f64>, String) {
+    (
+        Arc::clone(importacao.cena_compartilhada()),
+        None,
+        importacao.nome().to_owned(),
+    )
+}
+
 fn abrir_previa(
     app: &Janela,
     e: &mut Estado,

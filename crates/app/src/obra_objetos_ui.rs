@@ -74,7 +74,7 @@ fn tipo_pela_sigla(texto: &str) -> Result<TipoDePonto, String> {
         .find(|t| t.sigla() == sigla)
         .ok_or_else(|| {
             format!(
-                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD ou TV.",
+                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA ou RG.",
                 texto.trim()
             )
         })
@@ -405,5 +405,22 @@ pub fn ligar(ctx: &Ctx) {
                 crate::sincronizar(app, e);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn sigla_de_registro_e_aceita_em_qualquer_caixa_e_com_espacos() {
+        assert_eq!(tipo_pela_sigla("ra"), Ok(TipoDePonto::RegistroDeAgua));
+        assert_eq!(tipo_pela_sigla(" RG "), Ok(TipoDePonto::RegistroDeGas));
+    }
+
+    #[test]
+    fn sigla_desconhecida_lista_os_registros() {
+        let erro = tipo_pela_sigla("XX").unwrap_err();
+        assert!(erro.ends_with("AC, DD, TV, RA ou RG."), "mensagem: {erro}");
     }
 }

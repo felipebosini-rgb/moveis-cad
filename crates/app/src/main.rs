@@ -57,6 +57,8 @@ mod dados_escritorio_teste;
 mod dados_escritorio_ui;
 mod dados_projeto_ui;
 mod decoracao_ui;
+#[cfg(test)]
+mod dialogo_na_frente_teste;
 mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;
@@ -1737,13 +1739,8 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         let excesso = com_excesso && codigo == Some(inspecao::Codigo::B12);
         if previa_leve {
             if let Some(t) = e.importacao.as_ref() {
-                let imp = t.importacao();
-                let (cena, nome, mm) = (
-                    std::sync::Arc::clone(imp.cena_compartilhada()),
-                    imp.nome().to_owned(),
-                    imp.mm_por_unidade(),
-                );
-                simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
+                let (cena, mm, nome) = simplificacao_ui::dados_para_a_previa(t.importacao());
+                simplificacao_ui::abrir_para_importacao(&app, e, cena, mm, nome);
             }
         } else if excesso {
             let mut erro = String::new();

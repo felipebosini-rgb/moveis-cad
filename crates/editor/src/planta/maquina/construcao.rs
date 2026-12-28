@@ -425,7 +425,7 @@ impl Maquina {
                         Pergunta::nova(
                             Pedido::novo(
                                 TipoDePedido::Texto,
-                                "Sigla do ponto (TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV)",
+                                "Sigla do ponto (TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA, RG)",
                             ),
                             ModoDePedido::Texto,
                         ),

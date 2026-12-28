@@ -2012,6 +2012,7 @@ mod testes {
                     lado_referencia,
                 },
                 altura: Some(1100.0),
+                cano: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

@@ -2067,3 +2067,142 @@ fn p10_pintura_do_acervo_reaberta_sem_o_acervo_mostra_a_foto() {
         .expect("a foto está na sessão reaberta");
     assert_eq!(bytes.to_vec(), png(40), "a foto é a do acervo de teste");
 }
+
+/// Cor (0 a 255) da entrada da tabela de materiais do modelo livre `id` que a face pintada com `mat` cita.
+fn cor_da_entrada_da_tinta(
+    s: &Sessao,
+    id: modelo::Id<ObjetoLivre>,
+    mat: modelo::Id<Material>,
+) -> [u8; 3] {
+    let m = modelo_do(s, id);
+    let nome = nome_do_material_do_projeto(mat);
+    let entrada = m
+        .modelo()
+        .materials
+        .get(&nome)
+        .expect("a tinta está na tabela de materiais");
+    entrada.color.map(|c| (c * 255.0).round() as u8)
+}
+
+/// Cor (0 a 255) do material `mat` na lista do painel do Pintar.
+fn cor_no_painel(s: &Sessao, mat: modelo::Id<Material>) -> [u8; 3] {
+    s.materiais_para_pintar()
+        .iter()
+        .find(|m| m.id == mat)
+        .expect("o material está no painel")
+        .cor
+}
+
+/// Cada canal de `obtida` a no máximo `tolerancia` de `esperada`.
+fn perto(obtida: [u8; 3], esperada: [u8; 3], tolerancia: u8) -> bool {
+    obtida
+        .iter()
+        .zip(esperada)
+        .all(|(o, e)| o.abs_diff(e) <= tolerancia)
+}
+
+#[test]
+fn painel_mostra_a_cor_da_foto_para_material_sem_cor_e_a_cadastrada_fica() {
+    let pasta = Pasta::nova("painel-cor");
+    let (mut s, acervo, _m, _id) = sessao_com_caixa_e_acervo(&pasta);
+    let carvalho = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+    assert_eq!(
+        s.projeto()
+            .materiais()
+            .obter(carvalho)
+            .expect("no projeto")
+            .cor,
+        None,
+        "o carvalho do acervo vem sem cor cadastrada"
+    );
+    // A foto é cinza 40: o painel mostra 40 por canal, e não o tom de madeira que o nome daria.
+    let cor = cor_no_painel(&s, carvalho);
+    assert!(perto(cor, [40, 40, 40], 1), "cor do painel: {cor:?}");
+
+    let tinta_a = s
+        .materiais_para_pintar()
+        .iter()
+        .find(|m| m.nome == "Tinta A")
+        .map(|m| m.id)
+        .expect("o projeto tem a Tinta A");
+    assert_eq!(cor_no_painel(&s, tinta_a), [10, 20, 30]);
+}
+
+#[test]
+fn pintar_com_material_sem_cor_grava_a_cor_da_foto_na_tinta() {
+    let pasta = Pasta::nova("tinta-foto");
+    let (mut s, acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    // A cena já existe quando o material chega: a face pintada tem de aparecer nela com a cor do painel.
+    s.cena_da_obra();
+    let carvalho = s
+        .por_acervo_no_balde(&acervo, "ambientcg/Wood049")
+        .expect("traz do acervo e põe no balde");
+    let face = face_de_cima(&m);
+    clicar_no_ponto(&mut s, id, centro_da_face(&m, face), Modificadores::NENHUM);
+    assert_eq!(faces_com_material(&s, id, carvalho).len(), 1);
+    let cor = cor_da_entrada_da_tinta(&s, id, carvalho);
+    assert!(perto(cor, [40, 40, 40], 1), "cor da tinta gravada: {cor:?}");
+
+    let painel = cor_no_painel(&s, carvalho);
+    let cena = s.cena_da_obra();
+    let objeto = cena
+        .objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("modelo livre na cena");
+    let de_cima = triangulos_de_cima(&objeto.malha);
+    assert_eq!(
+        de_cima.len(),
+        2,
+        "a face de cima é um retângulo: dois triângulos"
+    );
+    for i in de_cima {
+        assert_eq!(
+            objeto.malha.cores[i],
+            [painel[0], painel[1], painel[2], 255],
+            "triângulo da face pintada na cena, com a cor do painel"
+        );
+    }
+}
+
+#[test]
+fn pintar_com_material_de_cor_cadastrada_grava_a_cadastrada() {
+    let pasta = Pasta::nova("tinta-cadastrada");
+    let (mut s, _acervo, m, id) = sessao_com_caixa_e_acervo(&pasta);
+    let tinta_a = s
+        .materiais_para_pintar()
+        .iter()
+        .find(|m| m.nome == "Tinta A")
+        .map(|m| m.id)
+        .expect("o projeto tem a Tinta A");
+    s.escolher_no_balde(Balde::Material(tinta_a));
+    clicar_no_ponto(
+        &mut s,
+        id,
+        centro_da_face(&m, face_onde(&m, |_| true)),
+        Modificadores::NENHUM,
+    );
+    assert_eq!(faces_com_material(&s, id, tinta_a).len(), 1);
+    assert_eq!(cor_da_entrada_da_tinta(&s, id, tinta_a), [10, 20, 30]);
+}
+
+/// Abrir o projeto precisa encher o cache das médias das fotos antes de enquadrar, para o Pintar não
+/// parar a tela ao ser ligado. O teste lê o fonte de `sessao.rs`: a chamada existe uma vez e vem antes
+/// do primeiro `s.enquadrar_tudo();` que a segue.
+#[test]
+fn abrir_o_projeto_prepara_as_cores_das_fotos_antes_de_enquadrar() {
+    let fonte = include_str!("../src/sessao.rs");
+    const CHAMADA: &str = "vista3d::cena::preparar_cores_das_fotos(";
+    assert_eq!(
+        fonte.matches(CHAMADA).count(),
+        1,
+        "a abertura chama o preparo das cores uma vez"
+    );
+    let posicao_da_chamada = fonte.find(CHAMADA).expect("a chamada existe");
+    assert!(
+        fonte[posicao_da_chamada..].contains("s.enquadrar_tudo();"),
+        "depois do preparo a abertura enquadra a vista"
+    );
+}

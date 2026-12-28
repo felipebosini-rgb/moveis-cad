@@ -79,7 +79,7 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 |---|---|---|
 | `PAR` | Parede | Ponto inicial da parede `[Espessura/Altura]` (vale `<espessura x altura>`), depois Próximo ponto `[Fechar/Desfazer]`. Dá para digitar `@3000,0`. |
 | `ABR` | Abertura (porta, janela, vão) | "Clique na parede" `[Tipo/Largura/Altura/Peitoril/Giro]`, vale `<porta 800 x 2100>`; o lado do clique decide para onde a porta abre |
-| `PTO` | Ponto de instalação | Pede `[Tipo/Altura]` e o clique. Tomadas, dados, TV e esgoto nascem na parede ou no piso do cômodo; interruptores, luz de parede, arandela, ar-condicionado, água e gás só na parede; luz de teto no forro; ralo no piso. Altura em branco sai "A DEFINIR". Repete até Enter ou Esc. |
+| `PTO` | Ponto de instalação | Pede `[Tipo/Altura]` e o clique. Tomadas, dados, TV e esgoto nascem na parede ou no piso do cômodo; interruptores, luz de parede, arandela, ar-condicionado, água, gás e registros só na parede; luz de teto no forro; ralo no piso. Altura em branco sai "A DEFINIR". Repete até Enter ou Esc. |
 
 Limites (mm): espessura 10 a 2000; altura da parede 100 a 20 000; cada parede de 10 a 100 000 de
 comprimento; abertura com largura e altura de 50 a 10 000 e peitoril de 0 a 10 000, e **peitoril +

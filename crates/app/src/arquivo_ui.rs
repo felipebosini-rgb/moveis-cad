@@ -404,7 +404,7 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
         if e.ifc.vai_trocar_o_projeto() {
             crate::ifc_ui::cancelar(app, e);
         }
-        // A pergunta de memória de um .skp aberta prenderia a pessoa: o "Salvar alterações?" abriria por trás dela.
+        // Fechar solta a leitura de um .skp que ainda esperava a resposta da pergunta de memória: ninguém vai respondê-la.
         crate::importacao_fundo::soltar_pergunta(app, e);
         // Última chance das tabelas de penas que ainda não gravaram.
         e.prancha

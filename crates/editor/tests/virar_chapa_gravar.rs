@@ -8,6 +8,7 @@ use editor::Ferramenta;
 use editor::Modificadores;
 use editor::Sessao;
 use editor::inferencia::mundo_de_metros;
+use editor::selecao::Item;
 use editor::virar_chapa::{Conversao, DestinoDaConversao, ErroVirarChapa, ResultadoDaConversao};
 use modelo::{
     Ambiente, CODIGO_A_DEFINIR_DESENHO, Chapa, Etiqueta, Fitas, Id, Material, Medida, Movel, Nivel,
@@ -349,11 +350,11 @@ fn caixa_600_400_18_sozinha_vira_movel_com_chapa_e_o_objeto_some() {
     );
     assert!(r.desenho_acabou);
     assert!(s.editando_livre().is_none(), "o modo fecha");
-    let selecionados: Vec<_> = s.selecao().itens().collect();
+    let selecionados: Vec<Item> = s.selecao().itens().collect();
     assert_eq!(
-        selecionados.len(),
-        1,
-        "só o móvel fica selecionado: {selecionados:?}"
+        selecionados,
+        vec![Item::Movel(r.movel)],
+        "só o móvel fica selecionado"
     );
 }
 
@@ -413,7 +414,10 @@ fn converter_uma_de_tres_pecas_deixa_as_outras_como_estavam() {
     let (p, _) = projeto_com(vec![]);
     let m = tres_caixas();
     let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    c.sessao.definir_viewport(1000.0, 800.0);
+    let objeto = c.objeto;
     let s = &mut c.sessao;
+    entrar_na_edicao(s, objeto);
     let todas = s.preparar_virar_chapa(c.objeto, None).expect("prepara");
     assert_eq!(todas.linhas().len(), 3, "três peças");
     let antes: Vec<Vec<Vec<[i64; 3]>>> = todas.linhas()[1..]
@@ -421,9 +425,11 @@ fn converter_uma_de_tres_pecas_deixa_as_outras_como_estavam() {
         .map(|l| l.faces.iter().map(|f| assinatura_da_face(&m, *f)).collect())
         .collect();
 
-    let primeira = todas.linhas()[0].faces[0];
+    clicar_no_ponto(s, objeto, v(0.3, 0.2, 0.018));
+    let escolhidos = s.escolhidos_livres();
+    assert!(!escolhidos.is_empty(), "o clique escolhe a peça");
     let escolha = s
-        .preparar_virar_chapa(c.objeto, Some(&[AlvoRef::Face(primeira)]))
+        .preparar_virar_chapa(c.objeto, Some(&escolhidos))
         .expect("prepara a escolha");
     assert_eq!(escolha.linhas().len(), 1, "a escolha pega uma peça");
     let r = s
@@ -453,7 +459,13 @@ fn converter_uma_de_tres_pecas_deixa_as_outras_como_estavam() {
         antes, depois_das_outras,
         "as duas peças que ficam têm as mesmas faces e vértices"
     );
-    assert!(s.escolhidos_livres().is_empty(), "a escolha some");
+    assert_eq!(depois.modelo().faces.len(), 12, "sobram 12 faces");
+    assert_eq!(depois.modelo().edges.len(), 24, "24 arestas");
+    assert_eq!(depois.modelo().vertices.len(), 16, "16 vértices");
+    assert!(
+        s.escolhidos_livres().is_empty(),
+        "a escolha some com a conversão"
+    );
 }
 
 #[test]
@@ -1216,4 +1228,115 @@ fn com_linha_guia_antes_da_conversao_cada_desfazer_tira_um_passo() {
     assert_eq!(texto_do_projeto(s), com_guia);
     assert!(s.refazer().is_some());
     assert_eq!(texto_do_projeto(s), depois);
+}
+
+#[test]
+fn recusas_com_o_modo_aberto_e_escolhido_nao_mexem_no_modo_nem_na_escolha() {
+    let (p, ids) = projeto_com(vec![chapa("Chapa branca", Medida::de_decimos(180), false)]);
+    let mut m = caixa(600.0, 400.0, 18.0);
+    pinta_tudo(&mut m, ids[0]);
+    let c = cena(p.clone(), &m, posicao_de_teste(), vec![], None);
+    let conv = c
+        .sessao
+        .preparar_virar_chapa(c.objeto, None)
+        .expect("prepara");
+
+    // Mudou: o projeto tem outra geometria para o mesmo objeto, e o modo está aberto com uma face escolhida.
+    let mut p_mudado = c.sessao.projeto().clone();
+    let outra = para_geometria(&caixa(700.0, 400.0, 18.0)).expect("geometria");
+    p_mudado
+        .transacao("mudar o desenho", |tx| {
+            tx.alterar(c.objeto, |o: &mut ObjetoLivre| o.geometria = outra.clone())
+        })
+        .expect("muda");
+    let mut s = Sessao::com_projeto(p_mudado);
+    s.definir_viewport(1000.0, 800.0);
+    entrar_na_edicao(&mut s, c.objeto);
+    clicar_no_ponto(&mut s, c.objeto, v(0.3, 0.2, 0.018));
+    assert!(
+        !s.escolhidos_livres().is_empty(),
+        "há escolha antes da recusa"
+    );
+    let (pode, editando, escolha, texto) = (
+        s.pode_desfazer(),
+        s.editando_livre(),
+        s.escolhidos_livres(),
+        texto_do_projeto(&s),
+    );
+    assert_eq!(
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        Err(ErroVirarChapa::Mudou)
+    );
+    assert_eq!(s.pode_desfazer(), pode, "Mudou: pode_desfazer igual");
+    assert_eq!(s.editando_livre(), editando, "Mudou: o modo igual");
+    assert_eq!(s.escolhidos_livres(), escolha, "Mudou: a escolha igual");
+    assert_eq!(texto_do_projeto(&s), texto, "Mudou: o projeto igual");
+
+    // NadaMarcado: o projeto é o de antes, o modo está aberto com uma face escolhida.
+    let mut c = cena(p, &m, posicao_de_teste(), vec![], None);
+    c.sessao.definir_viewport(1000.0, 800.0);
+    let objeto = c.objeto;
+    let mut conv = c
+        .sessao
+        .preparar_virar_chapa(objeto, None)
+        .expect("prepara");
+    assert!(conv.marcar(0, false), "a peça desmarca");
+    let s = &mut c.sessao;
+    entrar_na_edicao(s, objeto);
+    clicar_no_ponto(s, objeto, v(0.3, 0.2, 0.018));
+    assert!(
+        !s.escolhidos_livres().is_empty(),
+        "há escolha antes da recusa"
+    );
+    let (pode, editando, escolha, texto) = (
+        s.pode_desfazer(),
+        s.editando_livre(),
+        s.escolhidos_livres(),
+        texto_do_projeto(s),
+    );
+    assert_eq!(
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        Err(ErroVirarChapa::NadaMarcado)
+    );
+    assert_eq!(s.pode_desfazer(), pode, "NadaMarcado: pode_desfazer igual");
+    assert_eq!(s.editando_livre(), editando, "NadaMarcado: o modo igual");
+    assert_eq!(
+        s.escolhidos_livres(),
+        escolha,
+        "NadaMarcado: a escolha igual"
+    );
+    assert_eq!(texto_do_projeto(s), texto, "NadaMarcado: o projeto igual");
+}
+
+#[test]
+fn conversao_tira_do_modo_o_outro_objeto_que_ficou_vazio() {
+    let (p, _) = projeto_com(vec![]);
+    let m = caixa(600.0, 400.0, 18.0);
+    let c = cena(p, &m, posicao_de_teste(), vec![], None);
+    // B: um objeto livre sem geometria, no ambiente da sala.
+    let mut p2 = c.sessao.projeto().clone();
+    let vazio = para_geometria(&ModeloLivre::novo()).expect("geometria vazia");
+    let (b, _) = p2
+        .transacao("objeto vazio", |tx| {
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente: c.sala,
+                nome: "Vazio".into(),
+                posicao: Transformacao::identidade(),
+                geometria: vazio.clone(),
+                etiquetas: vec![],
+            }))
+        })
+        .expect("vazio");
+    let mut s = Sessao::com_projeto(p2);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    s.entrar_na_edicao_livre(b).expect("entra no modo de B");
+    let conv = s.preparar_virar_chapa(c.objeto, None).expect("prepara A");
+    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .expect("vira A");
+    assert!(
+        s.projeto().modelos_livres().obter(b).is_none(),
+        "B vazio não fica no projeto"
+    );
+    assert!(s.editando_livre().is_none(), "o modo sai de B");
 }

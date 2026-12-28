@@ -69,7 +69,6 @@ pub struct ChapaSugerida {
 #[derive(Clone, Debug)]
 pub struct Conversao {
     objeto: Id<ObjetoLivre>,
-    #[allow(dead_code)] // usado ao converter
     geometria: GeometriaLivre,
     linhas: Vec<LinhaDeConversao>,
 }
@@ -148,7 +147,6 @@ impl Conversao {
     }
 
     /// A geometria do objeto de onde a conversão saiu.
-    #[allow(dead_code)] // usado ao converter
     pub(crate) fn geometria(&self) -> &GeometriaLivre {
         &self.geometria
     }

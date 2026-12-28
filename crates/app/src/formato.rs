@@ -145,6 +145,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique no ponto fixo, clique num ponto de referência e clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. As setas escalam num eixo só. Ctrl, apertado e solto sozinho, copia em vez de escalar.",
             medida: "Fator ou medida",
         },
+        Ferramenta::Pintar => InfoFerramenta {
+            id: "pintar",
+            nome: "Pintar",
+            dica: "Com um material no balde, clique numa face para pintá-la. Shift: a peça inteira. Alt: copia o material da face para o balde.",
+            medida: "Material",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",

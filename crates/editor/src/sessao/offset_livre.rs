@@ -237,7 +237,7 @@ impl Sessao {
         let regra = self.regra_de_grupo();
         let (face, ponto_do_acerto) = match face_do_clique(pecas, regra, pos) {
             FaceDoClique::Pega(face, ponto) => (face, ponto),
-            FaceDoClique::Recusada => {
+            FaceDoClique::Recusada(_) => {
                 self.mensagem = super::grupos_livres::frase_de_recusa(regra).to_owned();
                 // O movimento que vem logo depois do clique não a apaga.
                 self.guardar_aviso_do_comando();

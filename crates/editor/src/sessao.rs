@@ -86,6 +86,8 @@ pub enum Ferramenta {
     Escala,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
+    /// No modo de edição do modelo livre: pinta faces com o material do balde. Só existe dentro do modo.
+    Pintar,
 }
 
 /// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
@@ -116,6 +118,7 @@ impl Ferramenta {
                 | Ferramenta::Mover
                 | Ferramenta::Girar
                 | Ferramenta::Escala
+                | Ferramenta::Pintar
         )
     }
 
@@ -193,10 +196,12 @@ mod girar_escala_livre;
 pub(crate) mod grupos_livres;
 mod juntar_livre;
 mod offset_livre;
+mod pintar_livre;
 mod puxar_livre;
 mod transformar_livre;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
+pub use pintar_livre::{Balde, MaterialParaPintar};
 mod eletro;
 pub(crate) use eletro::apagar_eletro_no_tx;
 mod elevacao;
@@ -915,6 +920,8 @@ pub struct Sessao {
     versao_vista_pela_planta: u64,
     versao_salva: u64,
     somente_leitura: bool,
+    /// O material do balde do Pintar (ver `pintar_livre.rs`). É da sessão: não vai para o arquivo.
+    balde: pintar_livre::Balde,
     limites_de_decoracao: Option<LimitesDeDecoracao>,
     /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
     retidos_no_arquivo: BTreeMap<String, u64>,
@@ -1088,6 +1095,7 @@ impl Sessao {
             versao_vista_pela_planta: 0,
             versao_salva: 0,
             somente_leitura: false,
+            balde: pintar_livre::Balde::default(),
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
             imagens: vista3d::ImagensDoCatalogo::new(),
@@ -2145,7 +2153,8 @@ impl Sessao {
                 | Ferramenta::Mover
                 | Ferramenta::Girar
                 | Ferramenta::Escala
-                | Ferramenta::Borracha => AcaoCamera::Nada,
+                | Ferramenta::Borracha
+                | Ferramenta::Pintar => AcaoCamera::Nada,
             };
         }
         match acao {
@@ -2219,7 +2228,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => {}
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2244,6 +2254,7 @@ impl Sessao {
                 Ferramenta::Girar => self.clicar_girar((x, y)),
                 Ferramenta::Escala => self.clicar_escala((x, y)),
                 Ferramenta::Borracha => {}
+                Ferramenta::Pintar => self.clicar_pintar((x, y), mods),
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
             return;
@@ -2278,7 +2289,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => {}
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2852,6 +2864,7 @@ impl Sessao {
                 Ferramenta::Mover => "mover",
                 Ferramenta::Girar => "girar",
                 Ferramenta::Escala => "escalar",
+                Ferramenta::Pintar => "pintar",
                 _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
@@ -2881,7 +2894,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => self.fita.desativar(),
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
         self.zerar_medida_livre();
@@ -3436,6 +3450,7 @@ impl Sessao {
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
+        self.sincronizar_balde();
         nome
     }
 
@@ -3459,6 +3474,7 @@ impl Sessao {
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
+        self.sincronizar_balde();
         nome
     }
 

@@ -2,12 +2,13 @@
 //! cor no projeto muda a face sem tesselar de novo (e o desfazer volta), material apagado vale a cor de reserva, e
 //! a malha da cena traz uma entrada de UV por triângulo.
 
-use editor::Sessao;
+use editor::{Balde, Ferramenta, Modificadores, Sessao};
 use modelo::{
-    Ambiente, GeometriaLivre, Material, Medida, ObjetoLivre, Projeto, TipoMaterial, Transformacao,
+    Ambiente, GeometriaLivre, Material, Medida, Nivel, ObjetoLivre, Projeto, TipoMaterial,
+    Transformacao, nome_do_material_do_projeto,
 };
 use modelo_livre::pintar::{Quais, Tinta, pintar};
-use modelo_livre::{caixa_em_mm, de_geometria, para_geometria};
+use modelo_livre::{DVec3, ModeloLivre, caixa_em_mm, de_geometria, para_geometria};
 use vista3d::{Aparencia, ReferenciaObjeto};
 
 /// Cor de reserva da tinta (vale só quando o material some do projeto): [200, 100, 50].
@@ -427,4 +428,139 @@ fn trocar_a_foto_e_o_nome_do_material_mudam_a_aparencia_sem_tesselar() {
     let renomeada = aparencia_da_cor(&mut s, id, [10, 20, 30, 255]).expect("a face tem aparência");
     assert_eq!(renomeada.nome, "Tinta verde");
     assert_eq!(s.tesselacoes_de_modelos_livres(), tesselacoes);
+}
+
+// ---- P9a, primeira sentada: a ferramenta Pintar no modo de edição (clique, Shift e balde) ----
+
+/// Sessão com uma caixa de 600 mm solta, no modo de edição, e o material "Tinta azul" (cor [10, 20, 30]) no projeto.
+/// A vista é enquadrada, e o clique passa pela ferramenta (como em `grupos_livres.rs`).
+fn sessao_com_caixa_e_material() -> (Sessao, modelo::Id<ObjetoLivre>, modelo::Id<Material>) {
+    let m = de_geometria(&caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa"))
+        .expect("abre a caixa")
+        .0;
+    let geometria: GeometriaLivre = para_geometria(&m).expect("geometria");
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().expect("objeto");
+    let mut projeto = s.projeto().clone();
+    let ambiente = projeto.modelos_livres().obter(id).expect("objeto").ambiente;
+    let (mat, _) = projeto
+        .transacao("t", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "P".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.alterar(ambiente, |a: &mut Ambiente| a.nivel = Some(nivel))?;
+            tx.alterar(id, |o: &mut ObjetoLivre| {
+                o.geometria = geometria.clone();
+                o.posicao = Transformacao::identidade();
+            })?;
+            Ok(tx.inserir(material("Tinta azul", Some([10, 20, 30]))))
+        })
+        .expect("transacao");
+    let mut s = Sessao::com_projeto(projeto);
+    s.definir_viewport(1000.0, 800.0);
+    s.atualizar_modelos_livres();
+    let cena = s
+        .cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("na cena");
+    s.duplo_clique(cena);
+    assert_eq!(s.editando_livre(), Some(id));
+    s.enquadrar_selecao();
+    s.definir_ferramenta(Ferramenta::Pintar);
+    (s, id, mat)
+}
+
+/// O modelo livre do objeto, como está no projeto.
+fn modelo_do(s: &Sessao, id: modelo::Id<ObjetoLivre>) -> ModeloLivre {
+    let o = s.projeto().modelos_livres().obter(id).expect("objeto");
+    de_geometria(&o.geometria).expect("abre").0
+}
+
+/// O centro (metros, no objeto) da face `f`: a média dos vértices do contorno.
+fn centro_da_face(m: &ModeloLivre, f: u32) -> DVec3 {
+    let md = m.modelo();
+    let face = &md.faces[&f];
+    let soma = face
+        .outer
+        .iter()
+        .fold(DVec3::ZERO, |acc, i| acc + md.vertices[i].p);
+    soma / face.outer.len() as f64
+}
+
+/// O pixel (lógico) onde o ponto `p` (metros, no objeto) aparece na vista.
+fn pixel_do_ponto(s: &mut Sessao, id: modelo::Id<ObjetoLivre>, p: DVec3) -> (f64, f64) {
+    let t = vista3d::cena::posicao_do_modelo_livre(
+        s.projeto(),
+        s.projeto().modelos_livres().obter(id).expect("objeto"),
+    );
+    let (w, h) = s.viewport();
+    let matriz = s.camera_vista().matriz_visao_projecao(w / h);
+    let (x, y, _) =
+        vista3d::projetar_com(&matriz, editor::inferencia::mundo_de_metros(&t, p), w, h)
+            .expect("na vista");
+    (x, y)
+}
+
+/// Clica com Pintar no centro da primeira face do modelo, com os modificadores dados.
+fn clicar_no_centro_da_face(s: &mut Sessao, id: modelo::Id<ObjetoLivre>, mods: Modificadores) {
+    let m = modelo_do(s, id);
+    let f = *m.modelo().faces.keys().next().expect("uma face");
+    let pos = pixel_do_ponto(s, id, centro_da_face(&m, f));
+    s.clicar_em(0, pos.0, pos.1, mods);
+}
+
+/// Quantas faces do modelo do objeto citam o material `mat`.
+fn faces_pintadas(s: &Sessao, id: modelo::Id<ObjetoLivre>, mat: modelo::Id<Material>) -> usize {
+    let nome = nome_do_material_do_projeto(mat);
+    modelo_do(s, id)
+        .modelo()
+        .faces
+        .values()
+        .filter(|f| f.material.as_deref() == Some(nome.as_str()))
+        .count()
+}
+
+#[test]
+fn pintar_uma_face_pinta_so_ela_faz_um_passo_e_desfaz_e_refaz() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    assert_eq!(s.balde(), Balde::Material(mat));
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    assert_eq!(faces_pintadas(&s, id, mat), 1);
+    assert!(cor_do_objeto(&mut s, id, [10, 20, 30, 255]).is_some());
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+    assert_eq!(s.refazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 1);
+}
+
+#[test]
+fn shift_numa_caixa_pinta_as_seis_faces_num_passo_so() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    s.escolher_no_balde(Balde::Material(mat));
+    let shift = Modificadores {
+        shift: true,
+        ..Modificadores::NENHUM
+    };
+    clicar_no_centro_da_face(&mut s, id, shift);
+    assert_eq!(faces_pintadas(&s, id, mat), 6);
+    assert_eq!(s.desfazer().as_deref(), Some("Pintar"));
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+}
+
+#[test]
+fn balde_vazio_nao_muda_nada_e_avisa() {
+    let (mut s, id, mat) = sessao_com_caixa_e_material();
+    assert_eq!(s.balde(), Balde::Vazio);
+    clicar_no_centro_da_face(&mut s, id, Modificadores::NENHUM);
+    assert_eq!(faces_pintadas(&s, id, mat), 0);
+    assert_eq!(
+        s.mensagem(),
+        "Escolha um material no painel antes de pintar."
+    );
 }

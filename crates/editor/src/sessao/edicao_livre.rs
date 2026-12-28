@@ -1804,6 +1804,9 @@ impl Sessao {
         if self.ferramenta.e_de_transformacao() {
             return Some(self.texto_do_passo_da_transformacao());
         }
+        if self.ferramenta == Ferramenta::Pintar {
+            return Some(self.texto_do_passo_do_pintar().to_owned());
+        }
         let comeco = e.desenho.inicio.is_some();
         let texto = match self.ferramenta {
             // Antes do primeiro ponto, o rodapé só pede o ponto: a medida digitada é do passo seguinte (o Enter a

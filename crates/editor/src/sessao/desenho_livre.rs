@@ -608,7 +608,8 @@ impl Sessao {
             | Ferramenta::Orbitar
             | Ferramenta::Panoramica
             | Ferramenta::Zoom
-            | Ferramenta::Borracha => {}
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => {}
         }
         self.atualizar_previa_do_desenho();
     }

@@ -75,6 +75,7 @@ pub mod recurso_arquivo;
 pub mod referencia_planta;
 pub mod selecao;
 pub mod sessao;
+pub use sessao::{Balde, MaterialParaPintar};
 pub mod simplificacao_bloco;
 mod vaos_largos;
 

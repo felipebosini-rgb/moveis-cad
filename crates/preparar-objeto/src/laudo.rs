@@ -142,7 +142,7 @@ pub fn uso_no_programa() -> Vec<UsoNoPrograma> {
         uso(
             "mapa de cor (baseColorTexture)",
             true,
-            "lido em crates/importador/src/gltf.rs; usado como cor da malha em crates/vista3d/src/cena.rs; gravado em crates/importador/src/escrita_glb.rs",
+            "lido em crates/importador/src/gltf.rs; usado como cor da malha em crates/vista3d/src/cena/montar.rs; gravado em crates/importador/src/escrita_glb.rs",
         ),
         uso(
             "cor base em fator (baseColorFactor)",
@@ -152,7 +152,7 @@ pub fn uso_no_programa() -> Vec<UsoNoPrograma> {
         uso(
             "opacidade do material (só para vidro)",
             true,
-            "calculada em crates/importador/src/gltf.rs; usada só em material de vidro, em crates/vista3d/src/cena.rs",
+            "calculada em crates/importador/src/gltf.rs; usada só em material de vidro, em crates/vista3d/src/cena/montar.rs",
         ),
         uso(
             "alphaMode e alfa da textura (MASK, BLEND)",
@@ -323,7 +323,7 @@ mod testes {
                 "crates/vista3d/src/cena/tipos.rs",
                 "RUGOSIDADE_PADRAO_DECORACAO",
             ),
-            ("crates/vista3d/src/cena.rs", "textura_cor_base"),
+            ("crates/vista3d/src/cena/montar.rs", "textura_cor_base"),
         ];
         for (arquivo, trecho) in provas {
             let texto = std::fs::read_to_string(raiz.join(arquivo))

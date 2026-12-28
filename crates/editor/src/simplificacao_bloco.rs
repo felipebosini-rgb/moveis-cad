@@ -29,8 +29,7 @@ use std::thread::JoinHandle;
 
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Malha, No};
-use importador::recursos::SemRecursos;
-use importador::{Acompanhamento, Formato, Opcoes, Progresso};
+use importador::{Acompanhamento, Progresso};
 use inspecao::RegrasDeInspecao;
 use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Recurso};
 use vista3d::simplificacao::{
@@ -1219,14 +1218,10 @@ impl PedidoDeSimplificacao {
     pub fn calcular(&self) -> Result<VersaoSimplificada, ErroQuarentena> {
         let glb_bytes = importador::escrita_glb::escrever_glb(&self.previa.cena_simplificada)
             .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            Formato::Glb,
-            &glb_bytes,
-            &SemRecursos,
-            &Opcoes::default(),
-            &Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB simplificado: {e}")))?;
+        let cena_limpa =
+            crate::importacao::reler_versao_limpa(&glb_bytes, &Acompanhamento::default()).map_err(
+                |e| ErroQuarentena::Invalido(format!("erro ao reler GLB simplificado: {e}")),
+            )?;
         let hash = hash_sha256(&glb_bytes);
         let regras = RegrasDeInspecao::padrao();
         let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);

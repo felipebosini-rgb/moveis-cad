@@ -141,19 +141,31 @@ fn arquivo_maior_que_o_limite_e_recusado_antes_de_ler() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
+/// Cria um arquivo esparso de `tamanho` bytes numa pasta temporária própria do teste.
+fn arquivo_esparso(nome: &str, tamanho: u64) -> (std::path::PathBuf, std::path::PathBuf) {
+    let pasta = std::env::temp_dir().join(format!("leitor_skp_{nome}_{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).expect("pasta");
+    let caminho = pasta.join(format!("{nome}.skp"));
+    let arquivo = std::fs::File::create(&caminho).expect("criar");
+    arquivo.set_len(tamanho).expect("arquivo esparso");
+    drop(arquivo);
+    (pasta, caminho)
+}
+
+/// Cabeçalho de um clássico (até 2020): o marcador `FF FE FF 0E` e a versão 20 em UTF-16, como em `lib.rs`.
+fn cabecalho_classico() -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe, 0xff, 0x0e, 0xff, 0xfe, 0xff, 0x08];
+    bytes.extend("{20.0.0}".encode_utf16().flat_map(u16::to_le_bytes));
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
 #[test]
-fn arquivo_de_240_mb_nao_e_recusado_pelo_tamanho() {
-    // Um projeto de 240 MB cabe no limite de 256 MB (passava do antigo, de 200 MB) e tem de chegar
+fn arquivo_de_480_mb_nao_e_recusado_pelo_tamanho() {
+    // Um projeto de 480 MB cabe no limite de 500 MB (passava do antigo, de 256 MB) e tem de chegar
     // à leitura. Zeros não são .skp: o erro tem de ser o de cabeçalho (`ArquivoInvalido`), não o de
     // tamanho.
-    let pasta = std::env::temp_dir().join(format!("leitor_skp_240mb_{}", std::process::id()));
-    std::fs::create_dir_all(&pasta).expect("pasta");
-    let caminho = pasta.join("sem_cabecalho.skp");
-    let arquivo = std::fs::File::create(&caminho).expect("criar");
-    arquivo
-        .set_len(240 * 1024 * 1024)
-        .expect("arquivo esparso de 240 MB");
-    drop(arquivo);
+    let (pasta, caminho) = arquivo_esparso("480mb", 480 * 1024 * 1024);
     let resultado = ler_arquivo(&caminho, &opcoes_padrao());
     let _ = std::fs::remove_dir_all(&pasta);
     let erro = resultado.expect_err("zeros não são um .skp");
@@ -161,17 +173,86 @@ fn arquivo_de_240_mb_nao_e_recusado_pelo_tamanho() {
 }
 
 #[test]
-fn arquivo_acima_de_256_mb_e_recusado_antes_de_ler() {
+fn arquivo_acima_de_500_mb_e_recusado_antes_de_ler() {
+    let tamanho: u64 = 500 * 1024 * 1024 + 1;
+    let (pasta, caminho) = arquivo_esparso("500mb_mais_1", tamanho);
+    let resultado = ler_arquivo(&caminho, &opcoes_padrao());
+    let _ = std::fs::remove_dir_all(&pasta);
+    let erro = resultado.expect_err("passa de 500 MB: recusado");
+    assert_eq!(
+        erro,
+        Erro::ArquivoGrande {
+            tamanho: 524_288_001,
+            limite: 524_288_000
+        }
+    );
+}
+
+#[test]
+fn arquivo_de_exatos_500_mb_nao_e_recusado_pelo_tamanho() {
+    // No limite (igual, não maior) passa da conferência de tamanho: zeros dão o erro de cabeçalho.
+    let (pasta, caminho) = arquivo_esparso("500mb_exatos", 500 * 1024 * 1024);
+    let resultado = ler_arquivo(&caminho, &opcoes_padrao());
+    let _ = std::fs::remove_dir_all(&pasta);
+    let erro = resultado.expect_err("zeros não são um .skp");
+    assert!(matches!(erro, Erro::ArquivoInvalido { .. }), "{erro:?}");
+}
+
+#[test]
+fn arquivo_classico_usa_o_limite_do_classico() {
+    // Clássico de 200 bytes com `tamanho_maximo_classico` de 100: recusado pelo tamanho, por bytes e por
+    // arquivo do disco, e `memoria_estimada` não estima. O mesmo tamanho em VFF não é recusado pelo tamanho.
+    let mut classico = cabecalho_classico();
+    classico.resize(200, 0);
+    let opcoes = Opcoes {
+        tamanho_maximo_classico: 100,
+        ..opcoes_padrao()
+    };
+    let esperado = Erro::ArquivoGrande {
+        tamanho: 200,
+        limite: 100,
+    };
+    assert_eq!(
+        ler_bytes(classico.clone(), &opcoes).expect_err("classico acima do limite"),
+        esperado
+    );
+    assert_eq!(
+        leitor_skp::memoria_estimada(&classico, &opcoes),
+        None,
+        "clássico acima do limite não estima"
+    );
+
+    let (pasta, caminho) = arquivo_esparso("classico_200", 0);
+    std::fs::write(&caminho, &classico).expect("gravar");
+    let resultado = ler_arquivo(&caminho, &opcoes);
+    let _ = std::fs::remove_dir_all(&pasta);
+    assert_eq!(resultado.expect_err("classico do disco"), esperado);
+
+    let mut vff = vec![0xff, 0xfe, 0xff, 0x0e];
+    vff.resize(200, 0);
+    let erro = ler_bytes(vff.clone(), &opcoes).expect_err("zeros não são um .skp");
+    assert!(!matches!(erro, Erro::ArquivoGrande { .. }), "{erro:?}");
+    assert!(
+        leitor_skp::memoria_estimada(&vff, &opcoes).is_some(),
+        "o mesmo tamanho em VFF não é recusado pelo tamanho"
+    );
+}
+
+#[test]
+fn arquivo_classico_de_256_mb_mais_1_e_recusado_com_o_limite_do_classico() {
+    // Com os padrões, o clássico segue no limite de 256 MB; o VFF do mesmo tamanho passaria (limite de 500 MB).
     let tamanho: u64 = 256 * 1024 * 1024 + 1;
-    let pasta = std::env::temp_dir().join(format!("leitor_skp_256mb_{}", std::process::id()));
-    std::fs::create_dir_all(&pasta).expect("pasta");
-    let caminho = pasta.join("grande_demais.skp");
-    let arquivo = std::fs::File::create(&caminho).expect("criar");
-    arquivo.set_len(tamanho).expect("arquivo esparso");
+    let (pasta, caminho) = arquivo_esparso("classico_256mb_mais_1", 0);
+    let mut arquivo = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&caminho)
+        .expect("abrir");
+    std::io::Write::write_all(&mut arquivo, &cabecalho_classico()).expect("cabeçalho");
+    arquivo.set_len(tamanho).expect("tamanho esparso");
     drop(arquivo);
     let resultado = ler_arquivo(&caminho, &opcoes_padrao());
     let _ = std::fs::remove_dir_all(&pasta);
-    let erro = resultado.expect_err("passa de 256 MB: recusado");
+    let erro = resultado.expect_err("clássico passa de 256 MB: recusado");
     assert_eq!(
         erro,
         Erro::ArquivoGrande {

@@ -88,7 +88,7 @@ pub fn medida_do_glb(bytes: &[u8]) -> Result<Medida, String> {
         Formato::Glb,
         bytes,
         &SemRecursos,
-        &importador::Opcoes::default(),
+        &importador::Opcoes::da_versao_limpa(),
     )
     .map_err(|e| format!("o GLB não foi lido ({e})"))?;
     let caixa = vista3d::caixa_da_decoracao(&cena);

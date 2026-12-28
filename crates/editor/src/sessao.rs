@@ -1471,7 +1471,11 @@ impl Sessao {
         }
         let mut cenas = Vec::with_capacity(unidades.len());
         for unidade in unidades {
-            let opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
+            let mut opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
+            if matches!(formato, Formato::Glb) {
+                // O .glb do projeto foi gravado pelo próprio programa: lê com os limites da versão limpa.
+                opcoes.limites = importador::cena::Limites::da_versao_limpa();
+            }
             let cena = crate::leitura_de_modelo::ler_com_prazo_compartilhado(
                 formato,
                 Arc::clone(&principal),

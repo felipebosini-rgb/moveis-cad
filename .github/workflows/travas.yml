@@ -27,3 +27,13 @@ jobs:
 
       - name: Aviso de main vermelha (teste do script)
         run: node --test .github/avisar-main.teste.js
+
+      - name: Limite de tamanho (teste do script)
+        run: python3 -I scripts/limites/teste_conferir_tamanho.py
+
+      # HEAD^1 é a main antes desta mudança, no PR (junção feita pelo GitHub) e na main (mescla em um commit só).
+      # No PR reprova; na main só avisa, porque a mudança já entrou.
+      - name: Limite de tamanho de arquivo e de função
+        env:
+          SO_AVISAR: ${{ github.event_name == 'push' && '--so-avisar' || '' }}
+        run: python3 -I scripts/limites/conferir_tamanho.py --base HEAD^1 $SO_AVISAR

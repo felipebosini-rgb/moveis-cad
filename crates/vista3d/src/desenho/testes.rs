@@ -877,3 +877,155 @@ fn niveis_nao_emitem_instancia_nem_pedaco_completo() {
     assert!(!p.niveis.is_empty());
     assert_eq!(p.com_nivel, 1);
 }
+
+// ---- Recorte por cópia (PR 3c): cada cópia de um objeto passa pela visão ----
+
+/// Os intervalos de cópias (índices no grupo) das faixas de instâncias do plano, na ordem do plano.
+fn faixas_de_copias(p: &PlanoDeDesenho) -> Vec<Range<u32>> {
+    p.instancias.iter().map(|f| f.instancias.clone()).collect()
+}
+
+#[test]
+fn copias_fora_da_visao_ficam_de_fora_e_as_de_dentro_formam_uma_faixa() {
+    // Base em x = 0 e cópias em 5.000, 10.000 e 15.000 mm. Visível só min[0] < 7.000: as cópias 0 e 1.
+    let c = cena_de_trechos(1000, 4, 10);
+    let l = layout_de(&c);
+    let p = l.listar(&[], &|caixa| caixa.min[0] < 7000.0);
+    assert_eq!(faixas_de_copias(&p), vec![0..2]);
+    // Duas cópias de 1.000 triângulos e o trecho próprio de 10.
+    assert_eq!(p.vertices, 3 * 1000 * 2 + 3 * 10, "{p:?}");
+    assert_eq!((p.objetos, p.recortados), (1, 0));
+}
+
+#[test]
+fn so_as_copias_0_e_2_visiveis_viram_duas_faixas() {
+    let c = cena_de_trechos(1000, 4, 10);
+    let l = layout_de(&c);
+    // A caixa do objeto (min[0] = 0) também passa; das cópias, só a 0 (x = 0) e a 2 (x = 10.000).
+    let p = l.listar(&[], &|caixa| caixa.min[0] == 0.0 || caixa.min[0] == 10000.0);
+    assert_eq!(faixas_de_copias(&p), vec![0..1, 2..3]);
+    assert_eq!(p.vertices, 3 * 1000 * 2 + 3 * 10, "{p:?}");
+}
+
+#[test]
+fn objeto_visivel_sem_copia_visivel_so_desenha_o_trecho_proprio() {
+    // A caixa do objeto vai até x = 51.950 (o trecho próprio fica em x = 50.000); as cópias, até 16.950.
+    let c = cena_de_trechos(1000, 4, 10);
+    let l = layout_de(&c);
+    let p = l.listar(&[], &|caixa| caixa.max[0] > 40_000.0);
+    assert!(p.instancias.is_empty(), "{:?}", p.instancias);
+    assert!(!p.completo.is_empty(), "o trecho próprio continua");
+    assert_eq!(p.vertices, 3 * 10);
+    assert_eq!((p.objetos, p.recortados), (1, 0));
+}
+
+#[test]
+fn com_10_001_copias_a_visao_nao_testa_cada_uma_e_entram_todas() {
+    // Base e 10.000 cópias de 1 triângulo (10.001 no total: acima do limite). A visão recusa toda
+    // cópia (caixa de 50 mm de largura) e aceita a caixa do objeto (50 milhões de mm de largura).
+    let c = cena_de_trechos(1, 10_001, 0);
+    let l = layout_de(&c);
+    let p = l.listar(&[], &|caixa| caixa.max[0] - caixa.min[0] > 1000.0);
+    assert_eq!(faixas_de_copias(&p), vec![0..10_001]);
+    assert_eq!(p.vertices, 3 * 10_001);
+}
+
+#[test]
+fn com_10_000_copias_a_visao_testa_cada_uma_e_recusa_todas() {
+    // No limite (10.000 no total) a visão testa cada cópia: recusando todas, nenhuma entra.
+    let c = cena_de_trechos(1, 10_000, 0);
+    let l = layout_de(&c);
+    let p = l.listar(&[], &|caixa| caixa.max[0] - caixa.min[0] > 1000.0);
+    assert!(p.instancias.is_empty(), "{:?}", p.instancias);
+    assert_eq!(p.vertices, 0);
+    assert_eq!(p.objetos, 1);
+}
+
+#[test]
+fn grupo_malha_testa_o_objeto_uma_vez_e_o_resultado_e_o_de_sempre() {
+    // Quatro objetos com uma cópia cada (A, B, A, B): cada um é testado uma vez, pela caixa dele.
+    let mut c = CenaVista::vazia();
+    let base_a = c.registrar_malha_base(caixa_em(0.0, 0.0, 0.0));
+    let base_b = c.registrar_malha_base(caixa_em(0.0, 0.0, 0.0));
+    for (k, base) in [base_a, base_b, base_a, base_b].into_iter().enumerate() {
+        c.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("c{k}"),
+            base,
+            Transformacao::translacao(f64::from(k as u32) * 300.0, 0.0, 0.0),
+        );
+    }
+    let l = LayoutDeMalhas::novo(&c, None, u32::MAX);
+    let chamadas = std::cell::Cell::new(0u32);
+    let p = l.listar(&[], &|_| {
+        chamadas.set(chamadas.get() + 1);
+        true
+    });
+    assert_eq!(chamadas.get(), 4, "uma chamada por objeto");
+    assert_eq!(faixas_de_copias(&p), vec![0..2, 0..2], "{:?}", p.instancias);
+    assert_eq!(p.objetos, 4);
+}
+
+// ---- Correções da revisão do PR 3c: afastamento na caixa e cópias invisíveis pequenas ----
+
+#[test]
+fn afastamento_do_desenho_cresce_a_caixa_que_o_recorte_testa() {
+    // Objeto com triângulos próprios; a visão pede max[0] >= max da malha + 1,5 mm. Sem afastamento a
+    // caixa para no máximo da malha e fica de fora; com afastamento de 2 mm, a caixa cresce 2 mm e entra.
+    let mut c = cena_de_trechos(1, 1, 10);
+    let max_da_malha = c.objetos[0].caixa.max[0];
+    let pede = |caixa: &Caixa3| caixa.max[0] >= max_da_malha + 1.5;
+    let sem = layout_de(&c).listar(&[], &pede);
+    assert_eq!((sem.objetos, sem.recortados), (0, 1));
+    c.objetos[0].afastamento_do_desenho_mm = 2.0;
+    let com = layout_de(&c).listar(&[], &pede);
+    assert_eq!((com.objetos, com.recortados), (1, 0));
+}
+
+#[test]
+fn copias_invisiveis_de_12_triangulos_entre_visiveis_viram_uma_faixa() {
+    // Base de 12 triângulos e 10.000 cópias (no limite). As cópias pares ficam; cada ímpar é um buraco
+    // de 12 triângulos (bem abaixo de 500): tudo vira uma faixa. A última cópia (ímpar) fica fora da faixa.
+    let c = cena_de_trechos(12, 10_000, 0);
+    let l = layout_de(&c);
+    let p = l.listar(&[], &|caixa| {
+        caixa.max[0] - caixa.min[0] > 100_000.0
+            || ((caixa.min[0] / 5000.0).round() as u64).is_multiple_of(2)
+    });
+    assert_eq!(faixas_de_copias(&p), vec![0..9_999]);
+    assert_eq!(p.vertices, 3 * 12 * 9_999, "{p:?}");
+}
+
+#[test]
+fn buraco_de_500_triangulos_entre_duas_visiveis_se_junta() {
+    // Base de 250 triângulos e 10 cópias. As cópias 3 e 4 (2 x 250 = 500 triângulos) ficam fora: junta.
+    let c = cena_de_trechos(250, 10, 0);
+    let l = layout_de(&c);
+    assert_eq!(
+        l.instanciados.len(),
+        1,
+        "o grupo vale: 9 x 250 triângulos poupados"
+    );
+    let p = l.listar(&[], &|caixa| {
+        caixa.min[0] != 15_000.0 && caixa.min[0] != 20_000.0
+    });
+    assert_eq!(faixas_de_copias(&p), vec![0..10]);
+    assert_eq!(p.vertices, 3 * 250 * 10, "{p:?}");
+}
+
+#[test]
+fn buraco_de_mais_de_500_triangulos_nao_se_junta() {
+    // Base de 251 triângulos: as mesmas 2 cópias fora somam 502 triângulos, acima de 500: não junta.
+    let c = cena_de_trechos(251, 10, 0);
+    let l = layout_de(&c);
+    assert_eq!(
+        l.instanciados.len(),
+        1,
+        "o grupo vale: 9 x 251 triângulos poupados"
+    );
+    let p = l.listar(&[], &|caixa| {
+        caixa.min[0] != 15_000.0 && caixa.min[0] != 20_000.0
+    });
+    assert_eq!(faixas_de_copias(&p), vec![0..3, 5..10]);
+    assert_eq!(p.vertices, 3 * 251 * 8, "{p:?}");
+}

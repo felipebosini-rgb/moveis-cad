@@ -33,6 +33,7 @@ use modelo::{
     Viga,
 };
 
+use crate::realista::indireta::cor_media;
 use crate::realista::texturas::{
     ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena, fnv1a64,
 };
@@ -2260,6 +2261,8 @@ impl CenaVista {
         let mut cena = CenaVista::vazia();
         // Uma aparência por material do catálogo (e uma para "sem material").
         let mut por_material: HashMap<Option<Id<Material>>, IdAparencia> = HashMap::new();
+        // A cor de cada material da montagem (a média da foto sai uma vez por material).
+        let mut cores_por_material: HashMap<Id<Material>, [u8; 4]> = HashMap::new();
         let mut rotulos_dos_moveis: HashMap<Id<Movel>, String> = HashMap::new();
         let mut rotulos_usados: HashSet<String> = HashSet::new();
         let mut caixas_dos_moveis: HashMap<Id<Movel>, Caixa3> = HashMap::new();
@@ -2275,7 +2278,13 @@ impl CenaVista {
             let t = projeto
                 .posicao_do_movel_na_obra(movel)
                 .compor(&chapa.posicao);
-            let cor = cor_da_chapa(projeto, chapa);
+            let cor = cor_da_montagem(
+                &mut cores_por_material,
+                projeto,
+                Some(chapa.material),
+                imagens,
+                chaves,
+            );
             let mut aparencia_de = |cena: &mut CenaVista, id: Id<Material>| -> IdAparencia {
                 *por_material
                     .entry(projeto.obter(id).map(|_| id))
@@ -2527,7 +2536,13 @@ impl CenaVista {
                     let origem_local = Transformacao::translacao(px0, py0, caixa_local.max[2]);
                     let t = posicao_na_obra.compor(&origem_local);
                     let mat = projeto.obter(bancada.material);
-                    let cor = cor_do_material(mat);
+                    let cor = cor_da_montagem(
+                        &mut cores_por_material,
+                        projeto,
+                        Some(bancada.material),
+                        imagens,
+                        chaves,
+                    );
                     let aparencia = *por_material
                         .entry(mat.map(|_| bancada.material))
                         .or_insert_with(|| {
@@ -2634,7 +2649,13 @@ impl CenaVista {
                     let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
                     cena.adicionar_aparencia(a)
                 });
-                let cor = cor_do_material(mat);
+                let cor = cor_da_montagem(
+                    &mut cores_por_material,
+                    projeto,
+                    Some(mat_id),
+                    imagens,
+                    chaves,
+                );
                 for i in triangulos_da_face_larga(&malha, espessura_no_mundo, -1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
@@ -2646,7 +2667,13 @@ impl CenaVista {
                     let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
                     cena.adicionar_aparencia(a)
                 });
-                let cor = cor_do_material(mat);
+                let cor = cor_da_montagem(
+                    &mut cores_por_material,
+                    projeto,
+                    Some(mat_id),
+                    imagens,
+                    chaves,
+                );
                 for i in triangulos_da_face_larga(&malha, espessura_no_mundo, 1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
@@ -2896,14 +2923,22 @@ impl CenaVista {
             // Aparência que vem de um material do projeto que ainda existe: a do catálogo, a mesma da chapa
             // (`por_material`). Material apagado ou sem referência: vale a aparência de reserva da malha.
             // A cor do material é calculada uma vez por aparência local (não por triângulo).
-            let resolvidos: Vec<Option<(Id<Material>, [u8; 4])>> =
-                (0..malha.aparencias.len())
-                    .map(|i| {
-                        malha.do_projeto.get(i).copied().flatten().and_then(|id| {
-                            projeto.obter(id).map(|m| (id, cor_do_material(Some(m))))
+            let resolvidos: Vec<Option<(Id<Material>, [u8; 4])>> = (0..malha.aparencias.len())
+                .map(|i| {
+                    malha.do_projeto.get(i).copied().flatten().and_then(|id| {
+                        projeto.obter(id).map(|_| {
+                            let cor = cor_da_montagem(
+                                &mut cores_por_material,
+                                projeto,
+                                Some(id),
+                                imagens,
+                                chaves,
+                            );
+                            (id, cor)
                         })
                     })
-                    .collect();
+                })
+                .collect();
             let base: Vec<IdAparencia> = malha
                 .aparencias
                 .iter()
@@ -2946,18 +2981,19 @@ impl CenaVista {
                 },
             );
         }
-        let mut ap_estrutura =
-            |cena: &mut CenaVista, mat: Option<Id<Material>>| -> ([u8; 4], IdAparencia) {
-                let Some(id) = mat.filter(|id| projeto.obter(*id).is_some()) else {
-                    return (COR_PADRAO_ESTRUTURA, 0);
-                };
-                let cor = cor_do_material(projeto.obter(id));
-                let ap = *por_material.entry(Some(id)).or_insert_with(|| {
-                    let a = aparencia_do_material(cena, projeto.obter(id), imagens, chaves);
-                    cena.adicionar_aparencia(a)
-                });
-                (cor, ap)
+        let mut ap_estrutura = |cena: &mut CenaVista,
+                                mat: Option<Id<Material>>|
+         -> ([u8; 4], IdAparencia) {
+            let Some(id) = mat.filter(|id| projeto.obter(*id).is_some()) else {
+                return (COR_PADRAO_ESTRUTURA, 0);
             };
+            let cor = cor_da_montagem(&mut cores_por_material, projeto, Some(id), imagens, chaves);
+            let ap = *por_material.entry(Some(id)).or_insert_with(|| {
+                let a = aparencia_do_material(cena, projeto.obter(id), imagens, chaves);
+                cena.adicionar_aparencia(a)
+            });
+            (cor, ap)
+        };
         for (id_pilar, pilar) in projeto.pilares().iter() {
             let z0 = projeto.obter(pilar.nivel).map_or(0.0, |n| n.elevacao) + pilar.elevacao_base;
             let (cor, ap) = ap_estrutura(&mut cena, pilar.material);
@@ -3289,7 +3325,7 @@ fn malha_da_esquadria(
                             let a = aparencia_do_material(cena, Some(mat), imagens, chaves);
                             cena.adicionar_aparencia(a)
                         });
-                        (id, cor_do_material(Some(mat)))
+                        (id, cor_na_cena(Some(mat), imagens, chaves))
                     }
                     None => {
                         let id = *caixilho_branco.get_or_insert_with(|| {
@@ -3327,7 +3363,7 @@ fn aparencia_do_material(
     chaves: &mut ChavesDasTexturas,
 ) -> Aparencia {
     let nome = material.map_or("Chapa sem material", |m| m.nome.as_str());
-    let cor = cor_do_material(material);
+    let cor = cor_na_cena(material, imagens, chaves);
     let mut a = Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], RUGOSIDADE_PADRAO_CHAPA, 0.0);
     let Some(m) = material else {
         return a;
@@ -3394,9 +3430,47 @@ pub fn cor_do_material(material: Option<&Material>) -> [u8; 4] {
     }
 }
 
-/// Cor de uma chapa: a do material, ou um tom de madeira tirado do nome do material.
-fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
-    cor_do_material(projeto.obter(chapa.material))
+/// A cor de um material na cena (Maquete e a cor de reserva da Realista). Ordem: a `cor` cadastrada;
+/// senão, a média da foto do catálogo, em luz linear, se a foto está em `imagens` e pode ser lida;
+/// senão, a cor tirada do nome ([`cor_do_material`]). Sem material, a cor padrão da chapa. A foto
+/// cuja média não se lê cai no nome, como antes.
+pub fn cor_na_cena(
+    material: Option<&Material>,
+    imagens: &ImagensDoCatalogo,
+    chaves: &mut ChavesDasTexturas,
+) -> [u8; 4] {
+    let Some(m) = material else {
+        return COR_PADRAO_CHAPA;
+    };
+    if m.cor.is_some() {
+        return cor_do_material(Some(m));
+    }
+    if let Some((r, bytes)) = m.textura.and_then(|r| imagens.get(&r).map(|b| (r, b))) {
+        let chave = chave_da_imagem(chaves, r, 0, bytes);
+        let imagem = ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+        let textura = TexturaCena::de_imagem(imagem, tamanho_padrao_da_foto(&m.tipo));
+        if let Some([cr, cg, cb]) = cor_media::cor_srgb(&textura) {
+            return [cr, cg, cb, 255];
+        }
+    }
+    cor_do_material(Some(m))
+}
+
+/// A cor de um material dentro de uma montagem: calculada uma vez por material (o `HashMap` local
+/// evita tocar o cache de médias por chapa). Sem material, a cor padrão.
+fn cor_da_montagem(
+    cores: &mut HashMap<Id<Material>, [u8; 4]>,
+    projeto: &Projeto,
+    id: Option<Id<Material>>,
+    imagens: &ImagensDoCatalogo,
+    chaves: &mut ChavesDasTexturas,
+) -> [u8; 4] {
+    match id {
+        Some(id) => *cores
+            .entry(id)
+            .or_insert_with(|| cor_na_cena(projeto.obter(id), imagens, chaves)),
+        None => cor_na_cena(None, imagens, chaves),
+    }
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
@@ -6163,7 +6237,11 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             chapa.comprimento.mm(),
             chapa.largura.mm(),
             chapa.espessura.mm(),
-            cor_da_chapa(&projeto, &chapa),
+            cor_na_cena(
+                projeto.obter(chapa.material),
+                &ImagensDoCatalogo::new(),
+                &mut ChavesDasTexturas::new(),
+            ),
             EixoLocal::do_veio(chapa.veio),
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
@@ -6757,7 +6835,11 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             chapa.largura.mm(),
             chapa.espessura.mm(),
             &partes,
-            cor_da_chapa(&projeto, &chapa),
+            cor_na_cena(
+                projeto.obter(chapa.material),
+                &ImagensDoCatalogo::new(),
+                &mut ChavesDasTexturas::new(),
+            ),
             EixoLocal::do_veio(chapa.veio),
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
@@ -8625,6 +8707,113 @@ mod testes_movel_em_nivel_elevado {
         assert!(
             refs.iter()
                 .any(|r| matches!(r, ReferenciaObjeto::FerragemDesenhada { .. }))
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes_cor_na_cena {
+    use super::*;
+
+    /// Uma imagem PNG de `l x a` pixels com a cor de cada um dada por `cor(x, y)`.
+    fn png(l: u32, a: u32, cor: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(l, a);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let c = cor(x, y);
+            *p = image::Rgba([c[0], c[1], c[2], 255]);
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    /// Um material sem cor cadastrada, com a foto `recurso` (se houver) e o nome dado.
+    fn material(nome: &str, cor: Option<[u8; 3]>, recurso: Option<Id<Recurso>>) -> Material {
+        Material {
+            nome: nome.into(),
+            codigo: "M".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Outro,
+            cor,
+            textura: recurso,
+            aparencia: None,
+        }
+    }
+
+    /// Os bytes de uma foto no catálogo, para o recurso dado.
+    fn catalogo(recurso: Id<Recurso>, bytes: Vec<u8>) -> ImagensDoCatalogo {
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(recurso, Arc::from(bytes));
+        imagens
+    }
+
+    #[test]
+    fn a_cor_cadastrada_vence_a_foto() {
+        let recurso = Id::novo();
+        let m = material("Mármore", Some([60, 120, 190]), Some(recurso));
+        let imagens = catalogo(recurso, png(4, 4, |_, _| [240, 240, 240]));
+        let cor = cor_na_cena(Some(&m), &imagens, &mut ChavesDasTexturas::new());
+        assert_eq!(cor, [60, 120, 190, 255]);
+    }
+
+    #[test]
+    fn mármore_claro_da_a_cor_da_foto_e_nao_a_do_nome() {
+        let recurso = Id::novo();
+        let m = material("Mármore", None, Some(recurso));
+        let imagens = catalogo(recurso, png(4, 4, |_, _| [200, 200, 200]));
+        let cor = cor_na_cena(Some(&m), &imagens, &mut ChavesDasTexturas::new());
+        // A média em luz linear de um cinza de 200 volta para 200 (± 1 de arredondamento).
+        for c in &cor[..3] {
+            assert!((i32::from(*c) - 200).abs() <= 1, "cor {cor:?}");
+        }
+        assert_eq!(cor[3], 255);
+        // O nome "Mármore" daria um tom quente de pedra, não cinza.
+        assert_ne!(cor, cor_do_material(Some(&material("Mármore", None, None))));
+    }
+
+    #[test]
+    fn xadrez_preto_e_branco_da_188_e_nao_128() {
+        // A média em luz linear de preto e branco é 0,5 linear, que em sRGB é 188 (a média dos bytes daria 128).
+        let recurso = Id::novo();
+        let m = material("Xadrez", None, Some(recurso));
+        let imagens = catalogo(
+            recurso,
+            png(2, 2, |x, y| {
+                if (x + y) % 2 == 0 {
+                    [0, 0, 0]
+                } else {
+                    [255, 255, 255]
+                }
+            }),
+        );
+        let cor = cor_na_cena(Some(&m), &imagens, &mut ChavesDasTexturas::new());
+        assert_eq!(cor, [188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn foto_ilegivel_e_foto_ausente_caem_na_cor_do_nome() {
+        let recurso = Id::novo();
+        let m = material("Mármore", None, Some(recurso));
+        let de_nome = cor_do_material(Some(&m));
+        let ruim = catalogo(recurso, b"lixo".to_vec());
+        assert_eq!(
+            cor_na_cena(Some(&m), &ruim, &mut ChavesDasTexturas::new()),
+            de_nome
+        );
+        let ausente = ImagensDoCatalogo::new();
+        assert_eq!(
+            cor_na_cena(Some(&m), &ausente, &mut ChavesDasTexturas::new()),
+            de_nome
+        );
+    }
+
+    #[test]
+    fn sem_material_e_a_cor_padrao_da_chapa() {
+        let imagens = ImagensDoCatalogo::new();
+        assert_eq!(
+            cor_na_cena(None, &imagens, &mut ChavesDasTexturas::new()),
+            COR_PADRAO_CHAPA
         );
     }
 }

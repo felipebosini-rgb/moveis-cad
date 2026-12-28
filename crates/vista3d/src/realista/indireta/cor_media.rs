@@ -30,7 +30,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::realista::texturas::mips::srgb8_para_linear;
+use crate::realista::texturas::mips::{linear_para_srgb8, srgb8_para_linear};
 use crate::realista::texturas::{FonteTextura, TexturaCena, gerar, imagem};
 
 /// O lado da grade em que as texturas geradas são avaliadas. 512 dá um texel de ~2 mm nas peças de
@@ -90,6 +90,12 @@ static CACHE: OnceLock<CacheDeCores> = OnceLock::new();
 /// A cor média da textura, do cache do processo (calculada na primeira vez).
 pub fn cor_media(textura: &TexturaCena) -> Option<CorMedia> {
     cor_media_em(CACHE.get_or_init(Default::default), textura, &calcular)
+}
+
+/// A cor média da textura em sRGB de 8 bits por canal, para a cor de uma aparência (a média é em luz
+/// linear; só volta para sRGB ao guardar). `None` se a textura não pôde ser lida.
+pub fn cor_srgb(textura: &TexturaCena) -> Option<[u8; 3]> {
+    cor_media(textura).map(|m| m.base.map(linear_para_srgb8))
 }
 
 /// [`cor_media`] com o cache e a conta dados (os testes passam um cache local e uma conta que

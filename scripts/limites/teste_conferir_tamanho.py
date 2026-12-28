@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Testes de conferir_tamanho.py.
+
+Rode com: python3 -I scripts/limites/teste_conferir_tamanho.py
+Cada teste cria um repositório git temporário; nada é lido do repositório real.
+"""
+
+import contextlib
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+AQUI = Path(os.path.abspath(__file__)).parent
+_spec = importlib.util.spec_from_file_location("conferir_tamanho", AQUI / "conferir_tamanho.py")
+ct = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ct)
+
+
+def linhas(n):
+    """Arquivo com exatamente n linhas, sem função."""
+    return "".join(f"// linha {i}\n" for i in range(1, n + 1))
+
+
+def funcao(nome, n):
+    """Função com exatamente n linhas, contando a linha do fn e a do '}'."""
+    corpo = "".join("    let x = 0;\n" for _ in range(n - 2))
+    return f"fn {nome}() {{\n{corpo}}}\n"
+
+
+def funcao_assinatura_longa(nome, n):
+    """Função com assinatura em várias linhas e where, com exatamente n linhas."""
+    corpo = "".join("    let x = 0;\n" for _ in range(n - 7))
+    return f"pub fn {nome}(\n    a: u8,\n) -> u8\nwhere\n    u8: Copy,\n{{\n{corpo}}}\n"
+
+
+def dentro_de_mod_teste(texto):
+    """Põe o texto dentro de '#[cfg(test)] mod tests { ... }', com indentação."""
+    indentado = "".join("    " + linha for linha in texto.splitlines(True))
+    return "#[cfg(test)]\nmod tests {\n" + indentado + "}\n"
+
+
+class Repo:
+    """Repositório git temporário com arquivos adicionados ao índice."""
+
+    def __init__(self, testcase):
+        self.raiz = Path(tempfile.mkdtemp(prefix="teste-tamanho-"))
+        testcase.addCleanup(shutil.rmtree, self.raiz, True)
+        subprocess.run(["git", "init", "-q", str(self.raiz)], check=True)
+
+    def escreve(self, rel, texto):
+        alvo = self.raiz / rel
+        alvo.parent.mkdir(parents=True, exist_ok=True)
+        alvo.write_bytes(texto.encode("utf-8"))
+        subprocess.run(["git", "-C", str(self.raiz), "add", "--", rel], check=True)
+
+    def lista(self, tetos):
+        """Grava a lista com {chave: teto}."""
+        self.escreve(ct.LISTA, "".join(f"{t}\t{c}\n" for c, t in tetos.items()))
+
+    def conferir(self):
+        return ct.conferir(self.raiz)
+
+    def rodar(self, *args):
+        """Roda main() e devolve (código, stdout, stderr)."""
+        saida, erro = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(saida), contextlib.redirect_stderr(erro):
+            codigo = ct.main(list(args), raiz=self.raiz)
+        return codigo, saida.getvalue(), erro.getvalue()
+
+    def itens(self):
+        return ct.coletar(self.raiz)
+
+
+class TestTetos(unittest.TestCase):
+    def test_teto_e_tamanho_mais_cinco_por_cento_arredondado_para_cima(self):
+        self.assertEqual(ct.teto_de(4000), 4200)
+        self.assertEqual(ct.teto_de(201), 212)
+        self.assertEqual(ct.teto_de(1500), 1575)
+
+
+class TestLimites(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+        self.r.lista({})
+
+    def test_arquivo_no_limite_passa_e_um_a_mais_falha(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1500))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+        self.r.escreve("crates/a/src/x.rs", linhas(1501))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertIn("crates/a/src/x.rs: tamanho 1501", erros[0])
+
+    def test_funcao_no_limite_passa_e_um_a_mais_falha(self):
+        self.r.escreve("crates/a/src/f.rs", funcao("grande", 200))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+        self.assertEqual(self.r.itens()["crates/a/src/f.rs::grande"], ("funcao", 200))
+        self.r.escreve("crates/a/src/f.rs", funcao("grande", 201))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertIn("crates/a/src/f.rs::grande: tamanho 201", erros[0])
+
+    def test_item_da_lista_no_teto_passa_e_um_a_mais_falha(self):
+        self.r.escreve("crates/a/src/x.rs", linhas(1680))
+        self.r.lista({"crates/a/src/x.rs": 1680})
+        self.assertEqual(self.r.conferir()[0], [])
+        self.r.escreve("crates/a/src/x.rs", linhas(1681))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertIn("teto 1680", erros[0])
+
+    def test_item_novo_acima_do_limite_falha(self):
+        self.r.escreve("crates/a/src/novo.rs", linhas(1501))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertIn("fora da lista", erros[0])
+
+    def test_mensagem_de_erro_traz_a_orientacao(self):
+        self.r.escreve("crates/a/src/novo.rs", linhas(1501))
+        codigo, _, erro = self.r.rodar()
+        self.assertEqual(codigo, 1)
+        self.assertIn("Não suba o número", erro)
+        self.assertIn("Troque o caminho na lista", erro)
+
+    def test_bloco_de_teste_nao_conta(self):
+        texto = linhas(1400) + dentro_de_mod_teste(linhas(300))
+        self.r.escreve("crates/a/src/x.rs", texto)
+        self.assertEqual(self.r.itens()["crates/a/src/x.rs"], ("arquivo", 1400))
+        self.assertEqual(self.r.conferir()[0], [])
+
+    def test_funcao_dentro_de_bloco_de_teste_nao_conta(self):
+        self.r.escreve("crates/a/src/f.rs", dentro_de_mod_teste(funcao("teste_grande", 300)))
+        self.assertNotIn("crates/a/src/f.rs::teste_grande", self.r.itens())
+        self.assertEqual(self.r.conferir()[0], [])
+
+    def test_modificadores_de_fn_sao_reconhecidos(self):
+        self.r.escreve(
+            "crates/a/src/m.rs",
+            "pub(crate) async fn a() {\n}\nconst fn b() -> u8 {\n    1\n}\nextern \"C\" fn c() {\n}\n",
+        )
+        itens = self.r.itens()
+        self.assertEqual(itens["crates/a/src/m.rs::a"], ("funcao", 2))
+        self.assertEqual(itens["crates/a/src/m.rs::b"], ("funcao", 3))
+        self.assertEqual(itens["crates/a/src/m.rs::c"], ("funcao", 2))
+
+    def test_funcao_de_uma_linha_conta_como_uma_linha(self):
+        self.r.escreve("crates/a/src/m.rs", "fn um() { 1 }\nfn nada() {}\n")
+        itens = self.r.itens()
+        self.assertEqual(itens["crates/a/src/m.rs::um"], ("funcao", 1))
+        self.assertEqual(itens["crates/a/src/m.rs::nada"], ("funcao", 1))
+
+    def test_declaracao_sem_corpo_nao_conta(self):
+        self.r.escreve(
+            "crates/a/src/t.rs",
+            "pub trait T {\n    fn f(&self) -> u8;\n    fn g(\n        &self,\n        a: [u8; 4],\n    ) -> u8;\n}\n",
+        )
+        itens = self.r.itens()
+        self.assertNotIn("crates/a/src/t.rs::f", itens)
+        self.assertNotIn("crates/a/src/t.rs::g", itens)
+
+    def test_assinatura_em_varias_linhas_com_where(self):
+        self.r.escreve("crates/a/src/l.rs", funcao_assinatura_longa("longa", 201))
+        self.assertEqual(self.r.itens()["crates/a/src/l.rs::longa"], ("funcao", 201))
+        self.assertEqual(len(self.r.conferir()[0]), 1)
+        self.r.escreve("crates/a/src/l.rs", funcao_assinatura_longa("longa", 200))
+        self.assertEqual(self.r.itens()["crates/a/src/l.rs::longa"], ("funcao", 200))
+        self.assertEqual(self.r.conferir()[0], [])
+
+    def test_nome_repetido_no_mesmo_arquivo_vale_a_maior(self):
+        self.r.escreve("crates/a/src/r.rs", funcao("igual", 10) + funcao("igual", 250))
+        self.assertEqual(self.r.itens()["crates/a/src/r.rs::igual"], ("funcao", 250))
+        self.assertEqual(len(self.r.conferir()[0]), 1)
+
+    def test_nome_com_acento_e_caminho_com_acento(self):
+        self.r.escreve("crates/a/src/canção.rs", linhas(1500) + "fn ação() {\n}\n")
+        self.assertEqual(self.r.itens()["crates/a/src/canção.rs"], ("arquivo", 1502))
+        self.assertEqual(self.r.itens()["crates/a/src/canção.rs::ação"], ("funcao", 2))
+        self.assertEqual(len(self.r.conferir()[0]), 1)
+        self.r.lista({"crates/a/src/canção.rs": 1600})
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(erros, [])
+
+
+class TestModulosDeTeste(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+        self.r.lista({})
+
+    def _sem_arquivo(self, rel):
+        self.assertNotIn(rel, self.r.itens())
+
+    def test_mod_de_teste_na_mesma_pasta_fica_fora(self):
+        self.r.escreve("crates/a/src/lib.rs", "#[cfg(test)]\nmod x;\n")
+        self.r.escreve("crates/a/src/x.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+        self._sem_arquivo("crates/a/src/x.rs")
+
+    def test_mod_de_teste_com_atributo_no_meio_fica_fora(self):
+        self.r.escreve("crates/a/src/lib.rs", "#[cfg(test)]\n#[allow(dead_code)]\nmod x;\n")
+        self.r.escreve("crates/a/src/x.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+        self._sem_arquivo("crates/a/src/x.rs")
+
+    def test_mod_de_teste_com_path_fica_fora(self):
+        self.r.escreve("crates/a/src/lib.rs", '#[cfg(test)]\n#[path = "outro/t.rs"]\nmod x;\n')
+        self.r.escreve("crates/a/src/outro/t.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+        self._sem_arquivo("crates/a/src/outro/t.rs")
+
+    def test_mod_de_teste_em_mod_rs_e_pasta_filha_ficam_fora(self):
+        self.r.escreve("crates/a/src/a/mod.rs", "#[cfg(test)]\nmod x;\n")
+        self.r.escreve("crates/a/src/a/x.rs", linhas(2000))
+        self.r.escreve("crates/a/src/a/x/y.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+        self._sem_arquivo("crates/a/src/a/x.rs")
+        self._sem_arquivo("crates/a/src/a/x/y.rs")
+
+    def test_mod_de_teste_em_arquivo_que_nao_e_mod_rs(self):
+        self.r.escreve("crates/a/src/a.rs", "#[cfg(test)]\nmod x;\n")
+        self.r.escreve("crates/a/src/a/x.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+        self._sem_arquivo("crates/a/src/a/x.rs")
+
+    def test_mod_sem_cfg_test_conta(self):
+        self.r.escreve("crates/a/src/lib.rs", "mod x;\n")
+        self.r.escreve("crates/a/src/x.rs", linhas(1600))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+        self.assertIn("crates/a/src/x.rs", erros[0])
+
+    def test_pastas_e_nomes_de_teste_ficam_fora(self):
+        self.r.escreve("crates/a/tests/grande.rs", linhas(2000))
+        self.r.escreve("crates/a/examples/e.rs", linhas(2000))
+        self.r.escreve("crates/a/src/teste_util.rs", linhas(2000))
+        self.r.escreve("crates/a/src/util_teste.rs", linhas(2000))
+        self.r.escreve("crates/a/src/testes.rs", linhas(2000))
+        self.r.escreve("scripts/fora.rs", linhas(2000))
+        self.assertEqual(self.r.conferir()[0], [])
+
+    def test_nome_parecido_com_teste_nao_fica_fora(self):
+        self.r.escreve("crates/a/src/testemunha.rs", linhas(1600))
+        erros, _, _, _ = self.r.conferir()
+        self.assertEqual(len(erros), 1)
+
+    def test_slint_tem_so_limite_de_arquivo(self):
+        self.r.escreve("crates/a/src/tela.slint", linhas(1501) + "fn falso() {\n}\n")
+        self.assertEqual(self.r.itens()["crates/a/src/tela.slint"], ("arquivo", 1503))
+        self.assertNotIn("crates/a/src/tela.slint::falso", self.r.itens())
+
+
+class TestLista(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def _erro_da_lista(self, texto):
+        self.r.escreve(ct.LISTA, texto)
+        with self.assertRaises(ct.ErroDeUso) as contexto:
+            ct.ler_lista(self.r.raiz / ct.LISTA)
+        return str(contexto.exception)
+
+    def test_linha_sem_tab_e_malformada(self):
+        self.assertIn("linha 2", self._erro_da_lista("# cabeçalho\n1500 crates/a.rs\n"))
+
+    def test_teto_que_nao_e_numero_e_malformado(self):
+        self.assertIn("linha 1", self._erro_da_lista("abc\tcrates/a.rs\n"))
+
+    def test_teto_zero_nao_e_positivo(self):
+        self.assertIn("linha 1", self._erro_da_lista("0\tcrates/a.rs\n"))
+        self.assertIn("não positivo", self._erro_da_lista("0\tcrates/a.rs\n"))
+
+    def test_teto_negativo_nao_e_positivo(self):
+        self.assertIn("não positivo", self._erro_da_lista("-3\tcrates/a.rs\n"))
+
+    def test_chave_repetida_da_erro_com_a_linha(self):
+        mensagem = self._erro_da_lista("1600\tcrates/a.rs\n1600\tcrates/a.rs\n")
+        self.assertIn("linha 2", mensagem)
+        self.assertIn("repetida", mensagem)
+
+    def test_chave_vazia_e_malformada(self):
+        self.assertIn("linha 1", self._erro_da_lista("1600\t\n"))
+
+    def test_comentario_e_linha_em_branco_sao_ignorados(self):
+        self.r.escreve(ct.LISTA, "# nada\n\n1600\tcrates/a.rs\n")
+        self.assertEqual(ct.ler_lista(self.r.raiz / ct.LISTA), {"crates/a.rs": 1600})
+
+    def test_lista_ausente_pede_criar(self):
+        with self.assertRaises(ct.ErroDeUso) as contexto:
+            ct.ler_lista(self.r.raiz / ct.LISTA)
+        self.assertIn("--criar", str(contexto.exception))
+
+
+class TestAvisos(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_item_que_sumiu_e_item_que_coube_geram_aviso_sem_falhar(self):
+        self.r.escreve("crates/a/src/pequeno.rs", linhas(100))
+        self.r.lista({"crates/a/src/sumiu.rs": 1600, "crates/a/src/pequeno.rs": 1600})
+        codigo, saida, erro = self.r.rodar()
+        self.assertEqual(codigo, 0)
+        self.assertIn("Passou", saida)
+        self.assertIn("sumiu.rs", erro)
+        self.assertIn("pequeno.rs", erro)
+        self.assertIn("aviso", erro)
+
+
+class TestCriar(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_criar_grava_os_acima_do_limite_e_recusa_se_existe(self):
+        self.r.escreve("crates/a/src/grande.rs", linhas(2000))
+        self.r.escreve("crates/a/src/pequeno.rs", linhas(10))
+        codigo, _, _ = self.r.rodar("--criar")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(ct.ler_lista(self.r.raiz / ct.LISTA), {"crates/a/src/grande.rs": 2100})
+        codigo, _, erro = self.r.rodar("--criar")
+        self.assertEqual(codigo, 1)
+        self.assertIn("não sobrescreve", erro)
+
+
+class TestApertar(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo(self)
+
+    def test_apertar_so_baixa_e_tira_o_que_coube_ou_sumiu(self):
+        self.r.escreve("crates/a/src/a.rs", linhas(1600))
+        self.r.escreve("crates/a/src/b.rs", linhas(1400))
+        self.r.escreve("crates/a/src/c.rs", linhas(2000))
+        self.r.escreve("crates/a/src/d.rs", linhas(1800))
+        self.r.lista(
+            {
+                "crates/a/src/a.rs": 9999,
+                "crates/a/src/b.rs": 1600,
+                "crates/a/src/c.rs": 1000,
+                "crates/a/src/gone.rs": 1700,
+            }
+        )
+        codigo, saida, _ = self.r.rodar("--apertar")
+        self.assertEqual(codigo, 0)
+        self.assertEqual(
+            ct.ler_lista(self.r.raiz / ct.LISTA),
+            {"crates/a/src/a.rs": 1680, "crates/a/src/c.rs": 1000},
+        )
+        self.assertIn("2 itens", saida)
+        self.assertIn("2 tirados", saida)
+
+
+class TestCaminhoDoScript(unittest.TestCase):
+    def test_roda_de_outra_pasta_com_a_raiz_do_proprio_arquivo(self):
+        r = Repo(self)
+        script = r.raiz / "scripts" / "limites"
+        script.mkdir(parents=True)
+        shutil.copy(AQUI / "conferir_tamanho.py", script / "conferir_tamanho.py")
+        r.escreve("crates/a/src/x.rs", linhas(10))
+        r.lista({})
+        resultado = subprocess.run(
+            [sys.executable, "-I", str(script / "conferir_tamanho.py")],
+            cwd="/",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertIn("Passou: 1 itens conferidos, 0 na lista.", resultado.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,4 +1,4 @@
-//! Virar chapa, primeira sentada (V1b, testes 1 a 5): a sugestão de linhas a partir de um modelo livre do projeto.
+//! Virar chapa (V1b): a sugestão de linhas a partir de um modelo livre do projeto.
 //! Medidas inventadas, em milímetros; a tolerância é de 0,001 mm, salvo onde o teste diz outra. Imita os ajudantes de
 //! `tests/pintar_livre.rs`.
 
@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use editor::Sessao;
 use editor::virar_chapa::{
-    ChapaSugerida, Conversao, ErroVirarChapa, MaterialDaLinha, texto_da_medida,
+    ChapaSugerida, Conversao, ErroVirarChapa, LinhaDeConversao, MaterialDaLinha, texto_da_medida,
 };
 use importador::candidatas::{Tolerancias, Triangulo, medir};
 use modelo::{
@@ -364,7 +364,14 @@ fn sem_pintura_ou_com_material_que_nao_e_chapa_ou_apagado_fica_provisorio() {
     let (p_sem, _) = projeto_com(vec![chapa("Outro", Medida::de_decimos(180), false)]);
     let mut apagada = caixa(600.0, 400.0, 18.0);
     pinta_tudo(&mut apagada, fantasma[0]);
-    let c = chapa_da_caixa(p_sem, &apagada);
+    let (s, id) = sessao_do_objeto(p_sem, &apagada, Transformacao::identidade());
+    let conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    let c = chapa_unica(&conv);
+    assert_eq!(
+        conv.perdem_pintura(),
+        1,
+        "a pintura apagada se perde, e a janela avisa"
+    );
     assert_eq!(
         c.material,
         MaterialDaLinha::Provisorio {
@@ -749,4 +756,247 @@ fn medidas_batem_com_o_importador_em_20_caixas() {
             );
         }
     }
+}
+
+/// A única linha da conversão de `m` no projeto `p`, mesmo que travada.
+fn linha_unica(p: Projeto, m: &ModeloLivre) -> LinhaDeConversao {
+    let (s, id) = sessao_do_objeto(p, m, Transformacao::identidade());
+    let conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(conv.linhas().len(), 1, "uma linha");
+    conv.linhas()[0].clone()
+}
+
+/// Caixa de 600 × 400 mm com `esp` mm, com a face de cima cortada em seis tiras de 100 × 400, todas pintadas de
+/// `mat`. O veio das tiras corre nos 400: sai Largura.
+fn caixa_em_tiras(esp: f64, mat: Id<Material>) -> ModeloLivre {
+    let mut m = caixa(600.0, 400.0, esp);
+    for x in [100.0, 200.0, 300.0, 400.0, 500.0] {
+        desenho::desenhar_linha(&mut m, None, pm(x, 0.0, esp), pm(x, 400.0, esp), None)
+            .expect("linha da tira");
+    }
+    let topo: Vec<u32> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| m.modelo().normal(*f).z > 0.99)
+        .collect();
+    assert_eq!(topo.len(), 6, "seis tiras na face de cima");
+    pinta_faces(&mut m, &topo, mat);
+    m
+}
+
+#[test]
+fn limite_vale_para_a_espessura_gravada_e_nao_a_desenhada() {
+    // Padrão de 3 a 40 mm: a espessura que entra no limite é a que será gravada.
+    let (p, ids) = projeto_com(vec![chapa("Chapa 40", Medida::de_decimos(400), false)]);
+    let mut m = caixa(600.0, 400.0, 40.03);
+    pinta_tudo(&mut m, ids[0]);
+    let c = linha_unica(p.clone(), &m);
+    assert!(c.marcada, "40,03 pintada com chapa de 40 serve");
+    let chapa_40 = c.chapa.expect("chapa");
+    assert_eq!(chapa_40.espessura.um(), 40_000);
+    assert_eq!(chapa_40.material, MaterialDaLinha::DoProjeto(ids[0]));
+
+    let sem_pintura = linha_unica(p.clone(), &caixa(600.0, 400.0, 40.03));
+    assert!(!sem_pintura.marcada, "40,03 sem pintura fica travada");
+    assert_eq!(
+        sem_pintura.motivo.as_deref(),
+        Some("tem 40,03 mm de espessura; chapa vai de 3 a 40 mm")
+    );
+
+    let (p3, ids3) = projeto_com(vec![chapa("Chapa 3", Medida::de_decimos(30), false)]);
+    let mut m3 = caixa(600.0, 400.0, 2.97);
+    pinta_tudo(&mut m3, ids3[0]);
+    let c3 = linha_unica(p3, &m3);
+    assert!(c3.marcada, "2,97 pintada com chapa de 3 serve");
+    assert_eq!(c3.chapa.expect("chapa").espessura.um(), 3_000);
+
+    // Chapa de catálogo de 45 mm numa peça de 45 mm: a gravada está fora do padrão, então fica travada.
+    let (p45, ids45) = projeto_com(vec![chapa("Chapa 45", Medida::de_decimos(450), false)]);
+    let mut m45 = caixa(600.0, 400.0, 45.0);
+    pinta_tudo(&mut m45, ids45[0]);
+    let travada = linha_unica(p45, &m45);
+    assert!(!travada.marcada, "45 mm fica travada");
+    assert_eq!(
+        travada.motivo.as_deref(),
+        Some("tem 45 mm de espessura; chapa vai de 3 a 40 mm")
+    );
+}
+
+#[test]
+fn padrao_da_empresa_trocado_trava_a_chapa_de_18() {
+    let (p, ids) = projeto_com(vec![chapa("Chapa 18", Medida::de_decimos(180), false)]);
+    let mut m = caixa(600.0, 400.0, 18.0);
+    pinta_tudo(&mut m, ids[0]);
+    let (mut s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let mut padrao = modelo::PadraoConstrutivo::default();
+    padrao.limites.espessura_minima_chapa = Medida::de_decimos(200);
+    s.definir_padrao_da_empresa(padrao);
+    let conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    let linha = &conv.linhas()[0];
+    assert!(!linha.marcada, "18 mm fica de fora com o mínimo de 20 mm");
+    assert_eq!(
+        linha.motivo.as_deref(),
+        Some("tem 18 mm de espessura; chapa vai de 20 a 40 mm")
+    );
+}
+
+#[test]
+fn peca_de_25_pintada_com_chapa_de_18_com_veio_vira_provisorio_com_o_veio_da_pintura() {
+    let (p, ids) = projeto_com(vec![chapa("Veio A", Medida::de_decimos(180), true)]);
+    // Veio no comprimento (pintura inteira): provisório com Comprimento.
+    let mut inteira = caixa(600.0, 400.0, 25.0);
+    pinta_tudo(&mut inteira, ids[0]);
+    let c = linha_unica(p.clone(), &inteira).chapa.expect("chapa");
+    assert!(
+        matches!(c.material, MaterialDaLinha::Provisorio { .. }),
+        "25 não bate com 18"
+    );
+    assert_eq!(c.veio, Veio::Comprimento);
+    // Veio na largura (tiras de 400): provisório com Largura.
+    let tiras = caixa_em_tiras(25.0, ids[0]);
+    let c2 = linha_unica(p, &tiras).chapa.expect("chapa");
+    assert!(matches!(c2.material, MaterialDaLinha::Provisorio { .. }));
+    assert_eq!(c2.veio, Veio::Largura);
+}
+
+#[test]
+fn trocar_material_com_veio_segue_a_pintura_e_zera_o_giro() {
+    let (p, ids) = projeto_com(vec![
+        chapa("Veio A", Medida::de_decimos(180), true),
+        chapa("Veio B", Medida::de_decimos(180), true),
+        chapa("Liso", Medida::de_decimos(180), false),
+    ]);
+    let (a, b, liso) = (ids[0], ids[1], ids[2]);
+    let (s, id) = sessao_do_objeto(
+        p.clone(),
+        &caixa(600.0, 400.0, 18.0),
+        Transformacao::identidade(),
+    );
+    let mut sem = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert!(sem.trocar_material(&p, 0, Some(b)));
+    assert_eq!(
+        sem.linhas()[0].chapa.as_ref().expect("chapa").veio,
+        Veio::Comprimento,
+        "sem pintura corre no comprimento"
+    );
+    assert!(
+        sem.trocar_material(&p, 0, Some(liso)),
+        "liso de 18 também serve"
+    );
+    assert_eq!(
+        sem.linhas()[0].chapa.as_ref().expect("chapa").veio,
+        Veio::Indiferente
+    );
+
+    // Pintura com veio na largura: a sugestão sai Largura; girar põe Comprimento; trocar devolve Largura e zera o giro.
+    let (s2, id2) = sessao_do_objeto(
+        p.clone(),
+        &caixa_em_tiras(18.0, a),
+        Transformacao::identidade(),
+    );
+    let mut com = s2.preparar_virar_chapa(id2, None).expect("prepara");
+    let veio = |conv: &Conversao| conv.linhas()[0].chapa.as_ref().expect("chapa").veio;
+    assert_eq!(veio(&com), Veio::Largura);
+    assert!(com.girar_veio(0));
+    assert_eq!(veio(&com), Veio::Comprimento);
+    assert!(com.trocar_material(&p, 0, Some(b)));
+    assert_eq!(veio(&com), Veio::Largura, "o sentido volta ao da pintura");
+    assert!(com.girar_veio(0), "o giro começa de novo do zero");
+    assert_eq!(veio(&com), Veio::Comprimento);
+}
+
+#[test]
+fn contagens_mudam_com_a_marcacao_das_linhas() {
+    let (p, ids) = projeto_com(vec![
+        chapa("Veio A", Medida::de_decimos(180), true),
+        Material {
+            codigo: CODIGO_A_DEFINIR.into(),
+            ..chapa("A definir", Medida::de_decimos(180), false)
+        },
+    ]);
+    let (_, fantasma) = projeto_com(vec![chapa("Fantasma", Medida::de_decimos(180), false)]);
+    let mut m = ModeloLivre::novo();
+    let apagada = caixa_solta_em(&mut m, 0.0);
+    let definir = caixa_solta_em(&mut m, 1000.0);
+    pinta_faces(&mut m, &apagada, fantasma[0]);
+    pinta_faces(&mut m, &definir, ids[1]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(
+        (
+            conv.marcadas(),
+            conv.que_ficam(),
+            conv.perdem_pintura(),
+            conv.provisorias()
+        ),
+        (2, 0, 1, 2)
+    );
+    assert!(conv.marcar(0, false));
+    assert_eq!(
+        (
+            conv.marcadas(),
+            conv.que_ficam(),
+            conv.perdem_pintura(),
+            conv.provisorias()
+        ),
+        (1, 1, 0, 1)
+    );
+    assert!(conv.marcar(1, false));
+    assert_eq!(
+        (
+            conv.marcadas(),
+            conv.que_ficam(),
+            conv.perdem_pintura(),
+            conv.provisorias()
+        ),
+        (0, 2, 0, 0)
+    );
+}
+
+#[test]
+fn material_a_definir_pintado_e_provisoria() {
+    let (p, ids) = projeto_com(vec![Material {
+        codigo: CODIGO_A_DEFINIR.into(),
+        ..chapa("A definir", Medida::de_decimos(180), false)
+    }]);
+    let mut m = caixa(600.0, 400.0, 18.0);
+    pinta_tudo(&mut m, ids[0]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    let c = chapa_unica(&conv);
+    assert_eq!(c.material, MaterialDaLinha::DoProjeto(ids[0]));
+    assert!(c.a_definir, "o material é 'a definir'");
+    assert_eq!(conv.provisorias(), 1);
+}
+
+#[test]
+fn escolha_por_instancia_sai_travada_e_so_vertice_nao_escolhe_nada() {
+    let mut m = ModeloLivre::novo();
+    let instancia = modelo_livre::casos::componente_solto(&mut m, DVec3::new(2.0, 0.0, 0.0));
+    let (p, _) = projeto_com(vec![]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let conv = s
+        .preparar_virar_chapa(id, Some(&[AlvoRef::Instancia(instancia)]))
+        .expect("o componente");
+    assert_eq!(conv.linhas().len(), 1);
+    let linha = &conv.linhas()[0];
+    assert_eq!(linha.instancia, Some(instancia));
+    assert!(linha.chapa.is_none() && !linha.marcada);
+    assert_eq!(
+        linha.motivo.as_deref(),
+        Some(MotivoDeFicar::Componente.to_string().as_str())
+    );
+
+    let caixa_m = caixa(600.0, 400.0, 18.0);
+    let vertice = *caixa_m.modelo().vertices.keys().next().expect("um vértice");
+    let (p2, _) = projeto_com(vec![]);
+    let (s2, id2) = sessao_do_objeto(p2, &caixa_m, Transformacao::identidade());
+    assert_eq!(
+        s2.preparar_virar_chapa(id2, Some(&[AlvoRef::Vertice(vertice)]))
+            .unwrap_err(),
+        ErroVirarChapa::NadaEscolhido,
+        "vértice não conta"
+    );
 }

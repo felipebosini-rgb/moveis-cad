@@ -55,6 +55,8 @@ pub struct ChapaSugerida {
     pub posicao: Transformacao,
     pub pinturas_diferentes: bool,
     pub perde_pintura: bool,
+    /// A linha é provisória, ou o material do projeto está "a definir": a chapa ainda não tem o material de vez.
+    pub a_definir: bool,
     /// A medida exata, para refazer a conta ao trocar o material.
     placa: PlacaPlana,
     /// O veio foi girado pela pessoa.
@@ -65,7 +67,7 @@ pub struct ChapaSugerida {
 #[derive(Clone, Debug)]
 pub struct Conversao {
     objeto: Id<ObjetoLivre>,
-    #[allow(dead_code)] // sem uso nesta sentada; o próximo contrato usa
+    #[allow(dead_code)] // usado ao converter
     geometria: GeometriaLivre,
     linhas: Vec<LinhaDeConversao>,
 }
@@ -115,7 +117,7 @@ impl Conversao {
     }
 
     /// A geometria do objeto de onde a conversão saiu.
-    #[allow(dead_code)] // sem uso nesta sentada; o próximo contrato usa
+    #[allow(dead_code)] // usado ao converter
     pub(crate) fn geometria(&self) -> &GeometriaLivre {
         &self.geometria
     }
@@ -138,16 +140,11 @@ impl Conversao {
             .count()
     }
 
-    /// Quantas linhas marcadas viram chapa provisória.
+    /// Quantas linhas marcadas estão com o material "a definir" (provisórias, ou do projeto marcado assim).
     pub fn provisorias(&self) -> usize {
         self.linhas
             .iter()
-            .filter(|l| {
-                l.marcada
-                    && l.chapa
-                        .as_ref()
-                        .is_some_and(|c| matches!(c.material, MaterialDaLinha::Provisorio { .. }))
-            })
+            .filter(|l| l.marcada && l.chapa.as_ref().is_some_and(|c| c.a_definir))
             .count()
     }
 
@@ -254,6 +251,8 @@ impl Conversao {
                     espessura,
                     veio,
                     posicao,
+                    // A escolha não aceita material "a definir": a chapa nunca fica com ele.
+                    a_definir: false,
                     veio_girado: false,
                     ..antiga
                 }
@@ -325,21 +324,24 @@ pub(crate) fn conta_da_linha(
     placa: &PlacaPlana,
     limites: LimitesDeEspessura,
 ) -> Result<ChapaSugerida, String> {
-    let Some((espessura, comprimento, largura)) = medidas_da_placa(placa) else {
+    let Some((_, comprimento, largura)) = medidas_da_placa(placa) else {
         return Err("é grande demais".to_string());
     };
     if comprimento.um() <= 0 || largura.um() <= 0 {
         return Err("é pequena demais".to_string());
     }
-    if espessura < limites.minima || espessura > limites.maxima {
+    // Os limites valem para a espessura que será gravada: a do material, se ele bate; senão a desenhada.
+    let chapa = chapa_da_placa(projeto, placa)?;
+    let gravada = chapa.espessura;
+    if gravada < limites.minima || gravada > limites.maxima {
         return Err(format!(
             "tem {} mm de espessura; chapa vai de {} a {} mm",
-            texto_da_medida(espessura),
+            texto_da_medida(gravada),
             texto_da_medida(limites.minima),
             texto_da_medida(limites.maxima)
         ));
     }
-    chapa_da_placa(projeto, placa)
+    Ok(chapa)
 }
 
 /// A chapa sugerida para a placa: o material (do projeto, se a pintura bate; senão provisório), o veio e a posição.
@@ -387,6 +389,12 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
         _ => Veio::Indiferente,
     };
 
+    let a_definir = match &material {
+        MaterialDaLinha::Provisorio { .. } => true,
+        MaterialDaLinha::DoProjeto(id) => projeto.obter(*id).is_some_and(|mat| mat.a_definir()),
+    };
+    // Pintura que some (material apagado do projeto) é perdida: a janela avisa.
+    let perde_pintura = placa.perde_pintura || (placa.pintura.is_some() && pintado.is_none());
     let posicao = posicao_da_placa(placa, espessura_gravada)?;
     Ok(ChapaSugerida {
         comprimento,
@@ -396,7 +404,8 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
         veio,
         posicao,
         pinturas_diferentes: placa.pinturas_diferentes,
-        perde_pintura: placa.perde_pintura,
+        perde_pintura,
+        a_definir,
         placa: placa.clone(),
         veio_girado: false,
     })

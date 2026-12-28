@@ -1,6 +1,8 @@
 //! Virar chapa, a preparação (V1b): lê o modelo livre do projeto e monta as linhas da janela. Só lê: nada é gravado e o
 //! projeto fica como estava.
 
+use std::sync::Arc;
+
 use modelo::{Id, ObjetoLivre};
 use modelo_livre::alvos::AlvoAresta;
 use modelo_livre::placa::{PecaDoDesenho, pecas_do_desenho};
@@ -38,14 +40,22 @@ impl Sessao {
             None => pecas,
             Some(lista) => {
                 let (expandida, _) = expandir_para_operar(&modelo, lista);
-                let alvos_livres = AlvosLivres::de_modelo(&modelo);
-                let arestas: Vec<AlvoAresta> = expandida
-                    .iter()
-                    .filter_map(|a| match a {
-                        AlvoRef::Aresta(e) => alvos_livres.aresta(*e).cloned(),
-                        _ => None,
-                    })
-                    .collect();
+                // Os alvos livres só se montam quando a escolha tem aresta; o cache do objeto, se está em dia.
+                let arestas: Vec<AlvoAresta> =
+                    if expandida.iter().any(|a| matches!(a, AlvoRef::Aresta(_))) {
+                        let alvos_livres = self
+                            .alvos_em_dia(objeto)
+                            .unwrap_or_else(|| Arc::new(AlvosLivres::de_modelo(&modelo)));
+                        expandida
+                            .iter()
+                            .filter_map(|a| match a {
+                                AlvoRef::Aresta(e) => alvos_livres.aresta(*e).cloned(),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 pecas
                     .into_iter()
                     .filter(|p| peca_escolhida(&modelo, &expandida, &arestas, p))

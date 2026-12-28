@@ -1,4 +1,4 @@
-//! Peça do desenho como chapa (V1a, testes 1 a 5 do contrato): medidas, posição, eixos e o canto, em milímetros.
+//! Peça do desenho como chapa: medidas, posição, eixos e o canto, em milímetros.
 //! Medidas inventadas, em milímetros. Os ajudantes seguem os de `tests/peca_fechada.rs`. Tolerância de 1e-6 mm, salvo
 //! onde o teste diz outra.
 
@@ -1164,12 +1164,41 @@ fn sarrafo_de_secao_quadrada_em_pe_nao_da_panic() {
 }
 
 #[test]
-fn modelo_acima_do_teto_de_cantos_da_uma_peca_por_instancia() {
-    let m = modelo_livre::casos::modelo_acima_do_teto_de_cantos();
-    let todas = pecas(&m);
-    assert_eq!(todas.len(), 21, "uma peça por instância (21 no caso)");
+fn modelo_acima_do_teto_de_cantos_da_uma_peca_por_instancia_e_visibilidade_das_caixas() {
+    let mut m = modelo_livre::casos::modelo_acima_do_teto_de_cantos();
+    // Uma caixa solta de faces, longe das instâncias (que estão de 0 a 200 mm em X).
+    desenha_caixa(&mut m, [5000.0, 0.0, 0.0], [600.0, 400.0, 18.0]);
+    // Uma caixa num grupo oculto, também longe.
+    let antes = faces_do_modelo(&m);
+    desenha_caixa(&mut m, [5000.0, 1000.0, 0.0], [600.0, 400.0, 18.0]);
+    let oculto = agrupa_novas(&mut m, &antes);
+    m.operar(None, |x| {
+        x.groups.get_mut(&oculto).expect("grupo oculto").hidden = true;
+        Ok(())
+    })
+    .expect("ocultar");
     assert!(
-        todas.iter().all(|p| p.medida != Err(MotivoDeFicar::Oculta)),
-        "nenhuma oculta"
+        m.modelo().over_corner_budget(),
+        "o modelo continua acima do teto de cantos"
+    );
+
+    let todas = pecas(&m);
+    let instancias = todas.iter().filter(|p| p.instancia.is_some()).count();
+    assert_eq!(instancias, 21, "uma peça por instância (21 no caso)");
+    assert_eq!(todas.len(), 23, "21 instâncias, a caixa solta e a oculta");
+    let de_faces: Vec<&PecaDoDesenho> = todas.iter().filter(|p| p.instancia.is_none()).collect();
+    assert_eq!(de_faces.len(), 2, "duas peças de faces");
+    let oks = de_faces.iter().filter(|p| p.medida.is_ok()).count();
+    let ocultas = de_faces
+        .iter()
+        .filter(|p| p.medida == Err(MotivoDeFicar::Oculta))
+        .count();
+    assert_eq!(oks, 1, "a caixa solta sai com medida");
+    assert_eq!(ocultas, 1, "a caixa do grupo oculto sai Oculta");
+    let solta = de_faces.iter().find(|p| p.medida.is_ok()).expect("a solta");
+    let pl = solta.medida.as_ref().expect("medida");
+    assert!(
+        (pl.comprimento_mm - 600.0).abs() <= 1e-3 && (pl.espessura_mm - 18.0).abs() <= 1e-3,
+        "a caixa solta mede 600 × 18: {pl:?}"
     );
 }

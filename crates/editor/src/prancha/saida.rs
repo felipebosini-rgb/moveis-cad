@@ -36,6 +36,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use cad2d::caderno::TipoDeCaderno;
 use cad2d::penas::{OrigemDaTabela, TabelaDePenas, resolver_tabela};
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, VersaoDoModelo, montar_prancha};
 use cad2d::saida::dxf::{ErroDoDxf, OpcoesDoDxf, gerar_dxf_das_pranchas};
@@ -85,6 +86,8 @@ pub enum OrigemDoAviso {
     Pdf,
     /// A geração do DXF (vista indisponível, janela que passa da folha, nome de layout...).
     Dxf,
+    /// O caderno: quadro velho de uma folha exportada, ou pendência do caderno que cita a folha.
+    Caderno,
 }
 
 /// Um aviso da saída, com a prancha a que se refere.
@@ -177,6 +180,90 @@ struct Montada {
     tabela: TabelaDePenas,
 }
 
+/// Os avisos do caderno da saída: uma linha por quadro velho de folha exportada, e as pendências do caderno
+/// das folhas exportadas (ou, se nenhuma cita folha exportada, a frase que diz que estão em outras folhas).
+/// Recebe o projeto original, sem o selo da cópia de exportação. Vêm antes dos demais avisos.
+fn avisos_do_caderno(projeto: &Projeto, ids: &[Id<Prancha>]) -> Vec<AvisoDaSaida> {
+    let mut avisos: Vec<AvisoDaSaida> = Vec::new();
+    let mut empurrar = |prancha: Option<Id<Prancha>>, mensagem: String| {
+        if !avisos.iter().any(|a| a.mensagem == mensagem) {
+            avisos.push(AvisoDaSaida {
+                prancha,
+                origem: OrigemDoAviso::Caderno,
+                mensagem,
+            });
+        }
+    };
+    for q in cad2d::caderno::quadros_velhos(projeto) {
+        if ids.contains(&q.prancha) {
+            empurrar(Some(q.prancha), q.mensagem());
+        }
+    }
+    let exportadas: Vec<(Id<Prancha>, &str)> = ids
+        .iter()
+        .filter_map(|id| projeto.obter(*id).map(|p| (*id, p.nome.as_str())))
+        .collect();
+    for tipo in [TipoDeCaderno::Arquitetura, TipoDeCaderno::Marcenaria] {
+        let presente = exportadas.iter().any(|(id, _)| {
+            projeto
+                .obter(*id)
+                .and_then(|p| cad2d::caderno::caderno_da_prancha(&p.carimbo))
+                == Some(tipo)
+        });
+        if !presente {
+            continue;
+        }
+        let pendencias = cad2d::caderno::pendencias_do_caderno(projeto, tipo);
+        if pendencias.is_empty() {
+            continue;
+        }
+        let total = pendencias.len();
+        let mut citadas = 0usize;
+        for pendencia in &pendencias {
+            let alvo = exportadas
+                .iter()
+                .find(|(_, nome)| pendencia.prancha.split(", ").any(|n| n == *nome));
+            let Some((id, nome)) = alvo else { continue };
+            citadas += 1;
+            if citadas <= LIMITE_DE_PENDENCIAS_NO_CADERNO {
+                empurrar(
+                    Some(*id),
+                    format!("Prancha «{nome}»: {}", pendencia.descricao),
+                );
+            }
+        }
+        if citadas == 0 {
+            let quem = match tipo {
+                TipoDeCaderno::Arquitetura => "da arquitetura",
+                TipoDeCaderno::Marcenaria => "dos móveis",
+            };
+            let texto = if total == 1 {
+                "1 pendência".to_owned()
+            } else {
+                format!("{total} pendências")
+            };
+            empurrar(
+                None,
+                format!(
+                    "O caderno {quem} tem {texto} em outras folhas; por isso estas saem com CONFERIR."
+                ),
+            );
+        } else if citadas > LIMITE_DE_PENDENCIAS_NO_CADERNO {
+            let resto = citadas - LIMITE_DE_PENDENCIAS_NO_CADERNO;
+            let texto = if resto == 1 {
+                "1 pendência".to_owned()
+            } else {
+                format!("{resto} pendências")
+            };
+            empurrar(None, format!("E mais {texto} do caderno."));
+        }
+    }
+    avisos
+}
+
+/// Quantas pendências do caderno cada caderno lista na saída antes de resumir o resto.
+const LIMITE_DE_PENDENCIAS_NO_CADERNO: usize = 20;
+
 fn montar_todas(
     projeto: &Projeto,
     ids: &[Id<Prancha>],
@@ -186,6 +273,7 @@ fn montar_todas(
     hoje: &str,
     avisos: &mut Vec<AvisoDaSaida>,
 ) -> Result<Vec<Montada>, String> {
+    avisos.extend(avisos_do_caderno(projeto, ids));
     let opcoes = OpcoesDaPrancha {
         hoje: hoje.to_owned(),
         area_visivel: None,
@@ -473,7 +561,7 @@ pub fn gerar_dxfs(projeto: &Projeto, pedido: &PedidoDeExportacao) -> Result<Said
         hoje: pedido.hoje.clone(),
         ..OpcoesDoDxf::default()
     };
-    let mut avisos: Vec<AvisoDaSaida> = Vec::new();
+    let mut avisos: Vec<AvisoDaSaida> = avisos_do_caderno(projeto, &ids);
     let mut arquivos: Vec<ArquivoGerado> = Vec::new();
     let gerar = |grupo: &[Id<Prancha>],
                  nome: String,

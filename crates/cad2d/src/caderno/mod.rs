@@ -33,11 +33,16 @@ use crate::vistas::{
     EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede, pontos_do_nivel,
 };
 
+mod atualidade;
 mod carimbo;
 mod instalacoes;
 mod logotipo;
 mod marcenaria;
 mod nucleo;
+pub use atualidade::{
+    QuadroDoCaderno, QuadroVelho, TITULO_ACABAMENTOS, TITULO_AREAS, TITULO_ESQUADRIAS,
+    quadros_velhos,
+};
 pub use logotipo::{
     ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
     imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar, usa_carimbo_de_arquitetura,
@@ -825,6 +830,10 @@ pub enum TipoDePendencia {
     /// Móvel do caderno dos móveis que mudou (ou foi apagado) depois de gerar o caderno: a prancha dele
     /// não confere mais com o projeto. Só o caderno dos móveis tem.
     MovelMudou,
+    /// Quadro da arquitetura ou índice dos móveis que não confere mais com o projeto (ver
+    /// [`atualidade`]). Não entra em [`pendencias`] nem em `pendencias_do_caderno`: o caderno recém-gerado
+    /// não pode nascer carimbado.
+    QuadroDesatualizado,
 }
 
 /// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
@@ -1353,9 +1362,12 @@ pub enum ErroExportacaoCaderno {
 pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) -> Option<Carimbo> {
     let p = projeto.obter(prancha)?;
     let tipo = caderno_da_prancha(&p.carimbo).unwrap_or(TipoDeCaderno::Arquitetura);
+    // Quadro velho que não foi editado à mão também leva o selo, só nesta prancha (ver `atualidade`).
+    let quadro_velho =
+        atualidade::pranchas_com_quadro_velho_nao_editado(projeto).contains(&prancha);
     Some(nucleo::selo_da_exportacao(
         &p.carimbo,
-        !pendencias_do_caderno(projeto, tipo).is_empty(),
+        !pendencias_do_caderno(projeto, tipo).is_empty() || quadro_velho,
         nucleo::bloco_da_empresa_sem_observacoes(projeto, prancha, p),
     ))
 }
@@ -1693,7 +1705,7 @@ pub fn gerar_quadros_arquitetura(
     let h1 = desenhar_tabela_quadro(
         &mut doc,
         &mut seq,
-        "QUADRO DE ÁREAS",
+        TITULO_AREAS,
         &[
             ("AMBIENTE", 42.0),
             ("PAVIMENTO", 32.0),
@@ -1741,7 +1753,7 @@ pub fn gerar_quadros_arquitetura(
     let h2 = desenhar_tabela_quadro(
         &mut doc,
         &mut seq,
-        "QUADRO DE ESQUADRIAS",
+        TITULO_ESQUADRIAS,
         &[
             ("CÓD.", 16.0),
             ("TIPO", 20.0),
@@ -1784,7 +1796,7 @@ pub fn gerar_quadros_arquitetura(
     desenhar_tabela_quadro(
         &mut doc,
         &mut seq,
-        "QUADRO DE ACABAMENTOS",
+        TITULO_ACABAMENTOS,
         &[("AMBIENTE", 40.0), ("PISO", 41.0), ("FORRO", 41.0)],
         &linhas_acab,
         (origem.0, y_atual),

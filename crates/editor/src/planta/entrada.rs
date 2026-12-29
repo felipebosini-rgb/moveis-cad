@@ -493,9 +493,17 @@ impl Planta {
             Some(ModoDePedido::Ponto { base })
             | Some(ModoDePedido::Distancia { base })
             | Some(ModoDePedido::Angulo { base }) => {
+                // Com a entrada dinâmica travada, a distância foi digitada: o clique só marca a direção.
+                let digitado =
+                    base.is_some() && self.dinamica.ligada && self.dinamica.tem_travado();
+                let como = if digitado {
+                    super::mover_movel::ComoVeioOPonto::Digitado
+                } else {
+                    super::mover_movel::ComoVeioOPonto::Mouse
+                };
                 let (p, _, origem) = self.resolver_ponto(mundo, cur, base, true);
                 let objeto = self.objeto_da_cota(mundo, &origem, p);
-                self.dar_ponto(mundo, p, origem.livre, objeto);
+                self.dar_ponto(mundo, p, origem.livre, objeto, como);
             }
             Some(ModoDePedido::Objetos) => {
                 let msg = self.pendente_clicar(mundo, cur, shift);
@@ -656,7 +664,13 @@ impl Planta {
             if (travou && todos) || (!digitando && self.dinamica.tem_travado()) {
                 let cur = self.cursor.unwrap_or(b);
                 let p = self.dinamica.resolver(b, cur);
-                self.dar_ponto(mundo, p, None, None);
+                self.dar_ponto(
+                    mundo,
+                    p,
+                    None,
+                    None,
+                    super::mover_movel::ComoVeioOPonto::Digitado,
+                );
                 return;
             }
             if travou || digitando {

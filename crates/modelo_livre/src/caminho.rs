@@ -23,7 +23,7 @@ pub enum Caminho {
     HojeDepoisNova,
 }
 
-/// Caminho do programa: a conta de hoje, até a conta nova ser ligada (entrega 3).
+/// Caminho do programa: a conta de hoje, até a conta nova ser ligada (entrega 5).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const CAMINHO_PADRAO: Caminho = Caminho::SoHoje;
 
@@ -73,6 +73,39 @@ pub fn com_caminho<T>(c: Caminho, f: impl FnOnce() -> T) -> T {
     let anterior = CAMINHO_DO_TESTE.with(|x| x.replace(Some(c)));
     let _guarda = Restaura(anterior);
     f()
+}
+
+#[cfg(feature = "casos")]
+thread_local! {
+    /// Se a primeira tentativa com cor do Juntar deve falhar nesta thread (só os testes; ver `com_falha_na_cor`).
+    static FALHA_NA_COR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Põe a primeira tentativa com cor do Juntar para dar `SemPecaFechada` nesta thread, roda `f` e devolve o que ela der,
+/// mesmo se `f` entrar em pânico (só os testes). Só vale onde há uma segunda tentativa, sem a cor (ver `juntar::unir`).
+#[cfg(feature = "casos")]
+pub fn com_falha_na_cor<T>(f: impl FnOnce() -> T) -> T {
+    struct Restaura(bool);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            FALHA_NA_COR.with(|x| x.set(self.0));
+        }
+    }
+    let anterior = FALHA_NA_COR.with(|x| x.replace(true));
+    let _guarda = Restaura(anterior);
+    f()
+}
+
+/// Se a primeira tentativa com cor deve falhar. Só com a feature `casos`; no programa, sempre falso.
+#[cfg(feature = "casos")]
+pub(crate) fn falha_na_cor() -> bool {
+    FALHA_NA_COR.with(|x| x.get())
+}
+
+/// No programa, a primeira tentativa com cor nunca falha por gancho.
+#[cfg(not(feature = "casos"))]
+pub(crate) fn falha_na_cor() -> bool {
+    false
 }
 
 #[cfg(feature = "casos")]

@@ -24,7 +24,7 @@ use sketchcraft::model::{Edge, Group, Id, Material, Model, Vertex};
 use crate::alvos::AlvoRef;
 #[cfg(feature = "casos")]
 use crate::caminho::conta_chamada_da_nova;
-use crate::caminho::{Conta, caminho, chama_a_nova, conta_nova};
+use crate::caminho::{Conta, caminho, chama_a_nova, conta_nova, falha_na_cor};
 use crate::celulas;
 use crate::fresta::ha_fresta;
 use crate::grupos::GruposDoUsuario;
@@ -38,6 +38,8 @@ use crate::uniao_exata;
 pub use crate::caminho::Caminho;
 #[cfg(feature = "casos")]
 pub use crate::caminho::com_caminho;
+#[cfg(feature = "casos")]
+pub use crate::caminho::com_falha_na_cor;
 #[cfg(feature = "casos")]
 pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
 
@@ -771,9 +773,10 @@ fn area_das_faces(m: &Model, faces: &BTreeSet<Id>) -> f64 {
         .sum()
 }
 
-/// Une as peças de `refs`, na ordem dada. Na conta nova, a cor é acabamento: se a união com a cor é recusada
-/// (`SemPecaFechada`) e as peças têm mais de um material, tenta uma vez sem a etapa da cor, no mesmo prazo. Assim a cor
-/// não recusa uma união boa; no pior caso, sobra a cor em cunha.
+/// Une as peças de `refs`, na ordem dada. Na conta nova, a cor é acabamento: se a união com a cor é recusada com um dos
+/// quatro erros de `erro_da_cor` (`SemPecaFechada`, `DetalheDemais`, `FaceEstreita` ou `FaceDegenerada`) e as peças têm
+/// mais de um material, tenta uma vez sem a etapa da cor, no mesmo prazo. Assim a cor não recusa uma união boa; no pior
+/// caso, sobra a cor em cunha.
 fn unir(
     modelo: &Model,
     refs: &[&Escolhida],
@@ -781,10 +784,15 @@ fn unir(
     inicio: Instant,
     conta: Conta,
 ) -> Result<(Bancada, Id), ErroJuntar> {
-    match unir_uma_vez(modelo, refs, prazo, inicio, conta, true) {
-        Err(erro)
-            if conta != Conta::Hoje && mais_de_um_material(modelo, refs) && erro_da_cor(&erro) =>
-        {
+    // O gancho de teste (`com_falha_na_cor`) recusa a primeira tentativa só onde a segunda existe.
+    let segunda_existe = conta != Conta::Hoje && mais_de_um_material(modelo, refs);
+    let primeira = if falha_na_cor() && segunda_existe {
+        Err(ErroJuntar::SemPecaFechada)
+    } else {
+        unir_uma_vez(modelo, refs, prazo, inicio, conta, true)
+    };
+    match primeira {
+        Err(erro) if segunda_existe && erro_da_cor(&erro) => {
             unir_uma_vez(modelo, refs, prazo, inicio, conta, false)
         }
         resultado => resultado,
@@ -1313,6 +1321,38 @@ fn copiar_resultado(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn erro_da_cor_pede_a_segunda_tentativa_so_nos_quatro_erros() {
+        let face = 7;
+        let pedem = [
+            ErroJuntar::SemPecaFechada,
+            ErroJuntar::DetalheDemais,
+            ErroJuntar::Livre(ErroLivre::FaceEstreita { face, metros: 1e-9 }),
+            ErroJuntar::Livre(ErroLivre::FaceDegenerada { face }),
+        ];
+        let nao_pedem = [
+            ErroJuntar::Fresta,
+            ErroJuntar::NaoEncosta,
+            ErroJuntar::SoAresta,
+            ErroJuntar::SoCanto,
+            ErroJuntar::PecaAberta,
+            ErroJuntar::Livre(ErroLivre::PrazoEstourado),
+            ErroJuntar::Livre(ErroLivre::Interno("erro de teste".to_string())),
+        ];
+        for erro in &pedem {
+            assert!(
+                erro_da_cor(erro),
+                "tinha de pedir a segunda tentativa: {erro:?}"
+            );
+        }
+        for erro in &nao_pedem {
+            assert!(
+                !erro_da_cor(erro),
+                "não tinha de pedir a segunda tentativa: {erro:?}"
+            );
+        }
+    }
 
     #[test]
     fn resta_sem_prazo_e_none() {

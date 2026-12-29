@@ -278,6 +278,84 @@ fn vertice_de_entrada_volta_identico() {
     assert!(conferidos > 0, "nenhum ponto de saída conferido");
 }
 
+/// Miolo de 0,3 × 0,2 × 0,25 m com um cilindro de 96 lados em cada uma de três faces: no topo (eixo z), no lado +x (eixo
+/// x) e no lado +y (eixo y). Tudo girado por `q` e deslocado por `d` (m). `raios` (m) é o de cada cilindro, na ordem.
+fn miolo_com_tres_cilindros(q: DQuat, raios: [f64; 3], d: DVec3) -> Vec<Vec<Poly>> {
+    let mut miolo = caixa(DVec3::ZERO, DVec3::new(0.3, 0.2, 0.25), q);
+    let mut topo = prisma(
+        q * DVec3::new(0.15, 0.1, 0.25),
+        q * DVec3::X,
+        q * DVec3::Y,
+        raios[0],
+        raios[0],
+        96,
+        q * DVec3::new(0.0, 0.0, 0.1),
+    );
+    let mut lado_x = prisma(
+        q * DVec3::new(0.3, 0.1, 0.125),
+        q * DVec3::Y,
+        q * DVec3::Z,
+        raios[1],
+        raios[1],
+        96,
+        q * DVec3::new(0.1, 0.0, 0.0),
+    );
+    let mut lado_y = prisma(
+        q * DVec3::new(0.15, 0.2, 0.125),
+        q * DVec3::X,
+        q * DVec3::Z,
+        raios[2],
+        raios[2],
+        96,
+        q * DVec3::new(0.0, 0.1, 0.0),
+    );
+    deslocar(&mut miolo, d);
+    deslocar(&mut topo, d);
+    deslocar(&mut lado_x, d);
+    deslocar(&mut lado_y, d);
+    vec![miolo, topo, lado_x, lado_y]
+}
+
+/// Os 20 casos (semente 0xE8) do miolo com três cilindros. Por caso, nesta ordem: giro (três ângulos, `giro_ao_acaso`);
+/// um raio por cilindro, de 0,03 a 0,06 m, na ordem topo, +x, +y; deslocamento, de 0 a 2 m em cada eixo.
+fn casos_do_miolo() -> Vec<Vec<Vec<Poly>>> {
+    let mut s = Sorteio(0xE8);
+    (0..20)
+        .map(|_| {
+            let q = giro_ao_acaso(&mut s);
+            let raios = [
+                0.03 + 0.03 * s.acaso(),
+                0.03 + 0.03 * s.acaso(),
+                0.03 + 0.03 * s.acaso(),
+            ];
+            let d = DVec3::new(s.acaso() * 2.0, s.acaso() * 2.0, s.acaso() * 2.0);
+            miolo_com_tres_cilindros(q, raios, d)
+        })
+        .collect()
+}
+
+#[test]
+fn vertice_de_entrada_volta_identico_com_tres_pecas() {
+    let mut conferidos = 0usize;
+    for (i, pecas) in casos_do_miolo().iter().enumerate() {
+        let entrada = vertices_de_entrada(pecas);
+        let (saida, _) = match unir_pecas(pecas, true, &|| Ok(())) {
+            Ok(r) => r,
+            Err(e) => panic!("caso {i}: a união tinha de dar Ok: {e}"),
+        };
+        for p in pontos_distintos(&saida) {
+            assert!(
+                volta_identica(p, &entrada),
+                "caso {i}: o ponto {} está a menos de {DISTANCIA_VERTICE_M:e} m de um vértice de entrada, sem ser igual",
+                texto(p)
+            );
+            conferidos += 1;
+        }
+    }
+    println!("vértices de saída conferidos (três peças): {conferidos}");
+    assert!(conferidos > 0, "nenhum ponto de saída conferido");
+}
+
 #[test]
 fn giro_nao_muda_o_volume_antes_da_solda() {
     for (i, pecas) in casos_do_topo().iter().enumerate() {

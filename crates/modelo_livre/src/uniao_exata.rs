@@ -151,8 +151,10 @@ fn unir_pecas(
 
     let final_malha = acumulado_malha.ok_or_else(|| anyhow!("união sem malha final"))?;
     relogio()?;
-    // Sem a trava 1 no resultado: o ponto novo, arredondado para f64, deixa dois triângulos vizinhos se cruzarem em 1e-16 m
-    // (medido no sorteio s4, par 6146, em união boa). As travas 3 a 6 conferem o resultado.
+    // A trava 1 não roda no resultado. As travas 3 a 6 não veem erro causado por autointerseção; por isso toda peça de
+    // ENTRADA é conferida pela trava 1, acima. O que sobra no acumulado é cruzamento de arredondamento: o ponto novo,
+    // arredondado para f64, deixa dois triângulos vizinhos se cruzarem em 1e-16 m (medido no sorteio s4, par 6146, em
+    // união boa), com o volume conferido por fora nos testes de três ou mais peças.
 
     // Trava 3 (parte A): o volume do resultado é a soma das peças menos os trechos comuns.
     let soma_entrada: f64 = pecas.iter().map(|p| volume_deslocado(p, referencia)).sum();
@@ -169,7 +171,6 @@ fn unir_pecas(
         euler: 2 - 2 * i64::from(final_malha.genus()),
         pontos: pontos_distintos(&acumulado),
     };
-    // A cor entra depois da prova, que vem do acumulado sem cor: as travas 4 a 6 conferem o resultado colorido.
     // A cor entra depois da prova, que vem do acumulado sem cor: as travas 4 a 6 conferem o resultado colorido.
     let acumulado = if com_cor {
         cores_das_pecas(acumulado, pecas, relogio)?
@@ -898,6 +899,59 @@ mod testes {
         assert!(
             msg_antes.contains("trava 5"),
             "tinha de recusar pela trava 5 com a prova errada: {msg_antes:?}"
+        );
+    }
+
+    #[test]
+    fn trava_4_acusa_euler_que_mudou() {
+        let mut m = ModeloLivre::novo();
+        let a = caixa(&mut m, DVec3::ZERO, [0.1, 0.1, 0.1]);
+        let b = caixa(&mut m, DVec3::new(0.0, 0.0, 0.1), [0.1, 0.1, 0.1]);
+        let (grupo, prova) = m
+            .operar(None, |r| unir(r, &[a, b], true))
+            .expect("união de duas caixas");
+        let volume = volume_da_peca(m.modelo(), grupo).expect("peça fechada da união");
+        // Com a característica de Euler da prova 2 unidades a menos, a trava 4 tem de acusar.
+        let prova_errada = Prova {
+            volume_m3: prova.volume_m3,
+            euler: prova.euler - 2,
+            pontos: prova.pontos.clone(),
+        };
+        let mut msg = String::new();
+        m.operar(None, |r| {
+            if let Err(e) = conferir_solda(r, grupo, volume, &prova_errada) {
+                msg = e.to_string();
+            }
+            Ok(())
+        })
+        .expect("operação de leitura");
+        assert!(
+            msg.contains("trava 4"),
+            "tinha de recusar pela trava 4: {msg:?}"
+        );
+        m.operar(None, |r| conferir_solda(r, grupo, volume, &prova))
+            .expect("com a prova certa, a solda tem de conferir");
+    }
+
+    #[test]
+    fn trava_2_recusa_peca_com_face_faltando() {
+        // Uma caixa sem uma das faces não é malha fechada: a biblioteca recusa a peça, e a trava 2 tem de dizer isso.
+        let base = vec![
+            DVec3::ZERO,
+            DVec3::new(0.1, 0.0, 0.0),
+            DVec3::new(0.1, 0.1, 0.0),
+            DVec3::new(0.0, 0.1, 0.0),
+        ];
+        let inteira = csg::prism(&base, DVec3::new(0.0, 0.0, 0.1), None);
+        let mut aberta = csg::prism(&base, DVec3::new(0.0, 0.0, 0.1), None);
+        aberta.remove(0);
+        let erro = match unir_pecas(&[aberta, inteira], true, &|| Ok(())) {
+            Ok(_) => panic!("a peça com face faltando tinha de ser recusada"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            erro.contains("trava 2"),
+            "tinha de recusar pela trava 2: {erro:?}"
         );
     }
 

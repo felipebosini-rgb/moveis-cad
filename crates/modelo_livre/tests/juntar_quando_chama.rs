@@ -101,9 +101,18 @@ fn par(o: DVec3, l: [f64; 3]) -> Montado {
     (m, alvos)
 }
 
-/// Duas caixas de 0,1 m, a segunda em cima da primeira: a conta de hoje junta.
-fn caixas_empilhadas() -> Montado {
+/// Uma caixa de 0,1 m dentro da caixa A (0,6 × 0,5 × 0,7 m): a conta de hoje junta.
+fn caixa_dentro_da_outra() -> Montado {
     par(p(0.0, 0.0, 0.1), [0.1, 0.1, 0.1])
+}
+
+/// Duas caixas de 0,1 m, uma em cima da outra (a de cima encostada pelo topo da de baixo): a conta de hoje junta.
+fn caixas_empilhadas() -> Montado {
+    let mut m = ModeloLivre::novo();
+    let a = caixa(&mut m, p(0.0, 0.0, 0.0), [0.1, 0.1, 0.1]);
+    let b = caixa(&mut m, p(0.0, 0.0, 0.1), [0.1, 0.1, 0.1]);
+    let alvos = vec![primeira(&faces_do(&m, a)), primeira(&faces_do(&m, b))];
+    (m, alvos)
 }
 
 /// A caixa A e a caixa 0,2 × 0,5 × 0,7 m na face x = 0,6 m: a conta de hoje junta.
@@ -275,7 +284,8 @@ fn recusas_que_a_conta_de_hoje_da_nao_chamam_a_nova() {
 
 #[test]
 fn caixas_que_a_conta_de_hoje_junta_nao_chamam_a_nova_e_dao_o_mesmo_resultado() {
-    let casos: [(&str, &dyn Fn() -> Montado); 2] = [
+    let casos: [(&str, &dyn Fn() -> Montado); 3] = [
+        ("uma dentro da outra", &caixa_dentro_da_outra),
         ("empilhadas", &caixas_empilhadas),
         ("encostadas", &caixas_encostadas),
     ];
@@ -285,16 +295,7 @@ fn caixas_que_a_conta_de_hoje_junta_nao_chamam_a_nova_e_dao_o_mesmo_resultado() 
         let hoje = hoje.unwrap_or_else(|_| panic!("{nome}: a de hoje tinha de juntar"));
         let duas =
             duas.unwrap_or_else(|_| panic!("{nome}: o caminho de duas contas tinha de juntar"));
-        assert_eq!(
-            duas.volume_m3.to_bits(),
-            hoje.volume_m3.to_bits(),
-            "{nome}: volume diferente"
-        );
-        assert_eq!(
-            duas.faces.len(),
-            hoje.faces.len(),
-            "{nome}: faces diferentes"
-        );
+        assert_eq!(duas, hoje, "{nome}: o Juntado inteiro muda com o caminho");
         assert_eq!(chamadas, 0, "{nome}: a conta nova não tinha de ser chamada");
     }
 }

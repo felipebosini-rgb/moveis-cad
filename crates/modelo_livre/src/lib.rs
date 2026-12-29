@@ -22,7 +22,7 @@ pub mod agrupar;
 pub mod alvos;
 pub mod arcos;
 pub mod arvore;
-pub mod caminho;
+mod caminho;
 #[cfg(feature = "casos")]
 pub mod casos;
 mod celulas;

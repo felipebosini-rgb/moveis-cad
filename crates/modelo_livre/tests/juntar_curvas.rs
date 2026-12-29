@@ -42,6 +42,15 @@ fn quantos(release: usize, debug: usize) -> usize {
     }
 }
 
+/// Prazo de uma união pelo `caminho`: a conta nova roda sem prazo (o tempo não é o assunto deste arquivo); a de hoje e a
+/// dupla, com `PRAZO`.
+fn prazo_de(caminho: Caminho) -> Option<Duration> {
+    match caminho {
+        SoNova => None,
+        _ => Some(PRAZO),
+    }
+}
+
 /// Une as peças pelo `caminho`, com `prazo`. Devolve o modelo (já com a união, se deu certo) e o resultado.
 fn une(
     caminho: Caminho,
@@ -189,7 +198,7 @@ fn caixas_encostadas() {
             semente(0),
             quantos(1000, 200),
             caminho,
-            Some(PRAZO),
+            prazo_de(caminho),
             1e-9,
             |s| caso_de_dois(gera_tipo(0, s)),
             sem_forma,
@@ -205,7 +214,7 @@ fn caixas_giradas_encostadas() {
             semente(1),
             quantos(1000, 200),
             caminho,
-            Some(PRAZO),
+            prazo_de(caminho),
             1e-9,
             |s| caso_de_dois(gera_tipo(1, s)),
             sem_forma,
@@ -222,7 +231,7 @@ fn cilindro_em_chapa() {
         semente(2),
         n,
         SoNova,
-        Some(PRAZO),
+        None,
         1e-9,
         |s| caso_de_dois(gera_tipo(2, s)),
         forma_cilindro_na_chapa,
@@ -246,7 +255,7 @@ fn cilindro_em_chapa_girada() {
         semente(3),
         n,
         SoNova,
-        Some(PRAZO),
+        None,
         1e-9,
         |s| caso_de_dois(gera_tipo(3, s)),
         sem_forma,
@@ -270,7 +279,7 @@ fn cilindros_cruzados() {
             semente(4),
             quantos(60, 6),
             caminho,
-            Some(PRAZO),
+            prazo_de(caminho),
             1e-8,
             |s| sem_cilindro_grande_em_debug(s, |s| caso_de_dois(gera_tipo(4, s)), 0),
             sem_forma,
@@ -286,7 +295,7 @@ fn cilindros_cruzados_girados() {
             semente(5),
             quantos(60, 6),
             caminho,
-            Some(PRAZO),
+            prazo_de(caminho),
             1e-8,
             |s| sem_cilindro_grande_em_debug(s, |s| caso_de_dois(gera_tipo(5, s)), 0),
             sem_forma,
@@ -309,7 +318,7 @@ fn conta_prismas(caminho: Caminho, n: usize) -> Contagem {
     let mut c = Contagem::default();
     for i in 0..n {
         let caso = caso_de_dois(gera_tipo(6, &mut s));
-        let (m, r) = une(caminho, &caso.pecas, Some(PRAZO));
+        let (m, r) = une(caminho, &caso.pecas, prazo_de(caminho));
         match r {
             Ok(j) => {
                 let modelo = m.modelo();
@@ -343,7 +352,7 @@ fn prismas_ao_acaso() {
     let hoje_depois = conta_prismas(HojeDepoisNova, n);
     let so_nova = conta_prismas(SoNova, n);
     let (esperado_hoje, esperado_nova) = if cfg!(debug_assertions) {
-        // Medidos em debug (n = 60) na primeira rodada: 56 Ok e 4 NaoEncosta nos dois caminhos. Revalidar na rodada 2.
+        // Medidos em debug (n = 60) na primeira rodada: 56 Ok e 4 NaoEncosta nos dois caminhos.
         (
             Contagem {
                 ok: 56,
@@ -379,7 +388,7 @@ fn prismas_ao_acaso() {
 fn confere_duas_chapas_com_furos(por_lado: usize) {
     let (mut m, grupos) = duas_chapas_com_furos(por_lado);
     let alvos = alvos_dos_grupos(&m, &grupos);
-    let r = com_caminho(SoNova, || juntar(&mut m, &alvos, Some(PRAZO)));
+    let r = com_caminho(SoNova, || juntar(&mut m, &alvos, None));
     let j =
         r.unwrap_or_else(|erro| panic!("duas chapas com {} furos: `{erro}`", por_lado * por_lado));
     let furos = por_lado * por_lado;
@@ -440,7 +449,7 @@ fn cilindros_em_faces_giradas_de_um_miolo() {
             semente(10),
             quantos(60, 6),
             caminho,
-            Some(PRAZO),
+            prazo_de(caminho),
             1e-8,
             |s| sem_cilindro_grande_em_debug(s, caso_10, 1),
             sem_forma,

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use glam::{DQuat, DVec3};
 use modelo_livre::desenho;
-use modelo_livre::juntar::{Caminho, ErroJuntar, Juntado, com_caminho, juntar};
+use modelo_livre::juntar::{Caminho, ErroJuntar, Juntado, com_caminho, com_falha_na_cor, juntar};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre};
@@ -841,4 +841,114 @@ fn cruzados_e_depois_uma_que_encosta() {
             .unwrap_or_else(|erro| panic!("a união recusou com `{erro}`"));
         confere_ok(&m, &j, esperado, 1e-8);
     }
+}
+
+/// Pinta todas as peças de `ps` com o material `cor`.
+fn pinta(ps: &mut [Poly], cor: &str) {
+    for p in ps {
+        p.material = Some(cor.to_string());
+    }
+}
+
+/// As peças `ps` giradas por `q` em volta da origem. Mesmo volume e mesmo material de cada polígono.
+fn girada(ps: &[Poly], q: DQuat) -> Vec<Poly> {
+    ps.iter()
+        .filter_map(|p| Poly::new(p.pts.iter().map(|v| q * *v).collect(), p.material.clone()))
+        .collect()
+}
+
+/// Uma chapa de 0,4 × 0,3 × 0,02 m (canto na origem), com `cor_da_chapa`, e um cilindro de raio 0,05 m, `lados` lados, em
+/// cima dela, no centro do topo, com `cor_do_cilindro`. Devolve as duas peças.
+fn chapa_e_cilindro_em_cima(
+    lados: usize,
+    cor_da_chapa: &str,
+    cor_do_cilindro: &str,
+) -> Vec<Vec<Poly>> {
+    let mut chapa = caixa(DVec3::ZERO, DVec3::new(0.4, 0.3, 0.02), DQuat::IDENTITY);
+    let mut cilindro = prisma(
+        DVec3::new(0.2, 0.15, 0.02),
+        DVec3::X,
+        DVec3::Y,
+        0.05,
+        0.05,
+        lados,
+        DVec3::Z * 0.1,
+    );
+    pinta(&mut chapa, cor_da_chapa);
+    pinta(&mut cilindro, cor_do_cilindro);
+    vec![chapa, cilindro]
+}
+
+/// Chapa azul com cilindro vermelho em cima (96 lados em release, 32 em debug). Dentro de `com_falha_na_cor`, a primeira
+/// tentativa com cor dá `SemPecaFechada` e a segunda, sem cor, é a que vale: Ok, com o volume da soma (as duas peças só
+/// se encostam).
+#[test]
+fn chapa_azul_com_cilindro_vermelho_passa_pela_segunda_tentativa() {
+    let lados = if cfg!(debug_assertions) { 32 } else { 96 };
+    let pecas = chapa_e_cilindro_em_cima(lados, "azul", "vermelho");
+    let esperado = v1(&pecas[0]) + v1(&pecas[1]);
+    let (mut m, alvos) = monta_materiais(&pecas);
+    let j = com_falha_na_cor(|| junta(Caminho::SoNova, &mut m, &alvos)).unwrap_or_else(|erro| {
+        panic!("com a primeira tentativa com cor recusada, a segunda tinha de dar Ok: `{erro}`")
+    });
+    confere_ok(&m, &j, esperado, FOLGA_M3);
+}
+
+/// Com uma cor só (azul nas duas peças), o gancho não muda nada: a primeira tentativa já dá Ok, e a segunda não existe.
+#[test]
+fn com_uma_cor_so_o_gancho_nao_muda_nada() {
+    let lados = if cfg!(debug_assertions) { 32 } else { 96 };
+    let pecas = chapa_e_cilindro_em_cima(lados, "azul", "azul");
+    let esperado = v1(&pecas[0]) + v1(&pecas[1]);
+    let (mut m, alvos) = monta_materiais(&pecas);
+    let j = com_falha_na_cor(|| junta(Caminho::SoNova, &mut m, &alvos)).unwrap_or_else(|erro| {
+        panic!("com uma cor só, o gancho não tinha de recusar nada: `{erro}`")
+    });
+    confere_ok(&m, &j, esperado, FOLGA_M3);
+}
+
+/// Tampo de 0,6 × 0,4 × 0,018 m com quatro pés rentes: cilindros de raio 0,02 m, a 0,06 m dos cantos, de z = −0,3 m a
+/// z = 0,018 m (o topo de cada pé fica rente ao topo do tampo). 96 lados em release, 32 em debug. Cada giro (semente
+/// 0x7A9) gira o conjunto inteiro; 20 giros em release, 4 em debug. Em `SoNova`, todos têm de dar Ok, com o volume a
+/// 1e-9 m³ de tampo + pés − trechos comuns (cada pé tira do tampo o cilindro de 0,018 m que está dentro dele).
+#[test]
+fn tampo_com_quatro_pes_rentes_em_todos_os_giros() {
+    let lados = if cfg!(debug_assertions) { 32 } else { 96 };
+    let giros = if cfg!(debug_assertions) { 4 } else { 20 };
+    let raio = 0.02;
+    let base_z = -0.3;
+    let altura_do_pe = 0.018 - base_z;
+    let esperado = 0.6 * 0.4 * 0.018
+        + 4.0 * (volume_prisma(lados, raio, altura_do_pe) - volume_prisma(lados, raio, 0.018));
+    let centros = [(0.06, 0.06), (0.54, 0.06), (0.06, 0.34), (0.54, 0.34)];
+    let mut s = Sorteio::com_semente(0x7A9);
+    let mut recusas = Vec::new();
+    for i in 0..giros {
+        let q = giro(&mut s);
+        let tampo = caixa(DVec3::ZERO, DVec3::new(0.6, 0.4, 0.018), DQuat::IDENTITY);
+        let mut pecas = vec![girada(&tampo, q)];
+        for (x, y) in centros {
+            let pe = prisma(
+                DVec3::new(x, y, base_z),
+                DVec3::X,
+                DVec3::Y,
+                raio,
+                raio,
+                lados,
+                DVec3::Z * altura_do_pe,
+            );
+            pecas.push(girada(&pe, q));
+        }
+        let (mut m, alvos) = monta(&pecas);
+        match junta(Caminho::SoNova, &mut m, &alvos) {
+            Ok(j) => confere_ok(&m, &j, esperado, FOLGA_M3),
+            Err(erro) => recusas.push(format!("giro {i}: `{erro}`")),
+        }
+    }
+    assert!(
+        recusas.is_empty(),
+        "{} de {giros} giros recusados: {}",
+        recusas.len(),
+        recusas.join("; ")
+    );
 }

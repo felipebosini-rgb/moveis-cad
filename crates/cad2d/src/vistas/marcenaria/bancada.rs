@@ -1,5 +1,5 @@
 //! As bancadas visuais do móvel (M1b): as placas de `Movel::bancada` em caixas no sistema do móvel.
-//! A regra é a de `vista3d/src/cena.rs` (procure "Bancadas visuais sobre os móveis"): uma placa por
+//! A regra é a de `vista3d/src/cena/montar.rs` (procure "Bancadas visuais sobre os móveis"): uma placa por
 //! trecho quando o móvel é em L ou U, a placa avança pelo lado da frente, e corta onde uma placa
 //! encontra a outra. Cópia para cá; o `vista3d` não foi mexido. Se a regra mudar lá, mude aqui: o
 //! teste `editor/tests/marcenaria_externa.rs` compara as duas caixas.

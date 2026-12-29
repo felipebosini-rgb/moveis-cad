@@ -500,6 +500,9 @@ struct Vista {
     tela: RwSignal<Tela>,
     /// O painel aberto e a revisão do projeto em que ele vale (uma revisão nova o fecha).
     painel: RwSignal<Option<(u64, PainelDaVista)>>,
+    /// O último toque na tela (px), guardado pelo ouvinte de `pointerdown` em captura no `window` (ver a vista). A
+    /// volta do ponto o guarda, e o dígito da tela o compara (`tecla_passa_na_volta`).
+    ultimo_toque: StoredValue<Option<(f64, f64)>>,
     posicao: RwSignal<PosicaoDoPainel>,
     /// O nível de reserva da vista (ver `nivel_da_vista`).
     provisorio: Id<Nivel>,
@@ -987,9 +990,16 @@ impl Vista {
         self.recado.set(None);
         // O segundo toque rápido de um toque duplo em "Voltar" (que fechou a pergunta de dividir) não age no painel
         // que voltou: senão cai no "Apagar" do rodapé normal, que apaga o móvel vazio sem pergunta.
-        if self.volta_de_agora() {
+        // O painel do ponto deixa passar um dígito (`tecla_passa_na_volta`): o do teclado físico sempre; o da tela, se o
+        // toque caiu longe do toque da volta. Passou, o teclado físico vira `Tecla`, como antes.
+        let tecla_passa = self.tecla_passa_na_volta(&acao);
+        if !tecla_passa && self.volta_de_agora() {
             return;
         }
+        let acao = match acao {
+            AcaoDoPainel::TeclaFisica(tecla) => AcaoDoPainel::Tecla(tecla),
+            outra => outra,
+        };
         // Com a pergunta "Dividir em módulos?" (ou "Criar ao lado") na tela, só "−", "+", "Criar", um tipo da grade (no
         // "Móvel novo", que refaz a pergunta), "Voltar" (no móvel tocado; Esc também fecha a pergunta dele, como "Voltar")
         // e "Cancelar" ou Esc (no "Móvel novo") agem:
@@ -1047,17 +1057,36 @@ impl Vista {
             match acao {
                 AcaoDoPainel::ConfirmarApagar => self.tirar_lado_do_ponto(rolagem),
                 AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => {
-                    self.mudar_ponto(|p| p.fechar_pergunta(js_sys::Date::now()));
+                    let toque = self.ultimo_toque.get_value();
+                    self.mudar_ponto(|p| p.fechar_pergunta(js_sys::Date::now(), toque));
+                    self.marcar_volta_do_ponto();
                 }
                 _ => {}
             }
             return;
         }
         match acao {
-            AcaoDoPainel::Lado(lado) => self.tocar_lado(lado, rolagem),
+            AcaoDoPainel::Lado(lado) => {
+                // Ligar ou desligar o caminho do número digitado não grava o número; os outros lados gravam antes.
+                if self.rascunho_neste(lado) || self.guardar_trecho(rolagem) {
+                    self.tocar_lado(lado, rolagem)
+                }
+            }
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
-            AcaoDoPainel::Campo(i) => self.escolher(i),
-            AcaoDoPainel::Aplicar => self.confirmar(rolagem),
+            AcaoDoPainel::Campo(i) => {
+                if self.guardar_trecho(rolagem) {
+                    self.escolher(i)
+                }
+            }
+            AcaoDoPainel::Aplicar => {
+                if self.guardar_trecho(rolagem) {
+                    self.confirmar(rolagem)
+                }
+            }
+            AcaoDoPainel::FazCurva(lado) => self.faz_curva(lado, rolagem),
+            AcaoDoPainel::TirarCurva(lado) => self.tirar_curva_do_caminho(lado, rolagem),
+            AcaoDoPainel::Vira(para) => self.vira_para(para, rolagem),
+            AcaoDoPainel::Trecho(lado, indice) => self.abrir_trecho_do_ponto(lado, indice, rolagem),
             AcaoDoPainel::Fechar => self.fechar(),
             AcaoDoPainel::VerMovel => self.ver_movel(rolagem),
             AcaoDoPainel::VerPeca(peca) => self.ver_peca(peca, rolagem),
@@ -1815,7 +1844,9 @@ impl Vista {
             }
         });
         match toque {
-            Some(ToqueNoLado::Gravar(lista)) => self.gravar_cano(lista, rolagem),
+            Some(ToqueNoLado::Gravar(lista)) => {
+                self.gravar_cano(lista, rolagem);
+            }
             Some(ToqueNoLado::Pergunta) => {
                 rolagem.set(0);
                 self.mudar_ponto(|p| p.marcar_pergunta(js_sys::Date::now()));
@@ -1824,29 +1855,75 @@ impl Vista {
         }
     }
 
-    /// "Tirar" da pergunta: grava a lista sem o caminho do lado perguntado.
+    /// Se uma tecla de dígito passa pela proteção de volta do painel do ponto: o teclado físico (`TeclaFisica`) sempre;
+    /// o da tela (`Tecla`), só se `tecla_da_tela_age` com o último toque. Outro painel ou outra ação: `false`.
+    fn tecla_passa_na_volta(self, acao: &AcaoDoPainel) -> bool {
+        let agora = js_sys::Date::now();
+        let toque = self.ultimo_toque.get_value();
+        self.painel.with_untracked(|p| match (p, acao) {
+            (Some((_, PainelDaVista::Ponto(_))), AcaoDoPainel::TeclaFisica(_)) => true,
+            (Some((_, PainelDaVista::Ponto(q))), AcaoDoPainel::Tecla(_)) => {
+                q.tecla_da_tela_age(agora, toque)
+            }
+            _ => false,
+        })
+    }
+
+    /// Marca a volta no painel do ponto que fica: agora, e de novo num `set_timeout` de zero, depois de a tela se
+    /// refazer. Assim, com a tela lenta, o segundo toque de um toque duplo que chega depois de 500 ms ainda cai na
+    /// proteção. A segunda marca só vale se o painel ainda é do mesmo ponto. `update_untracked`: a volta não
+    /// redesenha a tela por si. Chame por último, depois de `mudar_ponto` (que redesenha).
+    fn marcar_volta_do_ponto(self) {
+        // O toque é lido uma vez, e as duas marcas usam o mesmo (na segunda, o último toque pode já ser outro).
+        let toque = self.ultimo_toque.get_value();
+        let id = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.id,
+            _ => None,
+        });
+        self.painel.update_untracked(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                q.marcar_volta(js_sys::Date::now(), toque);
+            }
+        });
+        leptos::prelude::set_timeout(
+            move || {
+                // `try_`: o painel pode já ter sido descartado (a vista saiu), e `update_untracked` derrubaria o app.
+                let _ = self.painel.try_update_untracked(|p| match p {
+                    Some((_, PainelDaVista::Ponto(q))) if q.id == id => {
+                        q.marcar_volta(js_sys::Date::now(), toque)
+                    }
+                    _ => {}
+                });
+            },
+            std::time::Duration::ZERO,
+        );
+    }
+
+    /// "Tirar" da pergunta: grava a lista sem o caminho do lado perguntado. Marca a volta depois de gravar (gravou
+    /// ou não): o segundo toque rápido não cai em "Fechar" nem em "Confirmar".
     fn tirar_lado_do_ponto(self, rolagem: &Cell<i32>) {
         let lista = self.painel.with_untracked(|p| match p {
             Some((_, PainelDaVista::Ponto(q))) => q.tirar(),
             _ => None,
         });
         if let Some(lista) = lista {
-            // O "Tirar" marca a volta, gravou ou não: o segundo toque rápido não cai em "Fechar" nem em "Confirmar".
-            self.mudar_ponto(|p| p.marcar_volta(js_sys::Date::now()));
             self.gravar_cano(lista, rolagem);
         }
+        self.marcar_volta_do_ponto();
     }
 
     /// Grava a lista de caminhos do ponto gravado. Erro: a mensagem no painel. Certo: relê a face e o painel
     /// continua com a revisão nova (como `confirmar_abertura`), sem voltar a rolagem ao topo; se o ponto não
     /// está mais na face, fecha.
-    fn gravar_cano(self, lista: Vec<CaminhoNaFace>, rolagem: &Cell<i32>) {
+    /// Devolve `true` se gravou e o painel do ponto continua aberto (com a revisão nova); `false` se deu erro (a
+    /// mensagem já está no painel) ou se o painel fechou.
+    fn gravar_cano(self, lista: Vec<CaminhoNaFace>, rolagem: &Cell<i32>) -> bool {
         let id = self.painel.with_untracked(|p| match p {
             Some((_, PainelDaVista::Ponto(q))) => q.id,
             _ => None,
         });
         let (Some(alvo), Some(id)) = (self.alvo(), id) else {
-            return;
+            return false;
         };
         let escolhido = self.s.nivel.get_untracked();
         let resultado = abas::editar(self.ctx, self.id, |p, _| {
@@ -1854,17 +1931,21 @@ impl Vista {
             elevacao::definir_cano_do_ponto(p, nivel, &alvo, id, &lista).map(|r| ((), r))
         });
         match resultado {
-            Err(motivo) => self.erro_no_painel(motivo, rolagem),
+            Err(motivo) => {
+                self.erro_no_painel(motivo, rolagem);
+                false
+            }
             Ok(()) => {
                 let Some(face) = self.ler_face() else {
-                    return self.fechar();
+                    self.fechar();
+                    return false;
                 };
                 let atual = self.painel.with_untracked(|p| match p {
                     Some((_, PainelDaVista::Ponto(q))) => Some(q.clone()),
                     _ => None,
                 });
                 let Some(mut seguinte) = atual else {
-                    return;
+                    return false;
                 };
                 if seguinte.depois_do_cano(&face) {
                     // A revisão é a nova (o `croqui` acabou de mudar): o painel vale para ela.
@@ -1872,11 +1953,173 @@ impl Vista {
                         self.rev.get_untracked(),
                         PainelDaVista::Ponto(seguinte),
                     )));
+                    true
                 } else {
                     self.fechar();
+                    false
                 }
             }
         }
+    }
+
+    /// Se o trecho aberto do painel do ponto é o do caminho `lado` e a medida dele foi digitada.
+    fn rascunho_neste(self, lado: LadoDoTrecho) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.rascunho_de() == Some(lado)),
+        )
+    }
+
+    /// Antes de agir no painel do ponto, grava o número aberto (`fechar_trecho`). `true` para seguir: sem número a
+    /// gravar, ou gravado e o painel continua. Número inválido: a frase fica ao lado dele, a rolagem leva o trecho à
+    /// vista, e `false`.
+    fn guardar_trecho(self, rolagem: &Cell<i32>) -> bool {
+        let mut fechado = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                fechado = Some(q.fechar_trecho());
+            }
+        });
+        match fechado {
+            None | Some(Ok(None)) => true,
+            Some(Ok(Some(lista))) => self.gravar_cano(lista, rolagem),
+            Some(Err(_)) => {
+                self.rolar_ate_o_trecho();
+                false
+            }
+        }
+    }
+
+    /// "Faz curva" de um caminho: grava o número aberto antes; depois abre (ou fecha) a escolha do lado. O painel
+    /// que fica marca a volta, para o segundo toque rápido não cair em nada que apareceu embaixo do dedo.
+    fn faz_curva(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        if !self.guardar_trecho(rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.tocar_faz_curva(lado));
+        self.marcar_volta_do_ponto();
+        let aberta = self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.virando.is_some()),
+        );
+        if aberta {
+            self.rolar_ate_a_escolha();
+        }
+    }
+
+    /// "Tirar curva" de um caminho: tira a última curva e marca a volta no painel que fica. Só se descarta o número do
+    /// trecho que perde a medida (o penúltimo); o número digitado de outro trecho entra na mesma gravação.
+    fn tirar_curva_do_caminho(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        let mut resultado = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                resultado = Some(q.tirar_curva_com_o_digitado(lado));
+            }
+        });
+        match resultado {
+            Some(Ok(Some(lista))) => {
+                self.gravar_cano(lista, rolagem);
+            }
+            Some(Err(_)) => {
+                self.rolar_ate_o_trecho();
+                return;
+            }
+            _ => {}
+        }
+        self.marcar_volta_do_ponto();
+    }
+
+    /// Um lado da escolha "Vira para:": grava a curva nova (o último trecho sem medida) e, gravado, abre a medida do
+    /// trecho que ficou sem medida, com o teclado. Marca a volta; a tela rola o trecho à vista.
+    fn vira_para(self, para: LadoDoTrecho, rolagem: &Cell<i32>) {
+        if !self.guardar_trecho(rolagem) {
+            return;
+        }
+        let virado = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.virar(para),
+            _ => None,
+        });
+        let Some((lista, lado, indice)) = virado else {
+            return;
+        };
+        if !self.gravar_cano(lista, rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.abrir_trecho(lado, indice));
+        self.marcar_volta_do_ponto();
+        self.rolar_ate_o_trecho();
+    }
+
+    /// Abre a medida do trecho `indice` do caminho `lado`. Com outro trecho aberto, grava o número dele antes; o
+    /// mesmo trecho, já aberto, não faz nada (o digitado fica).
+    fn abrir_trecho_do_ponto(self, lado: LadoDoTrecho, indice: usize, rolagem: &Cell<i32>) {
+        let ja_aberto = self.painel.with_untracked(|p| {
+            matches!(p, Some((_, PainelDaVista::Ponto(q)))
+                if q.trecho.as_ref().is_some_and(|t| t.lado == lado && t.indice == indice))
+        });
+        if !ja_aberto && !self.guardar_trecho(rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.abrir_trecho(lado, indice));
+        if !ja_aberto {
+            self.marcar_volta_do_ponto();
+        }
+        self.rolar_ate_o_trecho();
+    }
+
+    /// Depois de abrir um trecho, a tela se refaz (no próximo tique): rola só o miolo do painel, o mínimo para o
+    /// `.caminho-do-lado` do trecho ficar inteiro à vista; se ele não cabe, o `.trecho-em-edicao`; se nem esse cabe, o
+    /// topo dele. A rolagem guardada segue pelo evento `scroll` do miolo.
+    fn rolar_ate_o_trecho(self) {
+        self.rolar_ate(".trecho-em-edicao", true);
+    }
+
+    /// A linha "Vira para:" aberta: rola o mínimo para ela ficar à vista (se já está, a rolagem não muda).
+    fn rolar_ate_a_escolha(self) {
+        self.rolar_ate(".vira-para", false);
+    }
+
+    /// Rola o miolo do painel, depois de a tela se refazer (no próximo tique), o mínimo para o `seletor` ficar à vista;
+    /// se ele não cabe, o topo dele. Com `pelo_caminho`, o alvo é o `.caminho-do-lado` dele, se couber no miolo.
+    fn rolar_ate(self, seletor: &'static str, pelo_caminho: bool) {
+        leptos::prelude::set_timeout(
+            move || {
+                let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                    return;
+                };
+                let Some(trecho) = doc.query_selector(seletor).ok().flatten() else {
+                    return;
+                };
+                let Some(miolo) = trecho.closest(".painel-miolo").ok().flatten() else {
+                    return;
+                };
+                let altura = f64::from(miolo.client_height());
+                // Com `pelo_caminho`, o caminho do trecho fica inteiro à vista, se cabe no miolo; senão, o trecho.
+                let caminho = if pelo_caminho {
+                    trecho.closest(".caminho-do-lado").ok().flatten()
+                } else {
+                    None
+                };
+                let alvo = match caminho {
+                    Some(c) if c.get_bounding_client_rect().height() <= altura => c,
+                    _ => trecho,
+                };
+                let (rm, rt) = (
+                    miolo.get_bounding_client_rect(),
+                    alvo.get_bounding_client_rect(),
+                );
+                let atual = f64::from(miolo.scroll_top());
+                let topo = rt.top() - rm.top() + atual;
+                let base = rt.bottom() - rm.top() + atual;
+                let novo = if rt.top() < rm.top() {
+                    topo
+                } else if rt.bottom() > rm.bottom() {
+                    (base - altura).min(topo)
+                } else {
+                    atual
+                };
+                miolo.set_scroll_top(novo.round().max(0.0) as i32);
+            },
+            std::time::Duration::ZERO,
+        );
     }
 
     /// A faixa diz de que vão o ponto acabou de cair (`frase_do_vao` da face relida), se cair em algum.
@@ -2353,6 +2596,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         i32,
         (Camera, bool, Option<(AlvoDaFace, Camera)>),
     >::new()));
+    let ultimo_toque = StoredValue::new(None::<(f64, f64)>);
     let vista_do_painel = Vista {
         ctx,
         id,
@@ -2370,6 +2614,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         desenhando,
         tinta,
         traco_vale,
+        ultimo_toque,
     };
     // O que o painel e a vista pedem: uma ação do painel (com a rolagem do miolo), e um toque na vista.
     let executar: Quando = {
@@ -2587,13 +2832,41 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             }
             ev.prevent_default();
             match acao {
-                ct::AcaoDoTeclado::Valor(tecla) => executar(AcaoDoPainel::Tecla(tecla)),
+                ct::AcaoDoTeclado::Valor(tecla) => executar(AcaoDoPainel::TeclaFisica(tecla)),
                 ct::AcaoDoTeclado::Aplicar => executar(AcaoDoPainel::Aplicar),
                 ct::AcaoDoTeclado::Cancelar => executar(AcaoDoPainel::Fechar),
             }
         })
     };
     on_cleanup(move || teclado_ouvinte.remove());
+
+    // O último toque na tela, em captura no `window` (antes de qualquer controle): a volta do ponto o guarda, e o
+    // dígito da tela o compara com o toque da volta. Sai com a vista (como o ouvinte do teclado acima).
+    let ouvinte_de_toque = {
+        let ultimo = ultimo_toque;
+        let chamada = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            ultimo.set_value(Some((f64::from(ev.client_x()), f64::from(ev.client_y()))));
+        });
+        if let Some(janela) = web_sys::window() {
+            let _ = janela.add_event_listener_with_callback_and_bool(
+                "pointerdown",
+                chamada.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+        StoredValue::new_local(Some(chamada))
+    };
+    on_cleanup(move || {
+        if let Some(chamada) = ouvinte_de_toque.try_update_value(Option::take).flatten()
+            && let Some(janela) = web_sys::window()
+        {
+            let _ = janela.remove_event_listener_with_callback_and_bool(
+                "pointerdown",
+                chamada.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
 
     // Os gestos: a mesma máquina da folha. Um dedo arrasta e dois ampliam; com "Desenhar móvel" ligado, a caneta e o
     // dedo riscam (o traço vai a `Tracado`, ver `aplicar_tracado`), e a caneta toca (abre o que foi tocado).

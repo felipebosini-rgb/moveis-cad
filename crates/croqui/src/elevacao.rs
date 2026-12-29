@@ -1597,6 +1597,8 @@ pub fn inserir_ponto_com_cano(
         },
         altura,
         cano: gravado,
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,

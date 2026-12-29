@@ -29,7 +29,7 @@ use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
 use editor::planta::{
     BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha, Verbo,
 };
-use editor::{Item, Modificadores, Sessao};
+use editor::{Contexto, Item, Modificadores, Sessao};
 use modelo::{Id, Movel, Ponto2D};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
 
@@ -427,6 +427,30 @@ pub struct Preparado {
     pub rotulos: Rotulos,
 }
 
+/// Os itens selecionados (na ordem em que saem) e o nível da seleção: o que a planta, o painel e a
+/// vista 3D mostram da seleção. Muda com a seleção, sem mudar o projeto.
+pub type ChaveDaSelecao = (Vec<Item>, Contexto);
+
+/// A seleção da sessão como a chave que se compara.
+pub fn chave_da_selecao(sessao: &Sessao) -> ChaveDaSelecao {
+    (
+        sessao.selecao().itens().collect(),
+        sessao.selecao().contexto(),
+    )
+}
+
+/// A seleção mudou desde `ultima`? Sem chave anterior (`None`), sim.
+pub fn selecao_mudou(ultima: Option<&ChaveDaSelecao>, sessao: &Sessao) -> bool {
+    ultima.is_none_or(|u| *u != chave_da_selecao(sessao))
+}
+
+/// Depois de a planta agir, a tela (painel e vista 3D) precisa ser refeita? Sim se o projeto tem
+/// registro pendente para o arquivo ou se a seleção mudou desde a última vez que a tela a mostrou
+/// (`na_tela`).
+pub fn precisa_refazer_a_tela(na_tela: Option<&ChaveDaSelecao>, sessao: &Sessao) -> bool {
+    sessao.tem_registros_pendentes() || selecao_mudou(na_tela, sessao)
+}
+
 /// O estado da aba Planta.
 #[derive(Default)]
 pub struct EstadoDaPlanta {
@@ -439,6 +463,8 @@ pub struct EstadoDaPlanta {
     vista_inicial_em: Option<u64>,
     /// A versão do projeto do último quadro (a mudança do modelo pede quadro novo).
     versao_do_ultimo: Option<u64>,
+    /// A seleção do último quadro (a seleção muda o desenho sem mudar a versão do projeto).
+    selecao_do_ultimo: Option<ChaveDaSelecao>,
     /// O último tamanho desenhado.
     tamanho: Option<(u32, u32)>,
     ultimo_meio: Option<Instant>,
@@ -453,13 +479,14 @@ pub struct EstadoDaPlanta {
 }
 
 impl EstadoDaPlanta {
-    /// Precisa desenhar um quadro agora? (`versao`: o contador de mudanças do projeto;
+    /// Precisa desenhar um quadro agora? (`sessao`: o projeto e a seleção, que a planta mostra;
     /// `tamanho`: o da área em pixels.)
-    pub fn precisa_de_quadro(&self, versao: u64, tamanho: (u32, u32)) -> bool {
+    pub fn precisa_de_quadro(&self, sessao: &Sessao, tamanho: (u32, u32)) -> bool {
         self.suja
             || self.tamanho != Some(tamanho)
-            || self.versao_do_ultimo != Some(versao)
+            || self.versao_do_ultimo != Some(sessao.versao_do_projeto())
             || self.vista_inicial_em.is_none()
+            || selecao_mudou(self.selecao_do_ultimo.as_ref(), sessao)
     }
 
     /// Pede uma opção do seletor para logo depois da vista inicial do projeto (a planta). Só o
@@ -764,6 +791,7 @@ impl EstadoDaPlanta {
         self.suja = false;
         self.tamanho = Some((largura, altura));
         self.versao_do_ultimo = Some(sessao.versao_do_projeto());
+        self.selecao_do_ultimo = Some(chave_da_selecao(sessao));
         Preparado {
             cena,
             janela,
@@ -913,7 +941,7 @@ mod testes {
     fn o_primeiro_quadro_escolhe_a_planta_e_enquadra() {
         let mut s = sessao();
         let mut e = EstadoDaPlanta::default();
-        assert!(e.precisa_de_quadro(0, (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         let p = e.preparar(&mut s, 0, (1000, 700), 1.0);
         assert_eq!((p.largura, p.altura), (1000, 700));
         assert!(matches!(s.planta().que_mostrar(), QueMostrar::Planta(_)));
@@ -926,9 +954,9 @@ mod testes {
         let v = s.planta().visao();
         assert!((v.escala() - 5.0).abs() > 1e-6);
         // Pronto: sem mudança, não precisa de quadro de novo.
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // Outro tamanho pede quadro; o projeto novo (outra troca) escolhe a vista de novo.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (900, 700)));
+        assert!(e.precisa_de_quadro(&s, (900, 700)));
     }
 
     #[test]
@@ -1119,10 +1147,155 @@ mod testes {
             e.render.is_none(),
             "o renderizador só vem com o dispositivo do Slint"
         );
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         // Sem renderizador não há textura, e o quadro nem é montado (nada de trabalho à toa).
         assert!(e.desenhar(&mut s, 0, (1000, 700), 1.0).is_none());
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    /// O primeiro móvel do exemplo e a primeira chapa dele.
+    fn primeira_chapa(s: &Sessao) -> (Id<Movel>, Id<modelo::Chapa>) {
+        let movel = s
+            .projeto()
+            .moveis()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem móvel");
+        let chapa = s
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .next()
+            .expect("o móvel de exemplo tem chapa");
+        (movel, chapa)
+    }
+
+    #[test]
+    fn depois_de_preparar_sem_mudanca_nao_pede_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn so_a_selecao_mudando_pede_quadro_e_o_quadro_limpa() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let versao = s.versao_do_projeto();
+        let (movel, chapa) = primeira_chapa(&s);
+        s.selecionar_chapa(movel, chapa);
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "selecionar não muda o projeto"
+        );
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn limpar_a_selecao_e_trocar_um_item_pedem_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let (movel, chapa) = primeira_chapa(&s);
+        s.selecionar_chapa(movel, chapa);
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // O Esc sai do móvel (fica o próprio móvel); o segundo Esc limpa.
+        s.tecla_esc();
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        s.tecla_esc();
+        assert!(s.selecao().e_vazia());
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // Trocar um item por outro (outra chapa do mesmo móvel).
+        let outra = s
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .find(|c| *c != chapa)
+            .expect("o móvel de exemplo tem mais de uma chapa");
+        s.selecionar_chapa(movel, outra);
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn desfazer_com_a_planta_desenhada_pede_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        // Uma linha pela linha de comando: um passo de desfazer de verdade.
+        for texto in ["L", "0,0", "1000,0", ""] {
+            e.linha_enter(&mut s, texto);
+        }
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+        assert!(s.desfazer().is_some(), "há um passo para desfazer");
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn selecao_mudou_compara_com_a_ultima_chave_e_o_clique_na_parede_muda() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(
+            selecao_mudou(None, &s),
+            "sem chave anterior, a seleção é nova"
+        );
+        let agora = chave_da_selecao(&s);
+        assert!(!selecao_mudou(Some(&agora), &s), "igual não muda");
+        // Clicar na parede pela planta (aperta e solta): a seleção muda e o projeto não.
+        // A parede de baixo do exemplo cresce para y negativo (`LadoReferencia::Esquerdo`).
+        let (x, y) = s.planta().visao().para_tela(Ponto2D::novo(1000.0, -75.0));
+        assert!(e.ponteiro(&mut s, 0, 0, x, y, sem_mods(), Instant::now()));
+        assert!(e.ponteiro(&mut s, 0, 1, x, y, sem_mods(), Instant::now()));
+        assert!(
+            s.selecao().itens().any(|i| matches!(i, Item::Parede(_))),
+            "a parede clicada entrou na seleção"
+        );
+        assert!(!s.tem_registros_pendentes());
+        assert!(selecao_mudou(Some(&agora), &s));
+    }
+
+    #[test]
+    fn precisa_refazer_a_tela_cobre_selecao_e_registro_pendente() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // 1. Nada mudou desde a última vez que a tela mostrou a seleção.
+        let na_tela = chave_da_selecao(&s);
+        assert!(!precisa_refazer_a_tela(Some(&na_tela), &s), "nada mudou");
+        // 2. Só o mouse andou pela planta: nem registro nem seleção.
+        let (x, y) = s.planta().visao().para_tela(Ponto2D::novo(1000.0, -75.0));
+        assert!(e.ponteiro(&mut s, 3, 2, x, y, sem_mods(), Instant::now()));
+        assert!(!s.tem_registros_pendentes());
+        assert!(
+            !precisa_refazer_a_tela(Some(&na_tela), &s),
+            "o mouse andar não refaz a tela"
+        );
+        // 3. Clicou numa parede: a seleção muda e nada é gravado.
+        assert!(e.ponteiro(&mut s, 0, 0, x, y, sem_mods(), Instant::now()));
+        assert!(e.ponteiro(&mut s, 0, 1, x, y, sem_mods(), Instant::now()));
+        assert!(!s.tem_registros_pendentes());
+        assert!(
+            precisa_refazer_a_tela(Some(&na_tela), &s),
+            "a parede clicada muda a seleção"
+        );
+        // 4. Criou uma linha pela linha de comando, sem mudar a seleção: há registro pendente.
+        let na_tela = chave_da_selecao(&s);
+        for texto in ["L", "0,0", "1000,0", ""] {
+            e.linha_enter(&mut s, texto);
+        }
+        assert!(s.tem_registros_pendentes());
+        assert!(
+            !selecao_mudou(Some(&na_tela), &s),
+            "a linha não mexeu na seleção"
+        );
+        assert!(precisa_refazer_a_tela(Some(&na_tela), &s));
     }
 
     #[test]
@@ -1130,11 +1303,10 @@ mod testes {
         let mut s = sessao();
         let mut e = EstadoDaPlanta::default();
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
-        let v = s.versao_do_projeto();
-        assert!(!e.precisa_de_quadro(v, (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // Qualquer transação do modelo sobe a versão e pede um quadro.
         s.marcar_como_alterado();
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
     }
 
     #[test]
@@ -1156,7 +1328,7 @@ mod testes {
         let inteira = e.preparar(&mut s, 0, (1200, 700), 1.0);
         let escala = s.planta().visao().escala();
         // A janela dividiu a área: a planta passa a ter metade da largura.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (600, 700)));
+        assert!(e.precisa_de_quadro(&s, (600, 700)));
         let metade = e.preparar(&mut s, 0, (600, 700), 1.0);
         assert_eq!((metade.largura, metade.altura), (600, 700));
         assert_eq!(s.planta().visao().tamanho(), (600.0, 700.0));
@@ -1251,10 +1423,10 @@ mod testes {
         assert!(!e.suja);
         assert!(e.roda(&mut s, 60.0, 100.0, 100.0));
         assert!(e.suja);
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
         assert!(!e.suja);
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // A escala do rótulo acompanha o zoom (aproximar muda o 1:N).
         let a = e.preparar(&mut s, 0, (1000, 700), 1.0).rotulos.escala;
         assert!(e.roda(&mut s, 240.0, 500.0, 350.0));
@@ -1306,7 +1478,7 @@ mod testes {
         assert!(com_tinta > 2000, "a planta tem tinta ({com_tinta} px)");
         // Sem mudança: o quadro não é refeito (a janela nem chama), e o renderizador só enviou a
         // estática uma vez mesmo depois de um pan.
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        assert!(!e.precisa_de_quadro(&s, (800, 500)));
         assert!(e.ponteiro(&mut s, 1, 0, 400.0, 250.0, sem_mods(), Instant::now()));
         assert!(e.ponteiro(&mut s, 1, 2, 440.0, 250.0, sem_mods(), Instant::now()));
         let _ = e
@@ -1348,7 +1520,7 @@ mod testes {
         );
         assert!(!e.area_escondida(), "escondida de novo: nada a soltar");
         // Voltou: o mesmo tamanho e a mesma versão, mas o quadro é pedido.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        assert!(e.precisa_de_quadro(&s, (800, 500)));
         let _ = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("redesenho");
         assert_eq!(e.render.as_ref().unwrap().tamanho(), Some((800, 500)));
         let img = e.render.as_ref().unwrap().ler_imagem_cor().expect("imagem");

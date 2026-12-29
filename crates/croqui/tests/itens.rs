@@ -734,6 +734,8 @@ fn ponto_na_parede_sai_com_ela_e_movel_encostado_fica_solto() {
                 },
                 altura: None,
                 cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

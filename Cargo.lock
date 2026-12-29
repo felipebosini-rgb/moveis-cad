@@ -344,6 +344,7 @@ dependencies = [
  "leitor_dwg",
  "leitor_rvt",
  "modelo",
+ "modelo_livre",
  "objetos",
  "quantitativos",
  "reconhecimento",

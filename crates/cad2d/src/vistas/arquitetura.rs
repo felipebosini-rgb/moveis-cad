@@ -12,8 +12,9 @@ use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, TOL, area_com_sinal, cruz, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
+use super::parede::{ParedeGeo, paredes_do_predio};
 use super::planta::nivel_de_planta_da_parede;
-use super::{ParametrosVista, Vista};
+use super::{CodigoDeAviso, ParametrosVista, Vista};
 
 /// Nome da camada de referência para o terreno / lote na Planta de Situação.
 pub const CAMADA_REF_TERRENO: &str = "AX-REF-TERRENO";
@@ -1031,26 +1032,17 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
     }
 }
 
-/// Quatro cantos (mm) da face externa de uma parede: o retângulo da espessura, com as pontas
-/// estendidas de meia espessura para fechar os cantos entre paredes. `None` sem comprimento.
-fn face_da_parede(p: &Parede) -> Option<[P; 4]> {
-    let a = (p.inicio.x, p.inicio.y);
-    let b = (p.fim.x, p.fim.y);
-    let comprimento = dist(a, b);
-    if comprimento <= TOL {
-        return None;
-    }
-    let h = p.espessura / 2.0;
-    let d = mul(sub(b, a), 1.0 / comprimento);
-    let n = (-d.1, d.0);
-    let a0 = sub(a, mul(d, h));
-    let b0 = soma(b, mul(d, h));
-    Some([
-        soma(a0, mul(n, h)),
-        soma(b0, mul(n, h)),
-        sub(b0, mul(n, h)),
-        sub(a0, mul(n, h)),
-    ])
+/// Quatro cantos (mm) da face externa de uma parede, a partir da geometria já com as junções: a
+/// face vai de `s_ini` a `s_fim` de cada lado (`f[1]` e `f[0]`). Cada canto que a junção fecha é
+/// definido pela espessura da parede vizinha, não pela meia espessura desta. Ponta solta não se
+/// estica: fica no início ou no fim da própria parede.
+fn face_da_parede(g: &ParedeGeo) -> [P; 4] {
+    [
+        g.ponto(g.s_ini[1], g.f[1]),
+        g.ponto(g.s_fim[1], g.f[1]),
+        g.ponto(g.s_fim[0], g.f[0]),
+        g.ponto(g.s_ini[0], g.f[0]),
+    ]
 }
 
 /// Par mais próximo entre um retângulo (convexo) e o trecho `a`-`b` da divisa: a distância, o
@@ -1098,13 +1090,31 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
     let mut c = Construtor::novo(parametros, TipoDeVista::Situacao);
     let escala = parametros.escala_valida();
 
-    // 1. Faces externas das paredes externas (base dos recuos e da projeção).
-    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
-    paredes.sort_by_key(|(id, _)| *id);
-    let faces: Vec<[P; 4]> = paredes
+    // 1. Faces externas das paredes externas (base dos recuos e da projeção). A geometria vem de
+    // `paredes_do_predio` (todos os níveis, já com as junções), em ordem de Id: o desempate dos
+    // recuos depende dela. Só os avisos que mudam a medida desta folha chegam à vista: limite de
+    // objetos, parede sem corpo, número que não é finito e junção aguda.
+    let mut avisos_da_geometria = Vec::new();
+    let mut geometria = paredes_do_predio(projeto, &parametros.limites, &mut avisos_da_geometria);
+    geometria.sort_by_key(|g| g.id);
+    c.avisos.extend(avisos_da_geometria.into_iter().filter(|a| {
+        matches!(
+            a.codigo,
+            CodigoDeAviso::LimiteDeObjetos
+                | CodigoDeAviso::ParedeSemCorpo
+                | CodigoDeAviso::NumeroNaoFinito
+                | CodigoDeAviso::JuncaoAguda
+        )
+    }));
+    let faces: Vec<[P; 4]> = geometria
         .iter()
-        .filter(|(_, p)| parede_externa(projeto, p))
-        .filter_map(|(_, p)| face_da_parede(p))
+        .filter(|g| {
+            projeto
+                .paredes()
+                .obter(g.id)
+                .is_some_and(|p| parede_externa(projeto, p))
+        })
+        .map(face_da_parede)
         .collect();
 
     let mut ed_xmin = f64::INFINITY;
@@ -1336,7 +1346,7 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
     Vista {
         documento: c.doc,
         avisos: c.avisos,
-        paredes: paredes.len(),
+        paredes: projeto.paredes().len(),
         aberturas: 0,
         moveis: 0,
         cotas,

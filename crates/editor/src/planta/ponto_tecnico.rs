@@ -19,7 +19,7 @@ use super::seletor::paredes_do_escopo;
 use super::verbos::normalizar;
 
 /// Os tipos de ponto que a tela aceita, na ordem em que a tela os mostra.
-pub const TIPOS_DE_PONTO: [TipoDePonto; 19] = [
+pub const TIPOS_DE_PONTO: [TipoDePonto; 20] = [
     TipoDePonto::TomadaBaixa,
     TipoDePonto::TomadaMedia,
     TipoDePonto::TomadaAlta,
@@ -39,6 +39,7 @@ pub const TIPOS_DE_PONTO: [TipoDePonto; 19] = [
     TipoDePonto::Tv,
     TipoDePonto::RegistroDeAgua,
     TipoDePonto::RegistroDeGas,
+    TipoDePonto::Quadro,
 ];
 
 /// Onde um tipo de ponto pode nascer.
@@ -67,7 +68,8 @@ pub fn onde_fica(tipo: TipoDePonto) -> OndeFica {
         | T::AguaQuente
         | T::Gas
         | T::RegistroDeAgua
-        | T::RegistroDeGas => OndeFica::SoParede,
+        | T::RegistroDeGas
+        | T::Quadro => OndeFica::SoParede,
         T::TomadaBaixa
         | T::TomadaMedia
         | T::TomadaAlta
@@ -468,6 +470,8 @@ mod testes {
                         apoio: a,
                         altura: None,
                         cano: Vec::new(),
+                        potencia_w: None,
+                        comandos: Vec::new(),
                         circuito: None,
                         observacao: String::new(),
                         fase: Fase::Existente,
@@ -626,17 +630,17 @@ mod testes {
     }
 
     #[test]
-    fn onde_fica_cobre_os_19_e_os_tipos_nao_se_repetem() {
+    fn onde_fica_cobre_os_20_e_os_tipos_nao_se_repetem() {
         use std::collections::HashSet;
         let unicos: HashSet<TipoDePonto> = TIPOS_DE_PONTO.iter().copied().collect();
-        assert_eq!(unicos.len(), 19);
+        assert_eq!(unicos.len(), 20);
         let conta = |o: OndeFica| {
             TIPOS_DE_PONTO
                 .iter()
                 .filter(|t| onde_fica(**t) == o)
                 .count()
         };
-        assert_eq!(conta(OndeFica::SoParede), 10);
+        assert_eq!(conta(OndeFica::SoParede), 11);
         assert_eq!(conta(OndeFica::ParedeOuPiso), 7);
         assert_eq!(conta(OndeFica::SoForro), 1);
         assert_eq!(conta(OndeFica::SoPiso), 1);

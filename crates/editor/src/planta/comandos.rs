@@ -377,7 +377,7 @@ impl Planta {
                 return;
             }
             match base.or(self.ultimo_ponto) {
-                Some(p) => self.dar_ponto(mundo, p, None),
+                Some(p) => self.dar_ponto(mundo, p, None, None),
                 None => self.linha.erro("Ainda não há um último ponto."),
             }
             return;
@@ -392,7 +392,7 @@ impl Planta {
         }
         let ctx = self.contexto_de_coordenada(mundo, base);
         match interpretar(t).and_then(|e| e.resolver(&ctx)) {
-            Ok(p) => self.dar_ponto(mundo, p, None),
+            Ok(p) => self.dar_ponto(mundo, p, None, None),
             Err(e) => self.linha.erro(e.to_string()),
         }
     }
@@ -412,6 +412,7 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         ponto: Ponto2D,
         entidade: Option<modelo::Id<modelo::Entidade2D>>,
+        objeto: Option<modelo::LigacaoObjeto>,
     ) {
         match self.modo_atual() {
             Some(ModoDePedido::Distancia { base: Some(b) }) => {
@@ -427,7 +428,14 @@ impl Planta {
             _ => {
                 self.ultimo_ponto = Some(ponto);
                 self.dinamica.limpar();
-                self.alimentar(mundo, Evento::Ponto { ponto, entidade });
+                self.alimentar(
+                    mundo,
+                    Evento::Ponto {
+                        ponto,
+                        entidade,
+                        objeto,
+                    },
+                );
             }
         }
     }
@@ -626,6 +634,7 @@ impl Planta {
         if self.selecao.esta_vazia() {
             return;
         }
+        // Sempre o gravado: religar não cria nem apaga entidade, e a seleção é de entidades gravadas.
         if let Some(d) = self
             .desenho_livre(mundo.projeto)
             .and_then(|d| mundo.projeto.desenhos().obter(d))

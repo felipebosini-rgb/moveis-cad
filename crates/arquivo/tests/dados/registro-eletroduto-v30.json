@@ -1,0 +1,79 @@
+{
+  "nome": "eletroduto, potência e comando e a opção de dados e TV do formato 30",
+  "alteracoes": [
+    {
+      "tabela": "eletrodutos",
+      "id": "00000000-0000-0000-0000-0000000005fb",
+      "antes": null,
+      "depois": {
+        "a": "00000000-0000-0000-0000-0000000005f3",
+        "b": "00000000-0000-0000-0000-0000000005f4",
+        "percurso": "parede",
+        "flecha": 120.5,
+        "estado": "manual"
+      }
+    },
+    {
+      "tabela": "pontos",
+      "id": "00000000-0000-0000-0000-0000000005f4",
+      "antes": {
+        "tipo": "arandela",
+        "apoio": {
+          "tipo": "parede",
+          "parede": "00000000-0000-0000-0000-00000000001f",
+          "posicao": 3000.0,
+          "lado_referencia": true
+        },
+        "altura": 2000.0,
+        "observacao": "",
+        "fase": "existente",
+        "etiquetas": []
+      },
+      "depois": {
+        "tipo": "arandela",
+        "apoio": {
+          "tipo": "parede",
+          "parede": "00000000-0000-0000-0000-00000000001f",
+          "posicao": 3000.0,
+          "lado_referencia": true
+        },
+        "altura": 2000.0,
+        "potencia_w": 60,
+        "comandos": [
+          "b"
+        ],
+        "observacao": "",
+        "fase": "existente",
+        "etiquetas": []
+      }
+    },
+    {
+      "tabela": "meta",
+      "antes": {
+        "nome": "Apartamento 101",
+        "cliente": "Cliente de exemplo",
+        "codigos_externos": {
+          "erp": "OBRA-77",
+          "marcenaria_app": "PRJ-0001"
+        },
+        "versao_formato": 30,
+        "proximo_numero_movel": 10,
+        "endereco": "Rua das Flores, 100",
+        "responsavel": "Eng. Fulana",
+        "dados_e_tv_em_folha_propria": true
+      },
+      "depois": {
+        "nome": "Apartamento 101",
+        "cliente": "Cliente de exemplo",
+        "codigos_externos": {
+          "erp": "OBRA-77",
+          "marcenaria_app": "PRJ-0001"
+        },
+        "versao_formato": 30,
+        "proximo_numero_movel": 10,
+        "endereco": "Rua das Flores, 100",
+        "responsavel": "Eng. Fulana"
+      }
+    }
+  ]
+}

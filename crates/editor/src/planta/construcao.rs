@@ -474,6 +474,8 @@ impl Planta {
                 apoio,
                 altura,
                 cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase,

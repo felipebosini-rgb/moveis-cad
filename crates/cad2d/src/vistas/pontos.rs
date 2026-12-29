@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 use modelo::{ApoioDoPonto, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
 
-use super::construtor::{Construtor, camadas};
+use super::construtor::{Construtor, Padrao, camadas};
 use super::parede::ParedeGeo;
 use super::rotulos::{ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato};
 use super::vertical::Olhar;
@@ -21,6 +21,25 @@ fn texto_altura(altura: Option<f64>) -> String {
             format!("h={cm}cm")
         }
         _ => "A DEFINIR".to_owned(),
+    }
+}
+
+/// Nome do ponto no rótulo: a sigla. No quadro (QD) é a observação: a primeira linha, sem espaços nas
+/// pontas, cortada em 12 caracteres (não bytes) e sem espaço no fim. Observação vazia: `QD`.
+fn nome_no_rotulo(ponto: &Ponto) -> String {
+    if ponto.tipo != TipoDePonto::Quadro {
+        return ponto.tipo.sigla().to_owned();
+    }
+    let primeira = ponto.observacao.trim().lines().next().unwrap_or("").trim();
+    if primeira.is_empty() {
+        "QD".to_owned()
+    } else {
+        primeira
+            .chars()
+            .take(12)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
     }
 }
 
@@ -161,6 +180,20 @@ fn desenhar_simbolo(
             let id_h = c.id(base, "ponto.lig", 0);
             c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.2, 0.0));
         }
+        TipoDePonto::Quadro => {
+            // Retângulo com a metade preenchida (quadro de distribuição, QD).
+            let q = [
+                pt(0.0, -r * 1.2),
+                pt(0.0, r * 1.2),
+                pt(r * 1.2, r * 1.2),
+                pt(r * 1.2, -r * 1.2),
+            ];
+            let id_q = c.id(base, "ponto.quadro", 0);
+            c.polilinha(id_q, camadas::PONTOS, &q, true);
+            let metade = [pt(0.0, -r * 1.2), pt(0.0, r * 1.2), pt(r * 1.2, -r * 1.2)];
+            let id_c = c.id(base, "ponto.quadro_cheio", 0);
+            c.hachura(id_c, camadas::PONTOS, &[metade.to_vec()], Padrao::Solido);
+        }
         TipoDePonto::RegistroDeAgua | TipoDePonto::RegistroDeGas => {
             // Haste até o corpo + dois triângulos ponta com ponta (símbolo de válvula).
             let id_h = c.id(base, "ponto.lig", 0);
@@ -177,7 +210,7 @@ fn desenhar_simbolo(
     }
 
     // Rótulo com sigla + altura em cm ou "A DEFINIR".
-    let rotulo = format!("{} {}", ponto.tipo.sigla(), texto_altura(ponto.altura));
+    let rotulo = format!("{} {}", nome_no_rotulo(ponto), texto_altura(ponto.altura));
     // D7: a etiqueta vai para o fim da vista, para desviar de textos e cotas (rotulos.rs). Altura
     // mínima de 2,5 mm de papel; "A DEFINIR" sai em vermelho.
     etiquetas.push(Etiqueta {
@@ -207,21 +240,32 @@ pub(crate) fn desenhar_pontos_na_planta(
     let por_parede: HashMap<Id<Parede>, &ParedeGeo> =
         desenhadas.iter().map(|g| (g.id, *g)).collect();
 
+    // A planta do conteúdo só desenha os pontos que ele mostra (ver `ConteudoDaPlanta::mostra_ponto`).
+    let dados_em_folha = projeto.meta().dados_e_tv_em_folha_propria;
     for (id, ponto) in projeto.pontos().iter() {
+        if !c
+            .p
+            .legenda
+            .is_none_or(|conteudo| conteudo.mostra_ponto(ponto.tipo, dados_em_folha))
+        {
+            continue;
+        }
         match ponto.apoio {
             ApoioDoPonto::Parede {
                 parede,
-                posicao,
                 lado_referencia,
+                ..
             } => {
                 let Some(g) = por_parede.get(&parede) else {
                     continue;
                 };
                 let ref_pos = g.referencia_positiva();
                 let para_mais_n = lado_referencia == ref_pos;
-                let f_face = if para_mais_n { g.f[1] } else { g.f[0] };
                 let dir = if para_mais_n { g.n } else { (-g.n.0, -g.n.1) };
-                let centro = g.ponto(posicao, f_face);
+                let Some(no_plano) = modelo::posicao_do_ponto_em_planta(projeto, ponto) else {
+                    continue;
+                };
+                let centro = (no_plano.x, no_plano.y);
                 desenhar_simbolo(c, id.uuid(), ponto, centro, dir, etiquetas);
             }
             ApoioDoPonto::Forro { comodo, ponto: pt }
@@ -271,5 +315,118 @@ pub(crate) fn desenhar_pontos_na_elevacao(
             _ => FAIXA_A_DEFINIR_MM,
         };
         desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0), etiquetas);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_posicao {
+    use std::collections::HashSet;
+
+    use crate::vistas::LimitesDaVista;
+    use crate::vistas::parede::paredes_do_nivel;
+    use modelo::{
+        Ambiente, ApoioDoPonto, Fase, LadoReferencia, Nivel, Parede, Ponto, PontoPlanta, Projeto,
+        TipoDePonto,
+    };
+
+    const POSICAO: f64 = 1234.5;
+
+    /// A posição de `posicao_do_ponto_em_planta` é a de `ParedeGeo::ponto`, bit a bit, para os três
+    /// lados de referência e para as duas faces, em parede inclinada.
+    #[test]
+    fn parede_inclinada_bate_bit_a_bit_com_parede_geo_ponto() {
+        for lado_parede in [
+            LadoReferencia::Centro,
+            LadoReferencia::Esquerdo,
+            LadoReferencia::Direito,
+        ] {
+            let mut projeto = Projeto::novo("inclinada");
+            let (nivel, parede) = projeto
+                .transacao("parede", |tx| {
+                    let nivel = tx.inserir(Nivel {
+                        nome: "Térreo".to_owned(),
+                        elevacao: 0.0,
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        etiquetas: vec![],
+                    });
+                    let amb = tx.inserir(Ambiente {
+                        nome: "Sala".to_owned(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: Some(nivel),
+                        etiquetas: vec![],
+                        codigo: 1,
+                    });
+                    let parede = tx.inserir(Parede {
+                        ambiente: amb,
+                        nivel: None,
+                        inicio: PontoPlanta::novo(0.0, 0.0),
+                        fim: PontoPlanta::novo(3000.0, 1700.0),
+                        espessura: 150.0,
+                        altura: 2700.0,
+                        lado_referencia: lado_parede,
+                        fase: Fase::Existente,
+                        etiquetas: vec![],
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                    });
+                    Ok::<_, modelo::Erro>((nivel, parede))
+                })
+                .unwrap()
+                .0;
+            let limites = LimitesDaVista {
+                max_paredes: usize::MAX,
+                max_moveis: usize::MAX,
+                max_entidades: usize::MAX,
+                max_cotas: usize::MAX,
+                max_trabalho: u64::MAX,
+            };
+            let mut avisos = Vec::new();
+            let paredes = paredes_do_nivel(&projeto, Some(nivel), None, &limites, &mut avisos);
+            let g = paredes
+                .iter()
+                .find(|g| g.id == parede)
+                .expect("a parede tem corpo");
+            let mut faces = HashSet::new();
+            for lado_ponto in [true, false] {
+                let ponto = Ponto {
+                    tipo: TipoDePonto::Interruptor,
+                    apoio: ApoioDoPonto::Parede {
+                        parede,
+                        posicao: POSICAO,
+                        lado_referencia: lado_ponto,
+                    },
+                    altura: Some(1100.0),
+                    cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
+                    circuito: None,
+                    observacao: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                };
+                let face = if lado_ponto == g.referencia_positiva() {
+                    g.f[1]
+                } else {
+                    g.f[0]
+                };
+                faces.insert(face.to_bits());
+                let (ex, ey) = g.ponto(POSICAO, face);
+                let obtido = modelo::posicao_do_ponto_em_planta(&projeto, &ponto)
+                    .expect("a parede tem corpo");
+                assert_eq!(
+                    obtido.x.to_bits(),
+                    ex.to_bits(),
+                    "x: {lado_parede:?}, lado {lado_ponto}"
+                );
+                assert_eq!(
+                    obtido.y.to_bits(),
+                    ey.to_bits(),
+                    "y: {lado_parede:?}, lado {lado_ponto}"
+                );
+            }
+            assert_eq!(faces.len(), 2, "{lado_parede:?}: as duas faces");
+        }
     }
 }

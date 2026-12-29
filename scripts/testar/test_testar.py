@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -31,6 +32,26 @@ def carregar_modulo_script():
 
 
 testar = carregar_modulo_script()
+
+
+# Marca de teste de rodada diária que não está dentro do cfg_attr(debug_assertions, ...): um ignore assim nunca roda.
+MARCA_DE_RODADA_SOLTA = re.compile(r'ignore\s*=\s*"rodada diária')
+ABRE_CFG_ATTR_DE_DEBUG = re.compile(r"cfg_attr\(\s*debug_assertions\s*,")
+
+
+def ignores_soltos_de_rodada(texto):
+    """Número da linha de cada `ignore = "rodada diária..."` que não está num `cfg_attr(debug_assertions, ...)`.
+
+    O atributo começa no último `#[` antes da marca; o rustfmt pode quebrá-lo em várias linhas.
+    """
+    achados = []
+    for m in MARCA_DE_RODADA_SOLTA.finditer(texto):
+        inicio = texto.rfind("#[", 0, m.start())
+        atributo = texto[inicio:m.start()] if inicio >= 0 else ""
+        if ABRE_CFG_ATTR_DE_DEBUG.search(atributo):
+            continue
+        achados.append(texto.count("\n", 0, m.start()) + 1)
+    return achados
 
 
 def pacote(nome, pasta, deps=(), alvos=()):
@@ -780,6 +801,35 @@ class LimiteDeTempoTeste(unittest.TestCase):
         self.assertEqual(codigo, 0)
         self.assertFalse(estouro)
         self.assertEqual(texto.strip(), "oi")
+
+
+class RodadaDiariaTeste(unittest.TestCase):
+    def test_marca_dentro_de_cfg_attr_de_debug_passa(self):
+        texto = '#[test]\n#[cfg_attr(debug_assertions, ignore = "rodada diária: só imprime uma tabela")]\nfn t() {}\n'
+        self.assertEqual(ignores_soltos_de_rodada(texto), [])
+
+    def test_marca_quebrada_pelo_rustfmt_dentro_de_cfg_attr_passa(self):
+        texto = (
+            '#[test]\n#[cfg_attr(\n    debug_assertions,\n    ignore = "rodada diária: mede a velocidade"\n)]\nfn t() {}\n'
+        )
+        self.assertEqual(ignores_soltos_de_rodada(texto), [])
+
+    def test_ignore_puro_com_rodada_diaria_e_acusado_na_linha_certa(self):
+        texto = '#[test]\n#[ignore = "rodada diária: mede a velocidade"]\nfn t() {}\n'
+        self.assertEqual(ignores_soltos_de_rodada(texto), [2])
+
+    def test_cfg_attr_de_release_com_rodada_diaria_e_acusado(self):
+        texto = '#[test]\n#[cfg_attr(not(debug_assertions), ignore = "rodada diária: x")]\nfn t() {}\n'
+        self.assertEqual(ignores_soltos_de_rodada(texto), [2])
+
+    def test_nenhum_arquivo_rs_de_crates_tem_ignore_solto_de_rodada(self):
+        raiz = Path(__file__).resolve().parents[2]
+        achados = []
+        for arquivo in sorted((raiz / "crates").rglob("*.rs")):
+            texto = arquivo.read_text(encoding="utf-8")
+            for linha in ignores_soltos_de_rodada(texto):
+                achados.append(f"{arquivo.relative_to(raiz)}:{linha}")
+        self.assertEqual(achados, [])
 
 
 if __name__ == "__main__":

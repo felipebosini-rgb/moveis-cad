@@ -5,6 +5,7 @@
 import { Paleta, Botao, Digitacao } from "estilo.slint";
 import { ListView } from "std-widgets.slint";
 import { AcervoUi } from "acervo.slint";
+import { VirarChapaUi } from "virar_chapa.slint";
 
 // Uma linha da lista do Pintar (P9b): "Sem material" (`sem`, sem cor) ou um material do projeto; `ativo` marca o balde.
 export struct MaterialDoBaldeUi {
@@ -237,6 +238,14 @@ export component PainelDaDecoracao inherits VerticalLayout {
             }
             Rectangle { }
         }
+        // Virar chapa no modo de edição: linha própria, perto do Juntar (o comando é o mesmo do menu Móveis).
+        if VirarChapaUi.pode-abrir && DecoracaoUi.em-edicao-livre: HorizontalLayout {
+            Botao {
+                texto: "Virar chapa";
+                clicado => { VirarChapaUi.abrir(); }
+            }
+            Rectangle { }
+        }
         // Abrir e fechar ficam numa linha própria, antes do Agrupar e do Desagrupar: no máximo dois botões por linha (280 px).
         if DecoracaoUi.pode-abrir-grupo || DecoracaoUi.grupo-aberto-texto != "": HorizontalLayout {
             spacing: 8px;
@@ -280,6 +289,14 @@ export component PainelDaDecoracao inherits VerticalLayout {
         if DecoracaoUi.pode-apagar: Botao {
             texto: "Apagar";
             clicado => { DecoracaoUi.apagar(); }
+        }
+        Rectangle { }
+    }
+    // Virar chapa com o modelo livre selecionado (fora do modo): linha própria, abaixo de Editar e Apagar.
+    if VirarChapaUi.pode-abrir && !DecoracaoUi.em-edicao-livre: HorizontalLayout {
+        Botao {
+            texto: "Virar chapa";
+            clicado => { VirarChapaUi.abrir(); }
         }
         Rectangle { }
     }

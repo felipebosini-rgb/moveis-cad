@@ -1,4 +1,4 @@
-//! Teto do tamanho de `Sessao` na pilha. O passo "Testes com pilha reduzida" do CI roda os testes
+//! Teto do tamanho de `Sessao` na pilha. O passo "Testes" do CI roda os testes
 //! com `RUST_MIN_STACK=524288` (pilha de 512 KiB). Cada passagem de `Sessao` por valor copia o
 //! tamanho inteiro, então um estado grande guardado por valor dentro dela estoura essa pilha
 //! (foi o caso do `peso_do_projeto`, aceite_4). Estado grande vai numa `Box`.

@@ -7,12 +7,14 @@
 use std::fmt;
 
 use modelo::{
-    GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto, TipoMaterial, Transformacao, Veio,
-    material_do_projeto_pelo_nome,
+    CODIGO_A_DEFINIR_DESENHO, GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto,
+    TipoMaterial, Transformacao, Tx, Veio, material_do_projeto_pelo_nome,
 };
 use modelo_livre::placa::{PecaDoDesenho, PlacaPlana};
 
-use crate::importacao::LimitesDeEspessura;
+use crate::importacao::{
+    COMPRIMENTO_DA_CHAPA_PROVISORIA_MM, LARGURA_DA_CHAPA_PROVISORIA_MM, LimitesDeEspessura,
+};
 
 /// Folga (mm) entre a espessura desenhada e a do material para o material servir: 0,05 mm.
 const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
@@ -67,17 +69,40 @@ pub struct ChapaSugerida {
 #[derive(Clone, Debug)]
 pub struct Conversao {
     objeto: Id<ObjetoLivre>,
-    #[allow(dead_code)] // usado ao converter
     geometria: GeometriaLivre,
     linhas: Vec<LinhaDeConversao>,
+    /// Sobra no desenho mesmo com todas as peças que servem marcadas (face, aresta ou instância que não é de nenhuma
+    /// peça convertida, ou peça de fora da escolha). Conta uma vez, no preparo, pelo mesmo caminho da gravação.
+    sobra_solta: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Para onde vai a peça virada em chapa: um móvel novo, ou um móvel livre do mesmo ambiente que já existe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DestinoDaConversao {
+    MovelNovo,
+    Movel(Id<modelo::Movel>),
+}
+
+/// O que a conversão gravou: o móvel (novo ou o escolhido), as chapas na ordem das linhas marcadas, e se o objeto do
+/// desenho saiu do projeto (ficou sem peça).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResultadoDaConversao {
+    pub movel: Id<modelo::Movel>,
+    pub chapas: Vec<Id<modelo::Chapa>>,
+    pub desenho_acabou: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErroVirarChapa {
     SomenteLeitura,
     Inexistente,
     NaoAbre,
     NadaEscolhido,
+    NadaMarcado,
+    Mudou,
+    DestinoNaoServe,
+    /// A frase que o núcleo deu, com " Nada foi alterado." no fim.
+    Recusado(String),
 }
 
 impl fmt::Display for ErroVirarChapa {
@@ -89,6 +114,14 @@ impl fmt::Display for ErroVirarChapa {
             Self::NadaEscolhido => {
                 "Não há peça para virar chapa. Escolha uma face da peça, ou o desenho inteiro."
             }
+            Self::NadaMarcado => "Marque ao menos uma peça.",
+            Self::Mudou => {
+                "O desenho ou o catálogo mudou desde a conferência. Abra a janela de novo. Nada foi alterado."
+            }
+            Self::DestinoNaoServe => {
+                "O móvel escolhido não recebe estas peças. Escolha outro. Nada foi alterado."
+            }
+            Self::Recusado(frase) => frase.as_str(),
         };
         f.write_str(texto)
     }
@@ -100,12 +133,20 @@ impl Conversao {
         objeto: Id<ObjetoLivre>,
         geometria: GeometriaLivre,
         linhas: Vec<LinhaDeConversao>,
+        sobra_solta: bool,
     ) -> Self {
         Conversao {
             objeto,
             geometria,
             linhas,
+            sobra_solta,
         }
+    }
+
+    /// Se o desenho fica com algo depois da conversão: uma linha não marcada (ela continua no desenho), ou sobra solta
+    /// que nenhuma marcação tira. `false` é o caso em que o objeto sai do projeto.
+    pub fn sobra_no_desenho(&self) -> bool {
+        self.sobra_solta || self.que_ficam() > 0
     }
 
     pub fn objeto(&self) -> Id<ObjetoLivre> {
@@ -117,7 +158,6 @@ impl Conversao {
     }
 
     /// A geometria do objeto de onde a conversão saiu.
-    #[allow(dead_code)] // usado ao converter
     pub(crate) fn geometria(&self) -> &GeometriaLivre {
         &self.geometria
     }
@@ -365,7 +405,11 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
             }
             _ => (
                 MaterialDaLinha::Provisorio {
-                    nome: format!("Desenho · {} · {} mm", mat.nome, texto_da_medida(espessura)),
+                    nome: format!(
+                        "Desenho · {} · {} mm (a definir)",
+                        mat.nome,
+                        texto_da_medida(espessura)
+                    ),
                     origem: Some(id),
                 },
                 espessura,
@@ -373,7 +417,10 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
         },
         None => (
             MaterialDaLinha::Provisorio {
-                nome: format!("Desenho · Sem material · {} mm", texto_da_medida(espessura)),
+                nome: format!(
+                    "Desenho · Sem material · {} mm (a definir)",
+                    texto_da_medida(espessura)
+                ),
                 origem: None,
             },
             espessura,
@@ -463,5 +510,110 @@ pub(crate) fn linha_da_peca(
         chapa,
         marcada: motivo.is_none(),
         motivo,
+    }
+}
+
+/// Um material provisório que a conversão pede: a linha provisória (`nome`), o material de origem (dá cor, textura e
+/// aparência) e o veio.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PedidoDeMaterial {
+    pub nome: String,
+    pub origem: Option<Id<Material>>,
+    pub espessura: Medida,
+    pub tem_veio: bool,
+}
+
+/// Os materiais provisórios do desenho, um por (nome, origem, espessura, veio), na ordem dos pedidos. Reusa um material
+/// do projeto que já é provisório do mesmo jeito; senão cria um. Dentro da transação `tx`.
+pub(crate) fn materiais_do_desenho(
+    tx: &mut Tx<'_>,
+    pedidos: &[PedidoDeMaterial],
+) -> Vec<Id<Material>> {
+    let mut grupos: Vec<&PedidoDeMaterial> = Vec::new();
+    let mut do_pedido: Vec<usize> = Vec::with_capacity(pedidos.len());
+    for p in pedidos {
+        let i = match grupos.iter().position(|g| *g == p) {
+            Some(i) => i,
+            None => {
+                grupos.push(p);
+                grupos.len() - 1
+            }
+        };
+        do_pedido.push(i);
+    }
+    let ids: Vec<Id<Material>> = grupos.iter().map(|g| material_provisorio(tx, g)).collect();
+    do_pedido.into_iter().map(|i| ids[i]).collect()
+}
+
+/// O material provisório de um pedido: o do projeto, se ele já é igual; senão, um novo.
+fn material_provisorio(tx: &mut Tx<'_>, p: &PedidoDeMaterial) -> Id<Material> {
+    let (cor, textura, aparencia) = match p.origem.and_then(|id| tx.projeto().materiais().obter(id))
+    {
+        Some(origem) => (origem.cor, origem.textura, origem.aparencia.clone()),
+        None => (None, None, None),
+    };
+    let sufixo = if p.tem_veio {
+        " · com veio"
+    } else {
+        " · sem veio"
+    };
+    let com_sufixo = format!("{}{sufixo}", p.nome);
+    let existente = tx
+        .projeto()
+        .materiais()
+        .iter()
+        .find(|(_, m)| {
+            m.codigo == CODIGO_A_DEFINIR_DESENHO
+                && matches!(
+                    &m.tipo,
+                    TipoMaterial::Chapa { espessura, tem_veio, .. }
+                        if *espessura == p.espessura && *tem_veio == p.tem_veio
+                )
+                && m.cor == cor
+                && m.textura == textura
+                && m.aparencia == aparencia
+                && (m.nome == p.nome || m.nome.starts_with(&com_sufixo))
+        })
+        .map(|(id, _)| id);
+    if let Some(id) = existente {
+        return id;
+    }
+    let nome = nome_livre(tx, &p.nome, sufixo);
+    tx.inserir(Material {
+        nome,
+        codigo: CODIGO_A_DEFINIR_DESENHO.to_string(),
+        revisao: 0,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: p.espessura,
+            comprimento: Medida::de_decimos(COMPRIMENTO_DA_CHAPA_PROVISORIA_MM * 10),
+            largura: Medida::de_decimos(LARGURA_DA_CHAPA_PROVISORIA_MM * 10),
+            tem_veio: p.tem_veio,
+            refilo: Medida::ZERO,
+        },
+        cor,
+        textura,
+        aparencia,
+    })
+}
+
+/// O nome do material novo, com a regra do importador: a base se está livre; senão base mais o sufixo; senão com
+/// " (2)", " (3)"...
+fn nome_livre(tx: &Tx<'_>, base: &str, sufixo: &str) -> String {
+    let em_uso = |n: &str| tx.projeto().materiais().iter().any(|(_, m)| m.nome == n);
+    if !em_uso(base) {
+        return base.to_string();
+    }
+    let com_sufixo = format!("{base}{sufixo}");
+    if !em_uso(&com_sufixo) {
+        return com_sufixo;
+    }
+    let mut k = 2;
+    loop {
+        let nome = format!("{com_sufixo} ({k})");
+        if !em_uso(&nome) {
+            return nome;
+        }
+        k += 1;
     }
 }

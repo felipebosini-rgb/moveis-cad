@@ -74,7 +74,7 @@ fn tipo_pela_sigla(texto: &str) -> Result<TipoDePonto, String> {
         .find(|t| t.sigla() == sigla)
         .ok_or_else(|| {
             format!(
-                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA ou RG.",
+                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA, RG ou QD.",
                 texto.trim()
             )
         })
@@ -421,6 +421,9 @@ mod testes {
     #[test]
     fn sigla_desconhecida_lista_os_registros() {
         let erro = tipo_pela_sigla("XX").unwrap_err();
-        assert!(erro.ends_with("AC, DD, TV, RA ou RG."), "mensagem: {erro}");
+        assert!(
+            erro.ends_with("AC, DD, TV, RA, RG ou QD."),
+            "mensagem: {erro}"
+        );
     }
 }

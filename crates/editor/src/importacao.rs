@@ -115,8 +115,8 @@ pub(crate) fn opcoes_da_versao_limpa() -> Opcoes {
 
 /// Tamanho da chapa inteira dos materiais provisórios (proposta do programador, por ser o
 /// tamanho comercial mais comum: 2750 × 1850 mm).
-const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
-const LARGURA_DA_CHAPA_PROVISORIA_MM: i32 = 1850;
+pub(crate) const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
+pub(crate) const LARGURA_DA_CHAPA_PROVISORIA_MM: i32 = 1850;
 
 /// Quantas linhas paralelas de veio a prévia desenha em cada face grande de uma chapa.
 const LINHAS_DE_VEIO: usize = 5;
@@ -2650,7 +2650,49 @@ mod testes_do_glb_grande {
         glb
     }
 
+    /// GLB de uma malha em faixa (`"mode":5`) com 4.200.002 índices u8, todos 200 (não há vértice 200 nos três
+    /// da posição): anuncia 4.200.000 triângulos e tem uns 4 MB. Com o limite de fora (4 milhões) a leitura para
+    /// na contagem; com o da versão limpa passa dela e para no primeiro triângulo, por índice fora do intervalo.
+    /// Monta o JSON e o binário à mão.
+    fn glb_faixa_grande_e_invalida() -> Vec<u8> {
+        const INDICES: usize = 4_200_002;
+        // Posições: três vértices de 3 floats, 36 bytes no começo do binário.
+        let mut binario: Vec<u8> = Vec::new();
+        for vertice in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for coordenada in vertice {
+                binario.extend_from_slice(&coordenada.to_le_bytes());
+            }
+        }
+        // Índices u8 de 1 byte cada, todos 200: fora dos três vértices.
+        binario.resize(binario.len() + INDICES, 200);
+        let bytes_do_binario = binario.len();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"mode":5}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]}},{{"bufferView":1,"componentType":5121,"count":{INDICES},"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":{INDICES}}}],"buffers":[{{"byteLength":{bytes_do_binario}}}]}}"#
+        );
+        let mut json_bytes = json.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let mut bin = binario;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "rodada diária: 4,2 milhões de triângulos")]
     fn item_da_biblioteca_com_4_2_milhoes_entra_e_o_mesmo_glb_de_fora_e_recusado() {
         let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
         let sessao = crate::sessao::Sessao::nova();
@@ -2682,6 +2724,7 @@ mod testes_do_glb_grande {
     /// A releitura da versão limpa aceita 4,2 milhões de triângulos (42 malhas de 100 mil, com os mesmos
     /// acessores), e a leitura com o padrão de 4 milhões recusa o mesmo GLB. Quebra com `Opcoes::default()`.
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "rodada diária: 4,2 milhões de triângulos")]
     fn releitura_da_versao_limpa_le_4_2_milhoes_e_a_leitura_padrao_recusa() {
         let glb = glb_com_malhas_que_compartilham_acessores(42, 100_000);
         let cena = reler_versao_limpa(&glb, &Acompanhamento::default())
@@ -2700,5 +2743,82 @@ mod testes_do_glb_grande {
             ),
             Ok(_) => panic!("a leitura padrão devia recusar 4,2 milhões"),
         }
+    }
+
+    /// A releitura da versão limpa passa da contagem (4,2 milhões) e para no índice 200, fora dos três
+    /// vértices; a leitura com o padrão de fora recusa o mesmo GLB por triângulos, na contagem.
+    #[test]
+    fn releitura_da_versao_limpa_usa_o_limite_da_versao_limpa() {
+        let glb = glb_faixa_grande_e_invalida();
+        match reler_versao_limpa(&glb, &Acompanhamento::default()) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("IndiceForaDoIntervalo"),
+                "a releitura da versão limpa devia parar no índice: {erro:?}"
+            ),
+            Ok(_) => panic!("a releitura da versão limpa devia recusar o índice 200"),
+        }
+        match crate::leitura_de_modelo::ler(
+            Formato::Glb,
+            &glb,
+            &SemRecursos,
+            &opcoes_de_leitura(Formato::Glb, None),
+            &Acompanhamento::default(),
+        ) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("LimiteExcedido"),
+                "a leitura padrão devia recusar por triângulos: {erro:?}"
+            ),
+            Ok(_) => panic!("a leitura padrão devia recusar 4,2 milhões de triângulos"),
+        }
+    }
+
+    /// O item da biblioteca é lido com o limite da versão limpa (para no índice 200); o mesmo GLB de fora é
+    /// recusado por triângulos. Quebra se `opcoes_de_origem` deixar de trocar o limite do item do programa.
+    #[test]
+    fn item_da_biblioteca_usa_o_limite_da_versao_limpa_e_o_de_fora_nao() {
+        let glb = glb_faixa_grande_e_invalida();
+        let sessao = crate::sessao::Sessao::nova();
+        let pedido = sessao
+            .pedido_de_importacao()
+            .unwrap_or_else(|_| panic!("pedido de importação"));
+        match pedido.preparar_objeto_da_biblioteca(
+            &glb,
+            "Bloco grande",
+            "bloco.glb",
+            None,
+            &Acompanhamento::default(),
+        ) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("IndiceForaDoIntervalo"),
+                "a biblioteca devia parar no índice 200: {erro:?}"
+            ),
+            Ok(_) => panic!("a biblioteca devia recusar o índice 200"),
+        }
+        let pedido = sessao
+            .pedido_de_importacao()
+            .unwrap_or_else(|_| panic!("pedido de importação"));
+        match pedido.preparar(&glb, "bloco.glb", &SemRecursos, &Acompanhamento::default()) {
+            Err(erro) => assert!(
+                format!("{erro:?}").contains("LimiteExcedido"),
+                "o arquivo de fora devia ser recusado por triângulos: {erro:?}"
+            ),
+            Ok(_) => panic!("o arquivo de fora devia ser recusado com 4,2 milhões"),
+        }
+    }
+
+    /// Proteção rápida (sem montar o GLB de 4,2 milhões): a versão limpa aceita mais triângulos que o arquivo de
+    /// fora, e o arquivo de fora continua no padrão abaixo de 4,1 milhões. Só confere os valores das funções:
+    /// quem prova que cada caminho usa o limite certo são os testes `releitura_da_versao_limpa_usa_o_limite_da_versao_limpa`
+    /// e `item_da_biblioteca_usa_o_limite_da_versao_limpa_e_o_de_fora_nao` (aqui) e `reabrir_o_projeto_usa_o_limite_da_versao_limpa`
+    /// (em `limite_do_skp.rs`).
+    #[test]
+    fn a_versao_limpa_le_mais_triangulos_que_o_arquivo_de_fora() {
+        assert!(opcoes_da_versao_limpa().limites.max_triangulos_lidos >= 4_200_000);
+        assert!(
+            opcoes_de_leitura(Formato::Glb, None)
+                .limites
+                .max_triangulos_lidos
+                < 4_100_000
+        );
     }
 }

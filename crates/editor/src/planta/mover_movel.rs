@@ -93,8 +93,19 @@ pub(crate) fn mover_movel(
     };
     // A melhor parede: (|s|, Id, normal para fora `o`, s com sinal).
     let mut melhor: Option<Melhor> = None;
+    // O pavimento do móvel: a parede só vale se é do mesmo andar (construcao.rs, detectar contornos).
+    let vista = projeto.vista();
+    let mais_baixo = vista.nivel_mais_baixo();
+    let nivel_do_movel = projeto
+        .ambientes()
+        .obter(m.ambiente)
+        .and_then(|a| a.nivel)
+        .or(mais_baixo);
     for (id, w) in projeto.paredes().iter() {
         if w.ambiente != m.ambiente || w.fase == Fase::Demolir {
+            continue;
+        }
+        if vista.nivel_da_parede(w).or(mais_baixo) != nivel_do_movel {
             continue;
         }
         let Some((ini, fim)) = cantos(id) else {

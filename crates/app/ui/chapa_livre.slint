@@ -149,59 +149,69 @@ export component PainelDaChapaLivre inherits Rectangle {
                 wrap: word-wrap;
             }
             for linha[i] in ChapaLivreUi.fitas: Rectangle {
-                height: 30px;
+                height: 50px;
                 border-radius: 5px;
                 TouchArea {
                     width: parent.width;
                     height: parent.height;
                     changed has-hover => { ChapaLivreUi.realcar-borda(self.has-hover ? i : -1); }
                     // Dentro da área do mouse: sobre as setas a linha continua com o mouse em cima, e a borda, acesa.
-                    HorizontalLayout {
+                    // Duas linhas: numa só, o nome comprido da fita espremia as setas até sumirem.
+                    VerticalLayout {
                         width: parent.width;
                         height: parent.height;
-                        spacing: 4px;
-                        Text {
-                            text: linha.rotulo;
-                            width: 96px;
-                            vertical-alignment: center;
-                            font-family: Paleta.sans;
-                            font-size: 12px;
-                            color: Paleta.texto;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            height: 18px;
+                            Text {
+                                text: linha.rotulo;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto;
+                            }
+                            Text {
+                                text: linha.medida;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                font-family: Paleta.mono;
+                                font-size: 12px;
+                                color: Paleta.rotulo;
+                            }
                         }
-                        BotaoPequeno {
-                            texto: "‹";
-                            habilitado: ChapaLivreUi.tem-opcoes-de-fita;
-                            clicado => { ChapaLivreUi.fita-anda(i, -1); }
-                        }
-                        Text {
-                            text: linha.valor;
-                            horizontal-stretch: 1;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            font-family: Paleta.sans;
-                            font-size: 13px;
-                            font-weight: 500;
-                            color: Paleta.texto;
-                            overflow: elide;
-                        }
-                        BotaoPequeno {
-                            texto: "›";
-                            habilitado: ChapaLivreUi.tem-opcoes-de-fita;
-                            clicado => { ChapaLivreUi.fita-anda(i, 1); }
-                        }
-                        Text {
-                            text: linha.medida;
-                            width: 56px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            font-family: Paleta.mono;
-                            font-size: 12px;
-                            color: Paleta.rotulo;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            BotaoPequeno {
+                                width: 30px;
+                                texto: "‹";
+                                habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                                clicado => { ChapaLivreUi.fita-anda(i, -1); }
+                            }
+                            Text {
+                                text: linha.valor;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                font-weight: 500;
+                                color: Paleta.texto;
+                                overflow: elide;
+                            }
+                            BotaoPequeno {
+                                width: 30px;
+                                texto: "›";
+                                habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                                clicado => { ChapaLivreUi.fita-anda(i, 1); }
+                            }
                         }
                     }
                 }
             }
             HorizontalLayout {
+                spacing: 6px;
                 BotaoPequeno {
                     texto: "Fita nas quatro";
                     habilitado: ChapaLivreUi.pode-fita-nas-quatro;

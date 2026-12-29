@@ -24,7 +24,7 @@ fn fotografia(m: &ModeloLivre) -> String {
     serde_json::to_string(m.modelo()).expect("json do modelo")
 }
 
-/// Duas caixas encostadas por uma face (1 m de aresta, em metros): a conta de hoje une.
+/// Duas caixas encostadas por uma face (0,2 m de aresta, em metros): a conta de hoje une.
 fn duas_caixas() -> (ModeloLivre, Vec<AlvoRef>) {
     let a = caixa(DVec3::ZERO, DVec3::new(0.2, 0.2, 0.2), DQuat::IDENTITY);
     let b = caixa(
@@ -71,7 +71,7 @@ fn espera_threads_terminarem(limite: Duration) -> Duration {
 #[test]
 fn panico_na_nova_devolve_a_recusa_de_hoje() {
     let _g = SERIE.lock().unwrap_or_else(|e| e.into_inner());
-    // 48 lados em debug (medidas de 180 lados passam de minutos em debug). A conta de hoje tem de recusar este caso.
+    // A conta de hoje tem de recusar este caso.
     let (mut m, alvos) = cilindros_cruzados();
     let antes = fotografia(&m);
     let so_hoje = com_caminho(Caminho::SoHoje, || {
@@ -136,6 +136,7 @@ fn prazo_da_nova_devolve_na_hora() {
     );
 }
 
+/// Aqui a thread para pelo prazo do próprio modelo; o cancelamento da biblioteca é provado em `uniao_exata.rs`.
 #[test]
 #[cfg_attr(
     debug_assertions,

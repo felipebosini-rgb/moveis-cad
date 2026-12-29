@@ -965,6 +965,52 @@ mod testes {
             "tinha de recusar pela trava 6: {msg:?}"
         );
     }
+
+    #[test]
+    fn o_cancelamento_para_as_duas_contas_da_biblioteca() {
+        use crate::conta_separada::em_separado;
+        // Duas caixas de 0,2 m encostadas por uma face. O relógio conta as chamadas da união; na chamada `k` ele dá o
+        // sinal de cancelamento da thread da conta nova. Devolve o erro em texto e quantas chamadas houve.
+        let mut m = ModeloLivre::novo();
+        let a = caixa(&mut m, DVec3::ZERO, [0.2, 0.2, 0.2]);
+        let b = caixa(&mut m, DVec3::new(0.2, 0.0, 0.0), [0.2, 0.2, 0.2]);
+        let pecas = m
+            .operar(None, |r| {
+                Ok(vec![csg::solid_polys(r, a)?, csg::solid_polys(r, b)?])
+            })
+            .expect("polígonos das duas caixas");
+        let cancela_na = |k: usize| -> (Result<(), String>, usize) {
+            let pecas = pecas.clone();
+            em_separado(None, move || {
+                let chamadas = std::cell::Cell::new(0usize);
+                let relogio = || -> anyhow::Result<()> {
+                    let n = chamadas.get() + 1;
+                    chamadas.set(n);
+                    if n == k {
+                        token_atual().expect("token").cancel();
+                    }
+                    Ok(())
+                };
+                let r = unir_pecas(&pecas, false, &relogio);
+                (r.map(|_| ()).map_err(|e| e.to_string()), chamadas.get())
+            })
+            .expect("a conta nova tem de dar resposta")
+        };
+        assert_eq!(
+            cancela_na(7),
+            (Err(MSG_PRAZO.to_string()), 7),
+            "cancelado na interseção: tem de parar nela"
+        );
+        assert_eq!(
+            cancela_na(8),
+            (Err(MSG_PRAZO.to_string()), 8),
+            "cancelado antes da união: tem de parar nela"
+        );
+        assert!(
+            cancela_na(9).0.is_ok(),
+            "cancelado depois da união: as contas já tinham acabado"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 // Painel "Chapa livre" da bandeja direita: a chapa de um móvel sem receita. Mostra o título, as
 // medidas, o material (a lista, com as de outra espessura depois de um rótulo), o veio e "Girar
-// veio", e a fita de cada borda. Cada botão só devolve o número da sua ação; o que ele faz é decidido em `chapa_livre_ui.rs`
-// e no pacote `editor`.
+// veio", e a fita de cada borda. Cada botão só devolve o número da sua ação; o que ele faz é
+// decidido em `chapa_livre_ui.rs` e no pacote `editor`.
 
 import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
@@ -155,48 +155,49 @@ export component PainelDaChapaLivre inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     changed has-hover => { ChapaLivreUi.realcar-borda(self.has-hover ? i : -1); }
-                }
-                HorizontalLayout {
-                    width: parent.width;
-                    height: parent.height;
-                    spacing: 4px;
-                    Text {
-                        text: linha.rotulo;
-                        width: 96px;
-                        vertical-alignment: center;
-                        font-family: Paleta.sans;
-                        font-size: 12px;
-                        color: Paleta.texto;
-                    }
-                    BotaoPequeno {
-                        texto: "‹";
-                        habilitado: ChapaLivreUi.tem-opcoes-de-fita;
-                        clicado => { ChapaLivreUi.fita-anda(i, -1); }
-                    }
-                    Text {
-                        text: linha.valor;
-                        horizontal-stretch: 1;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Paleta.sans;
-                        font-size: 13px;
-                        font-weight: 500;
-                        color: Paleta.texto;
-                        overflow: elide;
-                    }
-                    BotaoPequeno {
-                        texto: "›";
-                        habilitado: ChapaLivreUi.tem-opcoes-de-fita;
-                        clicado => { ChapaLivreUi.fita-anda(i, 1); }
-                    }
-                    Text {
-                        text: linha.medida;
-                        width: 56px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        font-family: Paleta.mono;
-                        font-size: 12px;
-                        color: Paleta.rotulo;
+                    // Dentro da área do mouse: sobre as setas a linha continua com o mouse em cima, e a borda, acesa.
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: 4px;
+                        Text {
+                            text: linha.rotulo;
+                            width: 96px;
+                            vertical-alignment: center;
+                            font-family: Paleta.sans;
+                            font-size: 12px;
+                            color: Paleta.texto;
+                        }
+                        BotaoPequeno {
+                            texto: "‹";
+                            habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                            clicado => { ChapaLivreUi.fita-anda(i, -1); }
+                        }
+                        Text {
+                            text: linha.valor;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Paleta.texto;
+                            overflow: elide;
+                        }
+                        BotaoPequeno {
+                            texto: "›";
+                            habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                            clicado => { ChapaLivreUi.fita-anda(i, 1); }
+                        }
+                        Text {
+                            text: linha.medida;
+                            width: 56px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            font-family: Paleta.mono;
+                            font-size: 12px;
+                            color: Paleta.rotulo;
+                        }
                     }
                 }
             }

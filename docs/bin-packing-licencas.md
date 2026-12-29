@@ -41,5 +41,5 @@ Saída de `cargo tree --locked -i rand@0.10.5 -e normal --target all`:
 - [x] Crédito na aba Créditos do instalador ("bin-packing", "Plano de corte com menos chapas", MIT): feito neste PR.
 - [x] Linha na tela Sobre do programa, com autor e licença: feita neste PR.
 - [x] `bin-packing` acrescentado a `NOMES_NO_PROGRAMA` do `scripts/licencas/gerar.py`.
-- [ ] `scripts/licencas/gerar.py` rodado com o cargo-about: pendente.
+- [x] `scripts/licencas/gerar.py` rodado com o cargo-about 0.9.3 (Linux): a biblioteca e o aviso de copyright saem no `LICENCAS-DE-TERCEIROS.txt`.
 - [ ] Quando a biblioteca subir de versão: conferir o `Cargo.lock`, os campos `license`, os textos e o `rand` de novo.

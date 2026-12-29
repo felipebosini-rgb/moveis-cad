@@ -177,7 +177,7 @@ pub fn gerar_planta_com_caixas_p99(
     let conjunto: HashSet<Id<Ambiente>> = ambientes.iter().copied().collect();
     // As fatias de nó das paredes de outro ambiente vão para a desenhada de menor índice do nó.
     let desenhadas_donas =
-        super::no_de_paredes::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
+        modelo::juncao::no::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
     let desenhadas: Vec<&ParedeGeo> = desenhadas_donas.iter().collect();
     let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
     let mut n_aberturas = 0usize;

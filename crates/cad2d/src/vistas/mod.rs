@@ -44,7 +44,6 @@ mod legenda;
 mod ligar_cota;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
-mod no_de_paredes;
 #[cfg(test)]
 mod no_de_paredes_teste;
 mod obra;

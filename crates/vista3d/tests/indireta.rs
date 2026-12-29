@@ -904,7 +904,6 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
             for _ in 0..20_000 {
                 let tipo = sorteio_de(&mut r, 5);
                 let mut o = dentro(&mut r);
-
                 let d: [f32; 3] = match tipo {
                     // Mira exatamente num vértice (arestas e cantos).
                     0 => {

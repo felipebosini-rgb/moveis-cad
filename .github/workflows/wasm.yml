@@ -78,7 +78,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: gpu-1.100-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       # Só os testes que pedem placa (os sem placa do editor e do vista3d já rodam no job `verificar` do ci.yml).
       # `--vez 1`: um programa de cada vez; o testar.py roda cada programa com pilha de 512 KiB no Linux.
       - name: Testes de GPU (falta de adaptador é falha)

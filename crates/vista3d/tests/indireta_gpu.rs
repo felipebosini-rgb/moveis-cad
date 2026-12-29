@@ -480,7 +480,6 @@ fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
     for _ in 0..quantidade {
         let tipo = sorteio_de(&mut r, 5);
         let mut o = dentro(&mut r);
-
         let d: [f32; 3] = match tipo {
             0 => {
                 let v = vertices[sorteio_de(&mut r, vertices.len())];

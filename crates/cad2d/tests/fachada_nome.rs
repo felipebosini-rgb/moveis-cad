@@ -9,6 +9,7 @@ use modelo::{
     DonoDesenho, Fase, Forma2D, Id, LadoReferencia, Nivel, OrigemDesenho, Parede, PontoPlanta,
     Prancha, Projeto, TipoAbertura, TipoDaVista,
 };
+use modelo::{Entidade2D, EscalaDaVista};
 
 /// A frase da folha editada à mão com o nome antigo (olhar norte, mostra o lado sul).
 const AVISO_FOLHA: &str = "A folha «Fachada Norte», editada à mão, usa o nome antigo: ela mostra o lado sul. Confira o nome dela.";
@@ -408,12 +409,82 @@ fn renomear_folha_e_vista_nao_avisa() {
     assert_eq!(avisos_de_nome(&res.avisos), Vec::<String>::new());
 }
 
+/// Cria uma vista de fachada nova no projeto e devolve o Id dela.
+fn criar_vista(projeto: &mut Projeto, nome: &str, olhar: DirecaoCardeal) -> Id<DefinicaoDeVista> {
+    let mut criada = None;
+    projeto
+        .transacao("vista de fachada nova", |tx| {
+            criada = Some(tx.inserir(DefinicaoDeVista::nova(
+                nome,
+                EscalaDaVista::PADRAO,
+                TipoDaVista::Fachada {
+                    olhando_para: olhar,
+                },
+            )));
+            Ok(())
+        })
+        .expect("criar a vista");
+    criada.expect("vista criada")
+}
+
+/// Acrescenta à folha uma segunda janela, cópia da janela da folha, apontando para `vista`.
+fn acrescentar_janela(projeto: &mut Projeto, prancha: Id<Prancha>, vista: Id<DefinicaoDeVista>) {
+    let desenho = projeto
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.dono == DonoDesenho::Prancha { prancha })
+        .map(|(id, _)| id)
+        .expect("desenho da folha");
+    projeto
+        .transacao("segunda janela na folha", |tx| {
+            tx.alterar(desenho, |d: &mut Desenho2D| {
+                let mut janela = d
+                    .documento
+                    .folhas
+                    .iter()
+                    .flat_map(|f| f.entidades.iter())
+                    .find_map(|e| match &e.forma {
+                        Forma2D::Janela(j) => Some(j.clone()),
+                        _ => None,
+                    })
+                    .expect("janela da folha");
+                janela.vista = Some(vista);
+                if let Some(f) = d.documento.folhas.first_mut() {
+                    f.entidades.push(Entidade2D::nova(Forma2D::Janela(janela)));
+                }
+            })?;
+            Ok(())
+        })
+        .expect("acrescentar a janela");
+}
+
 #[test]
-fn folha_norte_certa_com_vista_sul_editada_nao_avisa() {
+fn folha_norte_certa_com_segunda_janela_para_vista_sul_nao_avisa() {
+    let mut projeto = caderno_gerado();
+    let antiga = folha_norte(&projeto);
+    // A folha segue "Fachada Norte" e certa (a primeira janela olha para o sul). A pessoa acrescenta, ao lado,
+    // uma segunda janela para a vista "Fachada Sul" (olhar norte): a folha fica editada e não avisa.
+    let segunda = criar_vista(&mut projeto, "Fachada Sul", DirecaoCardeal::Norte);
+    acrescentar_janela(&mut projeto, antiga, segunda);
+    let res = regerar(&mut projeto);
+    assert_eq!(avisos_de_nome(&res.avisos), Vec::<String>::new());
+    assert!(
+        projeto.pranchas().obter(antiga).is_some(),
+        "a folha editada fica"
+    );
+    assert_eq!(
+        olhar_da_vista(&projeto, vista_da_folha(&projeto, antiga)),
+        DirecaoCardeal::Sul,
+        "a janela certa continua a primeira"
+    );
+}
+
+#[test]
+fn folha_norte_com_vista_trocada_para_sul_avisa_a_folha_uma_vez() {
     let mut projeto = caderno_gerado();
     let antiga = folha_norte(&projeto);
     let vista = vista_da_folha(&projeto, antiga);
-    // A folha segue "Fachada Norte" e certa; a pessoa pôs a vista "Fachada Sul" (olhar norte).
+    // A pessoa troca a vista da folha: agora a folha "Fachada Norte" só mostra o sul, e o aviso é devido.
     editar_vista(
         &mut projeto,
         vista,
@@ -421,7 +492,7 @@ fn folha_norte_certa_com_vista_sul_editada_nao_avisa() {
         Some(DirecaoCardeal::Norte),
     );
     let res = regerar(&mut projeto);
-    assert_eq!(avisos_de_nome(&res.avisos), Vec::<String>::new());
+    assert_eq!(avisos_de_nome(&res.avisos), vec![AVISO_FOLHA.to_owned()]);
 }
 
 #[test]

@@ -512,7 +512,7 @@ fn avisos_do_nome_antigo_da_fachada(
             .iter()
             .find(|(_, o)| p.nome == velho(*o))
             .map(|(_, o)| *o);
-        let nome_novo_certo = fachadas.iter().any(|(n, o)| *n == novo(*o));
+        let nome_novo_certo = fachadas.iter().any(|(_, o)| p.nome == novo(*o));
         if let Some(olhar) = olhar_antigo
             && !nome_novo_certo
         {

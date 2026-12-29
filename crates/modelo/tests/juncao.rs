@@ -117,12 +117,14 @@ fn no_de_tres_paredes_do_j1_tem_os_tres_miolos_e_o_de_4000_menos_25() {
         .map(|m| m.ponto)
         .collect();
     assert_eq!(miolos.len(), 3, "miolos do nó J1: {miolos:?}");
-    assert!(
-        miolos
-            .iter()
-            .any(|m| perto(m.0, 4000.0) && perto(m.1, -25.0)),
-        "miolo (4000, -25) não achado: {miolos:?}"
-    );
+    assert!(avisos.is_empty(), "o nó J1 fecha sem aviso: {avisos:?}");
+    // Os três miolos são o mesmo ponto, (4000, -25).
+    for m in &miolos {
+        assert!(
+            perto(m.0, 4000.0) && perto(m.1, -25.0),
+            "miolo {m:?} diferente de (4000, -25): {miolos:?}"
+        );
+    }
 }
 
 #[test]

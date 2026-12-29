@@ -3,11 +3,11 @@
 //!
 //! Cada face para no lugar do encontro com a face da parede vizinha: em linha e opostas, a face
 //! para no nó; senão, a mesma conta da esquadria, face a face. O miolo do nó fica coberto por um
-//! triângulo por ponta (ver `parede::pecas_da_parede`), e cada degrau (o par em linha com os cantos
+//! triângulo por ponta (ver `juncao::pecas_da_parede`), e cada degrau (o par em linha com os cantos
 //! afastados) tem um triângulo, que é de uma das duas pontas (o dono). O miolo é, primeiro, o centro
 //! de área do polígono dos encontros; se as fatias não fecham, tenta-se o centro do núcleo. Se nenhum
 //! fecha, o nó volta ao código de antes e sai um aviso. Quem escolhe entre os dois é
-//! `parede::juntar_com`.
+//! `juncao::juntar_com`.
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;

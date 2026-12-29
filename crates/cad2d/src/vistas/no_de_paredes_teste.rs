@@ -2,7 +2,9 @@
 //! seis ordens, a cruz, o degrau, o lado de referência, os ângulos, a falha, a parede curta, o
 //! L, o T e a continuação, a porta no miolo, o vazio e o sorteio. Os números vêm do contrato J1.
 
-use modelo::{Ambiente, Fase, Id, LadoReferencia, Objeto, Parede, PontoPlanta, Projeto};
+use modelo::{
+    Ambiente, Fase, Id, IdQualquer, LadoReferencia, Objeto, Parede, PontoPlanta, Projeto,
+};
 
 use super::geo::{
     Pedaco, Poligono, TOL, area_com_sinal, area_dos_lacos_de_fora, contorno_da_uniao, cruz, dist,
@@ -969,4 +971,117 @@ fn sorteio_grupo_d_angulos_de_20_graus_espessuras_100_150_200_lados_misturados()
     eprintln!("sorteio (d): {falhas} de 300 nós não fecharam a conta");
     // Achado: 31 de 300 (10,3%), na regra de 15 graus. Teto = 31 + 2 pontos percentuais (6 nós).
     assert!(falhas <= 37, "{falhas} de 300");
+}
+
+/// Uma parede de `de` a `ate` no ambiente `amb`, 150 mm, `Centro`, inserida no projeto.
+fn parede_em(p: &mut Projeto, amb: Id<Ambiente>, de: (f64, f64), ate: (f64, f64)) -> Id<Parede> {
+    inserir(
+        p,
+        Parede {
+            ambiente: amb,
+            nivel: None,
+            inicio: PontoPlanta::novo(de.0, de.1),
+            fim: PontoPlanta::novo(ate.0, ate.1),
+            espessura: 150.0,
+            altura: 2700.0,
+            lado_referencia: LadoReferencia::Centro,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+            material_face_esquerda: None,
+            material_face_direita: None,
+        },
+    )
+}
+
+/// Os avisos da montagem e da junção, com código, objeto e texto exatos, na ordem da conta: a
+/// parede de comprimento zero sai primeiro (é da montagem); depois as duas pontas agudas (A e B,
+/// no mesmo ponto), em ordem de `Id`; depois a parede curta (C), que a junção põe por último.
+/// Os Ids são sorteados (UUID v4), então a expectativa ordena as agudas pelo `Id`.
+#[test]
+fn avisos_da_juncao_saem_com_codigo_objeto_texto_e_ordem() {
+    let mut p = Projeto::novo("t");
+    let amb = inserir(
+        &mut p,
+        Ambiente {
+            nome: "A".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+            codigo: 0,
+        },
+    );
+    // C vem primeiro na inserção, mas o `Id` é sorteado: o teste não depende dele.
+    let c = parede_em(&mut p, amb, (10000.0, 0.0), (10050.0, 0.0));
+    let _d = parede_em(&mut p, amb, (10050.0, 0.0), (10050.0, 3000.0));
+    let z = parede_em(&mut p, amb, (30000.0, 0.0), (30000.0, 1000.0));
+    let a = parede_em(&mut p, amb, (0.0, 0.0), (4000.0, 0.0));
+    let b = parede_em(&mut p, amb, (0.0, 0.0), (4000.0, 100.0));
+    // A parede Z entra com 1000 mm e vira de comprimento zero como num arquivo antigo.
+    let p = com_parede_de_comprimento_zero(&p, (30000.0, 0.0));
+
+    let (_, avisos) = juntadas(&p, true);
+
+    let agudo = "Junção de ângulo agudo demais (ou paralela): a ponta da parede ficou sem ajuste.";
+    let curta = "Parede curta demais para a junção: a ponta ficou sem ajuste.";
+    let mut agudas = [a, b];
+    agudas.sort();
+    let esperado: Vec<(CodigoDeAviso, Option<IdQualquer>, String)> = vec![
+        (
+            CodigoDeAviso::ParedeSemCorpo,
+            Some(IdQualquer::de(z)),
+            "Parede tem comprimento zero; ficou de fora da vista.".to_owned(),
+        ),
+        (
+            CodigoDeAviso::JuncaoAguda,
+            Some(IdQualquer::de(agudas[0])),
+            agudo.to_owned(),
+        ),
+        (
+            CodigoDeAviso::JuncaoAguda,
+            Some(IdQualquer::de(agudas[1])),
+            agudo.to_owned(),
+        ),
+        (
+            CodigoDeAviso::JuncaoAguda,
+            Some(IdQualquer::de(c)),
+            curta.to_owned(),
+        ),
+    ];
+    let obtidos: Vec<(CodigoDeAviso, Option<IdQualquer>, String)> = avisos
+        .iter()
+        .map(|x| (x.codigo, x.objeto, x.mensagem.clone()))
+        .collect();
+    assert_eq!(obtidos, esperado);
+}
+
+/// O projeto como um arquivo antigo, com a parede que começa em `inicio` de comprimento zero (a
+/// ponta final igual à inicial). A transação do usuário não deixa isso (R2 de `modelo`), mas abrir
+/// arquivo aceita. Troca a ponta no JSON, como o teste de comprimento zero da planta.
+fn com_parede_de_comprimento_zero(p: &Projeto, inicio: (f64, f64)) -> Projeto {
+    let mut json = serde_json::to_value(p).expect("serializa");
+    assert!(
+        zerar_a_ponta_final(&mut json, inicio),
+        "a parede não está no JSON"
+    );
+    serde_json::from_value(json).expect("o arquivo antigo abre")
+}
+
+fn zerar_a_ponta_final(v: &mut serde_json::Value, inicio: (f64, f64)) -> bool {
+    match v {
+        serde_json::Value::Object(m) => {
+            let comeca_ali = m.get("inicio").is_some_and(|i| {
+                i.get("x").and_then(|x| x.as_f64()) == Some(inicio.0)
+                    && i.get("y").and_then(|y| y.as_f64()) == Some(inicio.1)
+            });
+            if m.contains_key("lado_referencia") && m.contains_key("espessura") && comeca_ali {
+                let ponta = m["inicio"].clone();
+                m.insert("fim".into(), ponta);
+                return true;
+            }
+            m.values_mut().any(|x| zerar_a_ponta_final(x, inicio))
+        }
+        serde_json::Value::Array(a) => a.iter_mut().any(|x| zerar_a_ponta_final(x, inicio)),
+        _ => false,
+    }
 }

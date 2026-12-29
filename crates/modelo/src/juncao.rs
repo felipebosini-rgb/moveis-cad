@@ -2,7 +2,6 @@
 //! (esquadria) e em T (encosto), o nó de três ou mais paredes e a divisão da parede em peças entre
 //! os vãos. A planta (`cad2d`) e o 3D (`vista3d`) usam a mesma conta.
 //!
-//!
 //! # Convenção (a mesma do pacote `quantitativos` e do IFC)
 //!
 //! `u` é a direção do eixo (do início para o fim) e `n = (-u.y, u.x)` a normal à esquerda. As
@@ -18,7 +17,7 @@
 //! parede forma um **T** (a ponta termina na face da outra parede que está do seu lado). Mais de
 //! uma candidata na mesma ponta: vale a primeira por `Id` (as outras sobrepõem-se e o contorno da
 //! união resolve). Três ou mais pontas no mesmo ponto formam um nó, resolvido à parte em
-//! `no_de_paredes`: cada face para no encontro e o miolo do nó ganha um triângulo por ponta; se a
+//! `juncao::no`: cada face para no encontro e o miolo do nó ganha um triângulo por ponta; se a
 //! conta não fecha, o nó volta ao código de antes, com aviso. Esquadria que passa de 20
 //! espessuras (ângulo agudo demais) ou que consome a parede curta fica sem ajuste, com aviso.
 

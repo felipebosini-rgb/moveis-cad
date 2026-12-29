@@ -453,6 +453,9 @@ pub struct PontoDaCota {
     pub ponto: Ponto2D,
     /// `Captura::entidade` do ponto clicado.
     pub entidade: Option<Id<Entidade2D>>,
+    /// Ponto de um objeto do projeto (parede, abertura, móvel) capturado na planta: a ponta da
+    /// cota segue esse objeto (ver `ligacao_do_ponto_na_planta`). `None` se não houve.
+    pub objeto: Option<modelo::LigacaoObjeto>,
 }
 
 impl PontoDaCota {
@@ -460,6 +463,7 @@ impl PontoDaCota {
         PontoDaCota {
             ponto,
             entidade: None,
+            objeto: None,
         }
     }
 }
@@ -620,9 +624,18 @@ fn ligar(
     {
         let pontos = pontos_da_entidade(&e.forma);
         let tol = tolerancia_de_coincidencia(ponto.ponto);
-        if let Some(i) = pontos.iter().position(|q| dist(*q, ponto.ponto) <= tol) {
-            return ligacao_do_ponto(e, i);
+        if let Some(i) = pontos.iter().position(|q| dist(*q, ponto.ponto) <= tol)
+            && let Some(l) = ligacao_do_ponto(e, i)
+        {
+            return Some(l);
         }
+    }
+    if let Some(objeto) = ponto.objeto {
+        return Some(modelo::LigacaoCota {
+            objeto: Some(objeto),
+            ponto: v3(ponto.ponto),
+            ..modelo::LigacaoCota::default()
+        });
     }
     ligacao_da_posicao(lista, cota, ponta)
 }

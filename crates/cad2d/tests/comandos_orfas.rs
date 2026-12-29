@@ -27,10 +27,12 @@ fn cotar(d: &mut Documento2D, id: Id<Entidade2D>, a: (f64, f64), b: (f64, f64)) 
         PontoDaCota {
             ponto: p(a.0, a.1),
             entidade: Some(id),
+            objeto: None,
         },
         PontoDaCota {
             ponto: p(b.0, b.1),
             entidade: Some(id),
+            objeto: None,
         },
         p((a.0 + b.0) / 2.0, a.1 - 20.0),
         "Standard",

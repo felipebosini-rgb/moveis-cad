@@ -366,26 +366,32 @@ pub fn executar_lote_em(
     };
     match desenho {
         Some(id) => {
+            // A partida é o desenho religado às posições atuais do projeto (o religado da vista, ou o do
+            // desenho livre do projeto), ou o gravado. Os comandos rodam nela ANTES da transação: se nada
+            // muda, nada é gravado (nem a religação).
+            let (partida, de_planta) = partida_da_edicao(mundo.projeto, id, &destino, religado)?;
+            let mut copia = partida;
             let mut mem = memoria.clone();
-            let religado = religado;
-            let resultado = mundo.transacao(nome, |tx| {
-                let aplicado = tx.alterar(id, |d: &mut Desenho2D| {
-                    if let Some(r) = &religado {
-                        // A religação das cotas (e a convenção da escala) entram junto do comando.
-                        d.documento = r.clone();
-                    }
-                    aplicar_lote(&mut d.documento, comandos, &ctx, &mut mem)
-                })?;
-                // Desenho feito direto na folha de uma prancha do caderno gerado: a prancha
-                // passa a editada na mesma transação, para a próxima geração não a substituir.
-                if let (true, Some(prancha)) = (aplicado.mudou, prancha_do_papel) {
-                    cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
-                }
-                Ok(aplicado)
-            })?;
+            let resultado = aplicar_lote(&mut copia, comandos, &ctx, &mut mem);
             if !resultado.mudou {
                 return Err(texto_da_recusa(&resultado));
             }
+            if de_planta {
+                // A cota ligada que a pessoa moveu fica solta (ver `soltar_cotas_arrastadas`).
+                cad2d::vistas::soltar_cotas_arrastadas(mundo.projeto, &mut copia);
+            }
+            let prancha = prancha_do_papel;
+            mundo.transacao(nome, |tx| {
+                tx.alterar(id, |d: &mut Desenho2D| {
+                    d.documento = copia;
+                })?;
+                // Desenho feito direto na folha de uma prancha do caderno gerado: a prancha
+                // passa a editada na mesma transação, para a próxima geração não a substituir.
+                if let Some(prancha) = prancha {
+                    cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
+                }
+                Ok(())
+            })?;
             *memoria = mem;
             Ok(Executado {
                 desenho: id,
@@ -420,6 +426,50 @@ pub fn executar_lote_em(
                 avisos: resultado.avisos,
             })
         }
+    }
+}
+
+/// O documento de partida de uma edição de desenho gravado, e se é desenho de planta (onde a cota
+/// ligada a objeto se solta quando a pessoa a move). No destino vista, o `religado` da vista; no
+/// livre do projeto, o religado às posições atuais; senão, o gravado.
+fn partida_da_edicao(
+    projeto: &Projeto,
+    id: Id<Desenho2D>,
+    destino: &DestinoDoLote,
+    religado_da_vista: Option<Documento2D>,
+) -> Result<(Documento2D, bool), String> {
+    let d = projeto
+        .desenhos()
+        .obter(id)
+        .ok_or_else(|| "O desenho não existe mais.".to_owned())?;
+    let partida = match destino {
+        DestinoDoLote::Vista { .. } => religado_da_vista.unwrap_or_else(|| d.documento.clone()),
+        DestinoDoLote::Livre(_) if desenho_livre_do_projeto(d) => {
+            cad2d::vistas::desenho_livre_religado(projeto, &d.documento)
+                .unwrap_or_else(|| d.documento.clone())
+        }
+        _ => d.documento.clone(),
+    };
+    Ok((partida, e_desenho_de_planta(projeto, d)))
+}
+
+/// O desenho livre do projeto (dono projeto e origem livre), o que a planta edita.
+fn desenho_livre_do_projeto(d: &Desenho2D) -> bool {
+    matches!(d.dono, DonoDesenho::Projeto) && d.origem == modelo::OrigemDesenho::Livre
+}
+
+/// O desenho é de planta: o livre do projeto, ou o de uma vista de planta (não o de corte, o de
+/// elevação nem o de papel).
+pub(super) fn e_desenho_de_planta(projeto: &Projeto, d: &Desenho2D) -> bool {
+    match &d.dono {
+        DonoDesenho::Projeto => d.origem == modelo::OrigemDesenho::Livre,
+        DonoDesenho::Vista { vista } => projeto.obter(*vista).is_some_and(|v| {
+            matches!(
+                v.tipo,
+                modelo::TipoDaVista::Planta { .. } | modelo::TipoDaVista::PlantaDoCaderno { .. }
+            )
+        }),
+        _ => false,
     }
 }
 

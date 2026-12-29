@@ -3069,10 +3069,16 @@ await bloco('C3 porta e janela com o dedo no iPhone', async (contexto, erros) =>
   await desfazer(pagina);
   confere((await quantas()) === 0, '(C3) Desfazer tira a porta do toque demorado');
 
-  // Arco junto do canto (a parede da direita, x = 2000, com o arco a 125 mm da parede de baixo): a porta nasce na
-  // parede que foi desenhada, a da direita, e não na de baixo.
+  // Arco junto do canto: 800 mm ao longo da parede da direita (x = 2000, de y -1300 a -500, a 125 mm da parede de
+  // baixo) e 1080 mm de altura para dentro da sala (o vértice do arco fica em x = 920). A porta nasce na parede
+  // que foi desenhada, a da direita, e não na de baixo.
   await ferramenta(pagina, 'Porta').click();
-  await tracar(pagina, arcoEntre([2000, -1300], [2000, -900], 270, true), { tipo: 'touch', id: 7 });
+  // Meia elipse montada aqui: 24 segmentos, semieixo 400 ao longo da parede (de y -1300 a -500) e 1080 para dentro.
+  const meiaElipse = Array.from({ length: 25 }, (_, i) => {
+    const f = (Math.PI * i) / 24;
+    return [2000 - 1080 * Math.sin(f), -900 - 400 * Math.cos(f)];
+  });
+  await tracar(pagina, meiaElipse, { tipo: 'touch', id: 7 });
   await pagina.waitForSelector('section[aria-label="Porta na parede"]', { timeout: 5_000 }).catch(() => {});
   await fecharPainelDaAbertura(pagina);
   const noCanto = await exportarProjeto(pagina);
@@ -3080,6 +3086,7 @@ await bloco('C3 porta e janela com o dedo no iPhone', async (contexto, erros) =>
   confere(Boolean(portaDoCanto), '(C3) o arco junto do canto cria uma porta');
   const paredeDaPorta = portaDoCanto ? noCanto.paredes[portaDoCanto.parede] : null;
   confere(Boolean(paredeDaPorta) && Math.abs(paredeDaPorta.inicio.x - 2000) < 50 && Math.abs(paredeDaPorta.fim.x - 2000) < 50, `(C3) a porta do canto nasce na parede da direita, não na de baixo (${JSON.stringify(paredeDaPorta && [paredeDaPorta.inicio, paredeDaPorta.fim])})`);
+  confere(Boolean(portaDoCanto) && Math.abs(portaDoCanto.largura - 800) <= 50, `(C3) o arco de 800 por 1080 vira porta de 800 (${portaDoCanto && portaDoCanto.largura})`);
 }, { width: 402, height: 874 });
 
 await bloco('PR6b obra do desktop sem nível: arco vira porta sem criar nível', async (contexto, erros) => {

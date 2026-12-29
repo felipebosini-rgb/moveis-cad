@@ -593,10 +593,11 @@ fn simbolo_com_dobradica_no_canto_nos_dois_sentidos() {
     }
 }
 
-/// (F) Traço de (3700, -200) a (3700, 200): é a parede A, e a largura é a do modelo (800 para a porta).
+/// Traço de (3700, -200) a (3700, 200), no canto: é a parede A (a B fica a 225 mm, e o traço é perpendicular a
+/// ela), e a largura é a do modelo (800 para a porta).
 #[test]
 fn traco_curto_perpendicular_usa_a_largura_do_modelo() {
-    let (mut c, _) = muro(LadoReferencia::Centro);
+    let (mut c, a, _) = canto();
     let (id, _) = inserir_pelo_arraste(
         &mut c.projeto,
         c.nivel,
@@ -606,6 +607,7 @@ fn traco_curto_perpendicular_usa_a_largura_do_modelo() {
         Fase::Existente,
     )
     .expect("porta");
+    assert_eq!(abertura_de(&c, id).parede, a);
     assert_eq!(abertura_de(&c, id).largura, 800.0);
 }
 
@@ -809,4 +811,367 @@ fn parede_invertida_e_a_30_graus_dao_a_mesma_abertura_no_mundo() {
             "{rotulo}: dobradiça {dobradica:?} contra {esperada:?}"
         );
     }
+}
+
+/// (F) Fatia fechada no canto: a folha de (3850, 0) a (3850, 850), o arco até (3050, 0) e a volta a (3850, 0). Não
+/// atravessa parede nenhuma; o empate é pela distância média das amostras perto, e a A ganha. Porta de 800 na A.
+#[test]
+fn fatia_fechada_no_canto_vai_para_a_a() {
+    let mut fatia = simbolo_no_canto();
+    fatia.push(pt(3850.0, 0.0));
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &fatia,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta da fatia");
+    assert_eq!(abertura_de(&c, id).parede, a);
+    assert_eq!(abertura_de(&c, id).largura, 800.0);
+}
+
+/// (F) Retângulo apoiado na A, de x 2900 a 3800 e y 0 a 1080, fechado e perto do canto: porta de 900 na A.
+#[test]
+fn retangulo_apoiado_fechado_vai_para_a_a() {
+    let apoiado = vec![
+        pt(2900.0, 0.0),
+        pt(3800.0, 0.0),
+        pt(3800.0, 1080.0),
+        pt(2900.0, 1080.0),
+        pt(2900.0, 0.0),
+    ];
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &apoiado,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do retângulo apoiado");
+    assert_eq!(abertura_de(&c, id).parede, a);
+    assert_eq!(abertura_de(&c, id).largura, 900.0);
+}
+
+/// (F) Retângulo mal fechado, centrado na A: começa em (3850, 490), dá a volta (x de 2950 a 3850, y de -490 a 490)
+/// e termina em (3850, 140). As pontas estão a 350 mm, mais que o raio, mas menos de 20% do comprimento: é fechado,
+/// atravessa a A, e a porta é de 900 na A.
+#[test]
+fn retangulo_mal_fechado_centrado_na_a_vai_para_a_a() {
+    let mal_fechado = vec![
+        pt(3850.0, 490.0),
+        pt(2950.0, 490.0),
+        pt(2950.0, -490.0),
+        pt(3850.0, -490.0),
+        pt(3850.0, 140.0),
+    ];
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &mal_fechado,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do retângulo mal fechado");
+    assert_eq!(abertura_de(&c, id).parede, a);
+    assert_eq!(abertura_de(&c, id).largura, 900.0);
+}
+
+/// (F) Aberturas vizinhas: porta de 1000 a 1800 e janela de 2650 a 3850. O arraste de 1800 a 2700 cobre 900 da folga
+/// de 1800 a 2650 (850, 94% do traço): recorta a ela. Largura 850, posição 1800.
+#[test]
+fn arraste_recorta_a_folga_livre_entre_as_aberturas() {
+    let (mut c, id_parede) = muro(LadoReferencia::Centro);
+    abertura(&mut c, id_parede, TipoAbertura::Porta, 1000.0, 800.0);
+    abertura(&mut c, id_parede, TipoAbertura::Janela, 2650.0, 1200.0);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(1800.0, 0.0), pt(2700.0, 0.0)],
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta na folga");
+    let nova = abertura_de(&c, id);
+    assert_eq!(nova.largura, 850.0);
+    assert!(
+        (nova.posicao - 1800.0).abs() <= 1.0,
+        "posição {}",
+        nova.posicao
+    );
+}
+
+/// (F) Aberturas vizinhas: o traço de 1100 a 3700 cobre as duas aberturas e nenhuma folga cobre 75% dele. A janela
+/// de 2600 não cabe em folga nenhuma: recusa com "Não há espaço livre nesse trecho da parede.", e o projeto não muda.
+#[test]
+fn arraste_sobre_as_duas_aberturas_recusa_sem_mudar() {
+    let (mut c, id_parede) = muro(LadoReferencia::Centro);
+    abertura(&mut c, id_parede, TipoAbertura::Porta, 1000.0, 800.0);
+    abertura(&mut c, id_parede, TipoAbertura::Janela, 2650.0, 1200.0);
+    let antes = c.projeto.clone();
+    let r = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(1100.0, 0.0), pt(3700.0, 0.0)],
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    );
+    assert_eq!(
+        r.err().as_deref(),
+        Some("Não há espaço livre nesse trecho da parede.")
+    );
+    assert_eq!(c.projeto, antes);
+}
+
+/// (F) Aberturas vizinhas: traço de 1000 a 1800, que é a porta existente. A folga que cabe mais perto (de 200 a
+/// 1000) não toca o traço, e a de 1800 a 2650 também não: recusa com a mensagem de espaço livre, sem mudar.
+#[test]
+fn arraste_sem_sobreposicao_com_o_traco_recusa_sem_mudar() {
+    let (mut c, id_parede) = muro(LadoReferencia::Centro);
+    abertura(&mut c, id_parede, TipoAbertura::Porta, 1000.0, 800.0);
+    abertura(&mut c, id_parede, TipoAbertura::Janela, 2650.0, 1200.0);
+    let antes = c.projeto.clone();
+    let r = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(1000.0, 0.0), pt(1800.0, 0.0)],
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    );
+    assert_eq!(
+        r.err().as_deref(),
+        Some("Não há espaço livre nesse trecho da parede.")
+    );
+    assert_eq!(c.projeto, antes);
+}
+
+/// (F) Arrasto de 900 mm entre duas perpendiculares a 1050 (x = 1000 e x = 2050) em uma parede a 30 graus: o vão é
+/// de 900, e não de 850 por causa do arredondamento de um espaço livre de 899,999…
+#[test]
+fn vao_de_900_entre_perpendiculares_a_30_graus_da_900() {
+    let mut c = cena();
+    let a = parede(
+        &mut c,
+        pt(0.0, 0.0),
+        girado(pt(4000.0, 0.0), 30.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        girado(pt(1000.0, 0.0), 30.0),
+        girado(pt(1000.0, 2000.0), 30.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        girado(pt(2050.0, 0.0), 30.0),
+        girado(pt(2050.0, 2000.0), 30.0),
+        LadoReferencia::Centro,
+    );
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[girado(pt(1000.0, 0.0), 30.0), girado(pt(2050.0, 0.0), 30.0)],
+        RAIO,
+        &ModeloDeAbertura::vao(),
+        Fase::Existente,
+    )
+    .expect("vão entre as perpendiculares");
+    assert_eq!(abertura_de(&c, id).parede, a);
+    assert_eq!(abertura_de(&c, id).largura, 900.0);
+}
+
+/// (F) U reto: sobe 1080 de (1000, 0) a (1000, 1080), atravessa até (2000, 1080) e desce até (2000, 0). A ponta da
+/// folha é a de cima (ela está a 1080), mas a aresta de cima inteira (de 1000 a 2000) está nos dois quartos: não é
+/// um quarto só, então a dobradiça é onde o traço começou, em 1000.
+#[test]
+fn u_reto_tem_dobradica_onde_o_traco_comeca() {
+    let (mut c, _) = muro(LadoReferencia::Centro);
+    let u = vec![
+        pt(1000.0, 0.0),
+        pt(1000.0, 1080.0),
+        pt(2000.0, 1080.0),
+        pt(2000.0, 0.0),
+    ];
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &u,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do U");
+    assert!(perto(dobradica_no_mundo(&c, id), pt(1000.0, 0.0), 1.0));
+}
+
+/// (F) Traço fechado que atravessa a parede escolhida: abre para o lado de referência, mesmo com o retângulo
+/// deslocado 5 mm para cada lado de referência.
+#[test]
+fn fechado_que_atravessa_abre_para_o_lado_de_referencia() {
+    for lado in LADOS {
+        let (mut c, _) = muro(lado);
+        let deslocado = vec![
+            pt(2800.0, -485.0),
+            pt(3700.0, -485.0),
+            pt(3700.0, 495.0),
+            pt(2800.0, 495.0),
+            pt(2800.0, -485.0),
+        ];
+        let (id, _) = inserir_pelo_arraste(
+            &mut c.projeto,
+            c.nivel,
+            &deslocado,
+            RAIO,
+            &ModeloDeAbertura::porta(),
+            Fase::Existente,
+        )
+        .expect("porta do retângulo");
+        let sentido = abertura_de(&c, id).sentido.expect("porta tem sentido");
+        assert!(sentido.abre_para_referencia, "{lado:?}");
+    }
+}
+
+/// Traço com tremor do dedo, determinado: cada segmento de `pontos` vira `por_segmento` amostras (interpoladas),
+/// e cada amostra (inclusive as pontas) sai de ±19 mm em x e em y. Gerador congruente simples, sem dependência.
+fn tremido(pontos: &[PontoPlanta], por_segmento: usize) -> Vec<PontoPlanta> {
+    let mut estado: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut ruido = move || {
+        estado = estado
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (estado >> 11) as f64 / (1_u64 << 53) as f64 * 38.0 - 19.0
+    };
+    let mut saida = Vec::new();
+    for p in pontos.windows(2) {
+        for i in 0..por_segmento {
+            let t = i as f64 / por_segmento as f64;
+            let (x, y) = (
+                p[0].x + (p[1].x - p[0].x) * t,
+                p[0].y + (p[1].y - p[0].y) * t,
+            );
+            saida.push(pt(x + ruido(), y + ruido()));
+        }
+    }
+    let ultimo = pontos[pontos.len() - 1];
+    saida.push(pt(ultimo.x + ruido(), ultimo.y + ruido()));
+    saida
+}
+
+/// (F) Meia elipse de 800 por 1080 junto da B, na A, com 301 amostras e tremor de ±19 mm: é traço aberto, e a
+/// porta é de 800 (tolerância 50) na parede A. Com a regra do comprimento, o tremor a fechava e a porta ia para
+/// outra parede.
+#[test]
+fn meia_elipse_com_tremor_continua_aberta_e_vai_para_a_a() {
+    let (mut c, a, _) = canto();
+    let pontos = tremido(&arco(3100.0, 3900.0, 1080.0, 60), 5);
+    assert_eq!(pontos.len(), 301);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &pontos,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta com tremor");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert!((ab.largura - 800.0).abs() <= 50.0, "largura {}", ab.largura);
+}
+
+/// (F) O retângulo mal fechado centrado na A (2950 a 3850, de y -490 a 490, pontas em 3850, 490 e 140), com
+/// 301 amostras e o mesmo tremor de ±19 mm: vai para a A, com largura de 900 (tolerância 50).
+#[test]
+fn retangulo_mal_fechado_com_tremor_vai_para_a_a() {
+    let mal_fechado = vec![
+        pt(3850.0, 490.0),
+        pt(2950.0, 490.0),
+        pt(2950.0, -490.0),
+        pt(3850.0, -490.0),
+        pt(3850.0, 140.0),
+    ];
+    let (mut c, a, _) = canto();
+    let pontos = tremido(&mal_fechado, 75);
+    assert_eq!(pontos.len(), 301);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &pontos,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do retângulo com tremor");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert!((ab.largura - 900.0).abs() <= 50.0, "largura {}", ab.largura);
+}
+
+/// (F) Sala do navegador: paredes em x = 1961 e x = -2033, y = -1483 e y = 1518. Meia elipse de 800 ao longo da
+/// parede da direita (de y -1300 a -500) e 1080 para dentro da sala, com 301 amostras e tremor de ±19 mm.
+fn sala_de_canto() -> (Cena, Id<Parede>) {
+    let mut c = cena();
+    let direita = parede(
+        &mut c,
+        pt(1961.0, -1483.0),
+        pt(1961.0, 1518.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        pt(-2033.0, 1518.0),
+        pt(-2033.0, -1483.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        pt(-2033.0, -1483.0),
+        pt(1961.0, -1483.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        pt(1961.0, 1518.0),
+        pt(-2033.0, 1518.0),
+        LadoReferencia::Centro,
+    );
+    (c, direita)
+}
+
+/// (F) A meia elipse de 800 por 1080 junto do canto da sala do navegador, com tremor, vai para a parede da direita
+/// e a porta é de 800 (tolerância 50). É o caso que o navegador mostrou indo para a parede de baixo.
+#[test]
+fn meia_elipse_de_canto_com_tremor_vai_para_a_parede_da_direita() {
+    let (mut c, direita) = sala_de_canto();
+    let meio = (-1300.0 + -500.0) / 2.0;
+    let contorno: Vec<PontoPlanta> = (0..=60)
+        .map(|i| {
+            let f = std::f64::consts::PI * i as f64 / 60.0;
+            pt(1961.0 - 1080.0 * f.sin(), meio - 400.0 * f.cos())
+        })
+        .collect();
+    let pontos = tremido(&contorno, 5);
+    assert_eq!(pontos.len(), 301);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &pontos,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do arco de canto com tremor");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, direita, "parede {:?}", ab.parede);
+    assert!((ab.largura - 800.0).abs() <= 50.0, "largura {}", ab.largura);
 }

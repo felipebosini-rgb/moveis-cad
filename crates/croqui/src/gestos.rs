@@ -1064,21 +1064,31 @@ struct CandidataDoArraste<'a> {
     smax: f64,
 }
 
-/// Entre duas candidatas. Traço fechado: a parede que o traço atravessa ganha. Traço aberto: a menor soma das
-/// distâncias das pontas ao corpo ganha. Empate (até 1e-6): a de maior extensão perto, a de menor distância média,
-/// e depois a de menor `Id`.
+/// Entre duas candidatas. Traço fechado: a que o traço atravessa, depois a menor distância média das amostras
+/// perto, depois a maior extensão, depois o menor `Id`. Traço aberto: a menor soma das distâncias das pontas ao
+/// corpo, depois a maior extensão, a menor distância média e o menor `Id`. Empate: até 1e-6.
 fn melhor_candidata_do_arraste<'a>(
     a: CandidataDoArraste<'a>,
     b: CandidataDoArraste<'a>,
     fechado: bool,
 ) -> CandidataDoArraste<'a> {
+    let media_diferente = (a.media - b.media).abs() > 1e-6;
+    let extensao_diferente = (a.ext_perto - b.ext_perto).abs() > 1e-6;
     let vence_b = if fechado && a.atravessa != b.atravessa {
         b.atravessa
     } else if !fechado && (a.pontas - b.pontas).abs() > 1e-6 {
         b.pontas < a.pontas
-    } else if (a.ext_perto - b.ext_perto).abs() > 1e-6 {
+    } else if fechado {
+        if media_diferente {
+            b.media < a.media
+        } else if extensao_diferente {
+            b.ext_perto > a.ext_perto
+        } else {
+            b.w.id < a.w.id
+        }
+    } else if extensao_diferente {
         b.ext_perto > a.ext_perto
-    } else if (a.media - b.media).abs() > 1e-6 {
+    } else if media_diferente {
         b.media < a.media
     } else {
         b.w.id < a.w.id
@@ -1086,11 +1096,12 @@ fn melhor_candidata_do_arraste<'a>(
     if vence_b { b } else { a }
 }
 
-/// O traço é fechado se as duas pontas estão a até `raio` uma da outra e ele tem pelo menos 4 × `raio` de
-/// comprimento. Senão é aberto.
+/// O traço é fechado se a diagonal D da caixa do traço é ≥ 1,5 × `raio` e a distância entre as pontas é ≤ o maior
+/// entre `raio` e D / 3. O comprimento não entra: o tremor do dedo o infla. Senão é aberto.
 fn traco_fechado(pontos: &[PontoPlanta], raio: f64) -> bool {
-    let comprimento: f64 = pontos.windows(2).map(|p| dist(p[0], p[1])).sum();
-    dist(pontos[0], pontos[pontos.len() - 1]) <= raio && comprimento >= 4.0 * raio
+    let diagonal = diagonal_da_caixa(pontos);
+    let pontas = dist(pontos[0], pontos[pontos.len() - 1]);
+    diagonal >= 1.5 * raio && pontas <= raio.max(diagonal / 3.0)
 }
 
 /// As paredes que o traço encosta, com o que `melhor_candidata_do_arraste` precisa.
@@ -1140,17 +1151,49 @@ fn candidatas_do_arraste<'a>(
     saida
 }
 
-/// A largura e o centro (mm ao longo da parede). O recorte é o trecho da parede que mais cobre `[smin, smax]` (empate:
-/// o primeiro), limitado ao espaço livre dele. Sem sobreposição positiva, o centro é `(smin + smax) / 2` e a largura
-/// é a do modelo. Recortado de menos de 300 mm: a largura é a do modelo, no centro do recortado. Senão, a largura é
-/// o recortado arredondado, e, se passa do espaço livre do trecho, o maior múltiplo de 50 mm que cabe.
-fn largura_e_centro(
+/// Os intervalos livres de `[a, b]` (mm ao longo da parede), sem as aberturas `ocupados`.
+fn folgas_livres(a: f64, b: f64, ocupados: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut no_trecho: Vec<(f64, f64)> = ocupados
+        .iter()
+        .copied()
+        .filter(|&(o0, o1)| o1 > a && o0 < b)
+        .collect();
+    no_trecho.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut folgas = Vec::new();
+    let mut cursor = a;
+    for (o0, o1) in no_trecho {
+        if o0 > cursor {
+            folgas.push((cursor, o0));
+        }
+        cursor = cursor.max(o1);
+    }
+    if b > cursor {
+        folgas.push((cursor, b));
+    }
+    folgas
+}
+
+/// O recorte do traço na parede: a largura e o centro (mm ao longo da parede), e o trecho do espaço livre em que ele
+/// cai. `pelo_recorte` é falso quando a largura é a do modelo (traço curto ou sem sobreposição).
+struct RecorteDoArraste {
+    largura: f64,
+    centro: f64,
+    pelo_recorte: bool,
+    trecho: (f64, f64),
+}
+
+/// O recorte. O trecho da parede que mais cobre `[smin, smax]` (empate: o primeiro) dá o espaço; o traço é cortado
+/// a ele. Sem sobreposição positiva, o centro é `(smin + smax) / 2` e a largura é a do modelo. Recortado de menos de
+/// 300 mm: a largura é a do modelo, no centro do recortado. Senão, se uma folga livre (sem as aberturas) cobre 75%
+/// ou mais do recortado, o recorte passa a ser essa folga. A largura é o recortado arredondado ao passo, limitado
+/// ao espaço livre (com a folga [`itens::FOLGA_MM`] antes do arredondamento para baixo).
+fn recorte_do_arraste(
     rede: &Rede,
+    ocupados: &[(f64, f64)],
     w: &ParedeDaRede,
-    smin: f64,
-    smax: f64,
+    (smin, smax): (f64, f64),
     largura_do_modelo: f64,
-) -> (f64, f64) {
+) -> RecorteDoArraste {
     let mut melhor: Option<(f64, f64, f64)> = None;
     for t in rede.trechos().iter().filter(|t| t.parede == w.id) {
         let e = itens::espaco_do_trecho(rede, *t);
@@ -1163,29 +1206,52 @@ fn largura_e_centro(
             melhor = Some((sobre, e.a, e.b));
         }
     }
-    match melhor {
-        Some((sobre, a, b)) if sobre > 0.0 => {
-            let (ra, rb) = (smin.max(a), smax.min(b));
-            let centro = (ra + rb) / 2.0;
-            let recortado = rb - ra;
-            if recortado < EXTENSAO_MINIMA_DO_ARRASTE_MM {
-                (largura_do_modelo, centro)
-            } else {
-                let mut largura = arredondar(recortado);
-                if largura > b - a {
-                    largura = ((b - a) / PASSO_DO_TAMANHO_MM).floor() * PASSO_DO_TAMANHO_MM;
-                }
-                (largura, centro)
-            }
-        }
-        _ => (largura_do_modelo, (smin + smax) / 2.0),
+    let (a, b) = melhor.map_or((0.0, 0.0), |(_, a, b)| (a, b));
+    let sem_recorte = |centro: f64| RecorteDoArraste {
+        largura: largura_do_modelo,
+        centro,
+        pelo_recorte: false,
+        trecho: (a, b),
+    };
+    let Some(_) = melhor.filter(|(s, _, _)| *s > 0.0) else {
+        return sem_recorte((smin + smax) / 2.0);
+    };
+    let (ra, rb) = (smin.max(a), smax.min(b));
+    let recortado = rb - ra;
+    if recortado < EXTENSAO_MINIMA_DO_ARRASTE_MM {
+        return sem_recorte((ra + rb) / 2.0);
+    }
+    let maior_folga = folgas_livres(a, b, ocupados)
+        .into_iter()
+        .map(|(g0, g1)| (g1.min(rb) - g0.max(ra), g0, g1))
+        .fold(None, |acc: Option<(f64, f64, f64)>, c| match acc {
+            Some(x) if x.0 >= c.0 => Some(x),
+            _ => Some(c),
+        });
+    let (mut ra, mut rb, mut espaco) = (ra, rb, (a, b));
+    if let Some((_, g0, g1)) = maior_folga.filter(|(c, _, _)| *c >= 0.75 * recortado) {
+        ra = ra.max(g0);
+        rb = rb.min(g1);
+        espaco = (g0, g1);
+    }
+    let livre = espaco.1 - espaco.0;
+    let mut largura = arredondar(rb - ra);
+    if largura > livre + itens::FOLGA_MM {
+        largura = ((livre + itens::FOLGA_MM) / PASSO_DO_TAMANHO_MM).floor() * PASSO_DO_TAMANHO_MM;
+    }
+    RecorteDoArraste {
+        largura,
+        centro: (ra + rb) / 2.0,
+        pelo_recorte: true,
+        trecho: (a, b),
     }
 }
 
 /// A dobradiça e o lado em que a folha abre (porta). A dobradiça fica do lado em que o traço começou (o s da
-/// primeira amostra, limitado). No traço aberto, se a amostra mais longe da face passa de `raio` e o s dela está
-/// no primeiro ou no último quarto de [smin, smax], a dobradiça é essa ponta (a ponta da folha desenhada). A
-/// folha abre para o lado dessa amostra se ela sai da face por mais de `raio / 2`; senão, para o lado de referência.
+/// primeira amostra, limitado). No traço aberto, a exceção: se a amostra mais longe da face passa de `raio` e
+/// TODAS as amostras a até 5% dessa distância estão na mesma faixa de ponta de [smin, smax] (35% de cada ponta),
+/// a dobradiça é a ponta da folha desenhada. A folha abre para o lado dessa amostra se ela sai da face por mais
+/// de `raio / 2`; senão, para o lado de referência. Traço fechado que atravessa a parede: o lado de referência.
 fn sentido_do_arraste(
     w: &ParedeDaRede,
     amostras: &[PontoPlanta],
@@ -1193,6 +1259,7 @@ fn sentido_do_arraste(
     fechado: bool,
     (smin, smax): (f64, f64),
     s_centro: f64,
+    atravessa: bool,
 ) -> SentidoAbertura {
     let (lo, hi) = w.faixa_do_corpo();
     let meio = (lo + hi) / 2.0;
@@ -1202,30 +1269,42 @@ fn sentido_do_arraste(
         .iter()
         .copied()
         .max_by(|p, q| lateral(*p).total_cmp(&lateral(*q)));
-    let quarto = (smax - smin) / 4.0;
+    let faixa_da_ponta = (smax - smin) * 0.35;
     let mut s_dobradica = s_de(amostras[0]);
     if let Some(p) = mais_longe.filter(|p| !fechado && lateral(*p) > raio) {
-        let s = s_de(p);
-        if s <= smin + quarto || s >= smax - quarto {
-            s_dobradica = s;
+        let limite = 0.95 * lateral(p);
+        let na_ponta: Vec<f64> = amostras
+            .iter()
+            .filter(|q| lateral(**q) >= limite)
+            .map(|q| s_de(*q))
+            .collect();
+        let no_inicio = na_ponta.iter().all(|s| *s <= smin + faixa_da_ponta);
+        let no_fim = na_ponta.iter().all(|s| *s >= smax - faixa_da_ponta);
+        if no_inicio || no_fim {
+            s_dobradica = s_de(p);
         }
     }
-    let abre_para_mais = match mais_longe {
-        Some(p) if lateral(p) > raio / 2.0 => no_eixo(w, p).1 > meio,
-        _ => w.lado != LadoReferencia::Direito,
+    let abre_para_mais = if !fechado || !atravessa {
+        match mais_longe {
+            Some(p) if lateral(p) > raio / 2.0 => no_eixo(w, p).1 > meio,
+            _ => w.lado != LadoReferencia::Direito,
+        }
+    } else {
+        w.lado != LadoReferencia::Direito
     };
     sentido_da_porta(w, s_centro, s_dobradica, abre_para_mais)
 }
 
 /// Porta, janela ou vão pelo arraste do dedo: o traço (reta, arco ou retângulo) junto da parede vira a abertura,
-/// com a largura do recorte do traço no espaço livre da parede (ver [`largura_e_centro`]). O botão já disse o que
-/// é; a forma do traço não importa. `pontos` são o traço em mm, `raio` é a distância (mm) para o traço estar junto
-/// da parede. A parede é escolhida pelo traço inteiro: se é fechado (ver [`traco_fechado`]), a parede que ele
-/// atravessa; se é aberto, a de menor soma das distâncias das duas pontas ao corpo.
+/// com a largura do recorte do traço (ver [`recorte_do_arraste`]). O botão já disse o que é; a forma do traço não
+/// importa. `pontos` são o traço em mm, `raio` é a distância (mm) para o traço estar junto da parede. A parede é
+/// escolhida pelo traço inteiro (ver [`melhor_candidata_do_arraste`]).
 ///
 /// Recusa com "Toque sobre uma parede." sem mudar o projeto se o traço é inválido (menos de 2 pontos, mais de
 /// [`MAX_PONTOS_DE_ENTRADA`], ponto não finito, `raio` não finito ou ≤ 0) ou se nenhuma amostra fica junto de
-/// parede nenhuma. Na porta, a dobradiça e o lado de abrir seguem [`sentido_do_arraste`].
+/// parede nenhuma. Recusa com "Não há espaço livre nesse trecho da parede." se, recortado, o traço não tem espaço
+/// livre onde cair (confere antes de gravar). Na porta, a dobradiça e o lado de abrir seguem
+/// [`sentido_do_arraste`].
 pub fn inserir_pelo_arraste(
     projeto: &mut Projeto,
     nivel: Id<Nivel>,
@@ -1254,18 +1333,41 @@ pub fn inserir_pelo_arraste(
         .reduce(|a, b| melhor_candidata_do_arraste(a, b, fechado))
         .ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
     let w = escolhida.w;
-    let (largura, s_centro) =
-        largura_e_centro(&rede, w, escolhida.smin, escolhida.smax, modelo.largura);
-    let modelo = ModeloDeAbertura { largura, ..*modelo };
+    let (smin, smax) = (escolhida.smin, escolhida.smax);
+    let ocupados = itens::ocupados_da_parede(projeto, w.id, None);
+    let recorte = recorte_do_arraste(&rede, &ocupados, w, (smin, smax), modelo.largura);
+    if recorte.pelo_recorte {
+        let espaco = itens::Espaco {
+            a: recorte.trecho.0,
+            b: recorte.trecho.1,
+        };
+        let posicao = itens::posicao_no_espaco(
+            &espaco,
+            modelo.tipo,
+            recorte.largura,
+            recorte.centro,
+            &ocupados,
+        )?;
+        let sobrepoe =
+            posicao < smax - itens::FOLGA_MM && posicao + recorte.largura > smin + itens::FOLGA_MM;
+        if !sobrepoe {
+            return Err("Não há espaço livre nesse trecho da parede.".to_owned());
+        }
+    }
+    let modelo = ModeloDeAbertura {
+        largura: recorte.largura,
+        ..*modelo
+    };
     let sentido = (modelo.tipo == TipoAbertura::Porta).then(|| {
         sentido_do_arraste(
             w,
             &amostras,
             raio,
             fechado,
-            (escolhida.smin, escolhida.smax),
-            s_centro,
+            (smin, smax),
+            recorte.centro,
+            escolhida.atravessa,
         )
     });
-    itens::inserir_abertura_na_parede(projeto, nivel, w.id, s_centro, &modelo, sentido, fase)
+    itens::inserir_abertura_na_parede(projeto, nivel, w.id, recorte.centro, &modelo, sentido, fase)
 }

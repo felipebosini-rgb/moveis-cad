@@ -3295,7 +3295,7 @@ fn uv_da_face_com_vao_segue_pela_parede_inteira() {
     let malha = &objeto_da_parede(&cena, parede).malha;
     assert!(fechada(malha), "uv com vão: casca não fecha");
     let mut conferidos = 0;
-    for i in triangulos_da_face_larga(malha, [0.0, 1.0, 0.0], -1.0) {
+    for i in super::parede::faces_da_parede(malha, [0.0, -1.0, 0.0]) {
         let uvs = malha.uvs[i];
         for (k, p) in malha.vertices_do_triangulo(i).iter().enumerate() {
             assert!(

@@ -10,8 +10,8 @@
 
 use modelo::{Documento2D, Forma2D};
 
-use super::ESTILO_DE_COTA;
 use super::construtor::estilo_de_cota;
+use super::{ESTILO_DE_COTA, ESTILO_DE_COTA_LIVRE, ParametrosVista};
 
 /// Os mm de papel de uma medida (altura de texto, tamanho de seta, afastamento) em mm do modelo
 /// de uma vista de escala `1:denominador`: 2,5 mm de papel a 1:50 são 125 mm do modelo.
@@ -28,6 +28,24 @@ pub fn desenho_da_vista_preparado(documento: &Documento2D, denominador: u32) -> 
         && documento
             .estilo_cota(ESTILO_DE_COTA)
             .is_some_and(|e| (e.numero(40, 1.0) - escala).abs() <= 1e-9)
+}
+
+/// Garante o estilo `AX-COTA-LIVRE` do desenho livre da planta. Se não existe, cria com a escala
+/// padrão do programa (50). Se existe, não mexe, qualquer que seja a escala. Não toca em `AX-COTA`,
+/// na unidade nem em `escala_tipos_linha`. Devolve se criou.
+pub fn preparar_cota_livre(documento: &mut Documento2D) -> bool {
+    let existe = documento
+        .estilos_cota
+        .iter()
+        .any(|e| modelo::mesmo_nome(&e.nome, ESTILO_DE_COTA_LIVRE));
+    if existe {
+        return false;
+    }
+    let escala = ParametrosVista::default().escala_valida();
+    documento
+        .estilos_cota
+        .push(estilo_de_cota(ESTILO_DE_COTA_LIVRE, escala));
+    true
 }
 
 /// Põe o documento do desenho livre de uma vista na convenção da vista de escala
@@ -59,7 +77,9 @@ pub fn preparar_desenho_da_vista(documento: &mut Documento2D, denominador: u32) 
         .position(|e| modelo::mesmo_nome(&e.nome, ESTILO_DE_COTA));
     let escala_do_estilo = match posicao {
         None => {
-            documento.estilos_cota.push(estilo_de_cota(escala));
+            documento
+                .estilos_cota
+                .push(estilo_de_cota(ESTILO_DE_COTA, escala));
             return true;
         }
         Some(i) => documento.estilos_cota[i].numero(40, 1.0),

@@ -11,7 +11,7 @@ colchetes `[Desfazer/Fechar]` e o valor de agora entre `< >`.
 | Letras e números | escrevem na linha de comando (maiúscula ou minúscula, com ou sem acento) |
 | **Enter** ou **Espaço** | manda a linha; com a linha vazia, **repete o último comando** (Espaço vale como texto só quando o pedido é um texto livre) |
 | **Botão direito** do mouse | é o Enter |
-| **Esc** | cancela o comando; sem comando, limpa a seleção |
+| **Esc** | cancela o comando ou o gesto em andamento; sem comando nem gesto, limpa a seleção (na aba Planta, também a seleção do modelo, como a parede selecionada) |
 | Seta para cima / para baixo | passeia pelo histórico dos comandos digitados |
 | Letra da opção (a maiúscula de `[Desfazer]`, por exemplo `D`) | escolhe a opção do pedido |
 | Coordenadas | `3000,0` (absoluta), `@3000,0` (relativa ao último ponto), `@3000<90` (distância e ângulo), ou só um número com o mouse apontando a direção (distância direta) |

@@ -337,7 +337,23 @@ pub fn executar_lote_em(
         _ => None,
     };
     let desenho: Option<Id<Desenho2D>> = match destino {
-        DestinoDoLote::Livre(d) => d,
+        DestinoDoLote::Livre(d) => {
+            let desenho = d.and_then(|id| mundo.projeto.desenhos().obter(id));
+            ctx = match desenho {
+                // Sem desenho ainda, ou o desenho livre do projeto: a cota à mão sai em `AX-COTA-LIVRE`.
+                None => ctx.no_desenho_livre(),
+                Some(dd) if desenho_livre_do_projeto(dd) => ctx.no_desenho_livre(),
+                // Vista de corte escolhida no seletor: o `AX-COTA` da escala dela, como a vista mostra.
+                Some(dd) if dd.origem == modelo::OrigemDesenho::VistaDeCorte => {
+                    match escala_da_vista_de_corte(&dd.documento) {
+                        Some(escala) => ctx.na_escala_da_vista(escala),
+                        None => ctx,
+                    }
+                }
+                Some(_) => ctx,
+            };
+            d
+        }
         DestinoDoLote::Papel { desenho, folha } => {
             ctx = ctx.na_folha(folha);
             Some(desenho)
@@ -454,6 +470,15 @@ fn partida_da_edicao(
         _ => d.documento.clone(),
     };
     Ok((partida, e_desenho_de_planta(projeto, d)))
+}
+
+/// A escala de uma vista de corte: o DIMSCALE do `AX-COTA` do documento, arredondado. `None` se não há o
+/// estilo ou o número não serve (não finito, ou menor que 1): a cota sai no `Standard`, como antes.
+fn escala_da_vista_de_corte(doc: &Documento2D) -> Option<u32> {
+    let dimscale = doc
+        .estilo_cota(cad2d::vistas::ESTILO_DE_COTA)?
+        .numero(40, f64::NAN);
+    (dimscale.is_finite() && dimscale >= 1.0).then(|| dimscale.round() as u32)
 }
 
 /// O desenho livre do projeto (dono projeto e origem livre), o que a planta edita.

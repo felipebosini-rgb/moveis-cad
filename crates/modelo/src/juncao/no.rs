@@ -3,11 +3,11 @@
 //!
 //! Cada face para no lugar do encontro com a face da parede vizinha: em linha e opostas, a face
 //! para no nó; senão, a mesma conta da esquadria, face a face. O miolo do nó fica coberto por um
-//! triângulo por ponta (ver `parede::pecas_da_parede`), e cada degrau (o par em linha com os cantos
+//! triângulo por ponta (ver `juncao::pecas_da_parede`), e cada degrau (o par em linha com os cantos
 //! afastados) tem um triângulo, que é de uma das duas pontas (o dono). O miolo é, primeiro, o centro
 //! de área do polígono dos encontros; se as fatias não fecham, tenta-se o centro do núcleo. Se nenhum
 //! fecha, o nó volta ao código de antes e sai um aviso. Quem escolhe entre os dois é
-//! `parede::juntar_com`.
+//! `juncao::juntar_com`.
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
@@ -15,9 +15,7 @@ use std::f64::consts::TAU;
 use super::geo::{
     Grade, P, TOL, area_com_sinal, cruz, dist, dot, mul, ponto_a_segmento, soma, sub,
 };
-use super::parede::{
-    ParedeGeo, TOLERANCIA_DE_JUNCAO, face_do_lado, fatias_da_ponta, s_da_face, t_da_face,
-};
+use super::{ParedeGeo, TOLERANCIA_DE_JUNCAO, face_do_lado, fatias_da_ponta, s_da_face, t_da_face};
 
 /// Uma ponta de parede: `(índice da parede, ponta final?)`.
 pub(super) type Ponta = (usize, bool);
@@ -26,7 +24,7 @@ pub(super) type Ponta = (usize, bool);
 /// um degrau cujo triângulo é desta ponta (o dono); nas outras pontas, e quando não há degrau, é
 /// `None`.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct MioloDaPonta {
+pub struct MioloDaPonta {
     pub ponto: P,
     pub degrau: Option<[P; 2]>,
 }
@@ -406,7 +404,7 @@ fn resolver(v: &[ParedeGeo], pontas: &[Ponta], ponto_do_no: P) -> Option<NoBom> 
 /// mesmo nó: dois pontos são do mesmo nó quando têm o miolo com os mesmos bits e a mesma `cota_base`.
 /// A fatia sai com a fase, a hachura e a altura da parede que a recebe (a desenhada), não com as da
 /// parede de fora de onde ela veio.
-pub(crate) fn so_as_desenhadas(
+pub fn so_as_desenhadas(
     todas: &[ParedeGeo],
     desenha: impl Fn(&ParedeGeo) -> bool,
 ) -> Vec<ParedeGeo> {

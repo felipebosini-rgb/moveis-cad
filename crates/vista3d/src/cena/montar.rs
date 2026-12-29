@@ -14,7 +14,7 @@ use crate::realista::texturas::{ImagemDoCatalogo, TexturaCena};
 
 use super::contorno::{
     LadoDaFrente, lado_da_frente, retangulos_como_poligonos, sobre_o_trecho_com_folga,
-    subtrair_de_placas, triangulos_da_face_larga,
+    subtrair_de_placas,
 };
 use super::geometria_da_obra::{
     malha_cilindro, malha_da_esquadria, malha_laje, recortes_da_parede,
@@ -28,6 +28,7 @@ use super::materiais::{
     COR_PADRAO_ESTRUTURA, COR_PADRAO_PAREDE, ChavesDasTexturas, ImagensDoCatalogo,
     RUGOSIDADE_PADRAO_PAREDE, aparencia_do_material, chave_da_imagem, cor_da_montagem,
 };
+use super::parede::{ParedesADemolir, faces_da_parede, malha_da_parede, paredes_juntas};
 use super::tipos::{
     Aparencia, CenasImportadas, ChaveCena, IdAparencia, MalhasDoModeloLivre, PapelIa,
     RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa,
@@ -76,6 +77,26 @@ impl CenaVista {
         imagens: &ImagensDoCatalogo,
         modelos_livres: &MalhasDoModeloLivre,
         chaves: &mut ChavesDasTexturas,
+    ) -> Self {
+        Self::montar_da_obra(
+            projeto,
+            importadas,
+            imagens,
+            modelos_livres,
+            chaves,
+            ParedesADemolir::Contam,
+        )
+    }
+
+    /// Como [`montar_com_cache`](Self::montar_com_cache), com o que será demolido por `a_demolir` (ver
+    /// [`ParedesADemolir`]).
+    pub fn montar_da_obra(
+        projeto: &Projeto,
+        importadas: &CenasImportadas,
+        imagens: &ImagensDoCatalogo,
+        modelos_livres: &MalhasDoModeloLivre,
+        chaves: &mut ChavesDasTexturas,
+        a_demolir: ParedesADemolir,
     ) -> Self {
         let mut cena = CenaVista::vazia();
         // Uma aparência por material do catálogo (e uma para "sem material").
@@ -407,6 +428,7 @@ impl CenaVista {
         let mut ap_vidro_esquadria: Option<IdAparencia> = None;
         let mut ap_metal_esquadria: Option<IdAparencia> = None;
         let mut aparencia_parede_padrao: Option<IdAparencia> = None;
+        let geos_juntas = paredes_juntas(projeto, a_demolir);
         for (id_parede, parede) in projeto.paredes().iter() {
             let dx = parede.fim.x - parede.inicio.x;
             let dy = parede.fim.y - parede.inicio.y;
@@ -451,18 +473,16 @@ impl CenaVista {
                     .map(|(_, ab)| *ab)
                     .collect::<Vec<_>>(),
             );
-            let mut malha = MalhaMundo::caixa_com_vaos_veio(
+            let mut malha = malha_da_parede(
                 &t,
+                geos_juntas.get(&id_parede),
+                parede,
                 comprimento,
-                parede.espessura,
-                parede.altura,
                 &vaos,
                 COR_PADRAO_PAREDE,
-                EixoLocal::X,
             )
             .com_aparencia(ap_base);
             // Face direita (y = 0, normal -n) e esquerda (y = espessura, normal +n), pela normal.
-            let espessura_no_mundo = [n[0], n[1], 0.0];
             if let Some(mat_id) = parede.material_face_direita {
                 let mat = projeto.obter(mat_id);
                 let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
@@ -471,7 +491,7 @@ impl CenaVista {
                 });
                 let cor =
                     cor_da_montagem(&mut cores_por_material, projeto, mat_id, imagens, chaves);
-                for i in triangulos_da_face_larga(&malha, espessura_no_mundo, -1.0) {
+                for i in faces_da_parede(&malha, [-n[0], -n[1], 0.0]) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }
@@ -484,7 +504,7 @@ impl CenaVista {
                 });
                 let cor =
                     cor_da_montagem(&mut cores_por_material, projeto, mat_id, imagens, chaves);
-                for i in triangulos_da_face_larga(&malha, espessura_no_mundo, 1.0) {
+                for i in faces_da_parede(&malha, [n[0], n[1], 0.0]) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }

@@ -615,12 +615,17 @@ impl Planta {
 
     fn esc(&mut self, mundo: &mut Mundo<'_>) {
         self.dinamica.limpar();
-        if matches!(self.gesto, Gesto::PontoDoModelo { .. }) {
+        let arrastava_ponto = matches!(self.gesto, Gesto::PontoDoModelo { .. });
+        if arrastava_ponto {
             self.gesto = Gesto::Nenhum;
             self.botoes.esquerdo = false;
         }
         if self.maquina.is_some() {
             self.alimentar(mundo, Evento::Esc);
+            return;
+        }
+        // Esc no meio do arrasto de um ponto técnico só cancela o arrasto: a seleção fica.
+        if arrastava_ponto {
             return;
         }
         if !matches!(self.gesto, Gesto::Nenhum) {
@@ -630,6 +635,10 @@ impl Planta {
         }
         self.modos.entrada.cancelar_passe();
         self.selecao.limpar();
+        // Na aba Planta, o Esc tira também a seleção do modelo (a mesma que a vista 3D mostra).
+        if matches!(self.alvo, super::alvo::AlvoDaEdicao::Livre) {
+            Self::limpar_selecao_do_modelo(mundo);
+        }
         self.linha.pedir("Comando:");
     }
 

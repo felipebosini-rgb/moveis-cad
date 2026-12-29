@@ -47,6 +47,9 @@ pub struct Contexto<'a> {
     /// no estilo da vista (`AX-COTA`, `DIMSCALE` = n) em vez do `Standard` de 2,5 mm do modelo.
     /// Ver [`Contexto::na_escala_da_vista`].
     pub escala_da_vista: Option<u32>,
+    /// O desenho é o **desenho livre da planta** (sem vista): a cota à mão sai no estilo
+    /// `AX-COTA-LIVRE`, com a letra das cotas automáticas. Ver [`Contexto::no_desenho_livre`].
+    pub cota_livre: bool,
 }
 
 impl<'a> Contexto<'a> {
@@ -56,6 +59,7 @@ impl<'a> Contexto<'a> {
             ganchos,
             espaco: ListaRef::Modelo,
             escala_da_vista: None,
+            cota_livre: false,
         }
     }
 
@@ -68,6 +72,14 @@ impl<'a> Contexto<'a> {
     /// [`papel_para_modelo`](crate::vistas::papel_para_modelo)).
     pub fn na_escala_da_vista(mut self, denominador: u32) -> Self {
         self.escala_da_vista = Some(denominador.max(1));
+        self
+    }
+
+    /// O documento é o desenho livre da planta (sem vista). Só a cota muda: no estilo
+    /// `AX-COTA-LIVRE` (ver [`preparar_cota_livre`](crate::vistas::preparar_cota_livre)), quando o
+    /// pedido não nomeia outro estilo que não o `Standard`, e só com a unidade em mm.
+    pub fn no_desenho_livre(mut self) -> Self {
+        self.cota_livre = true;
         self
     }
 

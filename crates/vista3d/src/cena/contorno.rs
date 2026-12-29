@@ -7,20 +7,7 @@ use modelo::{Medida, Transformacao};
 
 use crate::matematica::{Caixa3, V3, cruz, dot, subtrair};
 
-use super::malha::{ANGULO_ARESTA_GRAUS, EixoLocal, MalhaMundo, uv_da_face};
-
-/// Os triângulos de uma face larga da parede (a de trás, `sinal` = -1.0, normal -`espessura`; a da
-/// frente, 1.0, normal +`espessura`), pela normal no mundo. `espessura` é o eixo da espessura da parede
-/// no mundo (a normal da parede, com z = 0).
-pub(super) fn triangulos_da_face_larga(
-    malha: &MalhaMundo,
-    espessura: V3,
-    sinal: f64,
-) -> Vec<usize> {
-    (0..malha.triangulos.len())
-        .filter(|i| dot(malha.normal_do_triangulo(*i), espessura) * sinal > 0.5)
-        .collect()
-}
+use super::malha::{ANGULO_ARESTA_GRAUS, EixoLocal, uv_da_face};
 
 /// Para que lado do trecho fica a frente (a bancada avança por ali). Sem frente, é `MenosY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +188,7 @@ impl<'a> Casca<'a> {
     }
 
     /// Um triângulo de cantos `locais`, virado para `fora` (a normal da face no sistema local).
-    fn triangulo(&mut self, locais: [V3; 3], fora: V3, eixo: usize) {
+    pub(super) fn triangulo(&mut self, locais: [V3; 3], fora: V3, eixo: usize) {
         let normal = cruz(
             subtrair(locais[1], locais[0]),
             subtrair(locais[2], locais[0]),

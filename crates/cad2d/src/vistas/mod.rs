@@ -44,7 +44,6 @@ mod legenda;
 mod ligar_cota;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
-mod no_de_paredes;
 #[cfg(test)]
 mod no_de_paredes_teste;
 mod obra;
@@ -57,7 +56,7 @@ mod svg;
 mod vertical;
 
 pub use avaliador::ProjecaoDaVista;
-pub use construtor::{ESTILO_DE_COTA, camadas};
+pub use construtor::{ESTILO_DE_COTA, ESTILO_DE_COTA_LIVRE, camadas};
 // As camadas `AX-*` (nome, cor ACI, tipo de linha, espessura em centésimos de mm), para o teste da
 // tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
 #[cfg(test)]
@@ -75,7 +74,9 @@ pub use edicao::{
     FrontalDeEdicao, PecaNaFrontal, TuboNaFrontal, gerar_frontal_de_edicao,
     gerar_frontal_de_edicao_do_trecho,
 };
-pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
+pub use estilo::{
+    desenho_da_vista_preparado, papel_para_modelo, preparar_cota_livre, preparar_desenho_da_vista,
+};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
 pub use ligar_cota::{desenho_livre_religado, ligacao_do_ponto_na_planta, soltar_cotas_arrastadas};
 pub use marcenaria::{

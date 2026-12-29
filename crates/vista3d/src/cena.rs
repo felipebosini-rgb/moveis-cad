@@ -38,6 +38,7 @@ mod importada;
 mod malha;
 mod materiais;
 mod montar;
+mod parede;
 mod tipos;
 
 pub use importada::{
@@ -51,6 +52,7 @@ pub use materiais::{
     ChavesDasTexturas, ImagensDoCatalogo, cor_na_cena, padrao_pelo_nome, preparar_cores_das_fotos,
     tamanho_padrao_da_foto,
 };
+pub use parede::ParedesADemolir;
 pub use tipos::{
     Aparencia, CenasImportadas, ChaveCena, FerragemDesenhadaNaCena, FerragemNaCena, GrupoInterno,
     IdAparencia, MalhaDoModeloLivre, MalhasDoModeloLivre, PapelIa, RUGOSIDADE_PADRAO_CHAPA,
@@ -64,7 +66,7 @@ use crate::matematica::{V3, cruz, dot, normalizar, subtrair};
 #[cfg(test)]
 use crate::realista::texturas::fnv1a64;
 #[cfg(test)]
-use contorno::{arestas_de, sobre_o_trecho, sobre_o_trecho_com_folga, triangulos_da_face_larga};
+use contorno::{arestas_de, sobre_o_trecho, sobre_o_trecho_com_folga};
 #[cfg(test)]
 use geometria_da_obra::recortes_da_parede;
 #[cfg(test)]
@@ -174,6 +176,9 @@ pub struct CenaVista {
 
 #[cfg(test)]
 mod testes;
+
+#[cfg(test)]
+mod testes_parede;
 
 /// As texturas de decorações importadas (a imagem do modelo, vinda do importador): uma textura por
 /// imagem, a aparência com `textura_cor`, os UV normalizados e a cor do material como reserva.

@@ -307,3 +307,43 @@ fn laje_capturada_no_canto_acha_a_parede_do_mesmo_nivel() {
         )
     );
 }
+
+#[test]
+fn parede_sem_nivel_conta_como_do_nivel_mais_baixo_na_segunda_busca() {
+    // Um nível só (Térreo). W_B é de ambiente sem nível: conta como do nível mais baixo, como W_A (de
+    // ambiente no Térreo). Capturando W_B, o ponto (4000, 75) é a ponta da face 1 de W_A: a 2ª busca
+    // a acha. Com a regra antiga (sem nível não casa com o Térreo), nada achava.
+    let mut p = Projeto::novo("T");
+    let terreo = nivel(&mut p, "Térreo", 0.0);
+    let amb_sem_nivel = ambiente(&mut p, "A", None);
+    let amb_terreo = ambiente(&mut p, "B", Some(terreo));
+    let w_a = parede(
+        &mut p,
+        amb_terreo,
+        (0.0, 0.0),
+        (4000.0, 0.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    let w_b = parede(
+        &mut p,
+        amb_sem_nivel,
+        (4500.0, 0.0),
+        (4500.0, 3000.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    let l = ligacao_do_ponto_na_planta(&p, w_b.uuid(), ponto(4000.0, 75.0))
+        .expect("W_A liga pela 2ª busca, pelo nível mais baixo de W_B");
+    assert_eq!(
+        l,
+        ligacao(
+            IdQualquer::de(w_a),
+            ReferenciaObjeto::Parede {
+                fim: true,
+                face: 1,
+                topo: false
+            }
+        )
+    );
+}

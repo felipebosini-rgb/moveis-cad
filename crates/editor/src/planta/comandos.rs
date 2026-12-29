@@ -24,6 +24,7 @@ macro_rules! contexto {
             estilo_de_cota: "Standard",
             construcao: &$s.construcao,
             escala_da_vista: $s.denominador_do_alvo(),
+            comanda: $s.comanda.as_ref(),
         }
     };
 }
@@ -80,6 +81,9 @@ impl Planta {
         self.mudancas += 1;
         self.voltar_se_o_nivel_sumiu(mundo.projeto);
         self.filtrar_selecao(mundo);
+        if self.ajustar_tecla_da_comanda(mundo.projeto) {
+            self.pedir_de_novo();
+        }
     }
 
     // ------------------------------------------------------------------ texto digitado
@@ -136,7 +140,7 @@ impl Planta {
         if verbo.modifica()
             && let Some(recusa) = if matches!(
                 verbo,
-                Verbo::Parede | Verbo::Abertura | Verbo::PontoDeInstalacao
+                Verbo::Parede | Verbo::Abertura | Verbo::PontoDeInstalacao | Verbo::Comanda
             ) {
                 self.recusa_de_construcao()
             } else {
@@ -153,6 +157,16 @@ impl Planta {
                 .erro("Escolha a Planta no seletor: no desenho livre o ponto não aparece.");
             self.linha.pedir("Comando:");
             return;
+        }
+        if verbo == Verbo::Comanda {
+            match self.comecar_comanda(mundo) {
+                Ok(estado) => self.comanda = Some(estado),
+                Err(erro) => {
+                    self.linha.erro(erro);
+                    self.linha.pedir("Comando:");
+                    return;
+                }
+            }
         }
         if !matches!(verbo, Verbo::NaoFeito(_)) {
             self.ultimo_verbo = Some(verbo);
@@ -499,6 +513,7 @@ impl Planta {
                 estilo_de_cota: "Standard",
                 construcao: &self.construcao,
                 escala_da_vista,
+                comanda: self.comanda.as_ref(),
             };
             maq.avancar(ev, &ctx)
         };
@@ -543,7 +558,7 @@ impl Planta {
     }
 
     /// O comando acabou (ou foi cancelado): volta a "Comando:".
-    fn terminar(&mut self, cancelou: bool) {
+    pub(super) fn terminar(&mut self, cancelou: bool) {
         self.maquina = None;
         self.pendente.limpar();
         self.modos.entrada.cancelar_passe();
@@ -629,6 +644,8 @@ impl Planta {
                 Ok(m) => self.linha.info(m),
                 Err(e) => self.linha.erro(e),
             },
+            Acao::Comanda(p) => self.clicar_na_comanda(mundo, p),
+            Acao::TeclaDaComanda(t) => self.escolher_tecla_texto(mundo, &t),
             Acao::PontoDeInstalacao(ponto) => match self.criar_ponto_de_instalacao(mundo, ponto) {
                 Ok(m) => {
                     // Um passo de desfazer por ponto: o comando continua e o Ctrl+Z tira só o último.
@@ -691,6 +708,9 @@ impl Planta {
                 self.linha.info(format!("Desfeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                if self.ajustar_tecla_da_comanda(mundo.projeto) {
+                    self.pedir_de_novo();
+                }
             }
             Ok(None) => self.linha.aviso("Não há o que desfazer."),
             Err(e) => self.linha.erro(e),
@@ -705,6 +725,9 @@ impl Planta {
                 self.linha.info(format!("Refeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                if self.ajustar_tecla_da_comanda(mundo.projeto) {
+                    self.pedir_de_novo();
+                }
             }
             Ok(None) => self.linha.aviso("Não há o que refazer."),
             Err(e) => self.linha.erro(e),

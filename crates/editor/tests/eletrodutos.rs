@@ -1287,6 +1287,8 @@ fn sugerir_forca_tira_o_sugerido_que_virou_dados_e_respeita_o_resto() {
             altura: Some(1200.0),
             circuito: String::new(),
             observacao: String::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
         },
     )
     .unwrap();
@@ -1385,6 +1387,8 @@ fn sugerir_de_novo_tira_os_velhos_e_mantem_os_iguais_com_o_mesmo_id() {
             altura: Some(1200.0),
             circuito: String::new(),
             observacao: String::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
         },
     )
     .unwrap();

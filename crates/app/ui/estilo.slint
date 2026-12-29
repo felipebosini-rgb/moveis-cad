@@ -444,6 +444,9 @@ export component MenuCab inherits Rectangle {
 export component SeletorDeVista inherits Rectangle {
     in property <[string]> opcoes;
     in property <int> atual;
+    // O nome vai no leitor de tela; o prefixo é o texto antes da opção (ex.: "Instalações: ").
+    in property <string> nome: "Vista";
+    in property <string> prefixo: "";
     callback escolhida(int);
     preferred-width: rotulo.preferred-width + 44px;
     min-width: self.preferred-width;
@@ -453,13 +456,13 @@ export component SeletorDeVista inherits Rectangle {
     border-color: Paleta.borda-forte;
     background: area.has-hover ? Paleta.hover : Paleta.papel;
     accessible-role: combobox;
-    accessible-label: "Vista";
+    accessible-label: root.nome;
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 12px;
         spacing: 8px;
         rotulo := Text {
-            text: root.opcoes[root.atual];
+            text: root.prefixo + root.opcoes[root.atual];
             font-family: Paleta.sans;
             font-size: 14px;
             font-weight: 500;

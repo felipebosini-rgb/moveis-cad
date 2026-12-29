@@ -177,6 +177,7 @@ pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 pub use obra_objetos::{
     DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga, LugarDoPonto, PropriedadesDoPonto,
+    ler_letras, ler_potencia, letras_do_tipo, tipo_tem_potencia,
 };
 use quarentena::PassoSessao;
 pub use quarentena::{
@@ -3727,6 +3728,13 @@ impl Sessao {
     pub fn sincronizar_planta(&mut self) {
         self.planta_com(|p, m| p.sincronizar(m));
         self.versao_vista_pela_planta = self.versao_do_projeto;
+        if let Some(conteudo) = self.planta.instalacoes(&self.projeto).conteudo() {
+            crate::planta::instalacoes::tirar_pontos_que_a_opcao_nao_mostra(
+                &mut self.selecao,
+                &self.projeto,
+                conteudo,
+            );
+        }
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem

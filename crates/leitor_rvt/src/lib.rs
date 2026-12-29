@@ -300,25 +300,39 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
             // O chamador pode ter desistido (tempo esgotado): sem receptor, o resultado some.
             let _ = envio.send(resultado);
         });
-    // A thread fica solta de propósito (sem `join`): no tempo esgotado o chamador segue em frente;
-    // a thread termina quando o cancelamento for visto (pode demorar: ver "Cancelamento").
-    if let Err(e) = thread {
-        return Err(Erro::danificado(format!(
-            "não foi possível criar a thread de leitura: {e}"
-        )));
-    }
+    // Resultado na mão: a thread já está saindo, e o `join` espera só esse fim. Soltar a alça nessa hora
+    // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
+    // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
+    // No tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com a thread ainda
+    // trabalhando (em geral), e o chamador segue em frente; a thread solta termina quando o cancelamento for visto
+    // (pode demorar: ver "Cancelamento").
+    let thread = match thread {
+        Ok(thread) => thread,
+        Err(e) => {
+            return Err(Erro::danificado(format!(
+                "não foi possível criar a thread de leitura: {e}"
+            )));
+        }
+    };
 
     match recebimento.recv_timeout(opcoes.tempo_maximo) {
-        Ok(resultado) => resultado,
+        Ok(resultado) => {
+            let _ = thread.join();
+            resultado
+        }
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            drop(thread);
             cancelar.cancel();
             Err(Erro::TempoEsgotado {
                 limite: opcoes.tempo_maximo,
             })
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Erro::danificado(
-            "a thread de leitura terminou sem devolver resultado",
-        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = thread.join();
+            Err(Erro::danificado(
+                "a thread de leitura terminou sem devolver resultado",
+            ))
+        }
     }
 }
 
@@ -1118,6 +1132,25 @@ pub mod interno_para_testes {
             }
             terminou.store(true, Ordering::SeqCst);
             Err(Erro::danificado("leitor lento terminou"))
+        }))
+    }
+
+    /// Leitor que dá erro na hora, mas cuja thread ainda leva `demora` para sair: um valor `thread_local`
+    /// espera no `Drop` e só então liga `saiu`. Serve para provar que a leitura espera a thread acabar.
+    pub fn leitor_de_saida_lenta(demora: Duration, saiu: Arc<AtomicBool>) -> Leitor {
+        struct NaSaida(Duration, Arc<AtomicBool>);
+        impl Drop for NaSaida {
+            fn drop(&mut self) {
+                std::thread::sleep(self.0);
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static NA_SAIDA: std::cell::RefCell<Option<NaSaida>> = const { std::cell::RefCell::new(None) };
+        }
+        Leitor(Box::new(move |_, _, _| {
+            NA_SAIDA.with(|v| *v.borrow_mut() = Some(NaSaida(demora, saiu)));
+            Err(Erro::danificado("leitor de saída lenta"))
         }))
     }
 

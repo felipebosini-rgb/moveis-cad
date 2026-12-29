@@ -43,8 +43,10 @@
 //!   o arrasto é o esboço do `cad2d`, que não toca no documento. Não é preciso grupo do histórico.
 
 pub mod alvo;
+pub mod comanda;
 pub mod desenho2d;
 pub mod ferramentas;
+pub mod instalacoes;
 pub mod linha;
 pub mod maquina;
 pub mod modos;
@@ -72,6 +74,7 @@ use modelo::{Ambiente, ApoioDoPonto, Desenho2D, Entidade2D, Id, Nivel, Ponto, Po
 
 pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
+pub use instalacoes::InstalacoesNaPlanta;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
 pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao, ParametrosDoPonto};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
@@ -199,6 +202,10 @@ pub struct Planta {
     /// O nível que a tela mostrava e que um desfazer tirou, com o escopo para onde a planta foi.
     /// Um refazer que traz o nível de volta devolve a planta a ele (emenda B do `ambientes`).
     niveis_que_sumiram: Vec<(Id<Nivel>, cad2d::vistas::Escopo)>,
+    /// O que a aba mostra dos pontos de instalação (estado da tela, não é gravado).
+    instalacoes: InstalacoesNaPlanta,
+    /// A comanda em curso (E5b): existe só com o comando Comanda ativo.
+    comanda: Option<comanda::ComandaEmCurso>,
 }
 
 impl Default for Planta {
@@ -248,6 +255,8 @@ impl Planta {
             erro_da_vista: None,
             alvo: AlvoDaEdicao::Livre,
             area_de_enquadramento: None,
+            instalacoes: InstalacoesNaPlanta::default(),
+            comanda: None,
             niveis_que_sumiram: Vec::new(),
         };
         p.dizer_onde_esta("Planta");

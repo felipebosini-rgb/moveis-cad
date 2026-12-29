@@ -212,7 +212,7 @@ mod testes {
         );
         // Mais as cinco da barra, do menu e do mouse: as 40 do `editor`.
         assert_eq!(vistas.len() + 5, Ferramenta2D::TODAS.len());
-        assert_eq!(extras().len(), 22);
+        assert_eq!(extras().len(), 23);
         assert!(!extras().contains(&Ferramenta2D::Desfazer));
         assert!(extras().contains(&Ferramenta2D::Aparar));
     }

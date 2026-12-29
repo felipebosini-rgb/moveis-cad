@@ -165,6 +165,10 @@ pub enum Acao {
     Abertura(PedidoDeAbertura),
     /// Põe um ponto de instalação (o tipo e a altura vêm de `ParametrosDeConstrucao::ponto`).
     PontoDeInstalacao(Ponto2D),
+    /// Um clique no comando Comanda: a `Planta` acha a luz sob o ponto e liga à tecla (E5b).
+    Comanda(Ponto2D),
+    /// A tecla digitada na opção `Tecla` da Comanda: a letra, ou `N`/`NOVA` (tecla nova).
+    TeclaDaComanda(String),
 }
 
 /// Como o comando termina.
@@ -244,6 +248,8 @@ pub struct ContextoDaMaquina<'a> {
     /// O denominador da vista em que se desenha (1 fora de vista): a escala padrão da hachura
     /// o acompanha, para o padrão sair como no papel (O5 do 6A).
     pub escala_da_vista: u32,
+    /// A comanda em curso (só o verbo Comanda lê): a tecla que vale aparece no pedido (E5b).
+    pub comanda: Option<&'a crate::planta::comanda::ComandaEmCurso>,
 }
 
 /// Uma pergunta menor feita por uma opção (`Raio`, `Diâmetro`, `Camada`...).
@@ -256,6 +262,8 @@ struct Sub {
 /// O que fazer com a resposta de uma [`Sub`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Destino {
+    /// A tecla digitada na opção `Tecla` da Comanda (E5b).
+    TeclaDaComanda,
     DiametroDoCirculo,
     RaioDoRetangulo,
     ComprimentoDoRetangulo,
@@ -452,6 +460,7 @@ impl Maquina {
             estilo_de_cota: "",
             construcao: &c,
             escala_da_vista: 1,
+            comanda: None,
         };
         Some(self.pergunta(&ctx))
     }
@@ -504,6 +513,7 @@ impl Maquina {
             Verbo::Parede => self.pergunta_parede(ctx),
             Verbo::Abertura => self.pergunta_abertura(ctx),
             Verbo::PontoDeInstalacao => self.pergunta_ponto(ctx),
+            Verbo::Comanda => self.pergunta_comanda(ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -542,6 +552,7 @@ impl Maquina {
             Verbo::Parede => self.avancar_parede(ev, ctx),
             Verbo::Abertura => self.avancar_abertura(ev, ctx),
             Verbo::PontoDeInstalacao => self.avancar_ponto(ev, ctx),
+            Verbo::Comanda => self.avancar_comanda(ev, ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -658,6 +669,7 @@ impl Maquina {
                     ParametrosDoPonto { tipo, altura },
                 )))
             }
+            Destino::TeclaDaComanda => Saida::com(Acao::TeclaDaComanda(texto)),
             Destino::NomeDoPadrao => {
                 let n = super::verbos::normalizar(&texto);
                 let (padrao, nome) = match n.as_str() {
@@ -739,6 +751,7 @@ impl Maquina {
         let positivo = |v: f64| v.is_finite() && v > 0.0;
         match destino {
             Destino::DiametroDoCirculo => self.finalizar_circulo(v / 2.0),
+            Destino::TeclaDaComanda => Saida::continua(),
             Destino::RaioDoRetangulo => {
                 self.nums.clear();
                 self.nums.push(v.max(0.0));

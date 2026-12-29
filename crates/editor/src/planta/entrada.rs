@@ -81,15 +81,20 @@ impl Planta {
         }
         // Com o ponto de instalação, a captura de objetos não entra: o ímã da ponta da parede levaria o
         // clique ao eixo e perderia o lado. O clique vale como veio.
-        if self.comando_ativo() == Some(super::Verbo::PontoDeInstalacao) {
+        if matches!(
+            self.comando_ativo(),
+            Some(super::Verbo::PontoDeInstalacao | super::Verbo::Comanda)
+        ) {
             if gastar {
                 self.modos.entrada.cancelar_passe();
             }
-            return (
-                self.modos.entrada.modos.restringir(base, cursor),
-                None,
-                OrigemDoPonto::default(),
-            );
+            // A Comanda clica no cursor cru: a grade do salto não entra (a luz pode estar fora dela).
+            let ponto = if self.comando_ativo() == Some(super::Verbo::Comanda) {
+                cursor
+            } else {
+                self.modos.entrada.modos.restringir(base, cursor)
+            };
+            return (ponto, None, OrigemDoPonto::default());
         }
         let consulta = self
             .modos

@@ -125,6 +125,7 @@ pub use peso::{
     PesoDosMoveis, ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, VersaoReduzida,
     peso_do_projeto,
 };
+pub use planta::InstalacoesNaPlanta;
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::eletrodutos::{AvisoDaEletrica, ResumoDaSugestao, avisos_da_eletrica};
 pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
@@ -156,6 +157,7 @@ pub use sessao::{
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 #[cfg(feature = "ifc_leitura")]
 pub use sessao::{ler_ifc, ler_ifc_do_disco, ler_ifc_do_revit, novos_a_conferir};
+pub use sessao::{ler_letras, ler_potencia, letras_do_tipo, tipo_tem_potencia};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

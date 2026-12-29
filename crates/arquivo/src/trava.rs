@@ -52,9 +52,12 @@
 //! `rename` de volta pisaria numa trava criada nesse meio tempo. O resultado é "travado" com
 //! os dados de quem estava lá. Se a devolução ou a criação da nossa falha, o erro é tipado e o
 //! arquivo renomeado fica de sobra (`.antiga`, apagado pela limpeza de órfãos depois de um
-//! dia), nunca é engolido.
+//! dia), nunca é engolido. Se o que saiu chega vazio (a outra sessão acabou de criar o `.trava`
+//! e ainda não escreveu), relê-se algumas vezes antes de decidir; se continua vazio, não se
+//! devolve, porque um `.trava` vazio no lugar trava o projeto para todos e não diz de quem é.
 //!
-//! **Janela que resta:** entre o `rename` e a devolução (alguns milissegundos), o `.trava`
+//! **Janela que resta:** entre o `rename` e a devolução (alguns milissegundos; até uns 150 se
+//! o que saiu estava vazio), o `.trava`
 //! não existe. Uma terceira sessão que criar o dela nesse intervalo vence (é a regra "sem
 //! `.trava`, qualquer um cria"), e a sessão cuja trava foi devolvida, ou não foi, recebe
 //! [`Erro::TravaPerdida`] na próxima conferência. Para a sessão dona não perceber um
@@ -684,7 +687,7 @@ fn tomar_com_ganchos(
         }
         // O que saiu precisa ser o que esperávamos: entre a consulta e o `rename` outra
         // sessão pode ter assumido, e então levamos a trava nova dela. Devolve-se.
-        let saiu = match ler_dados(&antiga, espera) {
+        let saiu = match ler_o_que_saiu(&antiga, espera, esperado) {
             Ok(dados) => dados,
             // O `rename` deu certo e o `.antiga` não existe: outra sessão levou o mesmo arquivo
             // de novo (no Windows o `rename` troca o nome do arquivo aberto, e o nosso já tinha
@@ -695,8 +698,14 @@ fn tomar_com_ganchos(
                 return Err(Erro::io(Operacao::Ler, &antiga, e));
             }
         };
-        if saiu.map(|d| d.id_sessao) != esperado {
-            devolver(espera, &antiga, caminho)?;
+        if saiu.as_ref().map(|d| d.id_sessao) != esperado {
+            // Um `.trava` que nunca ficou legível não se devolve: vazio no lugar trava o projeto
+            // para todos e não diz de quem é. Quem abrir depois tenta de novo.
+            if saiu.is_none() {
+                disco::remover_sem_erro(espera, &antiga);
+            } else {
+                devolver(espera, &antiga, caminho)?;
+            }
             return perdeu(caminho, vida, cfg);
         }
     }
@@ -1011,6 +1020,27 @@ fn ler_dados_firme(caminho: &Path, espera: Espera<'_>) -> io::Result<Option<Dado
         }
         tentativa += 1;
         espera.relogio.dormir(ESPERA_DA_CONFERENCIA);
+    }
+}
+
+/// Lê o que saiu do lugar. Vazio ou ilegível, pode ser de uma sessão que acabou de criar o
+/// `.trava` e ainda não escreveu (ver "Assumir"): relê-se algumas vezes, com uma espera curta entre
+/// elas. Só quando se esperava uma trava com dados; quem assume uma trava já vazia não espera.
+/// `Ok(Some)` e qualquer erro voltam na hora.
+fn ler_o_que_saiu(
+    antiga: &Path,
+    espera: Espera<'_>,
+    esperado: Option<Uuid>,
+) -> io::Result<Option<DadosTrava>> {
+    let mut tentativa = 0;
+    loop {
+        match ler_dados(antiga, espera) {
+            Ok(None) if esperado.is_some() && tentativa < REPETICOES_DA_CONFERENCIA => {
+                tentativa += 1;
+                espera.relogio.dormir(ESPERA_DA_CONFERENCIA);
+            }
+            resultado => return resultado,
+        }
     }
 }
 
@@ -1625,6 +1655,76 @@ mod testes {
             panic!("deveria perder")
         };
         assert_eq!(alheia.dados, Some(dados(7)));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trava_levada_antes_de_ser_escrita_espera_o_conteudo_e_volta_inteira() {
+        // A sessão 2 cria o `.trava` vazio (create_new) depois de a nossa ler a trava morta, e o
+        // `rename` nosso leva esse arquivo ainda vazio. A 2 escreve o conteúdo dela no mesmo
+        // arquivo, que agora é o `.antiga`, na primeira espera: a trava tem de voltar inteira.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let aberto: Arc<Mutex<Option<File>>> = Arc::new(Mutex::new(None));
+        let (t, guarda) = (trava.clone(), aberto.clone());
+        let trocar = move || {
+            fs::remove_file(&t).unwrap();
+            let f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&t)
+                .unwrap();
+            *guarda.lock().unwrap() = Some(f);
+        };
+        let guarda = aberto.clone();
+        let relogio = RelogioDoTeste::com_acao_na_primeira_espera(move || {
+            let mut f = guarda.lock().unwrap().take().unwrap();
+            serde_json::to_writer(&mut f, &dados(2)).unwrap();
+        });
+        let c = cfg_com(relogio);
+        let Tomada::Perdeu(Some(alheia)) = tomar_de_1(
+            &dir,
+            &c,
+            &Ganchos {
+                antes_do_rename: Some(&trocar),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap() else {
+            panic!("deveria perder")
+        };
+        assert_eq!(alheia.dados, Some(dados(2)), "os dados de quem estava lá");
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(2)));
+        assert_eq!(nomes(&dir), ["obra.axarq.trava"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trava_levada_que_fica_vazia_nao_volta_e_a_disputa_segue() {
+        // Como o teste acima, mas ninguém escreve: a trava que saiu fica vazia para sempre. Um
+        // `.trava` vazio no lugar trava o projeto para todos e não diz de quem é, então não se
+        // devolve: a disputa segue, e quem abrir depois pega a trava.
+        let (dir, trava) = pasta_com_trava_de_1();
+        let t = trava.clone();
+        let trocar = move || {
+            fs::remove_file(&t).unwrap();
+            fs::write(&t, b"").unwrap();
+        };
+        let c = cfg_com(Arc::new(RelogioDoTeste::default()));
+        let r = tomar_de_1(
+            &dir,
+            &c,
+            &Ganchos {
+                antes_do_rename: Some(&trocar),
+                ..Ganchos::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(r, Tomada::Perdeu(None)), "{}", descrever(&r));
+        assert!(!trava.exists(), "o `.trava` vazio ficou no lugar");
+        assert!(nomes(&dir).is_empty(), "sobrou {:?}", nomes(&dir));
+        let t = obter_trava(&dir, &cfg_com(Arc::new(RelogioDoTeste::default())));
+        assert_eq!(id_no_disco(&trava), Some(Uuid::from_u128(9)));
+        drop(t);
         let _ = fs::remove_dir_all(dir);
     }
 

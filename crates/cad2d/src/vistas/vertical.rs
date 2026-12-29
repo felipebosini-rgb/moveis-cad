@@ -438,10 +438,10 @@ pub fn gerar_corte(
             &mut c.avisos,
         )
     };
-    let desenhadas: Vec<&ParedeGeo> = todas
-        .iter()
-        .filter(|g| conjunto.contains(&g.ambiente))
-        .collect();
+    // As fatias de nó das paredes de outro ambiente vão para a desenhada de menor índice do nó.
+    let desenhadas_donas =
+        super::no_de_paredes::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
+    let desenhadas: Vec<&ParedeGeo> = desenhadas_donas.iter().collect();
     let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
     let comp = dist(a, b);
     // Arredonda a 1e-6 mm: tira o ruído de `t * comp` sem mexer na geometria (e dá números exatos).

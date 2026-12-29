@@ -468,6 +468,8 @@ impl Sessao {
                     apoio: dados.apoio,
                     altura: dados.altura,
                     cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
                     circuito: dados.circuito,
                     observacao: dados.observacao,
                     fase: Fase::Existente,

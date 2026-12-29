@@ -14,7 +14,7 @@ use editor::chapa_livre::{
 };
 use editor::{Comum, Item, Sessao};
 use modelo::{Borda, Chapa, Id, Material, Medida, Projeto, Veio};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::movel_ui::medida_em_mm;
@@ -111,13 +111,19 @@ impl EstadoDaChapaLivre {
 
     /// Acende de novo a borda sob o mouse, porque o projeto mudou e o realce caiu. Sem painel, a
     /// linha some e zera; com a 3D fora da tela, nada acende.
-    fn reacender_a_borda(&mut self, sessao: &mut Sessao, catalogo: &CatalogoDaEmpresa) {
-        if sessao.chapa_livre_do_painel(Some(catalogo)).is_none() {
+    fn reacender_a_borda(&mut self, sessao: &mut Sessao) {
+        let Some(i) = self.linha_sob_o_mouse else {
+            sessao.realcar_borda_da_chapa(None);
+            return;
+        };
+        if !sessao.tem_chapa_livre_selecionada() {
             self.linha_sob_o_mouse = None;
+            sessao.realcar_borda_da_chapa(None);
+            return;
         }
-        let borda = self
-            .linha_sob_o_mouse
-            .and_then(|i| Borda::TODAS.get(i).copied())
+        let borda = Borda::TODAS
+            .get(i)
+            .copied()
             .filter(|_| vista_3d_a_mostra(sessao));
         sessao.realcar_borda_da_chapa(borda);
     }
@@ -404,6 +410,37 @@ fn vista_3d_a_mostra(sessao: &Sessao) -> bool {
 // A ligação com a janela (Slint).
 // ------------------------------------------------------------------------------------------
 
+/// As linhas da fita como a janela as recebe.
+fn linhas_de_fita_ui(fitas: &[LinhaDeFitaTexto]) -> Vec<LinhaDeFitaUi> {
+    fitas
+        .iter()
+        .map(|l| LinhaDeFitaUi {
+            rotulo: l.rotulo.as_str().into(),
+            valor: l.valor.as_str().into(),
+            medida: l.medida.as_str().into(),
+        })
+        .collect()
+}
+
+/// Atualiza as linhas da fita sem trocar o modelo quando o número de linhas não muda: a linha em
+/// que o mouse está continua a mesma e recebe a saída (o realce some). Só troca as linhas que
+/// mudaram. Devolve `None` quando as linhas já foram postas; devolve o modelo novo quando o número
+/// muda.
+fn atualizar_fitas(
+    atual: ModelRc<LinhaDeFitaUi>,
+    novas: Vec<LinhaDeFitaUi>,
+) -> Option<ModelRc<LinhaDeFitaUi>> {
+    if atual.row_count() != novas.len() {
+        return Some(ModelRc::new(VecModel::from(novas)));
+    }
+    for (i, nova) in novas.into_iter().enumerate() {
+        if atual.row_data(i).as_ref() != Some(&nova) {
+            atual.set_row_data(i, nova);
+        }
+    }
+    None
+}
+
 /// Copia o painel da chapa livre para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let selecao: Vec<Item> = e.projeto.sessao.selecao().itens().collect();
@@ -414,8 +451,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     e.chapa_livre
         .conferir_catalogo(e.catalogo.catalogo().materiais.as_slice());
     // O projeto mudou e o realce da face caiu: a borda sob o mouse, se houver, acende de novo.
-    e.chapa_livre
-        .reacender_a_borda(&mut e.projeto.sessao, e.catalogo.catalogo());
+    e.chapa_livre.reacender_a_borda(&mut e.projeto.sessao);
     let chave = (
         e.projeto.sessao.versao_do_projeto(),
         selecao,
@@ -453,16 +489,9 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_indice_outras(t.indice_outras);
     ui.set_veio(t.veio.as_str().into());
     ui.set_pode_girar(t.pode_girar);
-    ui.set_fitas(ModelRc::new(VecModel::from(
-        t.fitas
-            .iter()
-            .map(|l| LinhaDeFitaUi {
-                rotulo: l.rotulo.as_str().into(),
-                valor: l.valor.as_str().into(),
-                medida: l.medida.as_str().into(),
-            })
-            .collect::<Vec<_>>(),
-    )));
+    if let Some(modelo) = atualizar_fitas(ui.get_fitas(), linhas_de_fita_ui(&t.fitas)) {
+        ui.set_fitas(modelo);
+    }
     ui.set_sem_fitas(t.sem_fitas.as_str().into());
     ui.set_tem_opcoes_de_fita(t.tem_opcoes_de_fita);
     ui.set_pode_fita_nas_quatro(t.pode_fita_nas_quatro);
@@ -681,7 +710,6 @@ mod testes {
     #[test]
     fn a_borda_sob_o_mouse_acende_de_novo_com_o_painel_e_some_sem_ele_ou_sem_a_3d() {
         let (mut s, _, _, _) = chapa_livre(vec![chapa("Branco 18", "BR18", 18.0, false)], true);
-        let catalogo = catalogo_com(Vec::new());
         let mut estado = EstadoDaChapaLivre {
             linha_sob_o_mouse: Some(0),
             ..EstadoDaChapaLivre::default()
@@ -689,13 +717,13 @@ mod testes {
         // O projeto mudou por fora: o realce da borda cai.
         s.realcar_borda_da_chapa(None);
         assert!(s.destaques_livres().is_empty());
-        estado.reacender_a_borda(&mut s, &catalogo);
+        estado.reacender_a_borda(&mut s);
         assert!(
             !s.destaques_livres().is_empty(),
             "C1 acende de novo com o painel"
         );
         s.abas_mut().selecionar(editor::Aba::Planta);
-        estado.reacender_a_borda(&mut s, &catalogo);
+        estado.reacender_a_borda(&mut s);
         assert!(
             s.destaques_livres().is_empty(),
             "com a Planta grande, a 3D não mostra o realce"
@@ -709,9 +737,58 @@ mod testes {
         let (p, _) = projeto_com(Vec::new());
         let m = desenho_com(&[0.0], None);
         let (mut sem_painel, _, _) = sessao_do_desenho(p, &m, false);
-        estado.reacender_a_borda(&mut sem_painel, &catalogo);
+        estado.reacender_a_borda(&mut sem_painel);
         assert_eq!(estado.linha_sob_o_mouse, None, "sem painel, a linha zera");
         assert!(sem_painel.destaques_livres().is_empty());
+    }
+
+    /// Uma linha da fita de texto, com o valor dado (rótulo e medida fixos).
+    fn linha_de_fita(valor: &str) -> LinhaDeFitaTexto {
+        LinhaDeFitaTexto {
+            rotulo: "Comprimento 1".to_owned(),
+            valor: valor.to_owned(),
+            medida: "600 mm".to_owned(),
+        }
+    }
+
+    #[test]
+    fn atualizar_fitas_troca_os_valores_no_mesmo_modelo_quando_o_numero_nao_muda() {
+        let antes = ModelRc::new(VecModel::from(linhas_de_fita_ui(&[
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+        ])));
+        let novas = linhas_de_fita_ui(&[
+            linha_de_fita("Fita A"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+        ]);
+        assert!(
+            atualizar_fitas(antes.clone(), novas.clone()).is_none(),
+            "mesmo número de linhas: o modelo fica e nada é devolvido"
+        );
+        assert_eq!(antes.row_count(), 4, "o mesmo modelo, com 4 linhas");
+        assert_eq!(
+            antes.row_data(0),
+            Some(novas[0].clone()),
+            "a linha 0 recebe o valor novo"
+        );
+        assert_eq!(antes.row_data(1), Some(novas[1].clone()));
+    }
+
+    #[test]
+    fn atualizar_fitas_devolve_o_modelo_novo_quando_o_numero_de_linhas_muda() {
+        let vazio = ModelRc::new(VecModel::from(Vec::<LinhaDeFitaUi>::new()));
+        let novas = linhas_de_fita_ui(&[
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+            linha_de_fita("Sem fita"),
+        ]);
+        let novo = atualizar_fitas(vazio, novas).expect("com 0 linhas, devolve o modelo novo");
+        assert_eq!(novo.row_count(), 4);
     }
 
     /// Uma caixa de 600 × 400 × 18 mm virada em chapa, num móvel sem receita, com a chapa

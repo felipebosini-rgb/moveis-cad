@@ -35,6 +35,12 @@ struct PlanoDaChapa {
 }
 
 impl Sessao {
+    /// Se há chapa livre selecionada, ou seja, se o painel da chapa livre aparece. É a pergunta
+    /// barata: não monta o painel.
+    pub fn tem_chapa_livre_selecionada(&self) -> bool {
+        self.chapas_livres_selecionadas().is_some()
+    }
+
     /// As chapas selecionadas de um móvel **sem receita**, em ordem de id. `None` se a seleção não
     /// é de chapas de um móvel livre.
     pub(super) fn chapas_livres_selecionadas(&self) -> Option<(Id<Movel>, Vec<Id<Chapa>>)> {

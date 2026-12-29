@@ -64,8 +64,8 @@ fn dist(a: PontoPlanta, b: PontoPlanta) -> f64 {
 }
 
 /// Candidatos de degrau com ângulo a até 1 grau de `ang_i`, pela volta em 180° também. Os três
-/// trechos não se sobrepõem. A conferência exata (`diff_angulo_graus`) continua em
-/// `DegrausParalelos::montar`.
+/// trechos não se sobrepõem. A conferência exata (`diff_angulo_graus`) fica em
+/// `grupo_de_degraus`.
 fn candidatos_na_faixa(
     candidatos: &[(usize, f64, f64)],
     ang_i: f64,

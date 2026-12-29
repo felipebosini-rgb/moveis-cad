@@ -63,11 +63,23 @@ fn opcoes_sem_prazo() -> Opcoes {
     }
 }
 
+/// Um acompanhamento em que, a partir de 10% da montagem, cada consulta espera 1 ms: com 60 mil peças sobram
+/// 54 s de trabalho. Assim o cancelamento e o prazo caem no meio também em máquina rápida.
+fn acompanhamento_com_montagem_lenta() -> Acompanhamento {
+    let acomp = Acompanhamento::default();
+    acomp.definir_gancho_de_consultas(|p| {
+        if p.etapa == "Analisando peças" && p.fracao.is_some_and(|f| f >= 0.1) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    acomp
+}
+
 #[test]
 fn cancelar_no_meio_da_montagem_para_a_leitura_em_menos_de_1_segundo() {
     let _serie = SERIE.lock().unwrap_or_else(|p| p.into_inner());
     let bytes = gerar_pecas_giradas(60_000);
-    let acomp = Acompanhamento::default();
+    let acomp = acompanhamento_com_montagem_lenta();
     let de_dentro = acomp.clone();
     let opcoes = opcoes_sem_prazo();
     let leitura = std::thread::spawn(move || ler_como_cena_acompanhado(bytes, &opcoes, &de_dentro));
@@ -158,7 +170,7 @@ fn cancelamento_por_opcoes_para_a_montagem_e_libera_a_vaga() {
         cancelamento: Some(Arc::clone(&sinal)),
         ..opcoes_sem_prazo()
     };
-    let acomp = Acompanhamento::default();
+    let acomp = acompanhamento_com_montagem_lenta();
     let de_dentro = acomp.clone();
     let leitura = std::thread::spawn(move || ler_como_cena_acompanhado(bytes, &opcoes, &de_dentro));
     esperar_a_montagem_andar(&acomp, &leitura);
@@ -184,7 +196,7 @@ fn prazo_no_meio_da_leitura_libera_a_vaga_e_a_leitura_seguinte_funciona() {
         tempo_maximo: Duration::from_millis(300),
         ..opcoes_sem_prazo()
     };
-    let resultado = ler_como_cena_acompanhado(bytes, &opcoes, &Acompanhamento::default());
+    let resultado = ler_como_cena_acompanhado(bytes, &opcoes, &acompanhamento_com_montagem_lenta());
     assert!(
         matches!(resultado, Err(Erro::TempoEsgotado { .. })),
         "veio {resultado:?}"

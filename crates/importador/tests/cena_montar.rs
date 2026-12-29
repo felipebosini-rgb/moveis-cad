@@ -549,7 +549,7 @@ fn montar_acompanhado_cancelado_antes_devolve_cancelado() {
 
 #[test]
 fn cancelar_no_meio_da_medicao_para_em_menos_de_1_segundo() {
-    // Posições distintas: nenhuma cópia sai do cache, então a medição é o trabalho todo.
+    // As cópias saem do cache (a chave ignora a posição), então a medição é rápida: quem a segura é o gancho abaixo.
     let nos: Vec<NoBruto> = (0..20_000)
         .map(|i| {
             let mut n = no(&[]);
@@ -562,6 +562,13 @@ fn cancelar_no_meio_da_medicao_para_em_menos_de_1_segundo() {
     let mut b = bruta(nos, &raizes);
     b.malhas = vec![caixa(600.0, 400.0, 18.0, None)];
     let acomp = importador::Acompanhamento::default();
+    // A partir de 20% cada consulta espera 1 ms: sobram 16 mil nós, ou seja, pelo menos 16 s de medição.
+    // Sem isso, em máquina rápida a medição acaba antes de dar tempo de cancelar.
+    acomp.definir_gancho_de_consultas(|p| {
+        if p.fracao.is_some_and(|f| f >= 0.2) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
     let de_dentro = acomp.clone();
     let trabalho = std::thread::spawn(move || {
         importador::cena::montar_acompanhado(b, &Opcoes::default(), &de_dentro)

@@ -339,7 +339,8 @@ fn pular_um_modelo_ao_abrir_mantem_os_demais_e_gera_aviso() {
     use editor::PuloDeModelo;
     use importador::Acompanhamento;
     use std::fmt::Write as _;
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     // Modelo grande e válido: 80 mil triângulos distintos. Com as 80 mil faces repetidas
     // ("f 1 2 3"), a limpeza automática reduz o modelo a um só triângulo, igual ao do modelo
@@ -369,29 +370,21 @@ fn pular_um_modelo_ao_abrir_mantem_os_demais_e_gera_aviso() {
 
     let acomp = Acompanhamento::default();
     let pular = PuloDeModelo::novo();
-    let acomp_t = acomp.clone();
-    let pular_t = pular.clone();
-    let handle = std::thread::spawn(move || {
-        Sessao::de_arquivo_com_pulo(projeto, &recursos, &acomp_t, Some(&pular_t))
+    // O pulo é pedido de dentro da leitura do modelo grande, sem depender do relógio.
+    let pulou = Arc::new(AtomicBool::new(false));
+    let (pular_g, pulou_g) = (pular.clone(), Arc::clone(&pulou));
+    acomp.definir_gancho_de_consultas(move |p| {
+        if p.rotulo.contains("grande.obj") {
+            pular_g.pular_atual();
+            pulou_g.store(true, Ordering::SeqCst);
+        }
     });
-
-    let limite = Instant::now() + Duration::from_secs(10);
-    let mut pulou = false;
-    while Instant::now() < limite {
-        let rotulo = acomp.progresso().rotulo;
-        if rotulo.contains("grande.obj") {
-            pular.pular_atual();
-            pulou = true;
-            break;
-        }
-        if handle.is_finished() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(pulou, "não pegou o modelo grande durante a leitura");
-
-    let (s2, avisos) = handle.join().unwrap().expect("não foi cancelado");
+    let aberto = Sessao::de_arquivo_com_pulo(projeto, &recursos, &acomp, Some(&pular));
+    assert!(
+        pulou.load(Ordering::SeqCst),
+        "não pegou o modelo grande durante a leitura"
+    );
+    let (s2, avisos) = aberto.expect("não foi cancelado");
     assert_eq!(s2.cenas_importadas().len(), 1, "só o pequeno deve abrir");
     assert!(
         avisos

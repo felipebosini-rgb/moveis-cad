@@ -45,7 +45,6 @@ pub(crate) struct Prova {
     volume_m3: f64,
     euler: i64,
     pontos: Vec<DVec3>,
-    referencia: DVec3,
 }
 
 /// Une os grupos `ids` de `m` num grupo novo (nome e pai do primeiro). Uma tentativa só, na ordem dada.
@@ -149,14 +148,19 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         volume_m3: volume_final,
         euler: 2 - 2 * i64::from(final_malha.genus()),
         pontos: pontos_distintos(&acumulado),
-        referencia,
     };
     let grupo = trocar_pelo_grupo(m, ids, &acumulado)?;
     Ok((grupo, prova))
 }
 
-/// Travas 4, 5 e 6: o grupo depois da solda e da limpeza continua sendo a mesma peça.
-pub(crate) fn conferir_solda(m: &mut Model, grupo: Id, prova: &Prova) -> anyhow::Result<()> {
+/// Travas 4, 5 e 6: o grupo depois da solda e da limpeza continua sendo a mesma peça. A trava 5 compara o volume da
+/// união, antes da solda (`prova.volume_m3`), com o da peça que o Juntar devolve (`volume_m3`, `peca_fechada::conferir`).
+pub(crate) fn conferir_solda(
+    m: &mut Model,
+    grupo: Id,
+    volume_m3: f64,
+    prova: &Prova,
+) -> anyhow::Result<()> {
     let euler = euler_do_grupo(m, grupo);
     if euler != prova.euler {
         bail!(
@@ -167,13 +171,12 @@ pub(crate) fn conferir_solda(m: &mut Model, grupo: Id, prova: &Prova) -> anyhow:
 
     m.check_deadline()?;
     let finais = csg::solid_polys(m, grupo)?;
-    let volume = volume_deslocado(&finais, prova.referencia);
     let area: f64 = finais.iter().map(|p| 0.5 * normal(p).length()).sum();
     let tolerancia =
         (FRACAO_TOLERANCIA_TRAVA_5 * TOLERANCIA_FACE_M * area / 3.0).max(FOLGA_VOLUME_M3);
-    if (volume - prova.volume_m3).abs() > tolerancia {
+    if (volume_m3 - prova.volume_m3).abs() > tolerancia {
         bail!(
-            "trava 5: o volume do grupo é {volume:.12} m³, e o da união era {:.12} m³ (tolerância {tolerancia:.3e} m³)",
+            "trava 5: o volume da união antes da solda era {:.12} m³, e o da peça depois dela é {volume_m3:.12} m³ (tolerância {tolerancia:.3e} m³)",
             prova.volume_m3
         );
     }
@@ -786,6 +789,19 @@ mod testes {
         assert!(perto(d, 0.5, 1e-12), "canto: {d}");
     }
 
+    /// Volume (m³) da peça fechada do `grupo`, pelo `peca_fechada::conferir`: o que o Juntar devolve.
+    fn volume_da_peca(m: &Model, grupo: Id) -> anyhow::Result<f64> {
+        let faces: BTreeSet<Id> = m
+            .faces
+            .iter()
+            .filter(|(_, f)| f.group == Some(grupo))
+            .map(|(i, _)| *i)
+            .collect();
+        crate::peca_fechada::conferir(m, &faces)
+            .map(|p| p.volume_m3)
+            .map_err(|e| anyhow!("{e:?}"))
+    }
+
     #[test]
     fn duas_caixas_empilhadas_dao_volume_e_euler_certos() {
         let mut m = ModeloLivre::novo();
@@ -794,14 +810,58 @@ mod testes {
         let (grupo, prova) = m
             .operar(None, |r| unir(r, &[a, b]))
             .expect("união de duas caixas");
-        assert!(
-            perto(prova.volume_m3, 0.002, 1e-12),
-            "volume: {}",
-            prova.volume_m3
-        );
+        let volume = volume_da_peca(m.modelo(), grupo).expect("peça fechada da união");
+        assert!(perto(volume, 0.002, 1e-12), "volume: {volume}");
         assert_eq!(prova.euler, 2);
-        m.operar(None, |r| conferir_solda(r, grupo, &prova))
-            .expect("a solda das caixas tem de conferir");
+        m.operar(None, |r| {
+            let volume = volume_da_peca(r, grupo)?;
+            conferir_solda(r, grupo, volume, &prova)
+        })
+        .expect("a solda das caixas tem de conferir");
+    }
+
+    #[test]
+    fn trava_5_acusa_volume_que_mudou_na_solda() {
+        let mut m = ModeloLivre::novo();
+        let a = caixa(&mut m, DVec3::ZERO, [0.1, 0.1, 0.1]);
+        let b = caixa(&mut m, DVec3::new(0.0, 0.0, 0.1), [0.1, 0.1, 0.1]);
+        let (grupo, prova) = m
+            .operar(None, |r| unir(r, &[a, b]))
+            .expect("união de duas caixas");
+        let volume = volume_da_peca(m.modelo(), grupo).expect("peça fechada da união");
+        // Depois da solda, o volume 1e-4 m³ maior que o de antes tem de ser recusado pela trava 5.
+        let mut msg = String::new();
+        m.operar(None, |r| {
+            if let Err(e) = conferir_solda(r, grupo, volume + 1e-4, &prova) {
+                msg = e.to_string();
+            }
+            Ok(())
+        })
+        .expect("operação de leitura");
+        assert!(
+            msg.contains("trava 5"),
+            "tinha de recusar pela trava 5: {msg:?}"
+        );
+        m.operar(None, |r| conferir_solda(r, grupo, volume, &prova))
+            .expect("com o volume certo, a solda tem de conferir");
+        // Antes da solda, a prova com 1e-4 m³ a mais: a trava 5 também tem de acusar.
+        let prova_errada = Prova {
+            volume_m3: prova.volume_m3 + 1e-4,
+            euler: prova.euler,
+            pontos: prova.pontos.clone(),
+        };
+        let mut msg_antes = String::new();
+        m.operar(None, |r| {
+            if let Err(e) = conferir_solda(r, grupo, volume, &prova_errada) {
+                msg_antes = e.to_string();
+            }
+            Ok(())
+        })
+        .expect("operação de leitura");
+        assert!(
+            msg_antes.contains("trava 5"),
+            "tinha de recusar pela trava 5 com a prova errada: {msg_antes:?}"
+        );
     }
 
     #[test]
@@ -821,11 +881,10 @@ mod testes {
             volume_m3: volume_liso,
             euler: 2,
             pontos: pontos_distintos(&pecas_com),
-            referencia: DVec3::ZERO,
         };
         let mut msg = String::new();
         sem.operar(None, |r| {
-            if let Err(e) = conferir_solda(r, liso, &prova) {
+            if let Err(e) = conferir_solda(r, liso, volume_liso, &prova) {
                 msg = e.to_string();
             }
             Ok(())

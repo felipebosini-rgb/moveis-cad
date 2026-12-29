@@ -822,12 +822,14 @@ fn unir(
     let faces_b: BTreeSet<Id> = faces_do_grupo(b.modelo(), Some(res_b))
         .into_iter()
         .collect();
-    conferir_resultado(b.modelo(), &faces_b, refs)?;
+    // o volume da peça fechada depois da limpeza; a trava 5 o compara com o da prova (antes da solda)
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    let volume_da_peca = conferir_resultado(b.modelo(), &faces_b, refs)?;
     // a solda só se confere depois do resultado (travas 4 a 6 da união exata)
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(prova) = &prova_nova {
         b.operar(resta(prazo, inicio)?, |r| {
-            uniao_exata::conferir_solda(r, res_b, prova)?;
+            uniao_exata::conferir_solda(r, res_b, volume_da_peca, prova)?;
             Ok(())
         })
         .map_err(erro_da_porta)?;

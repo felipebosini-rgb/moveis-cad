@@ -82,6 +82,7 @@ mod padrao;
 mod prancha;
 mod projeto;
 mod receita;
+mod regiao;
 mod registro;
 mod sugestao_eletroduto;
 mod tabela;
@@ -203,6 +204,7 @@ pub use receita::{
     lados_de_passagem, motivo_de_canto_invalido, nome_do_trecho, recusa_do_arremate,
     recusa_do_diagonal, recusa_do_tamponamento,
 };
+pub use regiao::{contorno_simples, linhas_da_regiao, partes_da_regiao, tem_area_comum};
 pub use registro::{Entrada, Registro};
 pub use sugestao_eletroduto::{flecha_padrao, sugerir_eletrodutos};
 pub use tabela::Tabela;

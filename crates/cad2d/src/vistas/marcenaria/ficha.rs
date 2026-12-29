@@ -17,7 +17,7 @@ use modelo::{
 use super::super::avaliador::{Avaliador, Ponto3};
 use super::super::construtor::{Construtor, camadas};
 use super::super::cotagem::{Classe, Extremo, Referencia, Sentido};
-use super::super::geo::{P, Poligono, contorno_da_uniao};
+use super::super::geo::{P, Poligono, contorno_da_uniao, juntar_na_mesma_reta};
 use super::super::planta::vista_vazia;
 use super::super::{CodigoDeAviso, Vista};
 use super::A_DEFINIR;
@@ -700,7 +700,12 @@ fn contorno_da_peca(chapa: &Chapa, orcamento: u64) -> (Vec<(P, P)>, bool) {
     let mut trabalho = orcamento;
     // O orçamento estourado deixa a união sem o acabamento; o desenho sai com o que ela achou.
     let (pedacos, completo) = contorno_da_uniao(&polis, &mut trabalho, CELULA_DA_GRADE);
-    (pedacos.iter().map(|p| (p.a, p.b)).collect(), completo)
+    let lados: Vec<(P, P)> = pedacos.iter().map(|p| (p.a, p.b)).collect();
+    // Peça de contorno livre: as arestas de cada reta viram uma (o arredondamento do µm as parte).
+    if chapa.tem_contorno_livre() {
+        return (juntar_na_mesma_reta(lados), completo);
+    }
+    (lados, completo)
 }
 
 /// O título de um bloco: "FACE PRINCIPAL", "FACE OPOSTA (peça virada)" ou "BORDA {nome} (vista de

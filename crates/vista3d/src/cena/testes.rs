@@ -2449,6 +2449,360 @@ fn chapa_com_recorte_retangular_e_a_malha_por_partes_de_antes() {
     assert_eq!(m.triangulos, antiga.triangulos);
 }
 
+/// Os quatro cantos de um disco de raio 400 mm no centro (400, 400) de uma chapa 800 × 800. O canto
+/// (0, 0) é (0, 0), (400, 0), o arco de 54 segmentos até (0, 400) e volta; 216 segmentos no total.
+/// Os outros três são espelhos. Com `com_fita`, todos os recortes levam fita.
+fn cantos_do_disco(com_fita: bool) -> Vec<(Vec<(f64, f64)>, bool)> {
+    let mut canto = vec![(0.0, 0.0)];
+    for k in 0..=54 {
+        let t = (-90.0 - 90.0 * f64::from(k) / 54.0).to_radians();
+        canto.push((400.0 + 400.0 * t.cos(), 400.0 + 400.0 * t.sin()));
+    }
+    let espelho_x: Vec<(f64, f64)> = canto.iter().map(|&(x, y)| (800.0 - x, y)).collect();
+    let espelho_y: Vec<(f64, f64)> = canto.iter().map(|&(x, y)| (x, 800.0 - y)).collect();
+    let espelho_xy: Vec<(f64, f64)> = canto.iter().map(|&(x, y)| (800.0 - x, 800.0 - y)).collect();
+    [canto, espelho_x, espelho_y, espelho_xy]
+        .into_iter()
+        .map(|c| (c, com_fita))
+        .collect()
+}
+
+/// `n` pontos de um círculo de raio `r` (mm) em volta de (`cx`, `cy`), anti-horários.
+fn circulo_mm(cx: f64, cy: f64, r: f64, n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|k| {
+            let t = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
+            (cx + r * t.cos(), cy + r * t.sin())
+        })
+        .collect()
+}
+
+/// Área (mm²) de um polígono regular de `n` lados inscrito no raio `r`: (n / 2) r² sen(2π / n).
+fn area_poligono_regular(n: usize, r: f64) -> f64 {
+    (n as f64 / 2.0) * r * r * (2.0 * std::f64::consts::PI / n as f64).sin()
+}
+
+/// Área (mm²) das faces de cima (normal +z) da malha.
+fn area_de_cima(m: &MalhaMundo) -> f64 {
+    (0..m.triangulos.len())
+        .filter(|&i| m.normal_do_triangulo(i)[2] > 0.5)
+        .map(|i| {
+            let [a, b, c] = m.vertices_do_triangulo(i);
+            let (u, w) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+            (u[0] * w[1] - u[1] * w[0]).abs() / 2.0
+        })
+        .sum()
+}
+
+/// Volume (mm³) da malha pelo teorema do divergente: soma dos tetraedros com a origem.
+fn volume_da_malha(m: &MalhaMundo) -> f64 {
+    (0..m.triangulos.len())
+        .map(|i| {
+            let [a, b, c] = m.vertices_do_triangulo(i);
+            a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+        })
+        .sum::<f64>()
+        .abs()
+        / 6.0
+}
+
+/// Arestas verticais da malha (as duas pontas com o mesmo x e y): são as linhas de quina.
+fn arestas_verticais(m: &MalhaMundo) -> usize {
+    m.arestas
+        .iter()
+        .filter(|a| {
+            let (p, q) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
+            (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9 && (p[2] - q[2]).abs() > 1e-9
+        })
+        .count()
+}
+
+/// Distância (mm) de um ponto da malha ao centro (400, 400) do disco.
+fn distancia_do_centro(p: V3) -> f64 {
+    (p[0] - 400.0).hypot(p[1] - 400.0)
+}
+
+#[test]
+fn disco_de_800_com_quatro_cantos_tem_uma_parte_fechada_e_sem_linha_vertical() {
+    let projeto = projeto_com_chanfros(800.0, 800.0, &cantos_do_disco(false), false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let objeto = &cena.objetos[0];
+    let m = &objeto.malha;
+    assert_eq!(objeto.dimensoes_mm, Some([800.0, 800.0, 18.0]));
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    // Em cada ponto do arco o contorno gira 360 / 216 = 1,67 grau: nenhum vértice é quina.
+    assert_eq!(arestas_verticais(m), 0);
+    // A área é a do polígono de 216 lados inscrito no raio 400; o volume é a área × 18 mm.
+    let area = area_poligono_regular(216, 400.0);
+    assert!((area_de_cima(m) - area).abs() <= area * 1e-4);
+    assert!((volume_da_malha(m) - area * 18.0).abs() <= area * 18.0 * 1e-4);
+    assert!(
+        m.posicoes
+            .iter()
+            .all(|p| distancia_do_centro(*p) <= 400.002)
+    );
+}
+
+#[test]
+fn disco_com_furo_de_100_mm_tem_malha_fechada_e_area_do_disco_menos_o_furo() {
+    let mut recortes = cantos_do_disco(false);
+    recortes.push((circulo_mm(400.0, 400.0, 50.0, 72), false));
+    let projeto = projeto_com_chanfros(800.0, 800.0, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    assert_eq!(arestas_verticais(m), 0);
+    let esperada = area_poligono_regular(216, 400.0) - area_poligono_regular(72, 50.0);
+    assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
+    assert!((volume_da_malha(m) - esperada * 18.0).abs() <= esperada * 18.0 * 1e-4);
+    // Nenhum ponto fora do disco, e nenhum dentro do furo (o meio do lado de 72 lados fica a
+    // 49,95 mm do centro).
+    assert!(m.posicoes.iter().all(|p| {
+        let r = distancia_do_centro(*p);
+        (49.9..=400.002).contains(&r)
+    }));
+}
+
+#[test]
+fn recorte_em_l_de_seis_pontos_deixa_o_bloco_de_600_com_quatro_quinas() {
+    // O L tirado do canto de baixo e da esquerda: sobra o bloco de (200, 200) a (800, 800).
+    let l = vec![
+        (0.0, 0.0),
+        (800.0, 0.0),
+        (800.0, 200.0),
+        (200.0, 200.0),
+        (200.0, 800.0),
+        (0.0, 800.0),
+    ];
+    let projeto = projeto_com_chanfros(800.0, 800.0, &[(l, false)], false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    // Bloco de 600 × 600 mm = 360 000 mm². Os quatro cantos do bloco são quinas de 90 graus.
+    assert!((area_de_cima(m) - 360_000.0).abs() < 1e-3);
+    assert_eq!(arestas_verticais(m), 4);
+}
+
+#[test]
+fn losango_no_meio_tem_malha_fechada_e_oito_linhas_verticais() {
+    // Losango de meia diagonal 150 mm no centro da chapa 800 × 800: área 2 × 150 × 150 = 45 000.
+    let losango = vec![
+        (400.0, 250.0),
+        (550.0, 400.0),
+        (400.0, 550.0),
+        (250.0, 400.0),
+    ];
+    let projeto = projeto_com_chanfros(800.0, 800.0, &[(losango, false)], false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    assert!((area_de_cima(m) - (640_000.0 - 45_000.0)).abs() < 1e-3);
+    // Quatro quinas da chapa e quatro do losango, de 90 graus cada.
+    assert_eq!(arestas_verticais(m), 8);
+}
+
+#[test]
+fn disco_com_fita_nos_recortes_pinta_todas_as_laterais_do_arco() {
+    let projeto = projeto_com_chanfros(800.0, 800.0, &cantos_do_disco(true), false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    let m = &cena.objetos[0].malha;
+    let fita = aparencia_com_nome(&cena, "Fita preta");
+    // 216 segmentos de arco, dois triângulos cada; todos com a fita do recorte.
+    let laterais_do_arco = laterais(m);
+    assert_eq!(laterais_do_arco.len(), 432);
+    assert!(
+        laterais_do_arco
+            .iter()
+            .all(|&i| m.aparencia_do_triangulo(i) == fita)
+    );
+}
+
+#[test]
+fn quina_so_quando_o_contorno_gira_dez_graus_ou_mais() {
+    use super::contorno::quinas_do_contorno;
+    // Cadeia A-B-C-D. Em B o contorno gira 5 graus (não é quina); em C gira 15 graus (é). A e D
+    // são as pontas da cadeia, e pontas sempre são quina.
+    let (a, b) = ([0, 0], [1_000_000, 0]);
+    let c = [1_996_195, 87_156];
+    let d = [2_935_888, 429_176];
+    let contorno = vec![(a, b, [0.0, 0.0]), (b, c, [0.0, 0.0]), (c, d, [0.0, 0.0])];
+    assert_eq!(quinas_do_contorno(&contorno, true), vec![a, c, d]);
+}
+
+#[test]
+fn quina_de_9_5_graus_so_some_no_contorno_livre() {
+    use super::contorno::quinas_do_contorno;
+    // Quadrilátero convexo A-B-C-D, em µm, anti-horário. Em B o contorno gira 9,5 graus (BC tem
+    // ângulo de 9,5 graus com AB); em A, C e D gira mais de 90 graus. Fora do contorno livre, todo
+    // vértice que não está numa reta é quina, então B também é. No contorno livre só vale giro de
+    // 10 graus ou mais, e B deixa de ser quina.
+    let (a, b, c, d) = ([0, 0], [1_000_000, 0], [1_986_286, 165_048], [0, 1_000_000]);
+    let contorno = vec![
+        (a, b, [0.0, 0.0]),
+        (b, c, [0.0, 0.0]),
+        (c, d, [0.0, 0.0]),
+        (d, a, [0.0, 0.0]),
+    ];
+    let mut sem_livre = vec![a, b, c, d];
+    sem_livre.sort_unstable();
+    let mut livre = vec![a, c, d];
+    livre.sort_unstable();
+    assert_eq!(quinas_do_contorno(&contorno, false), sem_livre);
+    assert_eq!(quinas_do_contorno(&contorno, true), livre);
+}
+
+#[test]
+fn canto_de_9_5_graus_fora_do_contorno_livre_tem_a_vertical() {
+    use super::malha::EixoLocal;
+    // O mesmo quadrilátero da prova anterior, como uma parte só: 4 quinas sem contorno livre, 3
+    // com ele. A vertical do canto de 9,5 graus fica na chapa diagonal e some no disco.
+    let parte = vec![[0, 0], [1_000_000, 0], [1_986_286, 165_048], [0, 1_000_000]];
+    let t = modelo::Transformacao::identidade();
+    let cor = [200, 200, 200, 255];
+    let (sem_livre, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &t,
+        2.0,
+        2.0,
+        18.0,
+        std::slice::from_ref(&parte),
+        cor,
+        EixoLocal::X,
+        false,
+    );
+    let (livre, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &t,
+        2.0,
+        2.0,
+        18.0,
+        std::slice::from_ref(&parte),
+        cor,
+        EixoLocal::X,
+        true,
+    );
+    assert!(fechada(&sem_livre));
+    assert!(fechada(&livre));
+    assert_eq!(arestas_verticais(&sem_livre), 4);
+    assert_eq!(arestas_verticais(&livre), 3);
+}
+
+#[test]
+fn disco_com_furo_de_100_mm_a_137_menos_61_do_centro_tem_malha_fechada() {
+    // O furo de 100 mm de diâmetro fica a (137, −61) mm do centro do disco (400, 400): o centro
+    // do furo é (537, 339). A 199,9 mm do centro do disco, com raio de 50, ele cabe no disco.
+    let mut recortes = cantos_do_disco(false);
+    recortes.push((circulo_mm(537.0, 339.0, 50.0, 72), false));
+    let projeto = projeto_com_chanfros(800.0, 800.0, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    assert_eq!(arestas_verticais(m), 0);
+    let esperada = area_poligono_regular(216, 400.0) - area_poligono_regular(72, 50.0);
+    assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
+}
+
+#[test]
+fn disco_girado_3_graus_tem_malha_fechada() {
+    // Disco de raio 400 com 24 lados (passo de 15 graus), girado 3 graus. O giro está só nos
+    // recortes: a chapa fica alinhada e é o retângulo que envolve o contorno do disco.
+    let contorno: Vec<(f64, f64)> = (0..24)
+        .map(|k| {
+            let t = (3.0 + 15.0 * f64::from(k)).to_radians();
+            (400.0 + 400.0 * t.cos(), 400.0 + 400.0 * t.sin())
+        })
+        .collect();
+    let x0 = contorno.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let x1 = contorno
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y0 = contorno.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let y1 = contorno
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let v: Vec<(f64, f64)> = contorno.iter().map(|&(x, y)| (x - x0, y - y0)).collect();
+    let (comprimento, largura) = (x1 - x0, y1 - y0);
+    // Os extremos caem em k = 0 (direita), 6 (cima), 12 (esquerda) e 18 (baixo).
+    let trecho =
+        |de: usize, ate: usize| -> Vec<(f64, f64)> { (de..=ate).map(|k| v[k % 24]).collect() };
+    let com_canto = |canto: (f64, f64), de: usize, ate: usize| {
+        let mut pontos = vec![canto];
+        pontos.extend(trecho(de, ate));
+        (pontos, false)
+    };
+    let recortes = vec![
+        com_canto((comprimento, largura), 0, 6),
+        com_canto((0.0, largura), 6, 12),
+        com_canto((0.0, 0.0), 12, 18),
+        com_canto((comprimento, 0.0), 18, 24),
+    ];
+    let projeto = projeto_com_chanfros(comprimento, largura, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    // Cada giro do contorno é de 15 graus, acima do limite de 10: os 24 vértices são quinas.
+    assert_eq!(arestas_verticais(m), 24);
+    let area = area_poligono_regular(24, 400.0);
+    assert!((area_de_cima(m) - area).abs() <= area * 1e-4);
+}
+
+#[test]
+fn vertice_da_vizinha_fora_da_aresta_por_1_micrometro_nao_entra_na_aresta() {
+    use super::contorno::com_vertices_das_outras;
+    // Parte 0: quadrado de 1000 µm. Parte 1: a aresta de baixo vai até x = 1001 µm, 1 µm além da
+    // quina (1000, 1000) da parte 0, então a ponta fica fora do trecho da parte 0 e não entra.
+    let parte0 = vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+    let parte1 = vec![[0, 1000], [1001, 1000], [1001, 2000], [0, 2000]];
+    let poligonos = vec![parte0.clone(), parte1.clone()];
+    assert_eq!(com_vertices_das_outras(0, &poligonos), parte0);
+    // A parte 1 ganha o vértice (1000, 1000) da parte 0, que cai exatamente sobre a sua aresta de
+    // baixo, de (0, 1000) a (1001, 1000).
+    assert_eq!(
+        com_vertices_das_outras(1, &poligonos),
+        vec![
+            [0, 1000],
+            [1000, 1000],
+            [1001, 1000],
+            [1001, 2000],
+            [0, 2000]
+        ]
+    );
+}
+
+#[test]
+fn partes_com_junta_de_1_micrometro_fecham_a_malha() {
+    // A mesma junta de 1 µm, agora na malha: a parte 1 tem a aresta de baixo 1 µm mais comprida
+    // que a de cima da parte 0. A malha das duas partes fecha: nenhuma aresta de triângulo fica
+    // solta, nem sobra.
+    use super::malha::EixoLocal;
+    let parte0 = vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+    let parte1 = vec![[0, 1000], [1001, 1000], [1001, 2000], [0, 2000]];
+    let (m, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &modelo::Transformacao::identidade(),
+        2.0,
+        2.0,
+        18.0,
+        &[parte0, parte1],
+        [200, 200, 200, 255],
+        EixoLocal::X,
+        false,
+    );
+    assert!(fechada(&m));
+}
+
 /// O material cinza de sRGB 0,5 (como o leitor de .skp e o glTF o entregam) aparece como 128 na
 /// malha do mundo, que é o que a vista desenha. Prova o **consumidor** (a vista multiplica por
 /// 255), não o formato: a conversão do glTF e do .skp é provada em `gltf_montado.rs` e em
@@ -3181,4 +3535,51 @@ fn vao_sem_medida_valida_nao_recorta_e_nao_inventa() {
     // Com medida, o recorte sai, cortado à parede.
     assert_eq!(com(900.0, 2100.0, 0.0), vec![[500.0, 1400.0, 0.0, 2100.0]]);
     assert_eq!(com(900.0, 3000.0, 0.0), vec![[500.0, 1400.0, 0.0, 2700.0]]);
+}
+
+#[test]
+fn chapa_800_por_600_com_dois_triangulos_que_se_cruzam_e_um_losango_tem_malha_fechada() {
+    // Chapa 800 × 600. Triângulo (400,0)(800,0)(800,300) e triângulo (800,100)(800,600)(300,600):
+    // as hipotenusas se cruzam em (4800/7, 1500/7), e a parte comum mede 80000/7 mm² (triângulo de
+    // base 800/7 e altura 200). Área de cada um: 60 000 e 125 000 mm². Losango de centro (150, 450)
+    // e meia diagonal 60 mm: 2 × 60 × 60 = 7 200 mm², longe dos triângulos. Área de cima:
+    // 480 000 − (60 000 + 125 000 − 80 000/7) − 7 200 = 299 228,571 mm².
+    let recortes = vec![
+        (vec![(400.0, 0.0), (800.0, 0.0), (800.0, 300.0)], false),
+        (vec![(800.0, 100.0), (800.0, 600.0), (300.0, 600.0)], false),
+        (
+            vec![
+                (150.0, 390.0),
+                (210.0, 450.0),
+                (150.0, 510.0),
+                (90.0, 450.0),
+            ],
+            false,
+        ),
+    ];
+    let projeto = projeto_com_chanfros(800.0, 600.0, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    let esperada = 480_000.0 - (60_000.0 + 125_000.0 - 80_000.0 / 7.0) - 7_200.0;
+    assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
+}
+
+#[test]
+fn quina_do_chanfro_na_montagem_mostra_as_cinco_quinas_da_chapa_sem_contorno_livre() {
+    // Chapa de 800 x 600 com um chanfro no canto (0, 0), de 600 x 100 mm. O contorno tem cinco
+    // vértices, e a chapa sem contorno livre mostra todas as quinas. A hipotenusa gira 9,46 graus
+    // numa ponta, abaixo do limite das quinas; por isso só a conta da montagem (`tem_contorno_livre`)
+    // deixa as cinco arestas verticais.
+    let projeto = projeto_com_chanfros(
+        800.0,
+        600.0,
+        &[(vec![(0.0, 0.0), (600.0, 0.0), (0.0, 100.0)], false)],
+        false,
+    );
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    assert_eq!(arestas_verticais(&cena.objetos[0].malha), 5);
 }

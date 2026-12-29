@@ -12,7 +12,9 @@ use modelo::{
 use super::super::avaliador::{Avaliador, Ponto3, ProjecaoDaVista, limpar};
 use super::super::construtor::{Construtor, Padrao, camadas};
 use super::super::cotagem::{Classe, Extremo, PASSO, RECUO, Referencia, Sentido};
-use super::super::geo::{P, Poligono, TOL, caixa_dos_pontos, contorno_da_uniao};
+use super::super::geo::{
+    P, Poligono, TOL, caixa_dos_pontos, contorno_da_uniao, juntar_na_mesma_reta,
+};
 use super::super::planta::vista_vazia;
 use super::super::{CodigoDeAviso, Vista};
 use super::baloes::{self, FOLGA_NO_CORTE, Folgas, Visao};
@@ -110,9 +112,13 @@ pub(super) fn gerar(
         // 2. O contorno de cada cortada e uma hachura por peça.
         let (contorno, completo) = contorno_da_uniao(sec, &mut trabalho, CELULA_DA_GRADE);
         estourou |= !completo;
-        for (k, pedaco) in contorno.iter().enumerate() {
+        let mut lados: Vec<(P, P)> = contorno.iter().map(|pedaco| (pedaco.a, pedaco.b)).collect();
+        if p.chapa.tem_contorno_livre() {
+            lados = juntar_na_mesma_reta(lados);
+        }
+        for (k, (a, b)) in lados.into_iter().enumerate() {
             let id = c.id(p.id.uuid(), "corte.secao", k as u32);
-            c.linha(id, camadas::MOVEL, pedaco.a, pedaco.b);
+            c.linha(id, camadas::MOVEL, a, b);
         }
         let poligonos: Vec<Vec<P>> = sec.iter().map(|s| s.pts.clone()).collect();
         let padrao = padrao_da_hachura(sec, esc, p.eixo_da_espessura());

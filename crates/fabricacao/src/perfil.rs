@@ -700,7 +700,7 @@ impl CampoColuna {
             CampoColuna::Ambiente => "O nome do ambiente.",
             CampoColuna::Etiquetas => "O nome do ambiente, na coluna que o Marcenaria App lê.",
             CampoColuna::Observacao => {
-                "Recado da peça, como a sobra do arremate para recorte em obra."
+                "Recado da peça: a sobra do arremate para recorte em obra, e o aviso de recorte (ver desenho) quando a peça tem recorte."
             }
             CampoColuna::BordaInclinada => "A fita e o comprimento das bordas do canto diagonal.",
             CampoColuna::FitaDaBordaInclinada => "Só a fita da maior borda inclinada.",

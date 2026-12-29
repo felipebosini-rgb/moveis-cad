@@ -529,3 +529,82 @@ fn corte_do_disco_com_furo_pelo_meio_da_duas_secoes_de_4_lados() {
     assert_eq!(de(350.0), 4, "{secoes:?}");
     assert_eq!(de(18.0), 4, "{secoes:?}");
 }
+
+/// Um furo redondo de `raio` mm com centro em (`cx`, `cy`) e `lados` lados: um recorte interno.
+fn furo_em(cx: f64, cy: f64, raio: f64, lados: u32) -> Usinagem {
+    let pontos = (0..lados)
+        .map(|k| {
+            let t = f64::from(k) * std::f64::consts::TAU / f64::from(lados);
+            p2(cx + raio * t.cos(), cy + raio * t.sin())
+        })
+        .collect();
+    Usinagem::Recorte {
+        contorno: pontos,
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    }
+}
+
+/// Um móvel sem peça nenhuma (o `movel_com_disco`, sem a chapa do disco).
+fn movel_sem_pecas(p: &mut Projeto) -> Id<Movel> {
+    let amb = ambiente(p, "A", None);
+    inserir(
+        p,
+        Movel {
+            ambiente: amb,
+            nome: "Discos".into(),
+            posicao: Transformacao::identidade(),
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            proximo_numero_peca: 1,
+            bancada: None,
+        },
+    )
+}
+
+#[test]
+fn tampo_de_2000_com_cinco_furos_de_60_sobre_quatro_laterais_sai_sem_aviso() {
+    let mut p = Projeto::novo("t");
+    let m = movel_sem_pecas(&mut p);
+    let mat = material(&mut p);
+    // Tampo 2000 × 700 com cinco furos de 60 mm de diâmetro (raio 30, 72 lados), de y 350 de centro.
+    let mut tampo = chapa(m, mat, Papel::Tampo, 2000.0, 700.0, rot(IDENT, [0.0; 3]));
+    tampo.usinagens = [250.0, 600.0, 950.0, 1300.0, 1650.0]
+        .iter()
+        .map(|&x| furo_em(x, 350.0, 30.0, 72))
+        .collect();
+    inserir(&mut p, tampo);
+    // Quatro laterais de 400 × 700, 40 mm atrás do tampo (z = -40), em x de 0, 500, 1000 e 1500.
+    for x0 in [0.0, 500.0, 1000.0, 1500.0] {
+        inserir(
+            &mut p,
+            chapa(
+                m,
+                mat,
+                Papel::LateralEsquerda,
+                400.0,
+                700.0,
+                rot(IDENT, [x0, 0.0, -40.0]),
+            ),
+        );
+    }
+    let inicio = std::time::Instant::now();
+    let v = externa(&p, m);
+    // O tempo sai no relatório (com `--nocapture`); não é asserção.
+    eprintln!(
+        "tampo com cinco furos e quatro laterais: vista externa em {:?}",
+        inicio.elapsed()
+    );
+    assert!(
+        v.avisos
+            .iter()
+            .all(|a| a.codigo != CodigoDeAviso::LimiteDeTrabalho
+                && a.codigo != CodigoDeAviso::PecaNaoDesenhada),
+        "{:?}",
+        v.avisos
+    );
+    assert!(!superior_em_chapa(&v).is_empty());
+}

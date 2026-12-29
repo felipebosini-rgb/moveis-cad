@@ -35,10 +35,12 @@ mod construtor;
 mod cotagem;
 mod dxf;
 mod edicao;
+mod eletroduto;
 mod estilo;
 mod forro_piso;
 mod geo;
 mod ids;
+mod legenda;
 mod ligar_cota;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
@@ -184,6 +186,9 @@ pub struct ParametrosVista {
     pub moveis: bool,
     /// Legenda da planta do caderno (D7, itens 4 e 5): o que ela lista. `None` = sem legenda.
     pub legenda: Option<modelo::ConteudoDaPlanta>,
+    /// O que a planta de instalações mostra: que pontos desenha, e se leva eletrodutos e textos (E2).
+    /// `None` = todos os pontos, sem eletroduto nem texto extra. `gerar_planta_do_caderno` põe o conteúdo.
+    pub instalacoes: Option<modelo::ConteudoDaPlanta>,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
     /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
@@ -208,6 +213,7 @@ impl Default for ParametrosVista {
             nomes_dos_moveis: true,
             moveis: true,
             legenda: None,
+            instalacoes: None,
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),

@@ -152,7 +152,8 @@ enum Candidata<'a> {
 /// e eles continuam certos. Quadro que falta na folha não é acusado (quem edita pode ter apagado).
 ///
 /// Marcenaria: o índice dos móveis é velho quando as pendências do caderno dos móveis têm alguma
-/// `MovelMudou` (um móvel mudou ou foi apagado depois de gerar).
+/// `MovelMudou`: um móvel mudou, ou foi apagado e a folha que o cita não está editada à mão. Gerar o caderno
+/// dos móveis de novo resolve.
 pub fn quadros_velhos(projeto: &Projeto) -> Vec<QuadroVelho> {
     let todas: Vec<Id<Prancha>> = projeto
         .vista()

@@ -3075,16 +3075,17 @@ pub fn gerar_com_dados(
 
     // 3. Fachadas (N, S, L, O).
     if opcoes.incluir_fachadas {
-        for (dir, nome) in [
-            (DirecaoCardeal::Norte, "Fachada Norte"),
-            (DirecaoCardeal::Sul, "Fachada Sul"),
-            (DirecaoCardeal::Leste, "Fachada Leste"),
-            (DirecaoCardeal::Oeste, "Fachada Oeste"),
+        // A ordem das folhas é pelo nome (Norte, Sul, Leste, Oeste): o primeiro é o olhar para o sul.
+        for dir in [
+            DirecaoCardeal::Sul,
+            DirecaoCardeal::Norte,
+            DirecaoCardeal::Oeste,
+            DirecaoCardeal::Leste,
         ] {
             vistas.push(VistaPlanejada {
                 etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
-                    nome: nome.to_owned(),
+                    nome: format!("Fachada {}", crate::vistas::nome_da_fachada(dir)),
                     tipo: TipoDaVista::Fachada { olhando_para: dir },
                     escala: EscalaDaVista::nova(opcoes.vistas.fachada.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),

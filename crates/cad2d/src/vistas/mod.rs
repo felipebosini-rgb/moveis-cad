@@ -68,7 +68,9 @@ pub(crate) use planta::{
 
 use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel, PontoPlanta};
 
-pub use arquitetura::{CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao};
+pub use arquitetura::{
+    CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao, nome_da_fachada,
+};
 pub use dxf::para_dxf;
 pub use edicao::{
     FrontalDeEdicao, PecaNaFrontal, TuboNaFrontal, gerar_frontal_de_edicao,

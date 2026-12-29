@@ -1773,6 +1773,9 @@ fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
     for f in &r.falhas {
         t.push_str(&format!(" Não saiu: {f}"));
     }
+    for informacao in &r.informacoes {
+        t.push_str(&format!(" Informação: {informacao}"));
+    }
     t
 }
 
@@ -5688,5 +5691,33 @@ mod testes {
         assert_eq!(p.nota, "");
         assert_eq!(p.titulos.len(), n_colunas);
         assert!(!p.linhas.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod texto_do_resultado_informacoes {
+    use super::*;
+
+    fn resultado(informacoes: Vec<String>) -> ResultadoDaExportacao {
+        ResultadoDaExportacao {
+            pasta: PathBuf::from("pasta"),
+            geradas: Saidas::NENHUMA,
+            parcial: false,
+            arquivos: 0,
+            falhas: Vec::new(),
+            informacoes,
+        }
+    }
+
+    #[test]
+    fn texto_do_resultado_leva_cada_informacao() {
+        let r = resultado(vec!["Plano A".to_owned(), "Plano B".to_owned()]);
+        assert!(texto_do_resultado(&r).ends_with(" Informação: Plano A Informação: Plano B"));
+    }
+
+    #[test]
+    fn texto_do_resultado_sem_informacao_nao_traz_o_aviso() {
+        let r = resultado(Vec::new());
+        assert!(!texto_do_resultado(&r).contains("Informação:"));
     }
 }

@@ -88,6 +88,8 @@ pub struct Exportacao {
     /// coube (nome de camada inválido, ou o plano não saiu: as chapas saem do mesmo plano). Só as
     /// chapas caem: o resto sai.
     pub erro_chapas: Option<String>,
+    /// Informações do plano de corte (ver `Plano::informacoes`); vazias se o plano não saiu.
+    pub informacoes: Vec<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -484,6 +486,11 @@ pub fn exportar(
         })
         .collect();
 
+    // As informações do plano saem só quando o plano saiu, sem erro.
+    let informacoes: Vec<String> = match &planejado {
+        Some(Ok(plano)) if erro_plano.is_none() => plano.informacoes.clone(),
+        _ => Vec::new(),
+    };
     let dados = DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
@@ -500,6 +507,7 @@ pub fn exportar(
         plano: resumo_plano.as_ref(),
         chapas: resumo_chapas.as_ref(),
         ferragens_que_furam: &furadas,
+        informacoes_do_plano: &informacoes,
         arquivos: &arquivos,
     };
     let resumo = escrever_resumo_com_gcode(&dados, resumo_gcode.as_ref());
@@ -512,6 +520,7 @@ pub fn exportar(
         erro_etiquetas,
         erro_plano,
         erro_chapas,
+        informacoes,
     })
 }
 
@@ -927,6 +936,7 @@ mod testes {
             erro_etiquetas: None,
             erro_plano: None,
             erro_chapas: None,
+            informacoes: Vec::new(),
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -964,6 +974,7 @@ mod testes {
             erro_etiquetas: None,
             erro_plano: None,
             erro_chapas: None,
+            informacoes: Vec::new(),
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -1003,6 +1014,7 @@ mod testes {
                 erro_etiquetas: None,
                 erro_plano: None,
                 erro_chapas: None,
+                informacoes: Vec::new(),
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

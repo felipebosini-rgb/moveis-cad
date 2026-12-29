@@ -1009,6 +1009,7 @@ mod testes {
             chapas: Vec::new(),
             por_material: linhas,
             aproveitamento_total: 0.0,
+            informacoes: Vec::new(),
         };
         let doc = monta_documento("Obra", "Perfil", &plano, None);
         assert_eq!(doc.paginas.len(), 2);

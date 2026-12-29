@@ -114,6 +114,8 @@ pub struct DadosDoResumo<'a> {
     pub chapas: Option<&'a ResumoChapas>,
     /// Ferragens que furam alguma peça, conferidas ou não (vazio = a seção não sai).
     pub ferragens_que_furam: &'a [FerragemQueFura],
+    /// Informações do plano de corte (vazio = a seção não sai).
+    pub informacoes_do_plano: &'a [String],
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -357,6 +359,17 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
             let _ = writeln!(t, "{}", linha_da_ferragem(f));
         }
     }
+    if !d.informacoes_do_plano.is_empty() {
+        let _ = writeln!(t);
+        let _ = writeln!(
+            t,
+            "Informações do plano de corte: {}",
+            d.informacoes_do_plano.len()
+        );
+        for linha in d.informacoes_do_plano {
+            let _ = writeln!(t, "- {linha}");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -408,6 +421,7 @@ mod testes {
                 plano: None,
                 chapas: None,
                 ferragens_que_furam: &[],
+                informacoes_do_plano: &[],
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()
@@ -429,5 +443,52 @@ mod testes {
         perfil.medidas.casas_decimais = 2;
         assert_ne!(sha256_do_perfil(&perfil), antes);
         assert_ne!(escrever(&perfil), texto);
+    }
+}
+
+#[cfg(test)]
+mod informacoes_do_plano_testes {
+    use super::*;
+    use crate::perfil::perfis_de_fabrica;
+
+    fn texto(informacoes: &[String]) -> String {
+        let perfil = perfis_de_fabrica().remove(0);
+        let ferragens = BTreeMap::new();
+        let arquivos = BTreeMap::new();
+        let dados = DadosDoResumo {
+            obra: "Obra",
+            perfil: &perfil,
+            data: "2026-12-29",
+            pecas: 1,
+            linhas_lista: None,
+            linhas_orcamento: None,
+            ferragens_linhas: 0,
+            ferragens_por_unidade: &ferragens,
+            verificacoes: &[],
+            saidas_bloqueadas: Saidas::NENHUMA,
+            dxf: None,
+            etiquetas: None,
+            plano: None,
+            chapas: None,
+            ferragens_que_furam: &[],
+            informacoes_do_plano: informacoes,
+            arquivos: &arquivos,
+        };
+        String::from_utf8(escrever_resumo(&dados)).expect("utf-8")
+    }
+
+    #[test]
+    fn resumo_traz_as_informacoes_antes_das_saidas_bloqueadas() {
+        let infos = vec!["Primeira".to_owned(), "Segunda".to_owned()];
+        let t = texto(&infos);
+        let esperado =
+            "\n\nInformações do plano de corte: 2\n- Primeira\n- Segunda\n\nSaídas bloqueadas:";
+        assert!(t.contains(esperado), "{t}");
+    }
+
+    #[test]
+    fn resumo_sem_informacoes_nao_traz_a_secao() {
+        let t = texto(&[]);
+        assert!(!t.contains("Informações do plano de corte"), "{t}");
     }
 }

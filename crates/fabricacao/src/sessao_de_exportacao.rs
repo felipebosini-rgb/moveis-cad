@@ -148,6 +148,8 @@ pub struct ResultadoDaExportacao {
     pub arquivos: usize,
     /// Por que alguma saída livre caiu (DXF, etiquetas ou plano): um texto por motivo.
     pub falhas: Vec<String>,
+    /// Informações do plano de corte, para quem exporta (vazio = nada a dizer).
+    pub informacoes: Vec<String>,
 }
 
 /// Uma linha da lista da tela.
@@ -436,6 +438,7 @@ impl SessaoDeExportacao {
             parcial: e.geradas != ligadas,
             arquivos: e.arquivos.len(),
             falhas,
+            informacoes: e.informacoes,
         })
     }
 

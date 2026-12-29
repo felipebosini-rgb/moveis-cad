@@ -19,8 +19,9 @@ use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre};
 use sketchcraft::csg::{self, Poly};
 use sketchcraft::model::{Id, Material};
 use solidos::{
-    Sorteio, alvos_dos_grupos, caixa, chapa_com_furo, duas_chapas_com_furos, faces_do, giro, monta,
-    monta_com_bolso, peca_de_perfil, pecas_de_d4, prisma, v1, vol_cort, volume_prisma,
+    Sorteio, alvos_dos_grupos, caixa, caso_de_dois, chapa_com_furo, duas_chapas_com_furos,
+    faces_do, gera_tipo, giro, monta, monta_com_bolso, peca_de_perfil, pecas_de_d4, prisma,
+    prisma_de, v1, vol_cort, volume_prisma,
 };
 
 /// Prazo de cada união (segundos).
@@ -386,6 +387,24 @@ fn faces_no_topo(m: &ModeloLivre, faces: &[Id], z: f64) -> Vec<Id> {
         .collect()
 }
 
+/// As faces de `faces` com a normal igual a `normal` (unitária) e todos os vértices no plano que passa por `ponto` (m).
+fn faces_no_plano(m: &ModeloLivre, faces: &[Id], normal: DVec3, ponto: DVec3) -> Vec<Id> {
+    let modelo = m.modelo();
+    faces
+        .iter()
+        .copied()
+        .filter(|f| {
+            modelo.normal(*f).dot(normal) > 0.5
+                && modelo.faces[f].outer.iter().all(|v| {
+                    modelo
+                        .vertices
+                        .get(v)
+                        .is_some_and(|vx| (vx.p - ponto).dot(normal).abs() < 1e-9)
+                })
+        })
+        .collect()
+}
+
 /// Peças com material: como `monta`, mas com os materiais `azul` e `vermelho` na tabela do modelo antes das peças.
 fn monta_materiais(pecas: &[Vec<Poly>]) -> (ModeloLivre, Vec<AlvoRef>) {
     let mut m = ModeloLivre::novo();
@@ -417,8 +436,8 @@ fn une_materiais(caminho: Caminho, pecas: &[Vec<Poly>]) -> (ModeloLivre, Juntado
 }
 
 /// Materiais ficam com cada peça: (a) chapa azul com cilindro vermelho em cima; (b) duas caixas lado a lado com os topos no
-/// mesmo plano; (c) duas caixas que se sobrepõem 0,05 m, topos no mesmo plano: só a soma das áreas do topo, porque a
-/// divisão por material difere de `SoHoje` (ver o relatório). Folga 1e-8 m².
+/// mesmo plano; (c) duas caixas que se sobrepõem 0,05 m, topos no mesmo plano: a área do topo por material é a de `SoHoje`,
+/// e o topo fica em duas faces. Folga 1e-8 m².
 #[test]
 fn materiais_ficam_com_cada_peca() {
     // (a) chapa azul de 0,6 × 0,4 × 0,018 m e cilindro vermelho de 180 lados, raio 0,05 m, altura 0,1 m, em cima.
@@ -497,14 +516,188 @@ fn materiais_ficam_com_cada_peca() {
     );
     let (m_nova, j_nova) = une_materiais(Caminho::SoNova, &[a.clone(), b.clone()]);
     let (m_hoje, j_hoje) = une_materiais(Caminho::SoHoje, &[a, b]);
-    let area_nova = area_por_material(&m_nova, &faces_no_topo(&m_nova, &j_nova.faces, 0.2));
+    let topo_nova = faces_no_topo(&m_nova, &j_nova.faces, 0.2);
+    let area_nova = area_por_material(&m_nova, &topo_nova);
     let area_hoje = area_por_material(&m_hoje, &faces_no_topo(&m_hoje, &j_hoje.faces, 0.2));
-    let _ = j_hoje;
-    println!("(c) SoNova: {area_nova:?}; SoHoje: {area_hoje:?}");
+    assert_eq!(topo_nova.len(), 2, "o topo tem de ficar em duas faces");
+    for material in ["azul", "vermelho"] {
+        let nova = area_nova.get(material).copied().unwrap_or(0.0);
+        let hoje = area_hoje.get(material).copied().unwrap_or(0.0);
+        assert!(
+            (nova - hoje).abs() <= 1e-8,
+            "{material}: {nova} m² no topo contra {hoje} m² de SoHoje"
+        );
+    }
     let soma_nova: f64 = area_nova.values().sum();
     assert!(
         (soma_nova - 0.35 * 0.2).abs() <= 1e-8,
         "soma das áreas do topo: {soma_nova} m² contra 0,07 m²"
+    );
+}
+
+/// Lados do cilindro do pé rente: 180 em release, 48 em debug (ver `cor_do_pe_que_atravessa_o_tampo_rente`).
+fn lados_do_pe() -> usize {
+    if cfg!(debug_assertions) { 48 } else { 180 }
+}
+
+/// Giros do pé rente: o primeiro sem giro, e os outros da semente 0xC0. `total` giros ao todo.
+fn giros_do_pe(total: usize) -> Vec<DQuat> {
+    let mut giros = vec![DQuat::IDENTITY];
+    let mut s = Sorteio::com_semente(0xC0);
+    for _ in 1..total {
+        giros.push(giro(&mut s));
+    }
+    giros
+}
+
+/// As peças do pé rente girado por `q`: a chapa de 0,6 × 0,4 × 0,018 m e o cilindro de `n` lados, raio 0,05 m, centro
+/// (0,3; 0,2) m, de z = −0,3 m até z = 0,018 m, com o topo rente ao da chapa. Com `colorido`, a chapa é azul e o cilindro
+/// vermelho.
+fn pecas_do_pe(q: DQuat, n: usize, colorido: bool) -> (Vec<Poly>, Vec<Poly>) {
+    let base: Vec<DVec3> = (0..n)
+        .map(|k| {
+            let a = 2.0 * PI * k as f64 / n as f64;
+            DVec3::new(0.3 + 0.05 * a.cos(), 0.2 + 0.05 * a.sin(), -0.3)
+        })
+        .collect();
+    let mut chapa = caixa(DVec3::ZERO, DVec3::new(0.6, 0.4, 0.018), q);
+    let mut cilindro = prisma_de(q, &base, DVec3::Z * (0.3 + 0.018));
+    if colorido {
+        chapa = com_material(chapa, "azul");
+        cilindro = com_material(cilindro, "vermelho");
+    }
+    (chapa, cilindro)
+}
+
+/// Cor da parte comum com um pé que atravessa o tampo rente: chapa azul de 0,6 × 0,4 × 0,018 m e cilindro vermelho de 180
+/// lados (48 em debug), raio 0,05 m, centro (0,3; 0,2) m, de z = −0,3 m até z = 0,018 m. Cada giro vale para a chapa e o
+/// cilindro: 40 giros em release e 8 em debug (o primeiro sem giro), nas duas ordens. Toda união dá Ok, com o volume certo
+/// (1e-9 m³), e sai com a cor exata: áreas a 1e-8 m²; na ordem (cilindro, chapa), também uma face de cada.
+#[test]
+fn cor_do_pe_que_atravessa_o_tampo_rente() {
+    let n = lados_do_pe();
+    let giros_total: usize = if cfg!(debug_assertions) { 8 } else { 40 };
+    let disco = volume_prisma(n, 0.05, 1.0);
+    let volume = 0.6 * 0.4 * 0.018 + volume_prisma(n, 0.05, 0.3);
+    for (i, q) in giros_do_pe(giros_total).into_iter().enumerate() {
+        let (chapa, cilindro) = pecas_do_pe(q, n, true);
+        let normal_topo = q * DVec3::Z;
+        let ponto_topo = q * DVec3::new(0.0, 0.0, 0.018);
+
+        let (m, j) = une_materiais(Caminho::SoNova, &[chapa.clone(), cilindro.clone()]);
+        confere_ok(&m, &j, volume, FOLGA_M3);
+        let topo = faces_no_plano(&m, &j.faces, normal_topo, ponto_topo);
+        let areas = area_por_material(&m, &topo);
+        let azul = areas.get("azul").copied().unwrap_or(0.0);
+        let vermelho = areas.get("vermelho").copied().unwrap_or(0.0);
+        assert!(
+            (azul - 0.24).abs() <= 1e-8 && vermelho.abs() <= 1e-8,
+            "giro {i}, (chapa, cilindro): azul {azul} m² contra 0,24 m², vermelho {vermelho} m²"
+        );
+
+        let (m, j) = une_materiais(Caminho::SoNova, &[cilindro, chapa]);
+        confere_ok(&m, &j, volume, FOLGA_M3);
+        let topo = faces_no_plano(&m, &j.faces, normal_topo, ponto_topo);
+        let areas = area_por_material(&m, &topo);
+        let azul = areas.get("azul").copied().unwrap_or(0.0);
+        let vermelho = areas.get("vermelho").copied().unwrap_or(0.0);
+        assert_eq!(
+            topo.len(),
+            2,
+            "giro {i}, (cilindro, chapa): uma face de cada"
+        );
+        assert!(
+            (vermelho - disco).abs() <= 1e-8 && (azul - (0.24 - disco)).abs() <= 1e-8,
+            "giro {i}, (cilindro, chapa): azul {azul} m², vermelho {vermelho} m² contra {disco} m²"
+        );
+    }
+}
+
+/// A mesma forma do pé rente, sem material, nos mesmos giros e nas duas ordens: todas dão Ok em `SoNova` e em
+/// `HojeDepoisNova`, com o volume certo (1e-9 m³). Em release, 180 lados e 40 giros; em debug, 48 lados e 8 giros.
+#[test]
+fn pe_rente_girado_sem_cor() {
+    let n = lados_do_pe();
+    let giros_total: usize = if cfg!(debug_assertions) { 8 } else { 40 };
+    let volume = 0.6 * 0.4 * 0.018 + volume_prisma(n, 0.05, 0.3);
+    for caminho in [Caminho::SoNova, Caminho::HojeDepoisNova] {
+        for (i, q) in giros_do_pe(giros_total).into_iter().enumerate() {
+            let (chapa, cilindro) = pecas_do_pe(q, n, false);
+            for pecas in [
+                vec![chapa.clone(), cilindro.clone()],
+                vec![cilindro, chapa.clone()],
+            ] {
+                let (mut m, alvos) = monta(&pecas);
+                let j = junta(caminho, &mut m, &alvos).unwrap_or_else(|erro| {
+                    panic!("giro {i}, {caminho:?}: a união recusou com `{erro}`")
+                });
+                confere_ok(&m, &j, volume, FOLGA_M3);
+            }
+        }
+    }
+}
+
+/// Uma união em `SoNova` das peças dadas: o volume (m³) do resultado, ou a mensagem do erro.
+fn volume_ou_erro(pecas: &[Vec<Poly>]) -> Result<f64, String> {
+    let (mut m, alvos) = monta_materiais(pecas);
+    junta(Caminho::SoNova, &mut m, &alvos)
+        .map(|j| j.volume_m3)
+        .map_err(|erro| erro.to_string())
+}
+
+/// Os casos dos tipos 2 a 6 (sementes de `juntar_curvas.rs`, 0x5eed + tipo; 60 casos em release e 10 em debug, com o pulo de
+/// cilindros de mais de 48 lados em debug) dão o mesmo na `SoNova` sem material e com a primeira peça azul e a segunda
+/// vermelha: os dois Ok, com volumes a menos de 1e-9 m³ um do outro, ou o mesmo erro. Imprime as diferenças.
+#[test]
+fn duas_cores_nao_mudam_o_que_a_uniao_aceita() {
+    const LADOS_MAX_DEBUG: usize = 48;
+    let casos = if cfg!(debug_assertions) { 10 } else { 60 };
+    let mut diferencas: Vec<String> = Vec::new();
+    for tipo in 2..=6u8 {
+        let mut s = Sorteio::com_semente(0x5eed + u64::from(tipo));
+        for i in 0..casos {
+            let caso = loop {
+                let caso = caso_de_dois(gera_tipo(tipo, &mut s));
+                let grande = caso
+                    .pecas
+                    .iter()
+                    .any(|p| p.len().saturating_sub(2) > LADOS_MAX_DEBUG);
+                if !cfg!(debug_assertions) || !grande {
+                    break caso;
+                }
+            };
+            let com_cor: Vec<Vec<Poly>> = caso
+                .pecas
+                .iter()
+                .enumerate()
+                .map(|(k, p)| com_material(p.clone(), if k == 0 { "azul" } else { "vermelho" }))
+                .collect();
+            let sem = volume_ou_erro(&caso.pecas);
+            let cor = volume_ou_erro(&com_cor);
+            let igual = match (&sem, &cor) {
+                (Ok(a), Ok(b)) => (a - b).abs() < 1e-9,
+                (Err(a), Err(b)) => a == b,
+                _ => false,
+            };
+            if !igual {
+                diferencas.push(format!(
+                    "tipo {tipo}, caso {i}: sem cor {sem:?}, com cor {cor:?}"
+                ));
+            }
+        }
+    }
+    println!(
+        "duas cores: {} diferença(s) em {} casos por tipo",
+        diferencas.len(),
+        casos
+    );
+    for d in &diferencas {
+        println!("{d}");
+    }
+    assert!(
+        diferencas.is_empty(),
+        "as cores mudaram o que a união aceita: {} caso(s)",
+        diferencas.len()
     );
 }
 

@@ -771,14 +771,68 @@ fn area_das_faces(m: &Model, faces: &BTreeSet<Id>) -> f64 {
         .sum()
 }
 
-/// Une as peças de `refs`, na ordem dada, numa bancada: a união, a limpeza e a conferência do resultado. Devolve a
-/// bancada, os nomes provisórios dos materiais e o grupo do resultado.
+/// Une as peças de `refs`, na ordem dada. Na conta nova, a cor é acabamento: se a união com a cor é recusada
+/// (`SemPecaFechada`) e as peças têm mais de um material, tenta uma vez sem a etapa da cor, no mesmo prazo. Assim a cor
+/// não recusa uma união boa; no pior caso, sobra a cor em cunha.
 fn unir(
     modelo: &Model,
     refs: &[&Escolhida],
     prazo: Option<Duration>,
     inicio: Instant,
     conta: Conta,
+) -> Result<(Bancada, Id), ErroJuntar> {
+    match unir_uma_vez(modelo, refs, prazo, inicio, conta, true) {
+        Err(erro)
+            if conta != Conta::Hoje && mais_de_um_material(modelo, refs) && erro_da_cor(&erro) =>
+        {
+            unir_uma_vez(modelo, refs, prazo, inicio, conta, false)
+        }
+        resultado => resultado,
+    }
+}
+
+/// Erros que a segunda tentativa, sem a cor, pode resolver. As recusas que não dependem da cor (`SoAresta`, `SoCanto`,
+/// `NaoEncosta`, `Fresta`, `PrazoEstourado`) não entram. Sem `_` no topo: variante nova precisa de decisão.
+fn erro_da_cor(erro: &ErroJuntar) -> bool {
+    match erro {
+        ErroJuntar::SemPecaFechada | ErroJuntar::DetalheDemais => true,
+        ErroJuntar::Livre(ErroLivre::FaceEstreita { .. } | ErroLivre::FaceDegenerada { .. }) => {
+            true
+        }
+        ErroJuntar::MenosDeDuas
+        | ErroJuntar::PecasDemais(_)
+        | ErroJuntar::Bloqueada
+        | ErroJuntar::PecaAberta
+        | ErroJuntar::LinhaSolta
+        | ErroJuntar::NaoEncosta
+        | ErroJuntar::SoAresta
+        | ErroJuntar::SoCanto
+        | ErroJuntar::Fresta
+        | ErroJuntar::Livre(_) => false,
+    }
+}
+
+/// Se as faces das peças de `refs` têm mais de um material.
+fn mais_de_um_material(modelo: &Model, refs: &[&Escolhida]) -> bool {
+    let materiais: BTreeSet<Option<&String>> = refs
+        .iter()
+        .flat_map(|p| p.faces.iter())
+        .filter_map(|f| modelo.faces.get(f))
+        .map(|face| face.material.as_ref())
+        .collect();
+    materiais.len() > 1
+}
+
+/// Uma tentativa de `unir`: a união (com a cor, se `com_cor`), a limpeza e a conferência do resultado. Devolve a bancada,
+/// os nomes provisórios dos materiais e o grupo do resultado.
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+fn unir_uma_vez(
+    modelo: &Model,
+    refs: &[&Escolhida],
+    prazo: Option<Duration>,
+    inicio: Instant,
+    conta: Conta,
+    com_cor: bool,
 ) -> Result<(Bancada, Id), ErroJuntar> {
     let Bancada {
         modelo: mut b,
@@ -800,7 +854,7 @@ fn unir(
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 Conta::Nova => {
-                    let (res, prova) = uniao_exata::unir(r, &grupos)?;
+                    let (res, prova) = uniao_exata::unir(r, &grupos, com_cor)?;
                     prova_nova = Some(prova);
                     res
                 }
@@ -905,7 +959,7 @@ fn uniao_iguala_a_maior(
         grupo = match conta {
             Conta::Hoje => csg::solid(x, "union", &grupos)?.first().copied(),
             #[cfg(not(target_arch = "wasm32"))]
-            Conta::Nova => Some(uniao_exata::unir(x, &grupos)?.0),
+            Conta::Nova => Some(uniao_exata::unir(x, &grupos, true)?.0),
         };
         Ok(())
     });

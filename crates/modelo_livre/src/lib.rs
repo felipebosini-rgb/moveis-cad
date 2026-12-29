@@ -27,6 +27,9 @@ pub mod caminho;
 pub mod casos;
 mod celulas;
 pub mod contorno_da_placa;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+mod cor_da_uniao;
 pub mod desenho;
 mod fresta;
 pub mod geometria;

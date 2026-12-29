@@ -3,9 +3,15 @@
 //!
 //! Metros, m² e m³. Cada trava recusa com um erro que diz o número da trava e os valores. A conta é a do caminho
 //! novo: o programa ainda não a usa (ver `juntar::Caminho`).
+//!
+//! Contato de plano: primeiro se procura o contato de normais opostas (uma peça encosta na outra). Se não há, procura o de
+//! planos do mesmo lado (as duas peças têm a mesma face no mesmo plano, como um pé que atravessa um tampo rente). Nos dois
+//! casos o plano comum vai para z = 0 do referencial novo: todo ponto dele fica com z exatamente 0, e os dois topos voltam a
+//! ser o mesmo plano, em vez de ficarem a 1e-17 m um do outro por arredondamento (o que criava lascas e faces estreitas).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::cor_da_uniao::cores_das_pecas;
 use anyhow::{anyhow, bail};
 use glam::{DMat3, DQuat, DVec3};
 use manifold_rust::manifold::Manifold;
@@ -16,7 +22,7 @@ use sketchcraft::model::{Face, Id, Model};
 /// Grade da malha: 2^33 passos por metro, ou seja, 2^-33 m por passo.
 const GRADE_POR_METRO: f64 = 8_589_934_592.0;
 /// Passo (m) com que a normal e a distância de um plano viram chave (1e-5 m).
-const PASSO_PLANO_M: f64 = 1e-5;
+pub(crate) const PASSO_PLANO_M: f64 = 1e-5;
 /// Folga (m) de cada eixo para as caixas de dois planos se cruzarem.
 const FOLGA_CAIXA_PLANO_M: f64 = 1e-6;
 /// Folga do cosseno para dois triângulos serem de planos opostos (normais quase contrárias): 1e-9.
@@ -47,8 +53,9 @@ pub(crate) struct Prova {
     pontos: Vec<DVec3>,
 }
 
-/// Une os grupos `ids` de `m` num grupo novo (nome e pai do primeiro). Uma tentativa só, na ordem dada.
-pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
+/// Une os grupos `ids` de `m` num grupo novo (nome e pai do primeiro). Uma tentativa só, na ordem dada. Com `com_cor`
+/// falso, pula a etapa da cor (`cores_das_pecas`).
+pub(crate) fn unir(m: &mut Model, ids: &[Id], com_cor: bool) -> anyhow::Result<(Id, Prova)> {
     if ids.len() < 2 {
         bail!("a união precisa de pelo menos duas peças");
     }
@@ -57,14 +64,15 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         m.check_deadline()?;
         pecas.push(csg::solid_polys(m, *id)?);
     }
-    let (acumulado, prova) = unir_pecas(&pecas, &|| m.check_deadline())?;
+    let (acumulado, prova) = unir_pecas(&pecas, com_cor, &|| m.check_deadline())?;
     trocar_pelo_grupo(m, ids, &acumulado).map(|grupo| (grupo, prova))
 }
 
-/// A conta da união, sem o modelo: as travas 1 a 3. Devolve os polígonos do resultado e a `Prova`. `relogio` confere o
-/// prazo (em `unir`, o do modelo); cada passo chama `relogio()?`.
+/// A conta da união, sem o modelo: as travas 1 a 3. Devolve os polígonos do resultado e a `Prova`. Com `com_cor` falso, a
+/// cor não entra (`cores_das_pecas`). `relogio` confere o prazo (em `unir`, o do modelo); cada passo chama `relogio()?`.
 fn unir_pecas(
     pecas: &[Vec<Poly>],
+    com_cor: bool,
     relogio: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<(Vec<Poly>, Prova)> {
     let referencia = pecas
@@ -103,7 +111,9 @@ fn unir_pecas(
 
     for peca in pecas.iter().skip(1) {
         relogio()?;
-        let contato = contato_por_plano(&acumulado, peca);
+        // Primeiro o contato de normais opostas; só se não há, o de planos do mesmo lado (ver o `//!`).
+        let contato = contato_por_plano(&acumulado, peca, Lado::Oposto)
+            .or_else(|| contato_por_plano(&acumulado, peca, Lado::Mesmo));
         let mut refazer = acumulado_malha.is_none();
         if let Some((_, nova_q, nova_o)) = contato {
             q = nova_q;
@@ -158,6 +168,13 @@ fn unir_pecas(
         volume_m3: volume_final,
         euler: 2 - 2 * i64::from(final_malha.genus()),
         pontos: pontos_distintos(&acumulado),
+    };
+    // A cor entra depois da prova, que vem do acumulado sem cor: as travas 4 a 6 conferem o resultado colorido.
+    // A cor entra depois da prova, que vem do acumulado sem cor: as travas 4 a 6 conferem o resultado colorido.
+    let acumulado = if com_cor {
+        cores_das_pecas(acumulado, pecas, relogio)?
+    } else {
+        acumulado
     };
     Ok((acumulado, prova))
 }
@@ -225,7 +242,7 @@ fn conferir_status(mesh: &Manifold, quem: &str) -> anyhow::Result<()> {
 }
 
 /// Chave de um ponto bit a bit, com −0 igual a 0.
-fn ch(v: DVec3) -> [u64; 3] {
+pub(crate) fn ch(v: DVec3) -> [u64; 3] {
     [
         (v.x + 0.0).to_bits(),
         (v.y + 0.0).to_bits(),
@@ -234,7 +251,7 @@ fn ch(v: DVec3) -> [u64; 3] {
 }
 
 /// Normal (não unitária, comprimento = dobro da área) do triângulo formado pelos três primeiros pontos.
-fn normal(p: &Poly) -> DVec3 {
+pub(crate) fn normal(p: &Poly) -> DVec3 {
     match (p.pts.first(), p.pts.get(1), p.pts.get(2)) {
         (Some(a), Some(b), Some(c)) => (*b - *a).cross(*c - *a),
         _ => DVec3::ZERO,
@@ -242,7 +259,7 @@ fn normal(p: &Poly) -> DVec3 {
 }
 
 /// Primeiro ponto de um polígono, ou zero se ele não tem nenhum (não acontece com polígono válido).
-fn ponto0(p: &Poly) -> DVec3 {
+pub(crate) fn ponto0(p: &Poly) -> DVec3 {
     p.pts.first().copied().unwrap_or(DVec3::ZERO)
 }
 
@@ -360,25 +377,36 @@ fn planos(ps: &[Poly], c: DVec3, inverter: bool) -> HashMap<[i64; 4], Plano> {
     mapa
 }
 
-/// Dois planos (um de cada peça) são contato quando o maior triângulo de cada um é de planos opostos, está à mesma
-/// distância e as duas caixas se cruzam com a folga de `FOLGA_CAIXA_PLANO_M`.
-fn contato_entre_planos(pa: &Plano, pb: &Plano) -> bool {
+/// Lado das normais no contato por plano: `Oposto` (uma peça encosta na outra) ou `Mesmo` (as duas têm a mesma face no
+/// mesmo plano).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lado {
+    Oposto,
+    Mesmo,
+}
+
+/// Dois planos (um de cada peça) são contato quando o maior triângulo de cada um está à mesma distância, as duas caixas se
+/// cruzam com a folga de `FOLGA_CAIXA_PLANO_M`, e as normais são opostas (`Lado::Oposto`) ou iguais (`Lado::Mesmo`).
+fn contato_entre_planos(pa: &Plano, pb: &Plano, lado: Lado) -> bool {
     let na = normal(&pa.maior).normalize();
     let nb = normal(&pb.maior).normalize();
-    let plano_oposto = na.dot(nb) < -1.0 + FOLGA_COSSENO;
+    let alinhado = match lado {
+        Lado::Oposto => na.dot(nb) < -1.0 + FOLGA_COSSENO,
+        Lado::Mesmo => na.dot(nb) > 1.0 - FOLGA_COSSENO,
+    };
     let mesma_distancia =
         na.dot(ponto0(&pb.maior) - ponto0(&pa.maior)).abs() < FOLGA_DISTANCIA_PLANO_M;
     let folga = DVec3::splat(FOLGA_CAIXA_PLANO_M);
     let caixas_cruzam = pa.min.cmple(pb.max + folga).all() && pb.min.cmple(pa.max + folga).all();
-    plano_oposto && mesma_distancia && caixas_cruzam
+    alinhado && mesma_distancia && caixas_cruzam
 }
 
 /// Busca do contato por plano. Para cada plano de `a`, olha em `b` a própria chave e as 80 vizinhas. Fica o contato de
 /// maior tamanho; empate, o de chave menor. Devolve (tamanho, giro, origem).
-fn contato_por_plano(a: &[Poly], b: &[Poly]) -> Option<(f64, DQuat, DVec3)> {
+fn contato_por_plano(a: &[Poly], b: &[Poly], lado: Lado) -> Option<(f64, DQuat, DVec3)> {
     let c = a.first().and_then(|p| p.pts.first()).copied()?;
     let planos_a = planos(a, c, false);
-    let planos_b = planos(b, c, true);
+    let planos_b = planos(b, c, lado == Lado::Oposto);
     let mut chaves: Vec<[i64; 4]> = planos_a.keys().copied().collect();
     chaves.sort();
     let mut melhor: Option<(f64, DQuat, DVec3)> = None;
@@ -399,7 +427,7 @@ fn contato_por_plano(a: &[Poly], b: &[Poly]) -> Option<(f64, DQuat, DVec3)> {
                         let Some(plano_b) = planos_b.get(&chave_b) else {
                             continue;
                         };
-                        if !contato_entre_planos(plano_a, plano_b) {
+                        if !contato_entre_planos(plano_a, plano_b, lado) {
                             continue;
                         }
                         let Some((tamanho, q, o)) = contato_de(&plano_a.maior, &plano_b.maior)
@@ -817,7 +845,7 @@ mod testes {
         let a = caixa(&mut m, DVec3::ZERO, [0.1, 0.1, 0.1]);
         let b = caixa(&mut m, DVec3::new(0.0, 0.0, 0.1), [0.1, 0.1, 0.1]);
         let (grupo, prova) = m
-            .operar(None, |r| unir(r, &[a, b]))
+            .operar(None, |r| unir(r, &[a, b], true))
             .expect("união de duas caixas");
         let volume = volume_da_peca(m.modelo(), grupo).expect("peça fechada da união");
         assert!(perto(volume, 0.002, 1e-12), "volume: {volume}");
@@ -835,7 +863,7 @@ mod testes {
         let a = caixa(&mut m, DVec3::ZERO, [0.1, 0.1, 0.1]);
         let b = caixa(&mut m, DVec3::new(0.0, 0.0, 0.1), [0.1, 0.1, 0.1]);
         let (grupo, prova) = m
-            .operar(None, |r| unir(r, &[a, b]))
+            .operar(None, |r| unir(r, &[a, b], true))
             .expect("união de duas caixas");
         let volume = volume_da_peca(m.modelo(), grupo).expect("peça fechada da união");
         // Depois da solda, o volume 1e-4 m³ maior que o de antes tem de ser recusado pela trava 5.

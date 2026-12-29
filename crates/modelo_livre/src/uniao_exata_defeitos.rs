@@ -215,7 +215,7 @@ fn d1_solido_perdido_ao_lado_de_aba_e_recusado() {
     let fator = fator_para_um_metro(&[a.as_slice(), b.as_slice()]);
     let pa = polis(&a, fator);
     let pb = polis(&b, fator);
-    let erro = match unir_pecas(&[pa, pb], &|| Ok(())) {
+    let erro = match unir_pecas(&[pa, pb], true, &|| Ok(())) {
         Ok(_) => panic!("as duas peças da aba tinham de ser recusadas"),
         Err(e) => e.to_string(),
     };
@@ -240,7 +240,7 @@ fn d2_oito_pecas_que_se_encostam() {
     ];
     let mut oks = 0;
     for (nome, ordem) in ordens {
-        match unir_pecas(ordem, &|| Ok(())) {
+        match unir_pecas(ordem, true, &|| Ok(())) {
             Ok((saida, _)) => {
                 let volume = volume_da_peca(&saida);
                 println!("d2 {nome}: Ok, volume {volume:.9} m³");
@@ -261,7 +261,7 @@ fn vertice_de_entrada_volta_identico() {
     let mut conferidos = 0usize;
     for (i, pecas) in casos_do_topo().iter().enumerate() {
         let entrada = vertices_de_entrada(pecas);
-        let (saida, _) = match unir_pecas(pecas, &|| Ok(())) {
+        let (saida, _) = match unir_pecas(pecas, true, &|| Ok(())) {
             Ok(r) => r,
             Err(e) => panic!("caso {i}: a união tinha de dar Ok: {e}"),
         };
@@ -282,7 +282,7 @@ fn vertice_de_entrada_volta_identico() {
 fn giro_nao_muda_o_volume_antes_da_solda() {
     for (i, pecas) in casos_do_topo().iter().enumerate() {
         let soma: f64 = pecas.iter().map(|p| volume_da_peca(p)).sum();
-        let (saida, _) = match unir_pecas(pecas, &|| Ok(())) {
+        let (saida, _) = match unir_pecas(pecas, true, &|| Ok(())) {
             Ok(r) => r,
             Err(e) => panic!("caso {i}: a união tinha de dar Ok: {e}"),
         };

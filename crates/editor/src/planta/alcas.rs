@@ -5,8 +5,11 @@
 use cad2d::GanchosCotas;
 use cad2d::edicao::alcas::alcas_da_selecao_com_indice;
 use cad2d::edicao::{AlcaDeEntidade, achar_alca, esboco_da_alca, mover_alca_de};
+use cad2d::prancha::{EstadoDaVista, estado_e_documentos_da_vista};
+use cad2d::vistas::LimitesDaVista;
 use modelo::{Desenho2D, Ponto2D};
 
+use super::alvo::AlvoDaEdicao;
 use super::maquina::Segmento;
 use super::quadro::AlcaVisivel;
 use super::{Mundo, Planta};
@@ -19,16 +22,13 @@ impl Planta {
             return Vec::new();
         }
         self.garantir_caches(mundo);
-        let Some(d) = self
-            .desenho_livre(mundo.projeto)
-            .and_then(|d| mundo.projeto.desenhos().obter(d))
-        else {
+        let Some(doc) = self.documento_livre(mundo.projeto) else {
             return Vec::new();
         };
         let Some((_, c)) = &self.cache_livre else {
             return Vec::new();
         };
-        alcas_da_selecao_com_indice(&d.documento, &c.indice, &self.selecao)
+        alcas_da_selecao_com_indice(doc, &c.indice, &self.selecao)
     }
 
     /// A alça sob o ponto `p`, com a tolerância da mira mais alguns pixels.
@@ -60,16 +60,13 @@ impl Planta {
         alca: &AlcaDeEntidade,
         destino: Ponto2D,
     ) -> Vec<Segmento> {
-        let Some(d) = self
-            .desenho_livre(mundo.projeto)
-            .and_then(|d| mundo.projeto.desenhos().obter(d))
-        else {
+        let Some(doc) = self.documento_livre(mundo.projeto) else {
             return Vec::new();
         };
         let Some((_, c)) = &self.cache_livre else {
             return Vec::new();
         };
-        esboco_da_alca(&d.documento, &c.indice, alca, destino)
+        esboco_da_alca(doc, &c.indice, alca, destino)
     }
 
     /// Solta a alça em `destino`: um passo de desfazer, "Mover alça".
@@ -84,17 +81,53 @@ impl Planta {
                 .erro("O projeto está aberto somente para leitura.");
             return;
         }
+        // Nunca gravar a partir de cache velho.
+        self.garantir_caches(mundo);
+        // Vista que não pode ser gerada recusa, como em `executar_lote_em`.
+        if let AlvoDaEdicao::Vista { vista, .. } = self.alvo {
+            let (estado, _) =
+                estado_e_documentos_da_vista(mundo.projeto, vista, LimitesDaVista::default());
+            if let EstadoDaVista::Indisponivel(motivo) = estado {
+                let nome = mundo
+                    .projeto
+                    .obter(vista)
+                    .map(|d| d.nome.clone())
+                    .unwrap_or_default();
+                self.linha
+                    .erro(super::mundo::recusa_vista_indisponivel(&nome, &motivo));
+                return;
+            }
+        }
         let Some(id) = self.desenho_livre(mundo.projeto) else {
             return;
         };
+        // A partida é o desenho como se vê (religado às posições atuais): a alça foi achada nele.
+        let Some(partida) = self.documento_livre(mundo.projeto).cloned() else {
+            return;
+        };
         let ganchos = GanchosCotas::novo();
+        let mut copia = partida;
+        let res = mover_alca_de(&mut copia, alca, destino, &ganchos);
+        if !res.mudou {
+            self.linha.erro(res.mensagem());
+            return;
+        }
+        // A cota ligada que a pessoa arrastou fica solta, como no comando (ver `soltar_cotas_arrastadas`).
+        let de_planta = mundo
+            .projeto
+            .desenhos()
+            .obter(id)
+            .is_some_and(|d| super::mundo::e_desenho_de_planta(mundo.projeto, d));
+        if de_planta {
+            cad2d::vistas::soltar_cotas_arrastadas(mundo.projeto, &mut copia);
+        }
         let r = mundo.transacao("Mover alça", |tx| {
             tx.alterar(id, |d: &mut Desenho2D| {
-                mover_alca_de(&mut d.documento, alca, destino, &ganchos)
+                d.documento = copia;
             })
         });
         match r {
-            Ok(res) if res.mudou => {
+            Ok(()) => {
                 self.mudancas += 1;
                 for a in res.avisos {
                     self.linha.aviso(a);
@@ -102,7 +135,6 @@ impl Planta {
                 self.ultimo_criado = res.ids_afetados;
                 self.filtrar_selecao(mundo);
             }
-            Ok(res) => self.linha.erro(res.mensagem()),
             Err(e) => self.linha.erro(e),
         }
     }

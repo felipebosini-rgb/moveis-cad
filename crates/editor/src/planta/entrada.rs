@@ -20,6 +20,37 @@ struct Achado {
     do_desenho_livre: bool,
 }
 
+/// De onde veio o ponto capturado: a entidade do desenho livre e a da vista gerada (a captura
+/// gerada, se ela venceu ou se o livre venceu com ela a até 1,0 mm). A cota ligada a objeto usa a
+/// gerada.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct OrigemDoPonto {
+    pub livre: Option<Id<Entidade2D>>,
+    pub gerada: Option<Id<Entidade2D>>,
+}
+
+/// A origem da captura vencedora (ver [`OrigemDoPonto`]).
+fn origem_da_captura(
+    vencedora: &Achado,
+    gerada: Option<(Ponto2D, Option<Id<Entidade2D>>)>,
+) -> OrigemDoPonto {
+    if vencedora.do_desenho_livre {
+        let p = vencedora.captura.ponto;
+        let perto = gerada
+            .filter(|(q, _)| (q.x - p.x).hypot(q.y - p.y) <= 1.0)
+            .and_then(|(_, e)| e);
+        OrigemDoPonto {
+            livre: vencedora.captura.entidade,
+            gerada: perto,
+        }
+    } else {
+        OrigemDoPonto {
+            livre: None,
+            gerada: vencedora.captura.entidade,
+        }
+    }
+}
+
 impl Planta {
     /// O tamanho da área da planta, em pixels.
     pub fn definir_tamanho(&mut self, largura: f64, altura: f64) {
@@ -36,13 +67,17 @@ impl Planta {
         cursor: Ponto2D,
         base: Option<Ponto2D>,
         gastar: bool,
-    ) -> (Ponto2D, Option<MarcadorDeCaptura>, Option<Id<Entidade2D>>) {
+    ) -> (Ponto2D, Option<MarcadorDeCaptura>, OrigemDoPonto) {
         self.garantir_caches(mundo);
         if let Some(b) = base
             && self.dinamica.ligada
             && self.dinamica.tem_travado()
         {
-            return (self.dinamica.resolver(b, cursor), None, None);
+            return (
+                self.dinamica.resolver(b, cursor),
+                None,
+                OrigemDoPonto::default(),
+            );
         }
         // Com o ponto de instalação, a captura de objetos não entra: o ímã da ponta da parede levaria o
         // clique ao eixo e perderia o lado. O clique vale como veio.
@@ -53,7 +88,7 @@ impl Planta {
             return (
                 self.modos.entrada.modos.restringir(base, cursor),
                 None,
-                None,
+                OrigemDoPonto::default(),
             );
         }
         let consulta = self
@@ -76,6 +111,9 @@ impl Planta {
                 captura: c,
                 do_desenho_livre: false,
             });
+        let gerada_ref = gerada
+            .as_ref()
+            .map(|g| (g.captura.ponto, g.captura.entidade));
         // O mais perto vence; no empate, o desenho livre (o que se edita).
         let melhor = match (livre, gerada) {
             (Some(a), Some(b)) => {
@@ -91,18 +129,21 @@ impl Planta {
             self.modos.entrada.cancelar_passe();
         }
         match melhor {
-            Some(a) => (
-                a.captura.ponto,
-                Some(MarcadorDeCaptura {
-                    tipo: a.captura.tipo,
-                    ponto: a.captura.ponto,
-                }),
-                a.do_desenho_livre.then_some(a.captura.entidade).flatten(),
-            ),
+            Some(a) => {
+                let origem = origem_da_captura(&a, gerada_ref);
+                (
+                    a.captura.ponto,
+                    Some(MarcadorDeCaptura {
+                        tipo: a.captura.tipo,
+                        ponto: a.captura.ponto,
+                    }),
+                    origem,
+                )
+            }
             None => (
                 self.modos.entrada.modos.restringir(base, cursor),
                 None,
-                None,
+                OrigemDoPonto::default(),
             ),
         }
     }
@@ -385,6 +426,60 @@ impl Planta {
         }
     }
 
+    /// A ligação da ponta de cota a um objeto do projeto. Só com a máquina esperando a origem de
+    /// uma cota. Usa a entidade da captura gerada (pela `origens` da vista) e a referência a até
+    /// 1,0 mm. Sem ela a cota fica solta; com captura gerada, sai o aviso. Só vale em mm.
+    fn objeto_da_cota(
+        &mut self,
+        mundo: &Mundo<'_>,
+        origem: &OrigemDoPonto,
+        ponto: Ponto2D,
+    ) -> Option<modelo::LigacaoObjeto> {
+        let espera = self
+            .maquina
+            .as_ref()
+            .is_some_and(|m| m.espera_origem_de_cota());
+        if !espera {
+            return None;
+        }
+        let mm_ok = self
+            .cache_livre
+            .as_ref()
+            .is_some_and(|(_, c)| (c.mm_por_unidade - 1.0).abs() <= 1e-9);
+        // Só liga onde se religa: sem desenho livre ainda (o primeiro comando cria um) ou num desenho
+        // de planta. Corte e outros desenhos não religam, então a cota fica solta.
+        let pode_ligar = match self.desenho_livre(mundo.projeto) {
+            None => true,
+            Some(id) => mundo
+                .projeto
+                .desenhos()
+                .obter(id)
+                .is_some_and(|d| super::mundo::e_desenho_de_planta(mundo.projeto, d)),
+        };
+        let objeto = match origem.gerada {
+            Some(ent) if mm_ok && pode_ligar => self
+                .cache_gerada
+                .as_ref()
+                .and_then(|(_, v)| v.origens.get(&ent).copied())
+                .and_then(|uuid| {
+                    cad2d::vistas::ligacao_do_ponto_na_planta(mundo.projeto, uuid, ponto)
+                }),
+            _ => None,
+        };
+        // A cota se liga à entidade livre que tem ponto onde a pessoa clicou (ver `ligar`): aí não há o
+        // que avisar. No meio de uma linha não há ponto, e a cota fica solta.
+        let livre_liga = origem.livre.is_some_and(|id| {
+            self.documento_livre(mundo.projeto)
+                .zip(self.cache_livre.as_ref())
+                .and_then(|(doc, (_, c))| c.indice.entidade(doc, id))
+                .is_some_and(|e| cad2d::comandos::desenho::ligacao_na_entidade(e, ponto).is_some())
+        });
+        if origem.gerada.is_some() && objeto.is_none() && !livre_liga {
+            self.linha.aviso("Cota solta: não acompanha o projeto.");
+        }
+        objeto
+    }
+
     fn clicar(&mut self, mundo: &mut Mundo<'_>, cur: Ponto2D, shift: bool) {
         match self.modo_atual() {
             None => {
@@ -393,8 +488,9 @@ impl Planta {
             Some(ModoDePedido::Ponto { base })
             | Some(ModoDePedido::Distancia { base })
             | Some(ModoDePedido::Angulo { base }) => {
-                let (p, _, ent) = self.resolver_ponto(mundo, cur, base, true);
-                self.dar_ponto(mundo, p, ent);
+                let (p, _, origem) = self.resolver_ponto(mundo, cur, base, true);
+                let objeto = self.objeto_da_cota(mundo, &origem, p);
+                self.dar_ponto(mundo, p, origem.livre, objeto);
             }
             Some(ModoDePedido::Objetos) => {
                 let msg = self.pendente_clicar(mundo, cur, shift);
@@ -546,7 +642,7 @@ impl Planta {
             if (travou && todos) || (!digitando && self.dinamica.tem_travado()) {
                 let cur = self.cursor.unwrap_or(b);
                 let p = self.dinamica.resolver(b, cur);
-                self.dar_ponto(mundo, p, None);
+                self.dar_ponto(mundo, p, None, None);
                 return;
             }
             if travou || digitando {

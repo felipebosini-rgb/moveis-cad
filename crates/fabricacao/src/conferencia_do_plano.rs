@@ -1049,10 +1049,14 @@ mod testes {
         // Veio na largura: a peça de 600 x 300 tem de ir girada (giro escrito à mão).
         assert!(plano.chapas[0].pecas[0].girada);
         assert!(conferir_plano(&plano, &pecas).is_ok());
-        plano.chapas[0].pecas[0].girada = false;
+        // Caso errado: sem o giro e com comprimento e largura trocados (a peça fica com as
+        // medidas de uma peça em pé). As medidas batem com o giro falso, então quem acusa é o veio.
+        let p = &mut plano.chapas[0].pecas[0];
+        p.girada = false;
+        std::mem::swap(&mut p.comprimento, &mut p.largura);
         assert_eq!(
             conferir_plano(&plano, &pecas),
-            Err(DefeitoDoPlano::MedidaErrada { item: 0 })
+            Err(DefeitoDoPlano::GiroContraOVeio { item: 0 })
         );
     }
 
@@ -1066,6 +1070,101 @@ mod testes {
         assert_eq!(
             conferir_plano(&plano, &pecas),
             Err(DefeitoDoPlano::ChapaDiferente { chapa: 1 })
+        );
+    }
+
+    #[test]
+    fn chapas_do_mesmo_material_so_com_util_largura_ou_so_com_veio_diferentes_sao_recusadas() {
+        let (plano0, pecas) = plano_da_cena();
+        let mut so_largura = plano0.clone();
+        let mut outra = so_largura.chapas[0].clone();
+        outra.pecas.clear();
+        outra.util_largura = mm(1500.0);
+        so_largura.chapas.push(outra);
+        assert_eq!(
+            conferir_plano(&so_largura, &pecas),
+            Err(DefeitoDoPlano::ChapaDiferente { chapa: 1 })
+        );
+        let mut so_veio = plano0.clone();
+        let mut outra = so_veio.chapas[0].clone();
+        outra.pecas.clear();
+        outra.tem_veio = !outra.tem_veio;
+        so_veio.chapas.push(outra);
+        assert_eq!(
+            conferir_plano(&so_veio, &pecas),
+            Err(DefeitoDoPlano::ChapaDiferente { chapa: 1 })
+        );
+    }
+
+    #[test]
+    fn catavento_passa_com_nesting_e_e_recusado_na_serra() {
+        // O catavento de `catavento()`, em micrômetros, com 4 mm entre as peças que se tocariam.
+        let medidas: [(i32, i32); 5] = [
+            (204_000, 100_000),
+            (100_000, 204_000),
+            (204_000, 100_000),
+            (100_000, 204_000),
+            (100_000, 100_000),
+        ];
+        let posicoes: [(i32, i32); 5] = [
+            (0, 0),
+            (208_000, 0),
+            (104_000, 208_000),
+            (0, 104_000),
+            (104_000, 104_000),
+        ];
+        let mut c = cena();
+        for (i, (comp, larg)) in medidas.iter().enumerate() {
+            let ch = c.chapa(
+                i as u16 + 1,
+                f64::from(*comp) / 1000.0,
+                f64::from(*larg) / 1000.0,
+                18.0,
+                Fitas::default(),
+            );
+            c.inserir(ch);
+        }
+        // Fresa de 3 mm + folga de 1 mm: o espaço entre peças é 4 mm, como na serra.
+        let mut perfil = perfis_de_fabrica().remove(2);
+        perfil.plano.nesting = Some(ConfigNesting {
+            diametro_da_fresa: Some(mm(3.0)),
+            folga: mm(1.0),
+        });
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let mut plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        assert_eq!(plano.chapas.len(), 1);
+        // Posições escritas à mão, na ordem das peças da cena.
+        plano.chapas[0].pecas = (0..5)
+            .map(|i| PecaPosicionada {
+                indice: i,
+                numero: pecas[i].numero.clone(),
+                x: Medida::de_um(posicoes[i].0),
+                y: Medida::de_um(posicoes[i].1),
+                comprimento: Medida::de_um(medidas[i].0),
+                largura: Medida::de_um(medidas[i].1),
+                girada: false,
+            })
+            .collect();
+        assert_eq!(conferir_plano(&plano, &pecas).map(|c| c.pecas), Ok(5));
+        // O mesmo plano pela serra: não se separa por corte de ponta a ponta.
+        plano.nesting = None;
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::SemCorteDePontaAPonta { chapa: 0 })
+        );
+    }
+
+    #[test]
+    fn texto_conta_a_chapa_a_partir_de_1() {
+        assert!(
+            DefeitoDoPlano::ChapaVazia { chapa: 0 }
+                .to_string()
+                .contains("chapa 1 ")
+        );
+        assert!(
+            DefeitoDoPlano::ChapaDiferente { chapa: 1 }
+                .to_string()
+                .starts_with("a chapa 2 ")
         );
     }
 

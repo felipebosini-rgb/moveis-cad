@@ -112,6 +112,12 @@ cavalier_contours = "0.9"
 # `modelo_livre` a usa, e fora do wasm. Sem a feature `parallel` (rayon: threads que o nosso prazo não controla). Traz clipper2-rust
 # (BSL-1.0), dashu-base, dashu-int e dashu-ratio (MIT/Apache-2.0) e num-modular (Apache-2.0). Aprovada pelo Felipe em 29/12/2026.
 manifold-rust = { version = "=0.19.10", default-features = false }
+# Empacotamento de retângulos em chapas (bin-packing, MIT, Doublesharp; só o recurso `two-d`). Só o `fabricacao`
+# a usa, no segundo cálculo do plano de corte (`fabricacao::segundo_plano`), que só fica com o resultado se gastar
+# menos chapas que o de hoje e passar na conferência. FIXADA em `=0.9.1`: versão nova pode mudar o arranjo e, com
+# ele, o plano de corte. Aprovada pelo Felipe em 29/12/2026. O sorteio dela vem do `rand`, que só o `Cargo.lock`
+# prende: subiu o `rand`, os testes de arranjo guardado dizem se o plano mudou.
+bin-packing = { version = "=0.9.1", default-features = false, features = ["two-d"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.
@@ -204,6 +210,12 @@ debug-assertions = false
 #   opt-level 2: compila em 95 s; os testes levam 57 s (29 s depois de aliviar as contas do simulador). Como eles rodam
 # duas vezes no Linux, o 2 sai na frente. Desde 28/12/2026 a CI roda uma passada só; o nível não foi medido de novo.
 [profile.dev.package.fabricacao]
+opt-level = 2
+
+# Empacotamento do segundo cálculo do plano de corte (`bin-packing`, só o `fabricacao` a usa). O código dela fica
+# otimizado também no `cargo test`; o nosso continua em debug. Nos testes, cerca de 3 vezes mais rápido. O cálculo
+# não muda: só o tempo de compilação e de execução em debug.
+[profile.dev.package.bin-packing]
 opt-level = 2
 
 # Os testes de gestos do `croqui` rodam milhares de reconhecimentos com tremor; em debug a suíte levava mais de 2 minutos.

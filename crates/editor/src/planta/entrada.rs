@@ -83,13 +83,16 @@ impl Planta {
         // clique ao eixo e perderia o lado. O clique vale como veio.
         if matches!(
             self.comando_ativo(),
-            Some(super::Verbo::PontoDeInstalacao | super::Verbo::Comanda)
+            Some(super::Verbo::PontoDeInstalacao | super::Verbo::Comanda | super::Verbo::Ligar)
         ) {
             if gastar {
                 self.modos.entrada.cancelar_passe();
             }
             // A Comanda clica no cursor cru: a grade do salto não entra (a luz pode estar fora dela).
-            let ponto = if self.comando_ativo() == Some(super::Verbo::Comanda) {
+            let ponto = if matches!(
+                self.comando_ativo(),
+                Some(super::Verbo::Comanda | super::Verbo::Ligar)
+            ) {
                 cursor
             } else {
                 self.modos.entrada.modos.restringir(base, cursor)
@@ -230,6 +233,31 @@ impl Planta {
                     escopo,
                 };
             }
+            Gesto::MeioDoEletroduto {
+                eletroduto,
+                valor,
+                a,
+                b,
+                inicio_px: ipx,
+                inicio,
+                arrastou,
+                escopo,
+                ..
+            } => {
+                let arrastou =
+                    arrastou || (px.0 - ipx.0).hypot(px.1 - ipx.1) > LIMIAR_DE_ARRASTO_PX;
+                self.gesto = Gesto::MeioDoEletroduto {
+                    eletroduto,
+                    valor,
+                    a,
+                    b,
+                    inicio_px: ipx,
+                    inicio,
+                    atual: cur,
+                    arrastou,
+                    escopo,
+                };
+            }
             Gesto::Nenhum => {}
         }
 
@@ -245,7 +273,10 @@ impl Planta {
                     | ModoDePedido::Opcao
             )
         );
-        let arrastando_ponto = matches!(self.gesto, Gesto::PontoDoModelo { .. });
+        let arrastando_ponto = matches!(
+            self.gesto,
+            Gesto::PontoDoModelo { .. } | Gesto::MeioDoEletroduto { .. }
+        );
         if pede_ponto && !arrastando_ponto {
             let (p, marcador, _) = self.resolver_ponto(mundo, cur, base, false);
             self.marcador = marcador;
@@ -288,6 +319,21 @@ impl Planta {
                     self.gesto = Gesto::PontoDoModelo {
                         ponto,
                         apoio,
+                        inicio_px: px,
+                        inicio: cur,
+                        atual: cur,
+                        arrastou: false,
+                        escopo,
+                    };
+                } else if !mods.shift
+                    && let Some((eletroduto, valor, a, b, escopo)) =
+                        self.meio_para_arrastar(mundo, cur)
+                {
+                    self.gesto = Gesto::MeioDoEletroduto {
+                        eletroduto,
+                        valor,
+                        a,
+                        b,
                         inicio_px: px,
                         inicio: cur,
                         atual: cur,
@@ -364,6 +410,24 @@ impl Planta {
                             self.arrasto_de_selecao(mundo, inicio, cur, shift);
                         } else {
                             self.clicar(mundo, cur, shift);
+                        }
+                    }
+                    Gesto::MeioDoEletroduto {
+                        eletroduto,
+                        valor,
+                        a,
+                        b,
+                        atual,
+                        inicio,
+                        arrastou,
+                        escopo,
+                        ..
+                    } => {
+                        if arrastou {
+                            let corrigido = self.cursor_do_meio(a, b, valor.flecha, inicio, atual);
+                            self.soltar_meio(mundo, eletroduto, &valor, (a, b), escopo, corrigido);
+                        } else {
+                            self.clicar(mundo, cur, mods.shift);
                         }
                     }
                     Gesto::Nenhum => {}
@@ -628,8 +692,11 @@ impl Planta {
 
     fn esc(&mut self, mundo: &mut Mundo<'_>) {
         self.dinamica.limpar();
-        let arrastava_ponto = matches!(self.gesto, Gesto::PontoDoModelo { .. });
-        if arrastava_ponto {
+        let arrastava = matches!(
+            self.gesto,
+            Gesto::PontoDoModelo { .. } | Gesto::MeioDoEletroduto { .. }
+        );
+        if arrastava {
             self.gesto = Gesto::Nenhum;
             self.botoes.esquerdo = false;
         }
@@ -637,8 +704,9 @@ impl Planta {
             self.alimentar(mundo, Evento::Esc);
             return;
         }
-        // Esc no meio do arrasto de um ponto técnico só cancela o arrasto: a seleção fica.
-        if arrastava_ponto {
+        // Esc no meio do arrasto de um ponto técnico ou da curva de um eletroduto só cancela o
+        // arrasto: a seleção fica.
+        if arrastava {
             return;
         }
         if !matches!(self.gesto, Gesto::Nenhum) {
@@ -711,7 +779,10 @@ impl Planta {
         };
         let mut marcador = self.marcador;
         let mut elastico = elastico;
-        if matches!(self.gesto, Gesto::PontoDoModelo { .. }) {
+        if matches!(
+            self.gesto,
+            Gesto::PontoDoModelo { .. } | Gesto::MeioDoEletroduto { .. }
+        ) {
             marcador = None;
         }
         if let Gesto::PontoDoModelo {
@@ -725,6 +796,20 @@ impl Planta {
         } = &self.gesto
         {
             previa = self.previa_do_ponto(mundo, *ponto, apoio, *escopo, *inicio, *atual);
+        }
+        if let Gesto::MeioDoEletroduto {
+            a,
+            b,
+            valor,
+            inicio,
+            atual,
+            arrastou: true,
+            escopo,
+            ..
+        } = &self.gesto
+        {
+            let corrigido = self.cursor_do_meio(*a, *b, valor.flecha, *inicio, *atual);
+            previa = self.previa_do_meio(*a, *b, *escopo, corrigido);
         }
         if let Some((alca, destino)) = alca_arrastada {
             previa = self.previa_da_alca(mundo, &alca, destino);
@@ -766,11 +851,14 @@ impl Planta {
                 origem: Ponto2D::novo(0.0, 0.0),
                 passo: self.modos.entrada.modos.passo,
             });
-        let alcas = if alca_arrastada.is_some() || self.maquina.is_none() {
+        let mut alcas = if alca_arrastada.is_some() || self.maquina.is_none() {
             self.alcas_visiveis(mundo)
         } else {
             Vec::new()
         };
+        if self.maquina.is_none() {
+            alcas.extend(self.alca_do_meio(mundo));
+        }
         let desenho = self.cache_livre.as_ref().map_or_else(
             || std::sync::Arc::new(cad2d::exibicao::Exibicao::nova()),
             |(_, c)| std::sync::Arc::clone(&c.exibicao),

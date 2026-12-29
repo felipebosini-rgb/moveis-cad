@@ -81,6 +81,7 @@ NOMES_NO_PROGRAMA = (
     "cavalier_contours",
     "manifold-rust",
     "clipper2-rust",
+    "bin-packing",
 )
 
 # Textos fixos que têm de estar no arquivo inteiro.

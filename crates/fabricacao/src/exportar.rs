@@ -1326,4 +1326,111 @@ mod testes {
         );
         assert!(informacoes_da_exportacao(None, Saidas::TODAS).is_empty());
     }
+
+    /// Projeto com 130 peças livres de MDF 18: (1400 + i) x 1000 mm, i de 0 a 129. São 130 medidas
+    /// diferentes, então o segundo cálculo do plano de corte não roda (ver `segundo_plano`).
+    fn cento_e_trinta_pecas() -> Projeto {
+        let mut p = Projeto::novo("Obra de teste");
+        p.transacao("cento e trinta peças", |tx| {
+            let mdf = tx.inserir(chapa_mat("MDF 18", 18.0));
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 0,
+                nivel: None,
+                nome: "Cozinha".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let movel = tx.inserir_movel(modelo::Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Armário".into(),
+                posicao: modelo::Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                bancada: None,
+            });
+            for i in 0..130u16 {
+                tx.inserir(modelo::Chapa {
+                    numero: 0,
+                    movel,
+                    nome: Some(format!("Peça {}", i + 1)),
+                    origem: modelo::Origem::Manual,
+                    papel: modelo::Papel::Base,
+                    comprimento: mm(1400.0 + f64::from(i)),
+                    largura: mm(1000.0),
+                    espessura: mm(18.0),
+                    material: mdf,
+                    veio: modelo::Veio::Indiferente,
+                    fitas: modelo::Fitas::default(),
+                    usinagens: vec![],
+                    posicao: modelo::Transformacao::identidade(),
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("montar o projeto de teste");
+        p
+    }
+
+    const FRASE_DO_SEGUNDO_CALCULO: &str = "pedido grande demais para o segundo cálculo";
+
+    #[test]
+    fn so_o_gcode_ligado_leva_a_frase_do_segundo_calculo_ao_resumo() {
+        let c = cento_e_trinta_pecas();
+        let p = com_saidas(true, false, false, true);
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
+        let resumo = e
+            .arquivos
+            .get("resumo.txt")
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        assert!(resumo.contains(FRASE_DO_SEGUNDO_CALCULO), "{resumo}");
+    }
+
+    #[test]
+    fn maquina_de_exemplo_nao_leva_a_frase_do_segundo_calculo() {
+        let c = cento_e_trinta_pecas();
+        let mut p = com_saidas(true, false, false, true);
+        p.maquina.as_mut().expect("o perfil tem máquina").de_exemplo = true;
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            !e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
+        let resumo = e
+            .arquivos
+            .get("resumo.txt")
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        assert!(!resumo.contains(FRASE_DO_SEGUNDO_CALCULO), "{resumo}");
+    }
+
+    #[test]
+    fn plano_ligado_sem_gcode_leva_a_frase_do_segundo_calculo() {
+        let c = cento_e_trinta_pecas();
+        let p = com_saidas(true, true, false, false);
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
+    }
 }

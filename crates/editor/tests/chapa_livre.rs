@@ -4,15 +4,19 @@
 use catalogo::CatalogoDaEmpresa;
 use editor::Sessao;
 use editor::chapa_livre::OrigemDaOpcao;
+use editor::movel::ErroEdicao;
 use editor::peca::Comum;
 use editor::selecao::ModoSelecao;
 use editor::{ComoEntra, Importacao, PedidoDeInsercao, PontoDePartida};
 use importador::recursos::RecursosEmMemoria;
 use modelo::{
-    Ambiente, Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, Id, Material, Medida, Movel,
-    Nivel, Origem, OrigemUsinagem, Papel, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
+    Ambiente, Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, GeometriaLivre, Id, Material,
+    Medida, Movel, Nivel, ObjetoLivre, Origem, OrigemUsinagem, Papel, Projeto, TipoMaterial,
+    Transformacao, Usinagem, Veio,
 };
 use modelo::{ItemFerragem, RegraFuracao};
+use modelo_livre::pintar::{Quais, Tinta, pintar};
+use modelo_livre::{caixa_em_mm, de_geometria, para_geometria};
 
 fn mm(n: i32) -> Medida {
     Medida::de_decimos(n * 10)
@@ -50,6 +54,9 @@ struct Peca {
     veio: Veio,
     posicao: Transformacao,
     usinagens: Vec<Usinagem>,
+    /// Comprimento e largura em mm (600 × 400 por padrão).
+    comprimento: i32,
+    largura: i32,
 }
 
 fn peca(nome: &'static str, material: usize, espessura: i32, veio: Veio) -> Peca {
@@ -60,6 +67,8 @@ fn peca(nome: &'static str, material: usize, espessura: i32, veio: Veio) -> Peca
         veio,
         posicao: Transformacao::identidade(),
         usinagens: Vec::new(),
+        comprimento: 600,
+        largura: 400,
     }
 }
 
@@ -73,6 +82,24 @@ fn cenario(materiais: Vec<Material>, pecas: Vec<Peca>) -> Cenario {
 
 /// Como `cenario`, mas o ambiente tem um nível com a elevação dada (mm); sem elevação, nenhum nível.
 fn cenario_com_nivel(materiais: Vec<Material>, pecas: Vec<Peca>, elevacao: Option<f64>) -> Cenario {
+    cenario_completo(
+        materiais,
+        pecas,
+        elevacao,
+        Transformacao::identidade(),
+        None,
+    )
+}
+
+/// Como `cenario_com_nivel`, mas o móvel tem a posição dada. Com `objeto_pintado` (índice do material),
+/// um modelo livre de 600 mm com a primeira face pintada com esse material entra no mesmo ambiente.
+fn cenario_completo(
+    materiais: Vec<Material>,
+    pecas: Vec<Peca>,
+    elevacao: Option<f64>,
+    posicao_movel: Transformacao,
+    objeto_pintado: Option<usize>,
+) -> Cenario {
     let mut p = Projeto::novo("Teste");
     let (ids_mat, _) = p
         .transacao("materiais", |tx| {
@@ -109,7 +136,7 @@ fn cenario_com_nivel(materiais: Vec<Material>, pecas: Vec<Peca>, elevacao: Optio
                 proximo_numero_peca: 1,
                 ambiente,
                 nome: "Móvel livre".into(),
-                posicao: Transformacao::identidade(),
+                posicao: posicao_movel,
                 receita: None,
                 ajustes: vec![],
                 encostado_em: None,
@@ -125,8 +152,8 @@ fn cenario_com_nivel(materiais: Vec<Material>, pecas: Vec<Peca>, elevacao: Optio
                     nome: Some(peca.nome.into()),
                     origem: Origem::Manual,
                     papel: Papel::Outro(peca.nome.into()),
-                    comprimento: mm(600),
-                    largura: mm(400),
+                    comprimento: mm(peca.comprimento),
+                    largura: mm(peca.largura),
                     espessura: mm(peca.espessura),
                     material: ids_mat[peca.material],
                     veio: peca.veio,
@@ -135,6 +162,15 @@ fn cenario_com_nivel(materiais: Vec<Material>, pecas: Vec<Peca>, elevacao: Optio
                     usinagens: peca.usinagens.clone(),
                     etiquetas: vec![],
                 }));
+            }
+            if let Some(i) = objeto_pintado {
+                tx.inserir(ObjetoLivre {
+                    ambiente,
+                    nome: "Caixa".into(),
+                    posicao: Transformacao::identidade(),
+                    geometria: caixa_pintada_com(ids_mat[i]),
+                    etiquetas: Vec::new(),
+                });
             }
             Ok((movel, chapas))
         })
@@ -173,12 +209,30 @@ fn duas_chapas_com_medidas_diferentes_tem_titulo_de_contagem_e_sem_medidas() {
         vec![chapa_mat("Branco 18", "BR18", 18, false)],
         vec![
             peca("A", 0, 18, Veio::Indiferente),
+            Peca {
+                comprimento: 500,
+                largura: 300,
+                ..peca("B", 0, 18, Veio::Indiferente)
+            },
+        ],
+    );
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
+    assert_eq!(painel.titulo, "2 chapas");
+    // Medidas diferentes (600 × 400 e 500 × 300): o painel não mostra medida.
+    assert_eq!(painel.medidas, "");
+}
+
+#[test]
+fn duas_chapas_com_medidas_iguais_mostram_as_medidas() {
+    let (s, _, _, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![
+            peca("A", 0, 18, Veio::Indiferente),
             peca("B", 0, 18, Veio::Indiferente),
         ],
     );
     let painel = s.chapa_livre_do_painel(None).expect("painel");
     assert_eq!(painel.titulo, "2 chapas");
-    // Medidas iguais: aparecem.
     assert_eq!(painel.medidas, "600 × 400 × 18 mm");
 }
 
@@ -1121,4 +1175,291 @@ fn fita_do_catalogo_entra_no_mesmo_passo_e_desfazer_tira() {
     assert_eq!(s.projeto().materiais().iter().count(), 2);
     let _ = s.desfazer();
     assert_eq!(s.projeto().materiais().iter().count(), 1);
+}
+
+// ---------------------------------------------------------------- face principal, somente leitura, várias e provisório (E1, rodada 1, sentada 1)
+
+/// Modelo livre de 600 mm (caixa) com a primeira face pintada com o material `mat` do projeto.
+fn caixa_pintada_com(mat: Id<Material>) -> GeometriaLivre {
+    let mut m = de_geometria(&caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa"))
+        .expect("abre a caixa")
+        .0;
+    let face = *m.modelo().faces.keys().next().expect("uma face");
+    let tinta = Tinta::do_projeto(mat, [200, 100, 50]);
+    pintar(&mut m, &[face], Some(&tinta), Quais::Todas, None).expect("pinta");
+    para_geometria(&m).expect("geometria")
+}
+
+/// Giro de `graus` em torno do eixo X (chapa em pé).
+fn giro_x(graus: f64) -> Transformacao {
+    let (seno, cosseno) = graus.to_radians().sin_cos();
+    Transformacao {
+        translacao: [0.0; 3],
+        rotacao: [
+            [1.0, 0.0, 0.0],
+            [0.0, cosseno, 0.0 - seno],
+            [0.0, seno, cosseno],
+        ],
+    }
+}
+
+/// Giro de `graus` em torno do eixo Y (chapa em pé).
+fn giro_y(graus: f64) -> Transformacao {
+    let (seno, cosseno) = graus.to_radians().sin_cos();
+    Transformacao {
+        translacao: [0.0; 3],
+        rotacao: [
+            [cosseno, 0.0, seno],
+            [0.0, 1.0, 0.0],
+            [0.0 - seno, 0.0, cosseno],
+        ],
+    }
+}
+
+/// Furo de 8 mm, 10 mm de profundidade, no centro da face principal (medidas inventadas).
+fn furo_de_teste() -> Usinagem {
+    Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(50),
+        y: mm(50),
+        diametro: mm(8),
+        profundidade: mm(10),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+/// Os quatro cantos da face principal de uma chapa de 600 × 400 mm, em mm locais.
+const CANTOS: [[f64; 2]; 4] = [[0.0, 0.0], [600.0, 0.0], [600.0, 400.0], [0.0, 400.0]];
+
+fn distancia(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[test]
+fn dentro_da_folga_a_face_principal_fica_parada_com_chapa_inclinada() {
+    // Item 2 (complemento): 18 para 18,04 mm, com chapa girada e deslocada: a face de cima não sai do lugar.
+    let mut branco = chapa_mat("Branco 18", "BR18", 18, false);
+    if let TipoMaterial::Chapa { espessura, .. } = &mut branco.tipo {
+        *espessura = Medida::de_um(18040);
+    }
+    let posicao = Transformacao::translacao(100.0, 50.0, 0.0).compor(&giro_x(30.0));
+    let (mut s, _, chapas, mats) = cenario(
+        vec![chapa_mat("Cinza 18", "CZ18", 18, false), branco],
+        vec![Peca {
+            posicao,
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    let antes = s.projeto().obter(chapas[0]).expect("chapa").posicao;
+    s.trocar_material_da_chapa_livre(mats[1])
+        .expect("18 para 18,04 é a mesma espessura");
+    let depois = s.projeto().obter(chapas[0]).expect("chapa");
+    assert_eq!(depois.espessura, Medida::de_um(18040));
+    for (x, y) in CANTOS.iter().map(|[x, y]| (*x, *y)) {
+        let p_antes = antes.aplicar([x, y, 18.0]);
+        let p_depois = depois.posicao.aplicar([x, y, 18.04]);
+        assert!(
+            distancia(p_antes, p_depois) <= 0.001,
+            "canto ({x}, {y}): {p_antes:?} x {p_depois:?}"
+        );
+    }
+}
+
+#[test]
+fn troca_de_espessura_com_chapa_em_pe_e_movel_girado_deixa_a_face_principal_na_obra() {
+    // Móvel girado 30 graus e deslocado, com o piso do ambiente a 2800 mm. A chapa fica em pé: com giro
+    // em X e, noutro caso, em Y. A diferença de espessura vai para o eixo local z, que não é o Z da obra.
+    let movel_posicao =
+        Transformacao::translacao(2000.0, 1500.0, 0.0).compor(&Transformacao::rotacao_z(30.0));
+    for (eixo, giro) in [("X", giro_x(90.0)), ("Y", giro_y(90.0))] {
+        let posicao = Transformacao::translacao(400.0, 300.0, 0.0).compor(&giro);
+        let (mut s, movel, chapas, mats) = cenario_completo(
+            vec![
+                chapa_mat("Branco 18", "BR18", 18, false),
+                chapa_mat("Preto 25", "PT25", 25, false),
+            ],
+            vec![Peca {
+                posicao,
+                ..peca("Lateral", 0, 18, Veio::Indiferente)
+            }],
+            Some(2800.0),
+            movel_posicao,
+            None,
+        );
+        let antes = {
+            let m = s.projeto().obter(movel).expect("móvel");
+            let c = s.projeto().obter(chapas[0]).expect("chapa");
+            s.projeto().posicao_do_movel_na_obra(m).compor(&c.posicao)
+        };
+        let cantos_antes: Vec<[f64; 3]> = CANTOS
+            .iter()
+            .map(|[x, y]| antes.aplicar([*x, *y, 18.0]))
+            .collect();
+        let base_antes = antes.aplicar([0.0, 0.0, 0.0]);
+        let r = s
+            .trocar_material_da_chapa_livre(mats[1])
+            .expect("troca 18 para 25");
+        assert!(r.mudou, "eixo {eixo}");
+        let depois = {
+            let m = s.projeto().obter(movel).expect("móvel");
+            let c = s.projeto().obter(chapas[0]).expect("chapa");
+            s.projeto().posicao_do_movel_na_obra(m).compor(&c.posicao)
+        };
+        for (i, [x, y]) in CANTOS.iter().enumerate() {
+            let p = depois.aplicar([*x, *y, 25.0]);
+            assert!(
+                distancia(cantos_antes[i], p) <= 0.001,
+                "eixo {eixo}, canto {i}: {:?} x {p:?}",
+                cantos_antes[i]
+            );
+        }
+        // A face de baixo (z = 0) andou 7 mm, a diferença de espessura.
+        let base_depois = depois.aplicar([0.0, 0.0, 0.0]);
+        assert!(
+            (distancia(base_antes, base_depois) - 7.0).abs() <= 0.001,
+            "eixo {eixo}: a base andou {}",
+            distancia(base_antes, base_depois)
+        );
+    }
+}
+
+#[test]
+fn somente_leitura_com_material_com_veio_recusa_troca_giro_e_fita_sem_mudar_a_chapa() {
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Com veio 18", "CV18", 18, true),
+            chapa_mat("Preto 25", "PT25", 25, false),
+            fita_com("Fita branca", "FB", None),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Comprimento)],
+    );
+    let antes = s.projeto().obter(chapas[0]).expect("chapa").clone();
+    s.definir_somente_leitura(true);
+    assert!(matches!(
+        s.trocar_material_da_chapa_livre(mats[1]),
+        Err(ErroEdicao::SomenteLeitura)
+    ));
+    assert!(matches!(
+        s.girar_veio_da_chapa_livre(),
+        Err(ErroEdicao::SomenteLeitura)
+    ));
+    assert!(matches!(
+        s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[2])),
+        Err(ErroEdicao::SomenteLeitura)
+    ));
+    assert!(s.projeto().obter(chapas[0]).expect("chapa") == &antes);
+    assert!(!s.pode_desfazer());
+}
+
+#[test]
+fn duas_chapas_trocadas_juntas_voltam_as_duas_com_um_desfazer() {
+    let (mut s, movel, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            chapa_mat("Preto 25", "PT25", 25, false),
+        ],
+        vec![
+            peca("A", 0, 18, Veio::Indiferente),
+            peca("B", 0, 18, Veio::Indiferente),
+        ],
+    );
+    selecionar(&mut s, movel, &chapas);
+    s.trocar_material_da_chapa_livre(mats[1])
+        .expect("troca as duas");
+    for id in &chapas {
+        let c = s.projeto().obter(*id).expect("chapa");
+        assert_eq!(c.material, mats[1]);
+        assert_eq!(c.espessura, mm(25));
+    }
+    assert!(s.desfazer().is_some());
+    for id in &chapas {
+        let c = s.projeto().obter(*id).expect("chapa");
+        assert_eq!(c.material, mats[0]);
+        assert_eq!(c.espessura, mm(18));
+    }
+    assert!(!s.pode_desfazer());
+}
+
+#[test]
+fn duas_chapas_uma_com_furo_e_outra_sem_recusam_a_troca_de_espessura_sem_passo() {
+    // Nos dois sentidos da ordem: a chapa com furo recusa e nenhuma das duas muda.
+    for com_furo_primeiro in [true, false] {
+        let com_furo = Peca {
+            usinagens: vec![furo_de_teste()],
+            ..peca("Com furo", 0, 18, Veio::Indiferente)
+        };
+        let sem_furo = peca("Sem furo", 0, 18, Veio::Indiferente);
+        let pecas = if com_furo_primeiro {
+            vec![com_furo, sem_furo]
+        } else {
+            vec![sem_furo, com_furo]
+        };
+        let (mut s, movel, chapas, mats) = cenario(
+            vec![
+                chapa_mat("Branco 18", "BR18", 18, false),
+                chapa_mat("Preto 25", "PT25", 25, false),
+            ],
+            pecas,
+        );
+        selecionar(&mut s, movel, &chapas);
+        let erro = s
+            .trocar_material_da_chapa_livre(mats[1])
+            .expect_err("recusa a troca");
+        assert!(erro.to_string().contains(
+            "A peça «Com furo» tem usinagem: troque por um material da mesma espessura."
+        ));
+        for id in &chapas {
+            let c = s.projeto().obter(*id).expect("chapa");
+            assert_eq!(c.material, mats[0], "ordem {com_furo_primeiro}");
+            assert_eq!(c.espessura, mm(18));
+        }
+        assert!(!s.pode_desfazer());
+    }
+}
+
+#[test]
+fn chapa_com_furo_aceita_material_da_mesma_espessura() {
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            chapa_mat("Carvalho 18", "CV18", 18, false),
+        ],
+        vec![Peca {
+            usinagens: vec![furo_de_teste()],
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    let r = s
+        .trocar_material_da_chapa_livre(mats[1])
+        .expect("mesma espessura aceita o furo");
+    assert!(r.mudou);
+    let c = s.projeto().obter(chapas[0]).expect("chapa");
+    assert_eq!(c.material, mats[1]);
+    assert_eq!(c.usinagens.len(), 1);
+}
+
+#[test]
+fn provisorio_citado_por_face_pintada_de_modelo_livre_fica_depois_da_troca() {
+    let (mut s, movel, chapas, mats) = cenario_completo(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            chapa_mat("A definir", CODIGO_A_DEFINIR_DESENHO, 18, false),
+        ],
+        vec![peca("Lateral", 1, 18, Veio::Indiferente)],
+        None,
+        Transformacao::identidade(),
+        Some(1),
+    );
+    selecionar(&mut s, movel, &chapas[..1]);
+    assert_eq!(s.projeto().materiais().iter().count(), 2);
+    s.trocar_material_da_chapa_livre(mats[0]).expect("troca");
+    assert_eq!(
+        s.projeto().obter(chapas[0]).expect("chapa").material,
+        mats[0]
+    );
+    // Nenhuma chapa usa o provisório, mas a face pintada do modelo livre usa: ele fica.
+    assert!(s.projeto().obter(mats[1]).is_some());
+    assert_eq!(s.projeto().materiais().iter().count(), 2);
 }

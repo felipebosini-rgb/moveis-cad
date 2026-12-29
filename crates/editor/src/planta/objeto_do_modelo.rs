@@ -640,7 +640,8 @@ pub(crate) fn planejar_esticar(
         &mut plano,
         &BTreeSet::new(),
         (0.0, 0.0),
-        &movels_do_pedido(itens),
+        // O esticar não move móvel (D3c): nenhum móvel sai da conta do passo de paredes.
+        &BTreeSet::new(),
     );
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;

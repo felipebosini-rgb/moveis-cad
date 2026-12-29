@@ -6,7 +6,7 @@
 
 mod planta_movel_comum;
 
-use cad2d::vistas::{gerar_elevacao, Olhar, ParametrosVista};
+use cad2d::vistas::{Olhar, ParametrosVista, gerar_elevacao};
 use editor::planta::TeclaDeComando;
 use editor::{Item, Modificadores, PontoDePartida, Sessao};
 use modelo::{Ambiente, Id, Movel, Parede, Ponto2D};
@@ -386,6 +386,9 @@ fn elevacao_da_parede_de_baixo_antes_e_depois_do_movimento_tem_os_mesmos_moveis(
     linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
     let nova = parede_entre(&c.s, (0.0, -300.0), (4000.0, -300.0));
     assert_eq!(vistos(&c.s, nova), antes);
+    // As costas do balcão (y mínimo da caixa) estavam em y = 75 e andaram os -300 da parede: -225.
+    let ((_, _), (costas_y, _)) = caixa_do_movel(&c.s, c.balcao);
+    assert!(perto(costas_y, -225.0), "as costas em y = -225: {costas_y}");
 }
 
 /// Sete móveis que encostavam na parede movida e ficaram: cinco avisos e a linha do resto.
@@ -438,4 +441,207 @@ fn projeto_sem_comodo_nao_avisa_comodos() {
 
     let msgs = mensagens(&c.s);
     assert!(!msgs.contains("cômodos não acompanham"), "{msgs}");
+}
+
+// ------------------------------------------------------------------------- Parte 3 (D3c)
+
+/// Põe o balcão no meio da parede de baixo: a translação dele ganha `dx` em X, por transação. O
+/// vínculo e a rotação ficam como estão.
+fn balcao_para_o_meio(s: &mut Sessao, balcao: Id<Movel>, dx: f64) {
+    s.aplicar_no_projeto(|pr| {
+        pr.transacao("põe o balcão no meio da parede", |tx| {
+            tx.alterar(balcao, |mv: &mut Movel| mv.posicao.translacao[0] += dx)
+        })
+    })
+    .expect("põe o balcão no meio");
+}
+
+/// Seleciona a parede da esquerda e a da direita (a da esquerda com o clique simples, a da direita
+/// com Ctrl), sem o balcão.
+fn esquerda_e_direita(c: &mut Cena) {
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    c.s.planta_com(|p, m| p.clicar_em(m, Ponto2D::novo(4000.0, 1500.0), Modificadores::CTRL));
+}
+
+/// A: as duas paredes laterais andam `@0,-300`, então a de baixo tem as duas pontas andadas pelo
+/// mesmo vetor e vai inteira para y = -300. O balcão, no meio dela, anda só a perpendicular (-300 em
+/// Y), segue encostado e não avisa.
+#[test]
+fn parede_de_baixo_levada_inteira_leva_o_balcao_so_na_perpendicular() {
+    let mut c = cena();
+    balcao_para_o_meio(&mut c.s, c.balcao, 2000.0);
+    let antes = translacao(&c.s, c.balcao);
+    esquerda_e_direita(&mut c);
+    assert!(c.s.selecao().contem(Item::Parede(c.oeste)));
+    assert!(c.s.selecao().contem(Item::Parede(parede_entre(
+        &c.s,
+        (4000.0, 0.0),
+        (4000.0, 3000.0)
+    ))));
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, -300.0), (4000.0, -300.0)));
+    let depois = translacao(&c.s, c.balcao);
+    assert!(
+        perto(depois[0], antes[0]) && perto(depois[1], antes[1] - 300.0),
+        "o balcão anda -300 em Y e 0 em X: {depois:?}"
+    );
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    let msgs = mensagens(&c.s);
+    assert!(!msgs.contains("encostava"), "o balcão não avisa: {msgs}");
+}
+
+/// A2: as mesmas paredes, `@200,-300`. As pontas andam (200, -300); a de baixo leva o balcão só na
+/// perpendicular, então ele anda 0 em X e -300 em Y (a parte em X do vetor não entra).
+#[test]
+fn parede_de_baixo_levada_com_vetor_inclinado_anda_so_na_perpendicular() {
+    let mut c = cena();
+    balcao_para_o_meio(&mut c.s, c.balcao, 2000.0);
+    let antes = translacao(&c.s, c.balcao);
+    esquerda_e_direita(&mut c);
+    linhas(&mut c.s, &["M", "0,0", "@200,-300"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((200.0, -300.0), (4200.0, -300.0)));
+    let depois = translacao(&c.s, c.balcao);
+    assert!(
+        perto(depois[0], antes[0]) && perto(depois[1], antes[1] - 300.0),
+        "0 em X e -300 em Y, não {depois:?}"
+    );
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+}
+
+/// A3: um móvel sem vínculo, na mesma posição do balcão do caso A, fica onde está e recebe o aviso
+/// de que encostava na parede movida.
+#[test]
+fn movel_sem_vinculo_encostado_na_parede_levada_fica_e_avisa() {
+    let mut c = cena();
+    balcao_para_o_meio(&mut c.s, c.balcao, 2000.0);
+    let ambiente = c.ambiente;
+    let base = c.balcao;
+    let antes = translacao(&c.s, base);
+    let solto = copia(
+        &mut c.s,
+        PontoDePartida::Balcao,
+        ambiente,
+        base,
+        antes,
+        None,
+    );
+    esquerda_e_direita(&mut c);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert_eq!(translacao(&c.s, solto), antes);
+    assert_eq!(vinculo(&c.s, solto), None);
+    let msgs = mensagens(&c.s);
+    assert!(
+        msgs.contains("encostava na parede movida e ficou onde estava: confira."),
+        "{msgs}"
+    );
+}
+
+/// B: só a parede da esquerda anda `@0,30`. A de baixo muda de direção (a ponta dela sobe 30, a outra
+/// fica) e o balcão no meio não anda: vínculo `None` e o aviso de direção.
+#[test]
+fn so_a_parede_da_esquerda_entorta_e_solta_o_balcao_do_meio() {
+    let mut c = cena();
+    balcao_para_o_meio(&mut c.s, c.balcao, 2000.0);
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,30"]);
+
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), None);
+    let msgs = mensagens(&c.s);
+    assert!(msgs.contains("a parede dele mudou de direção."), "{msgs}");
+}
+
+/// B, com `@0,0.5`: a parede gira menos que o limite de ângulo e o meio das costas muda só 0,2 mm de
+/// distância ao eixo (até 1 mm). Nada muda para o balcão: continua encostado e sem aviso dele.
+#[test]
+fn so_a_parede_da_esquerda_meio_mm_nao_solta_o_balcao_do_meio() {
+    let mut c = cena();
+    balcao_para_o_meio(&mut c.s, c.balcao, 2000.0);
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,0.5"]);
+
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    let msgs = mensagens(&c.s);
+    assert!(!msgs.contains("mudou de direção"), "{msgs}");
+}
+
+/// C: a janela `S` cruza o balcão do canto e a ponta da parede de baixo; a base `0,0` e o destino
+/// `@1000,0` põem a ponta em x = 1000. A parede vai de 1000 a 4000; o balcão do canto fica, sem
+/// encosto, com o aviso de que não cabe mais. O esticar não move móvel.
+#[test]
+fn s_com_o_balcao_do_canto_na_janela_nao_move_o_balcao_e_avisa_que_nao_cabe() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    c.s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+    linhas(&mut c.s, &["S"]);
+    c.s.planta_com(|p, m| {
+        p.arrastar_de_a(
+            m,
+            Ponto2D::novo(300.0, 300.0),
+            Ponto2D::novo(-300.0, -300.0),
+            Modificadores::NENHUM,
+        )
+    });
+    c.s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    linhas(&mut c.s, &["0,0", "@1000,0"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((1000.0, 0.0), (4000.0, 0.0)));
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), None);
+    let msgs = mensagens(&c.s);
+    assert!(msgs.contains("ele não cabe mais na parede."), "{msgs}");
+}
+
+/// E: um móvel de outro ambiente, do outro lado da parede de baixo, com a frente em y = -75 (virada
+/// para a parede). A parede anda `@0,-300`: o móvel fica e recebe o aviso, porque o vizinho de
+/// outro cômodo também conta (passo 3 sem o filtro de ambiente).
+#[test]
+fn movel_de_outro_ambiente_do_outro_lado_da_parede_fica_e_avisa() {
+    let mut c = cena_com(Some(Extra::OutroAmbiente), PontoDePartida::Balcao);
+    // A parede extra do outro ambiente (y = 7) cobre a de baixo quase toda: tira-a, para o clique em
+    // y = 0 pegar só a de baixo (com as duas, o clique escolhe uma das duas por ordem de Id).
+    let extra = c.extras[0];
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("tira a parede extra do outro ambiente", |tx| {
+            tx.remover(extra).map(|_| ())
+        })
+    })
+    .expect("tira a parede extra");
+    let outra =
+        c.s.projeto()
+            .ambientes()
+            .iter()
+            .find(|(_, a)| a.nome == "Outra")
+            .map(|(id, _)| id)
+            .expect("o outro ambiente da cena");
+    let base = c.balcao;
+    let antes_base = translacao(&c.s, base);
+    // A caixa do balcão vai de y = 75 (costas) a y = 635 (frente): a frente da cópia cai em y = -75.
+    let ((_, _), (_, frente_y)) = caixa_do_movel(&c.s, base);
+    let dy = -75.0 - frente_y;
+    let vizinho = copia(
+        &mut c.s,
+        PontoDePartida::Balcao,
+        outra,
+        base,
+        [antes_base[0], antes_base[1] + dy, antes_base[2]],
+        None,
+    );
+    let antes = translacao(&c.s, vizinho);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, -300.0), (4000.0, -300.0)));
+    assert_eq!(translacao(&c.s, vizinho), antes);
+    let msgs = mensagens(&c.s);
+    assert!(
+        msgs.contains("encostava na parede movida e ficou onde estava: confira."),
+        "{msgs}"
+    );
 }

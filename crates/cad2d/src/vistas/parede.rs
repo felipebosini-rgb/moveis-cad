@@ -16,8 +16,10 @@
 //! face encontra a face do mesmo lado da outra parede); uma ponta sobre o meio do eixo de outra
 //! parede forma um **T** (a ponta termina na face da outra parede que está do seu lado). Mais de
 //! uma candidata na mesma ponta: vale a primeira por `Id` (as outras sobrepõem-se e o contorno da
-//! união resolve). Esquadria que passa de 20 espessuras (ângulo agudo demais) ou que consome a
-//! parede curta fica sem ajuste, com aviso.
+//! união resolve). Três ou mais pontas no mesmo ponto formam um nó, resolvido à parte em
+//! `no_de_paredes`: cada face para no encontro e o miolo do nó ganha um triângulo por ponta; se a
+//! conta não fecha, o nó volta ao código de antes, com aviso. Esquadria que passa de 20
+//! espessuras (ângulo agudo demais) ou que consome a parede curta fica sem ajuste, com aviso.
 
 use std::collections::HashMap;
 
@@ -26,7 +28,10 @@ use modelo::{
     Projeto,
 };
 
-use super::geo::{Grade, P, TOL, cruz, dist, dot, mul, ponto_a_segmento, soma, sub};
+use super::geo::{
+    Grade, P, TOL, area_com_sinal, cruz, dist, dot, mul, ponto_a_segmento, soma, sub,
+};
+use super::no_de_paredes::{self, MioloDaPonta};
 use super::planta::nivel_de_planta_da_parede;
 use super::{AvisoDaVista, CodigoDeAviso, LimitesDaVista};
 
@@ -55,6 +60,12 @@ pub(crate) struct ParedeGeo {
     pub s_fim: [f64; 2],
     pub fase: Fase,
     pub lado_referencia: LadoReferencia,
+    /// O miolo de um nó de três ou mais paredes, por ponta (0 = inicial, 1 = final). `None` fora
+    /// de nó bom.
+    pub miolo: [Option<MioloDaPonta>; 2],
+    /// As fatias de nó que esta parede leva de paredes de fora da planta (do mesmo nó), anti-horárias.
+    /// Vazio por padrão; `no_de_paredes::so_as_desenhadas` as põe na parede desenhada.
+    pub fatias_de_fora: Vec<[P; 3]>,
 }
 
 impl ParedeGeo {
@@ -162,6 +173,19 @@ pub(crate) fn paredes_do_nivel(
     limites: &LimitesDaVista,
     avisos: &mut Vec<AvisoDaVista>,
 ) -> Vec<ParedeGeo> {
+    let mut v = paredes_sem_juncao(projeto, nivel, desenhadas, limites, avisos);
+    juntar(&mut v, avisos);
+    v
+}
+
+/// As paredes do nível com o corpo inteiro, antes da junção (`paredes_do_nivel` a aplica).
+pub(super) fn paredes_sem_juncao(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    desenhadas: Option<&[Id<Ambiente>]>,
+    limites: &LimitesDaVista,
+    avisos: &mut Vec<AvisoDaVista>,
+) -> Vec<ParedeGeo> {
     let mut v: Vec<ParedeGeo> = Vec::new();
     let mut cortadas = 0usize;
     for (id, p) in projeto.paredes().iter() {
@@ -211,6 +235,8 @@ pub(crate) fn paredes_do_nivel(
             s_fim: [c, c],
             fase: p.fase,
             lado_referencia: p.lado_referencia,
+            miolo: [None, None],
+            fatias_de_fora: Vec::new(),
         });
     }
     if cortadas > 0 {
@@ -223,7 +249,6 @@ pub(crate) fn paredes_do_nivel(
             ),
         });
     }
-    juntar(&mut v, avisos);
     v
 }
 
@@ -239,9 +264,148 @@ enum Juncao {
 
 /// Acha, para cada ponta de parede, a junção (a primeira por índice) e aplica os deslocamentos.
 fn juntar(v: &mut [ParedeGeo], avisos: &mut Vec<AvisoDaVista>) {
+    juntar_com(v, avisos, true);
+}
+
+/// Uma ponta com o que o código de antes acha para ela: `desloc` é o `s` das duas faces, ou
+/// `None` quando a junção não fecha (sai o aviso de ângulo agudo).
+struct PontaDeHoje {
+    i: usize,
+    fim: bool,
+    desloc: Option<[f64; 2]>,
+}
+
+/// A junção com ou sem a conta de nó (`usar_nos = false` é o código de antes, para os testes
+/// compararem). Nó bom: as pontas dele recebem o `s` e o miolo da conta, e os avisos de antes
+/// delas não saem. Nó que falha, ou que deixa parede curta demais: volta ao código de antes e sai
+/// um aviso por nó.
+pub(super) fn juntar_com(v: &mut [ParedeGeo], avisos: &mut Vec<AvisoDaVista>, usar_nos: bool) {
     if v.len() < 2 {
         return;
     }
+    let hoje = pontas_de_hoje(v);
+    let nos = if usar_nos {
+        no_de_paredes::achar_nos(v)
+    } else {
+        Vec::new()
+    };
+    // O nó de cada ponta, se ela está num nó candidato: `[ponta inicial, ponta final]` por parede.
+    let mut no_da_ponta: Vec<[Option<usize>; 2]> = vec![[None, None]; v.len()];
+    for (n, no) in nos.iter().enumerate() {
+        for &(w, fim) in &no.pontas {
+            no_da_ponta[w][usize::from(fim)] = Some(n);
+        }
+    }
+    let padrao: Vec<([f64; 2], [f64; 2])> = v.iter().map(|g| (g.s_ini, g.s_fim)).collect();
+    let mut ativo: Vec<bool> = nos.iter().map(|no| no.bom.is_some()).collect();
+    let (estado, avisos_da_conta) = loop {
+        let (estado, avs) = passada(&padrao, v, &hoje, &nos, &ativo, &no_da_ponta);
+        // Nó bom cuja parede ficou curta demais falha e volta ao código de antes; repete até
+        // estabilizar.
+        let mut mudou = false;
+        for (n, no) in nos.iter().enumerate() {
+            let curta = no
+                .pontas
+                .iter()
+                .any(|&(w, _)| (0..2).any(|k| estado[w].1[k] - estado[w].0[k] <= TOL));
+            if ativo[n] && curta {
+                ativo[n] = false;
+                mudou = true;
+            }
+        }
+        if !mudou {
+            break (estado, avs);
+        }
+    };
+    for (g, (s_ini, s_fim)) in v.iter_mut().zip(estado) {
+        g.s_ini = s_ini;
+        g.s_fim = s_fim;
+    }
+    avisos.extend(avisos_da_conta);
+    for (n, no) in nos.iter().enumerate() {
+        match &no.bom {
+            Some(bom) if ativo[n] => {
+                for &((w, fim), mio) in &bom.miolos {
+                    v[w].miolo[usize::from(fim)] = Some(mio);
+                }
+            }
+            _ => avisos.push(AvisoDaVista {
+                codigo: CodigoDeAviso::JuncaoAguda,
+                objeto: Some(IdQualquer::de(v[no.parede_menor].id)),
+                mensagem: "Encontro de três ou mais paredes sem ajuste exato: confira a junção no \
+                           desenho."
+                    .to_owned(),
+            }),
+        }
+    }
+}
+
+/// O `s` de cada parede: `(s_ini, s_fim)`, cada um com o valor das duas faces.
+type Estados = Vec<([f64; 2], [f64; 2])>;
+
+/// Uma passada da junção: o `s` de cada face de cada parede (`(s_ini, s_fim)`), com os nós bons
+/// ativos e o código de antes nas pontas fora deles, e os avisos dessa passada (primeiro os de
+/// ângulo agudo, depois os de parede curta).
+fn passada(
+    padrao: &[([f64; 2], [f64; 2])],
+    v: &[ParedeGeo],
+    hoje: &[PontaDeHoje],
+    nos: &[no_de_paredes::NoCandidato],
+    ativo: &[bool],
+    no_da_ponta: &[[Option<usize>; 2]],
+) -> (Estados, Vec<AvisoDaVista>) {
+    let mut estado = padrao.to_vec();
+    for (n, no) in nos.iter().enumerate() {
+        if let (true, Some(bom)) = (ativo[n], &no.bom) {
+            for &((w, fim), s) in &bom.s {
+                if fim {
+                    estado[w].1 = s;
+                } else {
+                    estado[w].0 = s;
+                }
+            }
+        }
+    }
+    let mut agudas = Vec::new();
+    let mut curtas = Vec::new();
+    for p in hoje {
+        if no_da_ponta[p.i][usize::from(p.fim)].is_some_and(|n| ativo[n]) {
+            continue;
+        }
+        match p.desloc {
+            None => agudas.push(AvisoDaVista {
+                codigo: CodigoDeAviso::JuncaoAguda,
+                objeto: Some(IdQualquer::de(v[p.i].id)),
+                mensagem: "Junção de ângulo agudo demais (ou paralela): a ponta da parede \
+                           ficou sem ajuste."
+                    .to_owned(),
+            }),
+            Some(s) => {
+                let antes = estado[p.i];
+                if p.fim {
+                    estado[p.i].1 = s;
+                } else {
+                    estado[p.i].0 = s;
+                }
+                // Parede curta demais para a junção: volta ao que era.
+                if (0..2).any(|k| estado[p.i].1[k] - estado[p.i].0[k] <= TOL) {
+                    estado[p.i] = antes;
+                    curtas.push(AvisoDaVista {
+                        codigo: CodigoDeAviso::JuncaoAguda,
+                        objeto: Some(IdQualquer::de(v[p.i].id)),
+                        mensagem: "Parede curta demais para a junção: a ponta ficou sem ajuste."
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    agudas.extend(curtas);
+    (estado, agudas)
+}
+
+/// O que o código de antes acha para cada ponta (a primeira candidata por índice). Não aplica nada.
+fn pontas_de_hoje(v: &[ParedeGeo]) -> Vec<PontaDeHoje> {
     let caixas: Vec<[f64; 4]> = v
         .iter()
         .map(|g| {
@@ -256,8 +420,7 @@ fn juntar(v: &mut [ParedeGeo], avisos: &mut Vec<AvisoDaVista>) {
         .collect();
     let grade = Grade::nova(&caixas, 2000.0);
     let mut cand: Vec<u32> = Vec::new();
-    // As alterações são calculadas sobre a geometria original (antes de qualquer deslocamento).
-    let mut novas: Vec<(usize, bool, [f64; 2])> = Vec::new();
+    let mut hoje: Vec<PontaDeHoje> = Vec::new();
     for i in 0..v.len() {
         for fim in [false, true] {
             let e = if fim {
@@ -301,42 +464,15 @@ fn juntar(v: &mut [ParedeGeo], avisos: &mut Vec<AvisoDaVista>) {
                 Juncao::Canto { outra } => esquadria(&v[i], fim, &v[outra.0], outra.1),
                 Juncao::T { outra } => encosto(&v[i], fim, &v[outra]),
             };
-            match desloc {
-                Some(s) => novas.push((i, fim, s)),
-                None => avisos.push(AvisoDaVista {
-                    codigo: CodigoDeAviso::JuncaoAguda,
-                    objeto: Some(IdQualquer::de(v[i].id)),
-                    mensagem: "Junção de ângulo agudo demais (ou paralela): a ponta da parede \
-                               ficou sem ajuste."
-                        .to_owned(),
-                }),
-            }
+            hoje.push(PontaDeHoje { i, fim, desloc });
         }
     }
-    for (i, fim, s) in novas {
-        let g = &mut v[i];
-        let (antes_ini, antes_fim) = (g.s_ini, g.s_fim);
-        if fim {
-            g.s_fim = s;
-        } else {
-            g.s_ini = s;
-        }
-        // Parede curta demais para a junção: volta ao que era.
-        if (0..2).any(|k| g.s_fim[k] - g.s_ini[k] <= TOL) {
-            g.s_ini = antes_ini;
-            g.s_fim = antes_fim;
-            avisos.push(AvisoDaVista {
-                codigo: CodigoDeAviso::JuncaoAguda,
-                objeto: Some(IdQualquer::de(g.id)),
-                mensagem: "Parede curta demais para a junção: a ponta ficou sem ajuste.".to_owned(),
-            });
-        }
-    }
+    hoje
 }
 
 /// O lado (0 = face de menor `f`, 1 = a outra) da parede `g` que fica à esquerda ou à direita da
 /// direção `d` que sai da junção para dentro da parede.
-fn face_do_lado(fim: bool, esquerda: bool) -> usize {
+pub(super) fn face_do_lado(fim: bool, esquerda: bool) -> usize {
     // Início: `d = u`, a esquerda é `+n` (face 1). Fim: `d = -u`, a esquerda é `-n` (face 0).
     match (fim, esquerda) {
         (false, true) | (true, false) => 1,
@@ -344,8 +480,33 @@ fn face_do_lado(fim: bool, esquerda: bool) -> usize {
     }
 }
 
-/// Os `s` novos (por face) da ponta `fim` de `a` numa esquadria com a ponta `b_fim` de `b`.
-fn esquadria(a: &ParedeGeo, fim: bool, b: &ParedeGeo, b_fim: bool) -> Option<[f64; 2]> {
+/// O `s` (na ponta `fim` de `a`) da face `k` de `a` quando ela encontra a face `kb` de `b`, na
+/// ponta `b_fim`. `None` se as direções são paralelas ou se o encontro passa de 20 espessuras.
+pub(super) fn s_da_face(
+    a: &ParedeGeo,
+    fim: bool,
+    k: usize,
+    b: &ParedeGeo,
+    b_fim: bool,
+    kb: usize,
+) -> Option<f64> {
+    let t = t_da_face(a, fim, k, b, b_fim, kb)?;
+    if t.abs() > 20.0 * a.espessura.max(b.espessura) {
+        return None;
+    }
+    Some(if fim { a.comprimento - t } else { t })
+}
+
+/// A distância `t`, ao longo de `a` a partir da ponta `fim`, até o encontro da face `k` de `a` com a
+/// face `kb` de `b`. `None` se as direções são paralelas ou se `t` não é finito. Sem limite.
+pub(super) fn t_da_face(
+    a: &ParedeGeo,
+    fim: bool,
+    k: usize,
+    b: &ParedeGeo,
+    b_fim: bool,
+    kb: usize,
+) -> Option<f64> {
     let ponto_a = if fim {
         a.ponto(a.comprimento, 0.0)
     } else {
@@ -362,20 +523,21 @@ fn esquadria(a: &ParedeGeo, fim: bool, b: &ParedeGeo, b_fim: bool) -> Option<[f6
     if den.abs() <= 1e-6 {
         return None;
     }
-    let limite = 20.0 * a.espessura.max(b.espessura);
+    let p = soma(ponto_a, mul(a.n, a.f[k]));
+    let r = soma(ponto_b, mul(b.n, b.f[kb]));
+    let t = cruz(sub(r, p), db) / den;
+    t.is_finite().then_some(t)
+}
+
+/// Os `s` novos (por face) da ponta `fim` de `a` numa esquadria com a ponta `b_fim` de `b`.
+fn esquadria(a: &ParedeGeo, fim: bool, b: &ParedeGeo, b_fim: bool) -> Option<[f64; 2]> {
     let mut s = if fim { a.s_fim } else { a.s_ini };
     for (k, sk) in s.iter_mut().enumerate() {
         // A face `k` de `a` está à esquerda (ou à direita) de `da`; ela encontra a face de `b`
         // do lado oposto em relação a `db`.
         let esquerda = face_do_lado(fim, true) == k;
         let face_b = face_do_lado(b_fim, !esquerda);
-        let p = soma(ponto_a, mul(a.n, a.f[k]));
-        let r = soma(ponto_b, mul(b.n, b.f[face_b]));
-        let t = cruz(sub(r, p), db) / den;
-        if !t.is_finite() || t.abs() > limite {
-            return None;
-        }
-        *sk = if fim { a.comprimento - t } else { t };
+        *sk = s_da_face(a, fim, k, b, b_fim, face_b)?;
     }
     Some(s)
 }
@@ -515,5 +677,43 @@ pub(crate) fn pecas_da_parede(g: &ParedeGeo, vaos: &[(f64, f64)]) -> Vec<Vec<P>>
         ];
         pecas.push(pts);
     }
+    // O miolo de cada ponta de nó bom: um triângulo à parte (o contorno da união só serve a
+    // polígono convexo, e o triângulo é convexo). Sai mesmo que uma abertura coma a ponta.
+    for ponta in 0..2 {
+        for tri in fatias_da_ponta(g, ponta) {
+            pecas.push(tri.to_vec());
+        }
+    }
+    // As fatias que vêm de paredes de fora da planta (do mesmo nó), no fim.
+    for tri in &g.fatias_de_fora {
+        pecas.push(tri.to_vec());
+    }
     pecas
+}
+
+/// As fatias de nó de uma ponta com miolo: o triângulo (miolo, canto direito, canto esquerdo) e, se a
+/// ponta é dona de um degrau, o triângulo (miolo, canto de `a`, canto de `b`). Anti-horárias. Vazio
+/// fora de nó bom.
+pub(super) fn fatias_da_ponta(g: &ParedeGeo, ponta: usize) -> Vec<[P; 3]> {
+    let Some(mio) = g.miolo[ponta] else {
+        return Vec::new();
+    };
+    let s = if ponta == 0 { g.s_ini } else { g.s_fim };
+    let mut fatias = vec![anti_horario([
+        mio.ponto,
+        g.ponto(s[0], g.f[0]),
+        g.ponto(s[1], g.f[1]),
+    ])];
+    if let Some([a, b]) = mio.degrau {
+        fatias.push(anti_horario([mio.ponto, a, b]));
+    }
+    fatias
+}
+
+/// O triângulo com os vértices no sentido anti-horário (a mesma figura, a ordem só muda).
+fn anti_horario(mut tri: [P; 3]) -> [P; 3] {
+    if area_com_sinal(&tri) < 0.0 {
+        tri.swap(1, 2);
+    }
+    tri
 }

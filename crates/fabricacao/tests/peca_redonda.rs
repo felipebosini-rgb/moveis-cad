@@ -1,6 +1,7 @@
 //! Peça redonda na fresa (P0 do virar chapa): a peça A (800 × 800 × 18, com o disco de raio 400 e
 //! um furo redondo de 100 mm no centro) e a peça B (600 × 400 × 18 em L) passam pela trajetória, pelo
-//! simulador de remoção, pelo DXF de corte e pela verificação. Só prova: não muda o programa.
+//! simulador de remoção, pelo DXF de corte, pelo G-code e pela verificação. Só prova: não muda o
+//! programa.
 //!
 //! Como a peça redonda é gravada: a chapa é o quadrado de 800 mm e cada canto tem um `Recorte` (o
 //! canto, o ponto do meio de uma borda, o arco de 54 lados até o ponto do meio da outra e de volta
@@ -9,12 +10,18 @@
 mod comum;
 
 use comum::leitor_dxf::ler;
+use comum::simulador::Grade;
 use comum::{mm, projeto_de_uma_peca};
+use fabricacao::maquina::{ConfigGcode, EixoDaMesa, ModoDosArcos, ZeroZ};
 use fabricacao::para_testes::dxf_da_peca;
-use fabricacao::perfil::ConfigNesting;
-use fabricacao::trajetoria::{Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto};
+use fabricacao::perfil::{Canto, ConfigNesting};
+use fabricacao::trajetoria::{
+    Movimento, Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto,
+};
 use fabricacao::verificacao::Nivel;
-use fabricacao::{Perfil, pecas_do_projeto, perfis_de_fabrica, verificar};
+use fabricacao::{
+    Perfil, gcode_do_projeto, pecas_do_projeto, perfis_de_fabrica, verificar, verificar_chapas,
+};
 use modelo::{OrigemUsinagem, Ponto2, Projeto, Usinagem};
 
 /// Espessura das duas peças.
@@ -34,6 +41,31 @@ fn perfil() -> Perfil {
         diametro_da_fresa: None,
         folga: mm(0.0),
     });
+    p
+}
+
+/// Perfil do G-code da prova, como o de `tests/gcode.rs` (dialeto genérico, arcos com centro
+/// relativo, 3 casas), na mesa de 3 x 3 m com a origem no canto inferior esquerdo.
+fn perfil_do_gcode() -> Perfil {
+    let mut p = perfis_de_fabrica().remove(2);
+    p.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(0.0),
+    });
+    let mut m = comum::cadastro_de_maquina();
+    m.mesa.tamanho_x = mm(3_000.0);
+    m.mesa.tamanho_y = mm(3_000.0);
+    m.mesa.origem = Canto::InferiorEsquerdo;
+    m.mesa.comprimento_da_chapa_em = EixoDaMesa::X;
+    m.mesa.zero_z = ZeroZ::TopoDaChapa;
+    let corte = m.corte.as_mut().expect("o cadastro de teste tem corte");
+    corte.area_da_peca_pequena = 600;
+    corte.pele = mm(1.0);
+    let mut gcode = ConfigGcode::generico();
+    gcode.arcos = ModoDosArcos::CentroRelativo;
+    gcode.casas_decimais = 3;
+    m.gcode = Some(gcode);
+    p.maquina = Some(m);
     p
 }
 
@@ -109,7 +141,7 @@ fn trajetoria(projeto: &Projeto) -> Trajetorias {
 }
 
 /// Códigos dos erros de nível `Erro` que começam com `FB` (o que a trajetória da fresa não pode
-/// ter). O `CH003`, de `verificar_chapas`, não entra aqui: ver `verificar_da_peca_a`.
+/// ter).
 fn erros_fb(t: &Trajetorias) -> Vec<&str> {
     t.verificacoes
         .iter()
@@ -121,6 +153,272 @@ fn erros_fb(t: &Trajetorias) -> Vec<&str> {
 /// Operações de todas as chapas, na ordem delas.
 fn operacoes(t: &Trajetorias) -> Vec<&Operacao> {
     t.chapas.iter().flat_map(|c| c.operacoes.iter()).collect()
+}
+
+/// Micrômetros de uma medida em mm (o simulador e a trajetória usam `i64`).
+fn um(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
+}
+
+fn um_medida(m: modelo::Medida) -> i64 {
+    i64::from(m.um())
+}
+
+/// Ponto da peça (em mm, coordenadas de corte) na chapa inteira, em micrômetros, conforme o plano:
+/// a peça pode ter sido girada. Como em `tests/trajetoria.rs`.
+fn na_chapa_da_peca(t: &Trajetorias, (px, py): (f64, f64)) -> (i64, i64) {
+    let plano = t.plano.as_ref().expect("plano");
+    let chapa = &plano.chapas[0];
+    let p = &chapa.pecas[0];
+    let refilo = um_medida(chapa.refilo);
+    let (ox, oy) = (refilo + um_medida(p.x), refilo + um_medida(p.y));
+    let (px, py) = (um(px), um(py));
+    if p.girada {
+        (ox + um_medida(p.comprimento) - py, oy + px)
+    } else {
+        (ox + px, oy + py)
+    }
+}
+
+/// Centro da peça A (o centro do disco de raio 400), em micrômetros, na chapa.
+fn centro_da_peca(t: &Trajetorias) -> (i64, i64) {
+    na_chapa_da_peca(t, (400.0, 400.0))
+}
+
+/// Micrômetros para milímetros.
+fn mm_de(p: (i64, i64)) -> (f64, f64) {
+    (p.0 as f64 / 1000.0, p.1 as f64 / 1000.0)
+}
+
+fn distancia(p: (f64, f64), c: (f64, f64)) -> f64 {
+    (p.0 - c.0).hypot(p.1 - c.1)
+}
+
+/// Profundidade do movimento mais fundo, em micrômetros (negativa).
+fn fundo_da_operacao(op: &Operacao) -> i64 {
+    op.movimentos
+        .iter()
+        .map(|m| match *m {
+            Movimento::Rapido { z, .. }
+            | Movimento::Corte { z, .. }
+            | Movimento::Arco { z, .. } => z,
+        })
+        .min()
+        .expect("há movimentos")
+}
+
+/// Pontos, em mm na chapa, dos movimentos de corte no fundo da operação (a última passada).
+fn pontos_no_fundo(op: &Operacao) -> Vec<(f64, f64)> {
+    let fundo = fundo_da_operacao(op);
+    op.movimentos
+        .iter()
+        .filter_map(|m| match *m {
+            Movimento::Corte { x, y, z, .. } | Movimento::Arco { x, y, z, .. } if z == fundo => {
+                Some(mm_de((x, y)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Confere os pontos de corte no fundo de um contorno de raio `raio` (mm) em volta de `c`: no meio
+/// do percurso, todo ponto tem de estar a `raio ± tol`. Antes do primeiro e depois do último ponto
+/// nesse raio é aproximação e saída, que ficam fora da tolerância. Devolve `(no_raio, aproximacao,
+/// saida)`.
+fn conferir_raio(
+    pontos: &[(f64, f64)],
+    c: (f64, f64),
+    raio: f64,
+    tol: f64,
+) -> (usize, usize, usize) {
+    let no_raio = |i: usize| (distancia(pontos[i], c) - raio).abs() <= tol;
+    let primeiro = (0..pontos.len()).find(|&i| no_raio(i));
+    let ultimo = (0..pontos.len()).rfind(|&i| no_raio(i));
+    let (Some(ini), Some(fim)) = (primeiro, ultimo) else {
+        panic!(
+            "nenhum ponto de corte a {raio} mm do centro, em {} pontos",
+            pontos.len()
+        );
+    };
+    let fora: Vec<(f64, f64, f64)> = (ini..=fim)
+        .filter(|&i| !no_raio(i))
+        .map(|i| (pontos[i].0, pontos[i].1, distancia(pontos[i], c)))
+        .collect();
+    assert!(
+        fora.is_empty(),
+        "fora de {raio} mm no meio do percurso (x, y, distância): {:?}",
+        &fora[..fora.len().min(5)]
+    );
+    (fim + 1 - ini, ini, pontos.len() - 1 - fim)
+}
+
+/// Movimentos de corte (G1, G2 e G3) de um G-code, em mm: `(x, y, z)`. X, Y e Z são modais, como
+/// no G-code: a palavra que falta vale a da linha anterior. Linhas sem G e comentários não entram.
+fn cortes_do_gcode(texto: &str) -> Vec<(f64, f64, f64)> {
+    let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut cortes = vec![];
+    for linha in texto.lines() {
+        let linha = linha.trim();
+        if linha.starts_with('(') || linha.starts_with(';') {
+            continue;
+        }
+        let mut palavras = linha.split_whitespace();
+        let Some(codigo) = palavras.next() else {
+            continue;
+        };
+        if !codigo.starts_with('G') {
+            continue;
+        }
+        for palavra in palavras {
+            let (eixo, valor) = palavra.split_at(1);
+            match eixo {
+                "X" => x = valor.parse().expect("X numérico"),
+                "Y" => y = valor.parse().expect("Y numérico"),
+                "Z" => z = valor.parse().expect("Z numérico"),
+                _ => {}
+            }
+        }
+        if matches!(codigo, "G1" | "G2" | "G3") {
+            cortes.push((x, y, z));
+        }
+    }
+    cortes
+}
+
+/// Prova 1: a fresa de 6 mm, no fundo do contorno da peça A, passa a 403 mm do centro (raio 400
+/// mais os 3 mm da fresa), com tolerância de 0,06 mm. A aproximação e a saída do contorno ficam
+/// fora dessa conta: são os pontos antes do primeiro e depois do último ponto a 403 mm.
+#[test]
+fn trajetorias_do_projeto_da_peca_a_passam_a_403_mm() {
+    let t = trajetoria(&peca_a());
+    assert!(erros_fb(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(!t.chapas.is_empty(), "{:?}", t.verificacoes);
+    let c = mm_de(centro_da_peca(&t));
+    let contornos: Vec<&Operacao> = operacoes(&t)
+        .into_iter()
+        .filter(|o| o.tipo == TipoDeOperacao::Contorno)
+        .collect();
+    assert_eq!(
+        contornos.len(),
+        1,
+        "um contorno: os recortes de canto são parte da linha"
+    );
+    conferir_raio(&pontos_no_fundo(contornos[0]), c, 403.0, 0.06);
+}
+
+/// Prova 2: o simulador da peça A, com todas as operações da chapa e a fresa do cadastro de cada
+/// uma. Nada é cortado a mais de 0,25 mm para dentro da peça (a peça é o disco de raio 400 sem o
+/// furo de raio 50), e a faixa de 2 mm por fora do contorno sai até o fundo (-18,5 mm, com 0,5 mm
+/// de folga).
+#[test]
+fn simulador_da_peca_a_nao_corta_dentro_e_a_faixa_de_fora_sai_ate_o_fundo() {
+    let t = trajetoria(&peca_a());
+    assert!(erros_fb(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(!t.chapas.is_empty(), "{:?}", t.verificacoes);
+    let centro = centro_da_peca(&t);
+    let c = mm_de(centro);
+    let meia = um(450.0);
+    let mut g = Grade::janela(
+        centro.0 - meia,
+        centro.1 - meia,
+        2 * meia,
+        2 * meia,
+        um(1.0),
+    );
+    for op in operacoes(&t) {
+        g.executar(&op.movimentos, diametro_da_fresa(op.ferramenta));
+    }
+    let dentro_da_peca = |x: i64, y: i64| {
+        let r = distancia(mm_de((x, y)), c);
+        r > 50.0 && r < 400.0
+    };
+    let perto_da_borda = |x: i64, y: i64| {
+        let r = distancia(mm_de((x, y)), c);
+        (r - 400.0).abs().min((r - 50.0).abs()) <= 0.25
+    };
+    let cortou_dentro =
+        g.cortes_fora_do_permitido(|x, y| !dentro_da_peca(x, y) || perto_da_borda(x, y));
+    assert!(
+        cortou_dentro.is_empty(),
+        "cortou a mais de 0,25 mm para dentro da peça: {:?}",
+        &cortou_dentro[..cortou_dentro.len().min(5)]
+    );
+    let faixa = |x: i64, y: i64| {
+        let d = distancia(mm_de((x, y)), c) - 400.0;
+        d > 0.0 && d <= 2.0
+    };
+    let faltou = g.faltou(faixa, um(-18.5), um(0.5));
+    assert!(
+        faltou.is_empty(),
+        "faltou na faixa de 2 mm por fora: {} células",
+        faltou.len()
+    );
+}
+
+/// Diâmetro, em micrômetros, da ferramenta de posição `posicao` no cadastro de teste.
+fn diametro_da_fresa(posicao: u32) -> i64 {
+    let m = comum::cadastro_de_maquina();
+    let f = m
+        .ferramentas
+        .iter()
+        .find(|f| f.posicao == posicao)
+        .expect("a ferramenta da operação está no cadastro");
+    i64::from(f.diametro.um())
+}
+
+/// Prova 4: o G-code da peça A, com o dialeto genérico de `tests/gcode.rs`, sai sem erro, e os X/Y
+/// do contorno no fundo ficam a 403 mm do centro da peça, com tolerância de 0,07 mm. A aproximação
+/// e a saída ficam fora da conta, como na prova 1. Só o contorno entra: os pontos do furo (a 47 mm)
+/// são de outra operação.
+#[test]
+fn gcode_da_peca_a_sai_sem_erro_e_o_contorno_fica_a_403_mm() {
+    let projeto = peca_a();
+    let s = gcode_do_projeto(&projeto, &perfil_do_gcode());
+    assert!(
+        s.verificacoes.iter().all(|v| v.nivel != Nivel::Erro),
+        "{:?}",
+        s.verificacoes
+    );
+    assert_eq!(s.arquivos.len(), 1, "{:?}", s.verificacoes);
+    let texto =
+        String::from_utf8(s.arquivos.values().next().expect("um arquivo").clone()).expect("texto");
+    let c = mm_de(centro_da_peca(&trajetoria(&projeto)));
+    let cortes = cortes_do_gcode(&texto);
+    let fundo = cortes.iter().map(|k| k.2).fold(f64::INFINITY, f64::min);
+    let contorno: Vec<(f64, f64)> = cortes
+        .iter()
+        .filter(|k| k.2 == fundo)
+        .map(|k| (k.0, k.1))
+        .filter(|&p| distancia(p, c) > 100.0)
+        .collect();
+    conferir_raio(&contorno, c, 403.0, 0.07);
+}
+
+/// Prova 5: nada de CH003 (qualquer nível) e nenhum FB de nível `Erro` sai na peça A, somando a
+/// verificação da peça (`verificar`), a da chapa (`verificar_chapas`) e a da trajetória. Os achados
+/// que aparecem vão na mensagem, com o código e o nível.
+#[test]
+fn verificacao_completa_da_peca_a_nao_tem_ch003_nem_fb_de_erro() {
+    let projeto = peca_a();
+    let perfil = perfil();
+    let pecas = pecas_do_projeto(&projeto, &perfil);
+    let t = trajetoria(&projeto);
+    let achados: Vec<String> = verificar(&projeto, &perfil, &pecas)
+        .iter()
+        .chain(verificar_chapas(&projeto).iter())
+        .chain(t.verificacoes.iter())
+        .filter(|v| v.codigo == "CH003" || (v.codigo.starts_with("FB") && v.nivel == Nivel::Erro))
+        .map(|v| format!("{} {:?}: {}", v.codigo, v.nivel, v.mensagem))
+        .collect();
+    assert!(achados.is_empty(), "{}", achados.join("\n"));
+}
+
+/// Prova 5, parte da chapa: `verificar_chapas` (a conta do CH003, que a trajetória e o G-code usam)
+/// não dá nenhum achado na peça A.
+#[test]
+fn verificar_chapas_da_peca_a_nao_acha_nada() {
+    let achados = verificar_chapas(&peca_a());
+    assert!(achados.is_empty(), "{achados:?}");
 }
 
 /// Prova 3: o DXF de corte da peça A leva os pontos do arco no raio 400 (tolerância 0,002 mm mais
@@ -156,8 +454,7 @@ fn dxf_de_corte_da_peca_a_tem_os_pontos_do_arco_no_raio_certo() {
     assert_eq!(no_furo, 72, "o furo de 72 lados");
 }
 
-/// Prova 5, parte que passa: `verificar` (da peça, sem `verificar_chapas`) não dá achado para a
-/// peça A. O `CH003` de `verificar_chapas` é outro caso e não está aqui: ver o relatório.
+/// Prova 5, parte da peça: `verificar` (da peça, sem `verificar_chapas`) não dá achado para a peça A.
 #[test]
 fn verificar_da_peca_a_nao_acha_nada() {
     let projeto = peca_a();
@@ -176,13 +473,3 @@ fn peca_b_em_l_tem_contorno_sem_erro() {
     assert_eq!(ops.len(), 1, "um contorno: o recorte é parte da linha");
     assert_eq!(ops[0].tipo, TipoDeOperacao::Contorno);
 }
-
-// Prova 4 (G-code da peça A) não está aqui: o `CH003` de `verificar_chapas` bloqueia a saída do
-// G-code inteira (`gcode_do_projeto` devolve `arquivos` vazio), e não há arquivo para conferir.
-// Ver o relatório. O `CH003` também aparece na prova 1 e na 2 (em `verificacoes` da trajetória),
-// por isso elas filtram só os `FB`.
-
-// Provas 1 e 2 (fresa de 6 mm no fundo a 403 mm; simulador com a faixa de 2 mm até o fundo) não
-// estão aqui: com o `CH003` de `verificar_chapas` a trajetória da peça A sai sem pontos de corte
-// (nenhum ponto no fundo; a faixa de 400 a 402 mm, de 5076 células, fica toda por cortar). A
-// asserção foi tirada, não afrouxada. Ver o relatório.

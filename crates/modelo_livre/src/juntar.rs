@@ -22,6 +22,7 @@ use sketchcraft::geom;
 use sketchcraft::model::{Edge, Group, Id, Material, Model, Vertex};
 
 use crate::alvos::AlvoRef;
+use crate::caminho::{Conta, caminho, chama_a_nova, conta_nova};
 use crate::celulas;
 use crate::fresta::ha_fresta;
 use crate::grupos::GruposDoUsuario;
@@ -31,6 +32,10 @@ use crate::seguro::{ErroLivre, ModeloLivre};
 use crate::transformar::{ErroTransformar, Peca, apoiadas, arestas_soltas, pecas_de};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::uniao_exata;
+
+pub use crate::caminho::Caminho;
+#[cfg(feature = "casos")]
+pub use crate::caminho::com_caminho;
 
 /// Quantas peças o Juntar aceita de cada vez.
 pub const MAXIMO_DE_PECAS: usize = 80;
@@ -154,121 +159,6 @@ pub(crate) struct Escolhida {
     pub(crate) grupo: Option<Id>,
     volume_m3: f64,
     pub(crate) viradas: BTreeSet<Id>,
-}
-
-/// Qual conta une as peças.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
-enum Conta {
-    Hoje,
-    #[cfg(not(target_arch = "wasm32"))]
-    Nova,
-}
-
-/// O caminho do Juntar. No programa vale o `CAMINHO_PADRAO`; os testes trocam por `com_caminho`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
-pub enum Caminho {
-    SoHoje,
-    SoNova,
-    HojeDepoisNova,
-}
-
-/// Caminho do programa: a conta de hoje, até a conta nova ser ligada (entrega 3).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-const CAMINHO_PADRAO: Caminho = Caminho::SoHoje;
-
-/// O caminho que vale nesta chamada: no wasm, só o de hoje; com a feature `casos`, o posto por `com_caminho`, senão a
-/// variável `AXIORDOS_JUNTAR_CAMINHO` (`hoje`, `nova`, `hoje-e-nova`), senão o padrão.
-#[cfg(target_arch = "wasm32")]
-fn caminho() -> Caminho {
-    Caminho::SoHoje
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(feature = "casos")))]
-fn caminho() -> Caminho {
-    CAMINHO_PADRAO
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "casos"))]
-fn caminho() -> Caminho {
-    if let Some(c) = CAMINHO_DO_TESTE.with(|c| c.get()) {
-        return c;
-    }
-    match std::env::var("AXIORDOS_JUNTAR_CAMINHO") {
-        Ok(v) => match v.as_str() {
-            "hoje" => Caminho::SoHoje,
-            "nova" => Caminho::SoNova,
-            "hoje-e-nova" => Caminho::HojeDepoisNova,
-            outro => panic!("AXIORDOS_JUNTAR_CAMINHO = {outro:?}: use hoje, nova ou hoje-e-nova"),
-        },
-        Err(_) => CAMINHO_PADRAO,
-    }
-}
-
-#[cfg(feature = "casos")]
-thread_local! {
-    /// O caminho posto por `com_caminho` nesta thread (só os testes).
-    static CAMINHO_DO_TESTE: std::cell::Cell<Option<Caminho>> = const { std::cell::Cell::new(None) };
-}
-
-/// Põe `c` como caminho do Juntar nesta thread, roda `f` e devolve o caminho anterior, mesmo se `f` entrar em pânico.
-#[cfg(feature = "casos")]
-pub fn com_caminho<T>(c: Caminho, f: impl FnOnce() -> T) -> T {
-    struct Restaura(Option<Caminho>);
-    impl Drop for Restaura {
-        fn drop(&mut self) {
-            CAMINHO_DO_TESTE.with(|x| x.set(self.0));
-        }
-    }
-    let anterior = CAMINHO_DO_TESTE.with(|x| x.replace(Some(c)));
-    let _guarda = Restaura(anterior);
-    f()
-}
-
-/// A conta nova, ou a de hoje no wasm (onde a nova não existe).
-#[cfg(not(target_arch = "wasm32"))]
-fn conta_nova() -> Conta {
-    Conta::Nova
-}
-
-#[cfg(target_arch = "wasm32")]
-fn conta_nova() -> Conta {
-    Conta::Hoje
-}
-
-/// Erros da conta de hoje que mandam a tentativa para a conta nova. Sem `_`: variante nova não compila sem decisão.
-fn chama_a_nova(erro: &ErroJuntar) -> bool {
-    match erro {
-        ErroJuntar::SemPecaFechada | ErroJuntar::DetalheDemais => true,
-        ErroJuntar::Livre(e) => match e {
-            ErroLivre::FaceEstreita { .. }
-            | ErroLivre::FaceDegenerada { .. }
-            | ErroLivre::Interno(_) => true,
-            ErroLivre::Operacao(_)
-            | ErroLivre::PrazoEstourado
-            | ErroLivre::NumeroInvalido
-            | ErroLivre::ForaDoLimite { .. }
-            | ErroLivre::ColocacaoInvalida { .. }
-            | ErroLivre::SolidoAberto { .. }
-            | ErroLivre::SolidoAvesso { .. }
-            | ErroLivre::PecaDentroDeSi { .. }
-            | ErroLivre::AninhamentoDemais { .. }
-            | ErroLivre::ExpansaoGrande { .. }
-            | ErroLivre::GrandeDemais { .. }
-            | ErroLivre::Inconsistente(_)
-            | ErroLivre::Geometria(_) => false,
-        },
-        ErroJuntar::MenosDeDuas
-        | ErroJuntar::PecasDemais(_)
-        | ErroJuntar::Bloqueada
-        | ErroJuntar::PecaAberta
-        | ErroJuntar::LinhaSolta
-        | ErroJuntar::NaoEncosta
-        | ErroJuntar::SoAresta
-        | ErroJuntar::SoCanto
-        | ErroJuntar::Fresta => false,
-    }
 }
 
 /// Une as peças escolhidas por `alvos` (só faces contam). Modelo como estava se algo recusar.
@@ -886,11 +776,11 @@ fn unir(
         nomes,
     } = bancada(modelo, refs)?;
     let origens = arestas_de_origem(b.modelo());
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut prova_nova = None;
     let res_b = b
         .operar(resta(prazo, inicio)?, |r| {
             r.active_group = None;
-            #[cfg(not(target_arch = "wasm32"))]
-            let mut prova_nova = None;
             let res = match conta {
                 Conta::Hoje => {
                     let saida = csg::solid(r, "union", &grupos)?;
@@ -926,10 +816,6 @@ fn unir(
                 *r = antes;
                 retirar_retos(r, Some(res), &sem);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(prova) = &prova_nova {
-                uniao_exata::conferir_solda(r, res, prova)?;
-            }
             Ok(res)
         })
         .map_err(erro_da_porta)?;
@@ -937,6 +823,15 @@ fn unir(
         .into_iter()
         .collect();
     conferir_resultado(b.modelo(), &faces_b, refs)?;
+    // a solda só se confere depois do resultado (travas 4 a 6 da união exata)
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(prova) = &prova_nova {
+        b.operar(resta(prazo, inicio)?, |r| {
+            uniao_exata::conferir_solda(r, res_b, prova)?;
+            Ok(())
+        })
+        .map_err(erro_da_porta)?;
+    }
     Ok((
         Bancada {
             modelo: b,

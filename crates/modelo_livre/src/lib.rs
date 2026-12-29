@@ -7,6 +7,7 @@
 //! - `peca_fechada`: conferência de peça fechada (volume e faces viradas para dentro). Só a conta, sem tela.
 //! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
 //! - `fresta`: a conferência de fresta do Juntar (a conta; sem tela).
+//! - `caminho`: qual conta une o Juntar (a de hoje ou a nova) e como os testes a trocam. Sem tela.
 //! - `uniao_exata`: a união do Juntar para curvas e furos (biblioteca manifold-rust). Por enquanto só os testes a usam.
 //! - `pintar`: pinta faces com um material do projeto, guardado na tabela de materiais (etapa 2E, P7a). Só o modelo; sem tela.
 //! - `veio`: o veio da face pintada, em mm: onde a foto do material cai em cada face (etapa 2E, P8a). Só a conta; sem tela.
@@ -21,6 +22,7 @@ pub mod agrupar;
 pub mod alvos;
 pub mod arcos;
 pub mod arvore;
+pub mod caminho;
 #[cfg(feature = "casos")]
 pub mod casos;
 mod celulas;

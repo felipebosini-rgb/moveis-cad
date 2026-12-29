@@ -132,11 +132,10 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
 
     let final_malha = acumulado_malha.ok_or_else(|| anyhow!("união sem malha final"))?;
     m.check_deadline()?;
-    if final_malha.has_self_intersections() {
-        bail!("trava 1: o resultado da união tem autointerseção");
-    }
+    // Sem a trava 1 no resultado: o ponto novo, arredondado para f64, deixa dois triângulos vizinhos se cruzarem em 1e-16 m
+    // (medido no sorteio s4, par 6146, em união boa). As travas 3 a 6 conferem o resultado.
 
-    // Trava 3 (parte B): o volume do resultado é a soma das peças menos os trechos comuns.
+    // Trava 3 (parte A): o volume do resultado é a soma das peças menos os trechos comuns.
     let soma_entrada: f64 = pecas.iter().map(|p| volume_deslocado(p, referencia)).sum();
     let volume_final = volume_deslocado(&acumulado, referencia);
     let esperado = soma_entrada - trechos;

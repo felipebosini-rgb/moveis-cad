@@ -1,0 +1,174 @@
+//! O caminho do Juntar: qual conta une as peças, a de hoje ou a nova (`uniao_exata`). No programa vale a de hoje
+//! (`CAMINHO_PADRAO`); os testes trocam pela variável `AXIORDOS_JUNTAR_CAMINHO` ou por `com_caminho`. Só a escolha, sem
+//! tela. Movido de `juntar.rs` (contrato 3a2).
+
+use crate::juntar::ErroJuntar;
+use crate::seguro::ErroLivre;
+
+/// Qual conta une as peças.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+pub(crate) enum Conta {
+    Hoje,
+    #[cfg(not(target_arch = "wasm32"))]
+    Nova,
+}
+
+/// O caminho do Juntar. No programa vale o `CAMINHO_PADRAO`; os testes trocam por `com_caminho`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+pub enum Caminho {
+    SoHoje,
+    SoNova,
+    HojeDepoisNova,
+}
+
+/// Caminho do programa: a conta de hoje, até a conta nova ser ligada (entrega 3).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const CAMINHO_PADRAO: Caminho = Caminho::SoHoje;
+
+/// O caminho que vale nesta chamada: no wasm, só o de hoje; com a feature `casos`, o posto por `com_caminho`, senão a
+/// variável `AXIORDOS_JUNTAR_CAMINHO` (`hoje`, `nova`, `hoje-e-nova`), senão o padrão.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn caminho() -> Caminho {
+    Caminho::SoHoje
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "casos")))]
+pub(crate) fn caminho() -> Caminho {
+    CAMINHO_PADRAO
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "casos"))]
+pub(crate) fn caminho() -> Caminho {
+    if let Some(c) = CAMINHO_DO_TESTE.with(|c| c.get()) {
+        return c;
+    }
+    match std::env::var("AXIORDOS_JUNTAR_CAMINHO") {
+        Ok(v) => match v.as_str() {
+            "hoje" => Caminho::SoHoje,
+            "nova" => Caminho::SoNova,
+            "hoje-e-nova" => Caminho::HojeDepoisNova,
+            outro => panic!("AXIORDOS_JUNTAR_CAMINHO = {outro:?}: use hoje, nova ou hoje-e-nova"),
+        },
+        Err(_) => CAMINHO_PADRAO,
+    }
+}
+
+#[cfg(feature = "casos")]
+thread_local! {
+    /// O caminho posto por `com_caminho` nesta thread (só os testes).
+    static CAMINHO_DO_TESTE: std::cell::Cell<Option<Caminho>> = const { std::cell::Cell::new(None) };
+}
+
+/// Põe `c` como caminho do Juntar nesta thread, roda `f` e devolve o caminho anterior, mesmo se `f` entrar em pânico.
+#[cfg(feature = "casos")]
+pub fn com_caminho<T>(c: Caminho, f: impl FnOnce() -> T) -> T {
+    struct Restaura(Option<Caminho>);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            CAMINHO_DO_TESTE.with(|x| x.set(self.0));
+        }
+    }
+    let anterior = CAMINHO_DO_TESTE.with(|x| x.replace(Some(c)));
+    let _guarda = Restaura(anterior);
+    f()
+}
+
+/// A conta nova, ou a de hoje no wasm (onde a nova não existe).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn conta_nova() -> Conta {
+    Conta::Nova
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn conta_nova() -> Conta {
+    Conta::Hoje
+}
+
+/// Erros da conta de hoje que mandam a tentativa para a conta nova. Sem `_`: variante nova não compila sem decisão.
+pub(crate) fn chama_a_nova(erro: &ErroJuntar) -> bool {
+    match erro {
+        ErroJuntar::SemPecaFechada | ErroJuntar::DetalheDemais => true,
+        ErroJuntar::Livre(e) => match e {
+            ErroLivre::FaceEstreita { .. }
+            | ErroLivre::FaceDegenerada { .. }
+            | ErroLivre::Interno(_) => true,
+            ErroLivre::Operacao(_)
+            | ErroLivre::PrazoEstourado
+            | ErroLivre::NumeroInvalido
+            | ErroLivre::ForaDoLimite { .. }
+            | ErroLivre::ColocacaoInvalida { .. }
+            | ErroLivre::SolidoAberto { .. }
+            | ErroLivre::SolidoAvesso { .. }
+            | ErroLivre::PecaDentroDeSi { .. }
+            | ErroLivre::AninhamentoDemais { .. }
+            | ErroLivre::ExpansaoGrande { .. }
+            | ErroLivre::GrandeDemais { .. }
+            | ErroLivre::Inconsistente(_)
+            | ErroLivre::Geometria(_) => false,
+        },
+        ErroJuntar::MenosDeDuas
+        | ErroJuntar::PecasDemais(_)
+        | ErroJuntar::Bloqueada
+        | ErroJuntar::PecaAberta
+        | ErroJuntar::LinhaSolta
+        | ErroJuntar::NaoEncosta
+        | ErroJuntar::SoAresta
+        | ErroJuntar::SoCanto
+        | ErroJuntar::Fresta => false,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+
+    #[test]
+    fn chama_a_nova_nos_cinco_erros_da_conta_de_hoje() {
+        let face = 7;
+        let erros = [
+            ErroJuntar::SemPecaFechada,
+            ErroJuntar::DetalheDemais,
+            ErroJuntar::Livre(ErroLivre::FaceEstreita { face, metros: 1e-9 }),
+            ErroJuntar::Livre(ErroLivre::FaceDegenerada { face }),
+            ErroJuntar::Livre(ErroLivre::Interno("erro de teste".to_string())),
+        ];
+        for erro in &erros {
+            assert!(chama_a_nova(erro), "tinha de chamar a nova: {erro:?}");
+        }
+    }
+
+    #[test]
+    fn chama_a_nova_fica_falsa_nos_outros_erros() {
+        let erros = [
+            ErroJuntar::Fresta,
+            ErroJuntar::NaoEncosta,
+            ErroJuntar::SoAresta,
+            ErroJuntar::SoCanto,
+            ErroJuntar::PecaAberta,
+            ErroJuntar::Bloqueada,
+            ErroJuntar::LinhaSolta,
+            ErroJuntar::MenosDeDuas,
+            ErroJuntar::PecasDemais(81),
+            ErroJuntar::Livre(ErroLivre::PrazoEstourado),
+        ];
+        for erro in &erros {
+            assert!(!chama_a_nova(erro), "não tinha de chamar a nova: {erro:?}");
+        }
+    }
+
+    #[cfg(feature = "casos")]
+    #[test]
+    fn com_caminho_volta_ao_anterior_depois_de_panico() {
+        com_caminho(Caminho::SoHoje, || {
+            let saiu = catch_unwind(AssertUnwindSafe(|| {
+                com_caminho(Caminho::SoNova, || -> u32 { panic!("pânico de teste") })
+            }));
+            assert!(saiu.is_err());
+            assert_eq!(caminho(), Caminho::SoHoje);
+        });
+    }
+}

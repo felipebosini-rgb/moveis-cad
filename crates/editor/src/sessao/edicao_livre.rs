@@ -567,6 +567,115 @@ fn montar_veu(pecas: &Pecas, aberto: u32) -> Vec<vista3d::Destaque3d> {
     out
 }
 
+/// A cor do azul translúcido da face escolhida.
+const AZUL_DA_FACE: [u8; 4] = [40, 100, 230, 70];
+
+/// A cor do azul do realce da conversão em chapas: mais forte que a da face escolhida, para a peça acesa se ver.
+const AZUL_DO_REALCE: [u8; 4] = [40, 100, 230, 170];
+
+/// A cor da aresta escolhida e das arestas do realce da conversão.
+const AZUL_DA_ARESTA: [u8; 4] = [30, 100, 255, 255];
+
+/// O realce da conversão em chapas: as faces `faces` do objeto, no azul do realce, e as arestas do contorno delas, na
+/// cor das arestas escolhidas. Face que não existe no objeto não sai (sem erro).
+fn montar_realce_da_conversao(pecas: &Pecas, faces: &BTreeSet<u32>) -> Vec<vista3d::Destaque3d> {
+    let mut out = Vec::new();
+    // Os pares de vértices do contorno das faces realçadas: uma aresta sai se é um desses pares.
+    let mut contornos: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for id in faces {
+        if let Some(face) = pecas.alvos.face(*id) {
+            cobrir_triangulos(&mut out, pecas, &face.triangulos, AZUL_DO_REALCE, true);
+            let c = &face.contorno;
+            for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+                contornos.insert(par_ordenado(*a, *b));
+            }
+        }
+    }
+    let projeta = projetor_da_vista(pecas);
+    for aresta in &pecas.alvos.arestas {
+        if contornos.contains(&par_ordenado(aresta.vertices[0], aresta.vertices[1])) {
+            cobrir_aresta(&mut out, pecas, &projeta, aresta.id, AZUL_DA_ARESTA);
+        }
+    }
+    out
+}
+
+/// Os dois vértices em ordem crescente, para comparar arestas sem olhar o sentido.
+fn par_ordenado(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+/// A projeção de um ponto do mundo para a tela da vista de `pecas`. A matriz da câmera sai uma vez: projetar pelo método
+/// refaria a matriz a cada ponto.
+fn projetor_da_vista(pecas: &Pecas) -> impl Fn(V3) -> Option<(f64, f64)> {
+    let (w, h) = pecas.viewport;
+    let m = pecas.camera.matriz_visao_projecao(w / h);
+    move |p| vista3d::projetar_com(&m, p, w, h).map(|(x, y, _)| (x, y))
+}
+
+/// Quantos pixels cabem em 1 mm perto de `p`, na direção `dir` (para o tamanho de uma faixa de n px).
+fn pixels_por_mm(projeta: &impl Fn(V3) -> Option<(f64, f64)>, p: V3, dir: V3) -> Option<f64> {
+    let a = projeta(p)?;
+    let b = projeta(somar(p, dir))?;
+    let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    (d > 1e-9).then_some(d)
+}
+
+/// Desenha a aresta `id` como uma faixa de 3 px de largura na tela, na cor `cor`: é o desenho da aresta escolhida e o
+/// das arestas do realce da conversão. Aresta que não existe, ou que o corte tira, não sai.
+fn cobrir_aresta(
+    out: &mut Vec<vista3d::Destaque3d>,
+    pecas: &Pecas,
+    projeta: &impl Fn(V3) -> Option<(f64, f64)>,
+    id: u32,
+    cor: [u8; 4],
+) {
+    let t = pecas.transformacao;
+    let camera = &pecas.camera;
+    let Some(a) = pecas.alvos.aresta(id) else {
+        return;
+    };
+    let (ma, mb) = (
+        inferencia::mundo_de_metros(&t, a.a),
+        inferencia::mundo_de_metros(&t, a.b),
+    );
+    let Some((pa, pb)) = segmento_do_lado_que_fica(ma, mb, &pecas.corte) else {
+        return;
+    };
+    let meio = escalar(somar(pa, pb), 0.5);
+    let dir_aresta = normalizar(subtrair(pb, pa));
+    let vista = direcao_ao_observador(camera, meio);
+    let lateral = normalizar(cruz(dir_aresta, vista));
+    // A meia largura sai em cada ponta (a perspectiva muda o tamanho de 1 mm de uma ponta para a outra):
+    // a faixa tem a mesma largura na tela do começo ao fim.
+    let (Some(ka), Some(kb)) = (
+        pixels_por_mm(projeta, pa, lateral),
+        pixels_por_mm(projeta, pb, lateral),
+    ) else {
+        return;
+    };
+    let meia_a = escalar(lateral, 1.5 * pecas.escala / ka);
+    let meia_b = escalar(lateral, 1.5 * pecas.escala / kb);
+    let (a1, a2, b1, b2) = (
+        somar(pa, meia_a),
+        subtrair(pa, meia_a),
+        somar(pb, meia_b),
+        subtrair(pb, meia_b),
+    );
+    out.push(vista3d::Destaque3d {
+        a: a1,
+        b: a2,
+        c: b1,
+        cor,
+    });
+    out.push(vista3d::Destaque3d {
+        a: a2,
+        b: b2,
+        c: b1,
+        cor,
+    });
+}
+
 /// A lista de destaques de uma escolha e das arestas que a borracha marca (ver `destaques_livres`). Cada alvo sai pelo
 /// id, em busca binária (`AlvosLivres` mantém as listas ordenadas por id): o custo cresce com a escolha, não com o
 /// modelo inteiro. A borracha só marca arestas: uma aresta marcada sai em `COR_DA_BORRACHA`, mesmo que também esteja
@@ -578,22 +687,12 @@ fn montar_destaques(
     puxar: Option<u32>,
 ) -> Vec<vista3d::Destaque3d> {
     let t = pecas.transformacao;
-    let (w, h) = pecas.viewport;
     let camera = &pecas.camera;
     let fica = |p: V3| plano_fica(&pecas.corte, p);
-    // A matriz da câmera sai uma vez: projetar pelo método refaria a matriz a cada ponto.
-    let m = camera.matriz_visao_projecao(w / h);
-    let projeta = |p: V3| vista3d::projetar_com(&m, p, w, h).map(|(x, y, _)| (x, y));
+    let projeta = projetor_da_vista(pecas);
     let mut out = Vec::new();
-    let azul_face = [40, 100, 230, 70];
-    let azul_forte = [30, 100, 255, 255];
-    // Quantos pixels cabem em 1 mm perto de `p`, na direção `dir` (para o tamanho de uma faixa de n px).
-    let px_por_mm = |p: V3, dir: V3| -> Option<f64> {
-        let a = projeta(p)?;
-        let b = projeta(somar(p, dir))?;
-        let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-        (d > 1e-9).then_some(d)
-    };
+    let azul_forte = AZUL_DA_ARESTA;
+    let px_por_mm = |p: V3, dir: V3| pixels_por_mm(&projeta, p, dir);
     let mut a_desenhar: BTreeSet<AlvoRef> = escolhidos.union(marcadas).copied().collect();
     if let Some(face) = puxar {
         a_desenhar.insert(AlvoRef::Face(face));
@@ -608,53 +707,15 @@ fn montar_destaques(
                 let Some(triangulos) = triangulos else {
                     continue;
                 };
-                cobrir_triangulos(&mut out, pecas, triangulos, azul_face, true);
+                cobrir_triangulos(&mut out, pecas, triangulos, AZUL_DA_FACE, true);
             }
             AlvoRef::Aresta(id) => {
-                let Some(a) = pecas.alvos.aresta(id) else {
-                    continue;
-                };
-                let (ma, mb) = (
-                    inferencia::mundo_de_metros(&t, a.a),
-                    inferencia::mundo_de_metros(&t, a.b),
-                );
-                let Some((pa, pb)) = segmento_do_lado_que_fica(ma, mb, &pecas.corte) else {
-                    continue;
-                };
-                let meio = escalar(somar(pa, pb), 0.5);
-                let dir_aresta = normalizar(subtrair(pb, pa));
-                let vista = direcao_ao_observador(camera, meio);
-                let lateral = normalizar(cruz(dir_aresta, vista));
-                // A meia largura sai em cada ponta (a perspectiva muda o tamanho de 1 mm de uma ponta para a outra):
-                // a faixa tem a mesma largura na tela do começo ao fim.
-                let (Some(ka), Some(kb)) = (px_por_mm(pa, lateral), px_por_mm(pb, lateral)) else {
-                    continue;
-                };
-                let meia_a = escalar(lateral, 1.5 * pecas.escala / ka);
-                let meia_b = escalar(lateral, 1.5 * pecas.escala / kb);
-                let (a1, a2, b1, b2) = (
-                    somar(pa, meia_a),
-                    subtrair(pa, meia_a),
-                    somar(pb, meia_b),
-                    subtrair(pb, meia_b),
-                );
                 let cor_da_aresta = if marcadas.contains(&alvo) {
                     COR_DA_BORRACHA
                 } else {
                     azul_forte
                 };
-                out.push(vista3d::Destaque3d {
-                    a: a1,
-                    b: a2,
-                    c: b1,
-                    cor: cor_da_aresta,
-                });
-                out.push(vista3d::Destaque3d {
-                    a: a2,
-                    b: b2,
-                    c: b1,
-                    cor: cor_da_aresta,
-                });
+                cobrir_aresta(&mut out, pecas, &projeta, id, cor_da_aresta);
             }
             AlvoRef::Grupo(_) => {}
             AlvoRef::Vertice(id) => {
@@ -947,8 +1008,14 @@ impl Sessao {
 
     /// As peças da vista para olhar o cursor no modo. `None` se o modo não está aberto ou o objeto não tem malha.
     pub(crate) fn pecas_da_edicao(&mut self) -> Option<Pecas> {
-        self.atualizar_malhas_livres();
         let objeto = self.editando_livre()?;
+        self.pecas_do_objeto(objeto)
+    }
+
+    /// As peças do objeto `objeto` para a vista, com ou sem o modo aberto (o realce da conversão as usa fora dele).
+    /// `None` se o objeto não está no projeto ou não tem malha.
+    pub(crate) fn pecas_do_objeto(&mut self, objeto: Id<ObjetoLivre>) -> Option<Pecas> {
+        self.atualizar_malhas_livres();
         // O piso é o do ambiente (a cota do nível), a mesma que a posição do objeto soma: não a base dele (M2).
         let (transformacao, piso_mm) = {
             let o = self.projeto.modelos_livres().obter(objeto)?;
@@ -2159,6 +2226,14 @@ impl Sessao {
     /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, as marcas da borracha, a câmera, o corte,
     /// a posição do objeto, a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
     pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
+        // Com o realce da conversão, só ele aparece (a escolha do modo fica escondida até ele sair). Vale fora do modo.
+        if let Some((objeto, faces)) = self.realce_da_conversao.clone() {
+            let lista = self
+                .pecas_do_objeto(objeto)
+                .map(|pecas| montar_realce_da_conversao(&pecas, &faces))
+                .unwrap_or_default();
+            return Arc::new(lista);
+        }
         let puxar = self.face_do_puxar_destacada();
         let pegos = self.pegos_para_mover();
         let pintando = self.ferramenta == Ferramenta::Pintar;

@@ -6,6 +6,7 @@
 //! - `seguro`: `ModeloLivre`, a única porta de alteração (`operar`), com checagens, desfazer e prazo.
 //! - `peca_fechada`: conferência de peça fechada (volume e faces viradas para dentro). Só a conta, sem tela.
 //! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
+//! - `fresta`: a conferência de fresta do Juntar (a conta; sem tela).
 //! - `uniao_exata`: a união do Juntar para curvas e furos (biblioteca manifold-rust). Por enquanto só os testes a usam.
 //! - `pintar`: pinta faces com um material do projeto, guardado na tabela de materiais (etapa 2E, P7a). Só o modelo; sem tela.
 //! - `veio`: o veio da face pintada, em mm: onde a foto do material cai em cada face (etapa 2E, P8a). Só a conta; sem tela.
@@ -25,6 +26,7 @@ pub mod casos;
 mod celulas;
 pub mod contorno_da_placa;
 pub mod desenho;
+mod fresta;
 pub mod geometria;
 pub mod grupos;
 pub mod guias;

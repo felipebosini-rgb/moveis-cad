@@ -186,6 +186,7 @@ fn montar_papel(projeto: &Projeto, desenho: Id<Desenho2D>, folha: usize) -> Dese
         ),
         indice: Arc::new(IndiceEntidades::novo(doc)),
         mm_por_unidade: mm_por_unidade(doc.unidade),
+        religado: None,
     }
 }
 
@@ -200,10 +201,23 @@ pub(super) fn gerada_da_vista(
     }
     let exibicao = Exibicao::montar(&docs.gerada, &OpcoesExibicao::default());
     let fonte = FonteDeCaptura::do_modelo(&docs.gerada);
+    // As origens só valem para a planta (e a planta de caderno): as outras vistas não as têm.
+    let planta = projeto.obter(vista).is_some_and(|d| {
+        matches!(
+            d.tipo,
+            modelo::TipoDaVista::Planta { .. } | modelo::TipoDaVista::PlantaDoCaderno { .. }
+        )
+    });
+    let origens = if planta {
+        docs.origens
+    } else {
+        Default::default()
+    };
     Ok(VistaGeradaPronta {
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos: Vec::new(),
         objetos: Default::default(),
+        origens: Arc::new(origens),
     })
 }

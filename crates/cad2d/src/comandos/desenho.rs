@@ -453,6 +453,9 @@ pub struct PontoDaCota {
     pub ponto: Ponto2D,
     /// `Captura::entidade` do ponto clicado.
     pub entidade: Option<Id<Entidade2D>>,
+    /// Ponto de um objeto do projeto (parede, abertura, móvel) capturado na planta: a ponta da
+    /// cota segue esse objeto (ver `ligacao_do_ponto_na_planta`). `None` se não houve.
+    pub objeto: Option<modelo::LigacaoObjeto>,
 }
 
 impl PontoDaCota {
@@ -460,6 +463,7 @@ impl PontoDaCota {
         PontoDaCota {
             ponto,
             entidade: None,
+            objeto: None,
         }
     }
 }
@@ -616,15 +620,32 @@ fn ligar(
 ) -> Option<modelo::LigacaoCota> {
     if let Some(id) = ponto.entidade
         && let Some(e) = indice.entidade(documento, id)
-        && !matches!(e.forma, Forma2D::Cota(_) | Forma2D::Janela(_))
+        && let Some(l) = ligacao_na_entidade(e, ponto.ponto)
     {
-        let pontos = pontos_da_entidade(&e.forma);
-        let tol = tolerancia_de_coincidencia(ponto.ponto);
-        if let Some(i) = pontos.iter().position(|q| dist(*q, ponto.ponto) <= tol) {
-            return ligacao_do_ponto(e, i);
-        }
+        return Some(l);
+    }
+    if let Some(objeto) = ponto.objeto {
+        return Some(modelo::LigacaoCota {
+            objeto: Some(objeto),
+            ponto: v3(ponto.ponto),
+            ..modelo::LigacaoCota::default()
+        });
     }
     ligacao_da_posicao(lista, cota, ponta)
+}
+
+/// A ligação de uma cota ao `ponto` de uma entidade do desenho. Cota e janela não ligam. Só liga se
+/// o ponto é um dos pontos da entidade, a até `tolerancia_de_coincidencia`; no meio de uma linha,
+/// `None`.
+pub fn ligacao_na_entidade(entidade: &Entidade2D, ponto: Ponto2D) -> Option<modelo::LigacaoCota> {
+    if matches!(entidade.forma, Forma2D::Cota(_) | Forma2D::Janela(_)) {
+        return None;
+    }
+    let tol = tolerancia_de_coincidencia(ponto);
+    let i = pontos_da_entidade(&entidade.forma)
+        .iter()
+        .position(|q| dist(*q, ponto) <= tol)?;
+    ligacao_do_ponto(entidade, i)
 }
 
 /// Os padrões de hachura que o desenho oferece.

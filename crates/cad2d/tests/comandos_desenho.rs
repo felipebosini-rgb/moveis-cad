@@ -233,10 +233,12 @@ fn cota_linear_e_alinhada_ligadas_a_captura() {
             PontoDaCota {
                 ponto: p(0.0, 0.0),
                 entidade: Some(l),
+                objeto: None,
             },
             PontoDaCota {
                 ponto: p(100.0, 0.0),
                 entidade: Some(l),
+                objeto: None,
             },
             p(50.0, 20.0),
             "Standard",

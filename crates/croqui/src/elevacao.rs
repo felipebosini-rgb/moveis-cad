@@ -1597,6 +1597,8 @@ pub fn inserir_ponto_com_cano(
         },
         altura,
         cano: gravado,
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -1785,7 +1787,7 @@ pub fn apagar_ponto(projeto: &mut Projeto, id: Id<Ponto>) -> Result<Registro, St
         return Err("O ponto não existe mais.".to_owned());
     }
     let (_, registro) = projeto
-        .transacao("Apagar ponto", |tx| tx.remover(id).map(|_| ()))
+        .transacao("Apagar ponto", |tx| tx.remover_ponto_em_cascata(id))
         .map_err(|_| MSG_RECUSA.to_owned())?;
     Ok(registro)
 }

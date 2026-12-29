@@ -54,6 +54,8 @@ pub enum Evento {
     Ponto {
         ponto: Ponto2D,
         entidade: Option<Id<Entidade2D>>,
+        /// O objeto do projeto capturado (parede, abertura, móvel), se a cota deve segui-lo.
+        objeto: Option<modelo::LigacaoObjeto>,
     },
     /// Um objeto clicado, quando o pedido espera um só (`ModoDePedido::Objeto`).
     Objeto {
@@ -319,6 +321,8 @@ pub struct Maquina {
     janela: Option<(Ponto2D, Ponto2D)>,
     pts: Vec<Ponto2D>,
     ents: Vec<Option<Id<Entidade2D>>>,
+    /// O objeto do projeto de cada ponto, ao lado de `ents` (a cota ligada a objeto usa).
+    objetos: Vec<Option<modelo::LigacaoObjeto>>,
     nums: Vec<f64>,
     texto: Option<String>,
     alvo: Option<(Id<Entidade2D>, Ponto2D)>,
@@ -354,6 +358,7 @@ impl Maquina {
             janela: None,
             pts: Vec::new(),
             ents: Vec::new(),
+            objetos: Vec::new(),
             nums: Vec::new(),
             texto: None,
             alvo: None,
@@ -384,6 +389,16 @@ impl Maquina {
 
     pub fn verbo(&self) -> Verbo {
         self.verbo
+    }
+
+    /// A máquina espera a origem de uma cota linear ou alinhada (o 1º ou o 2º ponto), fora de um
+    /// pedido auxiliar? Só então a captura liga a ponta da cota a um objeto do projeto.
+    pub(super) fn espera_origem_de_cota(&self) -> bool {
+        matches!(
+            self.verbo,
+            Verbo::Cad(NomeDoComando::CotaLinear | NomeDoComando::CotaAlinhada)
+        ) && self.etapa <= 1
+            && !self.em_sub()
     }
 
     /// Há uma pergunta menor em andamento (uma opção que pediu um valor)?

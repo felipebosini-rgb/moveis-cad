@@ -22,7 +22,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ambiente::{Ambiente, Parede};
 use crate::chapa::Chapa;
-use crate::construcao::Nivel;
+use crate::construcao::{FamiliaDoPonto, Nivel, TipoDePonto};
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
 use crate::medida::Medida;
@@ -192,6 +192,42 @@ pub enum ConteudoDaPlanta {
     DemolirEConstruir,
     /// Pontos elétricos e hidráulicos: com a legenda dos tipos de ponto.
     Pontos,
+    /// Pontos de luz e o quadro (QD), com a legenda dos tipos.
+    Luz,
+    /// Pontos de força (tomadas e ar-condicionado) e o quadro (QD), com a legenda dos tipos. Dados e TV
+    /// entram aqui só quando não saem em folha própria.
+    Forca,
+    /// Pontos de dados e TV, e o quadro (QD), com a legenda dos tipos.
+    #[serde(rename = "dados_e_tv")]
+    DadosETv,
+    /// Pontos hidráulicos e de gás (água, esgoto, ralo, gás e registros), com a legenda dos tipos.
+    Hidraulica,
+}
+
+impl ConteudoDaPlanta {
+    /// Se a planta deste conteúdo desenha um ponto do tipo `tipo`. `dados_em_folha_propria` é a opção
+    /// do caderno ([`Meta::dados_e_tv_em_folha_propria`](crate::Meta::dados_e_tv_em_folha_propria)):
+    /// ligada, dados e TV saem na folha deles, e a planta de força não os desenha.
+    pub const fn mostra_ponto(self, tipo: TipoDePonto, dados_em_folha_propria: bool) -> bool {
+        let familia = tipo.familia();
+        match self {
+            ConteudoDaPlanta::SemMoveis
+            | ConteudoDaPlanta::DemolirEConstruir
+            | ConteudoDaPlanta::Pontos => true,
+            ConteudoDaPlanta::Luz => {
+                matches!(familia, FamiliaDoPonto::Luz | FamiliaDoPonto::Quadro)
+            }
+            ConteudoDaPlanta::Forca => match familia {
+                FamiliaDoPonto::Forca | FamiliaDoPonto::Quadro => true,
+                FamiliaDoPonto::Dados => !dados_em_folha_propria,
+                FamiliaDoPonto::Luz | FamiliaDoPonto::Hidraulica => false,
+            },
+            ConteudoDaPlanta::DadosETv => {
+                matches!(familia, FamiliaDoPonto::Dados | FamiliaDoPonto::Quadro)
+            }
+            ConteudoDaPlanta::Hidraulica => matches!(familia, FamiliaDoPonto::Hidraulica),
+        }
+    }
 }
 
 /// O que a vista de detalhamento de marcenaria mostra (D8, formato 26). As referências a móvel,

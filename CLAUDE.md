@@ -36,7 +36,7 @@ cargo deny --locked check advisories licenses   # mexeu em dependência (cargo i
 
 Sem `AXIORDOS_EXIGIR_GPU=1` os testes de GPU passam em silêncio quando não há placa. O `testar.py` avisa "NÃO RODOU" do que precisa de uma chave: mexeu na leitura do Revit do `app`, rode também os dois `cargo test` do job `app_rvt` do `ci.yml`. Mexeu no DXF do `cad2d`: rode também a auditoria com ezdxf do `ci.yml` (ela não confere o DXF de corte, que é do `fabricacao`). Abrir o programa: `cargo run --release -p app`.
 
-Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que falhou com a máquina ocupada: rode de novo sozinho antes de mexer no código. Teste novo com limite de tempo de até 2 s entra na lista `SOZINHOS` do `testar.py`.
+Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que falhou com a máquina ocupada: rode de novo sozinho antes de mexer no código. Teste novo com limite de tempo de até 2 s entra na lista `SOZINHOS` do `testar.py`. Teste pesado ou que só mede velocidade em release leva `#[cfg_attr(debug_assertions, ignore = "rodada diária: ...")]` e roda no fluxo `rodada-diaria`; deixe no dia a dia uma versão pequena que prove a mesma regra.
 
 ## Onde fica cada coisa
 

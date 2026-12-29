@@ -99,6 +99,7 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
             | Alteracao::Coberturas(_)
             | Alteracao::Escadas(_)
             | Alteracao::Pontos(_)
+            | Alteracao::Eletrodutos(_)
             | Alteracao::Pranchas(_) => {}
         }
     }

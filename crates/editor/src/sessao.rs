@@ -946,8 +946,11 @@ pub struct Sessao {
     edicao_movel: Option<EdicaoDaElevacao>,
     /// O modo de edição do modelo livre, aberto (ver `edicao_livre`). Numa `Box`: a `Sessao` é
     /// passada por valor, e o estado grande por valor estourava a pilha de 512 KiB do CI (ver
-    /// `.github/workflows/ci.yml`, passo "Testes com pilha reduzida").
+    /// `.github/workflows/ci.yml`, passo "Testes").
     edicao_livre: Option<Box<edicao_livre::EdicaoLivre>>,
+    /// O realce da conversão em chapas: o objeto e as faces da linha escolhida na janela "Virar chapa" (ver
+    /// `realcar_conversao`). Vale dentro e fora do modo de edição; some com a conversão e com o projeto que sai.
+    realce_da_conversao: Option<(Id<modelo::ObjetoLivre>, BTreeSet<u32>)>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
@@ -1108,6 +1111,7 @@ impl Sessao {
             prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
             edicao_livre: None,
+            realce_da_conversao: None,
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,
@@ -2693,8 +2697,15 @@ impl Sessao {
                         _ => None,
                     }))
                 }
-                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada.
-                Item::ModeloLivre(m) if self.editando_livre() != Some(m) => {
+                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada. Com o realce da
+                // conversão, o objeto realçado também não leva: o azul dele já marca a peça acesa.
+                Item::ModeloLivre(m)
+                    if self.editando_livre() != Some(m)
+                        && self
+                            .realce_da_conversao
+                            .as_ref()
+                            .is_none_or(|(o, _)| *o != m) =>
+                {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::ModeloLivre { objeto } if objeto == m => Some(o.id),
                         _ => None,

@@ -28,7 +28,7 @@
 //! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só o G-code) |
 //! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
 //! | FB025 | A lista não leva um dado da peça (borda inclinada, observação do arremate, ou veio na largura sem a coluna `Veio` e com o primeiro lado no comprimento) porque o perfil não tem a coluna: um aviso por dado, com os números das peças (até dez). Só com a lista ligada | Aviso |
-//! | FB026 | Peça com material "A definir" (a marca provisória da caixa, da frente ou do fundo): o móvel não sai até escolher os materiais dele. Um erro por móvel, com a quantidade de peças | Erro |
+//! | FB026 | Peça com material "A definir" (a marca provisória da caixa, da frente, do fundo ou do desenho livre): o móvel não sai até escolher os materiais dele. Um erro por móvel, com a quantidade de peças | Erro |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só o G-code) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só o G-code) |
 //! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só o G-code) |

@@ -468,6 +468,8 @@ impl Sessao {
                     apoio: dados.apoio,
                     altura: dados.altura,
                     cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
                     circuito: dados.circuito,
                     observacao: dados.observacao,
                     fase: Fase::Existente,
@@ -488,8 +490,8 @@ impl Sessao {
         }
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Editar ponto", |tx| {
+                tx.trocar_tipo_do_ponto(ponto, dados.tipo)?;
                 tx.alterar(ponto, |p| {
-                    p.tipo = dados.tipo;
                     p.apoio = dados.apoio;
                     p.altura = dados.altura;
                     p.circuito = dados.circuito;
@@ -614,7 +616,7 @@ impl Sessao {
             return Err("Esse ponto não existe mais.".into());
         }
         self.aplicar_no_projeto(|projeto| {
-            projeto.transacao("Remover ponto", |tx| tx.remover(ponto).map(|_| ()))
+            projeto.transacao("Remover ponto", |tx| tx.remover_ponto_em_cascata(ponto))
         })?;
         self.mensagem = "Ponto removido.".into();
         Ok(())

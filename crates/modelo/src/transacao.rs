@@ -7,7 +7,10 @@ use crate::apresentacao::{Desenho2D, DonoDesenho, Etiqueta};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
-use crate::construcao::{ApoioDoPonto, Comodo, MAX_ABERTURAS_POR_LAJE};
+use crate::construcao::{
+    ApoioDoPonto, Comodo, FamiliaDoPonto, MAX_ABERTURAS_POR_LAJE, Ponto, TipoDePonto,
+    podem_ser_ligados,
+};
 use crate::desenho2d::Documento2D;
 use crate::diferenca::{AlteracaoDesenho, AlteracaoModeloLivre};
 use crate::erro::Erro;
@@ -556,6 +559,65 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Remove o ponto e, antes dele, os eletrodutos de todos os estados que citam o ponto.
+    pub fn remover_ponto_em_cascata(&mut self, ponto: Id<Ponto>) -> Result<(), Erro> {
+        self.existente(ponto)?;
+        let eletrodutos = ids_onde(self.projeto.eletrodutos().iter(), |e| {
+            e.a == ponto || e.b == ponto
+        });
+        for id in eletrodutos {
+            self.remover(id)?;
+        }
+        self.remover(ponto)?;
+        Ok(())
+    }
+
+    /// Troca o tipo do ponto num passo só. Tipo de luz (LT, LP, AR) fica com a primeira letra de
+    /// comando; tipo que não é luz nem interruptor (S, S3) perde as letras; tipo hidráulico perde a
+    /// potência. Saem os eletrodutos do ponto que o tipo novo não pode ligar. Mesmo tipo não mexe
+    /// em nada.
+    pub fn trocar_tipo_do_ponto(
+        &mut self,
+        ponto: Id<Ponto>,
+        tipo: TipoDePonto,
+    ) -> Result<(), Erro> {
+        if self.existente(ponto)?.tipo == tipo {
+            return Ok(());
+        }
+        self.alterar(ponto, |p| {
+            p.tipo = tipo;
+            let luz = matches!(
+                tipo,
+                TipoDePonto::LuzDeTeto | TipoDePonto::LuzDeParede | TipoDePonto::Arandela
+            );
+            let interruptor = matches!(
+                tipo,
+                TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo
+            );
+            if luz {
+                p.comandos.truncate(1);
+            } else if !interruptor {
+                p.comandos.clear();
+            }
+            if tipo.familia() == FamiliaDoPonto::Hidraulica {
+                p.potencia_w = None;
+            }
+        })?;
+        let sair = ids_onde(self.projeto.eletrodutos().iter(), |e| {
+            let outro = if e.a == ponto { e.b } else { e.a };
+            (e.a == ponto || e.b == ponto)
+                && self
+                    .projeto
+                    .pontos()
+                    .obter(outro)
+                    .is_none_or(|o| !podem_ser_ligados(tipo, o.tipo))
+        });
+        for id in sair {
+            self.remover(id)?;
+        }
+        Ok(())
+    }
+
     /// Remove uma parede junto com suas aberturas e pontos apoiados nela, e solta qualquer móvel
     /// encostado nela.
     pub fn remover_parede_em_cascata(&mut self, parede: Id<Parede>) -> Result<(), Erro> {
@@ -569,7 +631,7 @@ impl Tx<'_> {
             |pt| matches!(pt.apoio, ApoioDoPonto::Parede { parede: p, .. } if p == parede),
         );
         for id in pontos {
-            self.remover(id)?;
+            self.remover_ponto_em_cascata(id)?;
         }
         let moveis = ids_onde(self.projeto.moveis().iter(), |m| {
             m.encostado_em == Some(parede)
@@ -600,7 +662,7 @@ impl Tx<'_> {
             )
         });
         for id in pontos {
-            self.remover(id)?;
+            self.remover_ponto_em_cascata(id)?;
         }
         self.remover(comodo)?;
         Ok(())
@@ -635,7 +697,7 @@ impl Tx<'_> {
             |pt| matches!(pt.apoio, ApoioDoPonto::Parede { parede, .. } if paredes.contains(&parede)),
         );
         for id in pontos_parede {
-            self.remover(id)?;
+            self.remover_ponto_em_cascata(id)?;
         }
         for id in paredes {
             self.remover(id)?;

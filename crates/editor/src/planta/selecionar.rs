@@ -9,7 +9,9 @@ use std::sync::Arc;
 use cad2d::exibicao::Exibicao;
 use cad2d::indice::IndiceEntidades;
 use cad2d::selecao::{Cenario, e_cruzada};
-use modelo::{Abertura, Desenho2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D, Projeto};
+use modelo::{
+    Abertura, Desenho2D, Documento2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D, Projeto,
+};
 
 use super::maquina::Evento;
 use super::verbos::normalizar;
@@ -22,10 +24,15 @@ pub(super) struct DadosDoCenario {
     pub exibicao: Arc<Exibicao>,
     pub indice: Arc<IndiceEntidades>,
     pub desenho: Option<Id<Desenho2D>>,
+    /// O desenho livre religado às posições atuais do projeto, se o cache tem um: é o que se vê.
+    pub religado: Option<Arc<Documento2D>>,
 }
 
 impl DadosDoCenario {
     pub fn cenario<'a>(&'a self, mundo: &'a Mundo<'_>) -> Cenario<'a> {
+        if let Some(religado) = &self.religado {
+            return Cenario::com_indice(religado, &self.indice, &self.exibicao);
+        }
         match self
             .desenho
             .and_then(|id| mundo.projeto.desenhos().obter(id))
@@ -173,6 +180,7 @@ impl Planta {
             exibicao: Arc::clone(&c.exibicao),
             indice: Arc::clone(&c.indice),
             desenho,
+            religado: c.religado.clone(),
         }
     }
 
@@ -599,14 +607,11 @@ impl Planta {
     }
 
     fn entidade_existe(&self, mundo: &Mundo<'_>, id: Id<Entidade2D>) -> bool {
-        let Some(d) = self
-            .desenho_livre(mundo.projeto)
-            .and_then(|d| mundo.projeto.desenhos().obter(d))
-        else {
+        let Some(doc) = self.documento_livre(mundo.projeto) else {
             return false;
         };
         self.cache_livre
             .as_ref()
-            .is_some_and(|(_, c)| c.indice.entidade(&d.documento, id).is_some())
+            .is_some_and(|(_, c)| c.indice.entidade(doc, id).is_some())
     }
 }

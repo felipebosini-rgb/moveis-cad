@@ -336,6 +336,8 @@ fn com_porta_e_pontos(p: &mut Planta, caso: &Caso) {
             },
             altura: None,
             cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -1140,6 +1142,8 @@ fn tomada_em(p: &mut Planta, parede: Id<Parede>, posicao: f64, altura: f64) {
         },
         altura: Some(altura),
         cano: Vec::new(),
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -3218,6 +3222,8 @@ fn recusas_do_ponto() {
                 },
                 altura: None,
                 cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,
@@ -4953,6 +4959,8 @@ fn recusas_do_cano_com_a_frase_inteira_e_projeto_identico() {
         },
         altura: None,
         cano: Vec::new(),
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -5289,6 +5297,8 @@ fn trocar_o_lado_pela_operacao_real_mantem_o_cano_e_a_face_lida_na_sala() {
                 },
                 altura: Some(1100.0),
                 cano: cano.clone(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,
@@ -5530,4 +5540,185 @@ fn inserir_com_cano_fora_de_ordem_grava_o_sentido_certo_nos_dois_lados_da_parede
         );
         um_passo(&mut p.projeto, registro, &antes, &depois);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// E1b: apagar um ponto ligado por eletroduto leva o eletroduto, e o inverso devolve o projeto.
+
+#[test]
+fn apagar_ponto_ligado_leva_o_eletroduto_e_o_inverso_devolve_o_projeto() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (a, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaBaixa,
+        300.0,
+        None,
+    )
+    .expect("colocar o primeiro ponto");
+    let (b, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaMedia,
+        900.0,
+        None,
+    )
+    .expect("colocar o segundo ponto");
+    p.projeto
+        .transacao("ligar", |tx| {
+            tx.inserir(modelo::Eletroduto {
+                a,
+                b,
+                percurso: modelo::PercursoDoEletroduto::Teto,
+                flecha: 0.0,
+                estado: modelo::EstadoDoEletroduto::Sugerido,
+            });
+            Ok::<_, modelo::Erro>(())
+        })
+        .expect("ligar os dois pontos");
+    let antes = p.projeto.clone();
+    let registro = apagar_ponto(&mut p.projeto, a).expect("apaga o ponto ligado");
+    assert!(!p.projeto.pontos().contem(a));
+    assert!(
+        p.projeto.eletrodutos().is_empty(),
+        "o eletroduto sai com o ponto"
+    );
+    p.projeto
+        .aplicar(&registro.inverso())
+        .expect("o inverso aplica");
+    assert!(p.projeto == antes, "o inverso devolve o projeto igual");
+}
+
+/// Apagar a parede pelo `itens::apagar` (o caminho do iPad), com o ponto dela ligado a um ponto de
+/// piso de um cômodo. O cômodo que tem piso, forro ou ponto não sai com a parede: fica como estava,
+/// com aviso (regra do `plano_do_grupo`). O ponto da parede e o eletroduto saem; o inverso devolve
+/// o projeto igual.
+#[test]
+fn apagar_parede_com_ponto_ligado_a_piso_de_comodo_fica_o_comodo_com_aviso() {
+    let mut p = modelo::Projeto::novo("apagar parede");
+    let ((sul, comodo, ponto_parede, ponto_piso), _) = p
+        .transacao("sala", |tx| {
+            let nivel = tx.inserir(modelo::Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(modelo::Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            let parede = |a: (f64, f64), b: (f64, f64)| modelo::Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(a.0, a.1),
+                fim: PontoPlanta::novo(b.0, b.1),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Centro,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            };
+            let sul = tx.inserir(parede((0.0, 0.0), (4000.0, 0.0)));
+            tx.inserir(parede((4000.0, 0.0), (4000.0, 3000.0)));
+            tx.inserir(parede((4000.0, 3000.0), (0.0, 3000.0)));
+            tx.inserir(parede((0.0, 3000.0), (0.0, 0.0)));
+            // O cômodo leva o contorno que o programa detecta nas paredes (a face interna): só ele é
+            // afetado quando a parede some.
+            let contorno_da_sala = tx
+                .projeto()
+                .detectar_contornos_de_ambiente(amb)
+                .into_iter()
+                .next()
+                .expect("a sala tem contorno");
+            let comodo = tx.inserir(modelo::Comodo {
+                nome: "Sala".to_owned(),
+                nivel,
+                ambiente: Some(amb),
+                contorno: contorno_da_sala,
+                pe_direito: None,
+                etiquetas: vec![],
+                medidas_travadas: Vec::new(),
+            });
+            let ponto_parede = tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::LuzDeParede,
+                apoio: ApoioDoPonto::Parede {
+                    parede: sul,
+                    posicao: 1000.0,
+                    lado_referencia: true,
+                },
+                altura: Some(1200.0),
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            let ponto_piso = tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::TomadaBaixa,
+                apoio: ApoioDoPonto::Piso {
+                    comodo,
+                    ponto: PontoPlanta::novo(2000.0, 1500.0),
+                },
+                altura: None,
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            tx.inserir(modelo::Eletroduto {
+                a: ponto_parede,
+                b: ponto_piso,
+                percurso: modelo::PercursoDoEletroduto::Teto,
+                flecha: 0.0,
+                estado: modelo::EstadoDoEletroduto::Sugerido,
+            });
+            Ok::<_, modelo::Erro>((sul, comodo, ponto_parede, ponto_piso))
+        })
+        .unwrap();
+    let antes = p.clone();
+    let (apagado, registro) =
+        croqui::itens::apagar(&mut p, croqui::itens::Item::Parede(sul)).expect("apaga a parede");
+    assert!(!p.paredes().contem(sul));
+    assert!(
+        p.comodos().contem(comodo),
+        "o cômodo com ponto no piso fica"
+    );
+    assert!(
+        p.pontos().contem(ponto_piso),
+        "o ponto de piso do cômodo que fica também fica"
+    );
+    assert!(
+        !p.pontos().contem(ponto_parede),
+        "o ponto da parede apagada sai"
+    );
+    assert!(
+        p.eletrodutos().is_empty(),
+        "o eletroduto sai junto com o ponto da parede"
+    );
+    assert!(
+        apagado
+            .avisos
+            .iter()
+            .any(|a| a.contains("ficou como estava")),
+        "avisa que o cômodo ficou como estava: {:?}",
+        apagado.avisos
+    );
+    p.aplicar(&registro.inverso()).expect("o inverso aplica");
+    assert!(p == antes, "o inverso devolve o projeto igual");
 }

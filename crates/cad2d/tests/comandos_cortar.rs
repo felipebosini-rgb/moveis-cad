@@ -545,10 +545,12 @@ fn com_cota_na_linha() -> (Documento2D, Id<Entidade2D>, Id<Entidade2D>) {
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(0.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(100.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         p(50.0, 20.0),
         "Standard",

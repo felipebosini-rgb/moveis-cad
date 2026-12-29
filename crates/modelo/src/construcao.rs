@@ -1988,9 +1988,47 @@ pub enum TipoDePonto {
     Tv,
     RegistroDeAgua,
     RegistroDeGas,
+    /// Quadro de distribuição (QD).
+    Quadro,
+}
+
+/// Família de um tipo de ponto: o que a planta mostra junto. Não é gravada; sai do [`TipoDePonto`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FamiliaDoPonto {
+    Luz,
+    Forca,
+    Dados,
+    Hidraulica,
+    Quadro,
 }
 
 impl TipoDePonto {
+    /// A família do tipo: luz (LT, LP, AR, S, S3), força (TB, TM, TA, TUE, AC), dados (DD, TV),
+    /// hidráulica (AF, AQ, ESG, RL, GAS, RA, RG) e quadro (QD).
+    pub const fn familia(self) -> FamiliaDoPonto {
+        match self {
+            TipoDePonto::LuzDeTeto
+            | TipoDePonto::LuzDeParede
+            | TipoDePonto::Arandela
+            | TipoDePonto::Interruptor
+            | TipoDePonto::InterruptorParalelo => FamiliaDoPonto::Luz,
+            TipoDePonto::TomadaBaixa
+            | TipoDePonto::TomadaMedia
+            | TipoDePonto::TomadaAlta
+            | TipoDePonto::TomadaDeUsoEspecifico
+            | TipoDePonto::ArCondicionado => FamiliaDoPonto::Forca,
+            TipoDePonto::Dados | TipoDePonto::Tv => FamiliaDoPonto::Dados,
+            TipoDePonto::AguaFria
+            | TipoDePonto::AguaQuente
+            | TipoDePonto::Esgoto
+            | TipoDePonto::Ralo
+            | TipoDePonto::Gas
+            | TipoDePonto::RegistroDeAgua
+            | TipoDePonto::RegistroDeGas => FamiliaDoPonto::Hidraulica,
+            TipoDePonto::Quadro => FamiliaDoPonto::Quadro,
+        }
+    }
+
     /// Sigla curta usada em símbolos 2D e quadros.
     pub const fn sigla(self) -> &'static str {
         match self {
@@ -2013,6 +2051,7 @@ impl TipoDePonto {
             TipoDePonto::Tv => "TV",
             TipoDePonto::RegistroDeAgua => "RA",
             TipoDePonto::RegistroDeGas => "RG",
+            TipoDePonto::Quadro => "QD",
         }
     }
 
@@ -2038,8 +2077,22 @@ impl TipoDePonto {
             TipoDePonto::Tv => "TV",
             TipoDePonto::RegistroDeAgua => "Registro de água",
             TipoDePonto::RegistroDeGas => "Registro de gás",
+            TipoDePonto::Quadro => "Quadro de distribuição",
         }
     }
+}
+
+/// Se dois pontos podem ser ligados por eletroduto: nunca quando um deles é hidráulico; sempre
+/// quando um deles é o quadro; nos outros casos, só dentro da mesma família.
+pub fn podem_ser_ligados(a: TipoDePonto, b: TipoDePonto) -> bool {
+    let (fa, fb) = (a.familia(), b.familia());
+    if fa == FamiliaDoPonto::Hidraulica || fb == FamiliaDoPonto::Hidraulica {
+        return false;
+    }
+    if fa == FamiliaDoPonto::Quadro || fb == FamiliaDoPonto::Quadro {
+        return true;
+    }
+    fa == fb
 }
 
 /// Onde um [`Ponto`] está apoiado (parede, forro ou piso de um cômodo).
@@ -2157,6 +2210,13 @@ pub struct Ponto {
     /// quando não há caminho gravado.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cano: Vec<CaminhoDoCano>,
+    /// Potência do ponto em watts inteiros. Ausente no JSON quando não há. Texto para a folha: o
+    /// programa não soma nem confere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub potencia_w: Option<u32>,
+    /// Letras de comando: no interruptor, uma por tecla; na luz, a da tecla que a acende. Vazio não é gravado.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comandos: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuito: Option<String>,
     #[serde(default)]

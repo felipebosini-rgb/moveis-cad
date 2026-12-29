@@ -2,10 +2,11 @@
 //! com malha de triângulos e arestas **em coordenadas do mundo, em `f64`** (milímetros,
 //! Z para cima).
 //!
-//! Monta a partir de um [`Projeto`]: cada chapa vira uma caixa (a posição do móvel composta
-//! com a da chapa) e cada decoração importada ([`ObjetoMalha`]) vira uma malha. As cenas
-//! importadas não ficam no projeto (o `modelo` só guarda o [`Recurso`]); quem chama passa as
-//! cenas lidas por recurso.
+//! Monta a partir de um [`Projeto`](modelo::Projeto): cada chapa vira uma caixa (a posição do
+//! móvel composta com a da chapa) e cada decoração importada
+//! ([`ObjetoMalha`](modelo::ObjetoMalha)) vira uma malha. As cenas importadas não ficam no
+//! projeto (o `modelo` só guarda o [`Recurso`](modelo::Recurso)); quem chama passa as cenas lidas
+//! por recurso.
 //!
 //! Cada objeto recebe um **id numérico** (`u32`, a partir de 1; 0 é "nada") que é a cor do
 //! pixel na imagem de id. [`ReferenciaObjeto`] diz de que objeto do projeto ele veio.
@@ -18,8 +19,8 @@
 //! **Texturas** (modo Realista): cada [`Aparencia`] pode apontar para uma [`TexturaCena`] da tabela
 //! [`CenaVista::texturas`] (gerada por código ou foto do catálogo). Os **UV** vão **em mm** na malha
 //! ([`MalhaMundo::uvs`]) e a GPU divide pelo tamanho físico da textura; com isso a escala é real e o
-//! **veio** segue o [`Veio`] da chapa (ver [`MalhaMundo::caixa_orientada_veio`]). Malha sem UV usa
-//! projeção por caixa (o eixo dominante da normal). O sombreado é por face.
+//! **veio** segue o [`Veio`](modelo::Veio) da chapa (ver [`MalhaMundo::caixa_orientada_veio`]).
+//! Malha sem UV usa projeção por caixa (o eixo dominante da normal). O sombreado é por face.
 
 use std::collections::BTreeMap;
 use std::ops::Range;

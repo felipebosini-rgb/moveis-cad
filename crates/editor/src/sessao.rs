@@ -189,6 +189,7 @@ pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arquitetura;
 mod arremate;
 mod ceu;
+mod chapa_livre;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;

@@ -173,8 +173,9 @@ impl<'a> Avaliador<'a> {
     /// parede e o ambiente dela existem.
     fn nivel_da_parede(&mut self, id: Id<Parede>) -> Option<Option<Id<Nivel>>> {
         let p = self.projeto.obter(id)?;
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
-        let nivel = self.projeto.vista().nivel_da_parede(p);
+        // A mesma regra do contorno (`nivel_de_planta_da_parede`): sem nível, a parede conta como
+        // do nível mais baixo. Sem nível nenhum no projeto, fica sem nível, como antes.
+        let nivel = nivel_de_planta_da_parede(self.projeto, p);
         let (projeto, limites) = (self.projeto, &self.parametros.limites);
         self.niveis.entry(nivel).or_insert_with(|| {
             // Os avisos da geometria já saem na vista que desenha; aqui só interessa o ponto.

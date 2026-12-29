@@ -1703,6 +1703,17 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   (janela com moldura, porta com o triângulo de giro que converge na dobradiça) e os móveis com
   `encostado_em` nela; as frentes (porta, frente de gaveta, frente fixa) só aparecem se a frente do
   móvel aponta contra a direção do olhar.
+  **Bordas pela face vista (29/12/2026).** A origem de `h` continua no início do eixo (e `h = comprimento
+  - s` em `ParaDireita`); porta, janela, ponto, tubulação e móvel ficam no mesmo `h`. Só as **bordas** da
+  parede andam: a face vista é `0` em `ParaEsquerda` e `1` em `ParaDireita`, e o contorno, o piso, a laje
+  e o centro do título vão de `x0` a `x1` (as junções da face). As cotas de comprimento e de altura saem
+  dessas bordas. Motivo: a medida do eixo (4000 entre eixos) não é a que se mede na obra; de dentro, a
+  parede de 4000 entre eixos com paredes de 150 nos cantos tem 3850; de fora, 4150. Sem vizinha (ou com a
+  face engolida), a borda volta a `0` e `comprimento`.
+  O **piso** e a **laje** vão das bordas mais a folga (6 x escala): de dentro, de 75 - 300 a 3925 + 300
+  (escala 50); de fora, de -75 - 300 a 4075 + 300. Os **vãos** continuam medidos no eixo (`h` do
+  vão não muda com a face). A **cota e o desenho à mão antigos** ligados à ponta da parede ficam onde
+  estavam: a mudança não os move sozinha.
 - **D10. Corte simples** por um plano vertical que passa por dois pontos da planta. Só aparece o que o
   plano **corta**: paredes (contorno grosso e hachura; onde o plano passa por uma abertura sobram a
   **soleira** e a **verga**), móveis (contorno), piso e laje. O que está além do plano não é desenhado.
@@ -1742,7 +1753,8 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   várias paredes alinhadas, o comprimento externo de cada uma; **total** = comprimento externo (da
   parede, ou da fachada toda). A **espessura** é uma cota atravessando a parede no meio (não sai se o
   meio cai num vão). Móvel: largura (do lado da frente) e profundidade (do lado direito). Elevação:
-  em cima os vãos e o comprimento, à esquerda soleira/altura/verga e a altura da parede, embaixo a
+  em cima os vãos e o comprimento (**comprimento da face vista**, de borda a borda da face; uma borda que
+  cai estritamente dentro de um vão não entra na cadeia dos vãos), à esquerda soleira/altura/verga e a altura da parede, embaixo a
   largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
   superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
   os pontos são interseções do plano com o objeto, não pontos do objeto).

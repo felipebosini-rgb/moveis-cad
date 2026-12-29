@@ -3488,3 +3488,33 @@ fn vao_sem_medida_valida_nao_recorta_e_nao_inventa() {
     assert_eq!(com(900.0, 2100.0, 0.0), vec![[500.0, 1400.0, 0.0, 2100.0]]);
     assert_eq!(com(900.0, 3000.0, 0.0), vec![[500.0, 1400.0, 0.0, 2700.0]]);
 }
+
+#[test]
+fn chapa_800_por_600_com_dois_triangulos_que_se_cruzam_e_um_losango_tem_malha_fechada() {
+    // Chapa 800 × 600. Triângulo (400,0)(800,0)(800,300) e triângulo (800,100)(800,600)(300,600):
+    // as hipotenusas se cruzam em (4800/7, 1500/7), e a parte comum mede 80000/7 mm² (triângulo de
+    // base 800/7 e altura 200). Área de cada um: 60 000 e 125 000 mm². Losango de centro (150, 450)
+    // e meia diagonal 60 mm: 2 × 60 × 60 = 7 200 mm², longe dos triângulos. Área de cima:
+    // 480 000 − (60 000 + 125 000 − 80 000/7) − 7 200 = 299 228,571 mm².
+    let recortes = vec![
+        (vec![(400.0, 0.0), (800.0, 0.0), (800.0, 300.0)], false),
+        (vec![(800.0, 100.0), (800.0, 600.0), (300.0, 600.0)], false),
+        (
+            vec![
+                (150.0, 390.0),
+                (210.0, 450.0),
+                (150.0, 510.0),
+                (90.0, 450.0),
+            ],
+            false,
+        ),
+    ];
+    let projeto = projeto_com_chanfros(800.0, 600.0, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    let esperada = 480_000.0 - (60_000.0 + 125_000.0 - 80_000.0 / 7.0) - 7_200.0;
+    assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
+}

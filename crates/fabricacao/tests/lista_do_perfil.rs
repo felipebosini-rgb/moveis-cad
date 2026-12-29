@@ -1089,25 +1089,39 @@ fn fb025_borda_com_as_duas_colunas_da_borda_so_cobre_a_peca_com_uma_borda() {
         pecas_do_projeto(&duas, &perfil)[0].bordas_inclinadas.len(),
         2
     );
+    // O triângulo do meio da borda (x = 400) não é canto cortado: a borda que se perde e o recorte
+    // avisam, os dois com a peça.
     let avisos = achados(&duas, &perfil, "FB025");
-    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert_eq!(avisos.len(), 2, "{avisos:?}");
+    let numero = pecas_do_projeto(&duas, &perfil)[0].numero.clone();
+    let da_recorte: Vec<_> = avisos
+        .iter()
+        .filter(|v| v.mensagem.contains("o aviso de recorte"))
+        .collect();
+    assert_eq!(da_recorte.len(), 1, "{avisos:?}");
     assert!(
-        avisos[0].mensagem.contains("de 1 peça(s)"),
+        da_recorte[0].mensagem.contains(&numero),
         "{}",
-        avisos[0].mensagem
+        da_recorte[0].mensagem
     );
+    let da_borda: Vec<_> = avisos
+        .iter()
+        .filter(|v| v.mensagem.contains("borda inclinada"))
+        .collect();
+    assert_eq!(da_borda.len(), 1, "{avisos:?}");
+    let borda = da_borda[0];
     assert!(
-        avisos[0].mensagem.contains("borda inclinada"),
+        borda.mensagem.contains("de 1 peça(s)"),
         "{}",
-        avisos[0].mensagem
+        borda.mensagem
     );
     // Com as duas colunas presentes, o aviso não diz que falta a coluna que já está lá: diz que elas
     // levam só a maior e pede a BordaInclinada.
     assert!(
-        avisos[0].mensagem.contains("a coluna BordaInclinada")
-            && avisos[0].mensagem.contains("levam só a maior borda"),
+        borda.mensagem.contains("a coluna BordaInclinada")
+            && borda.mensagem.contains("levam só a maior borda"),
         "{}",
-        avisos[0].mensagem
+        borda.mensagem
     );
     // Só uma das duas colunas não basta: a peça com uma borda também avisa.
     let so_uma_coluna = com_colunas(vec![comprimento(), fita()]);
@@ -2030,9 +2044,10 @@ fn aviso_de_recorte(proj: &Projeto, com_borda: bool, mut perfil: Perfil) -> Vec<
 }
 
 #[test]
-fn fb025_disco_com_fita_so_sai_no_recorte_quando_a_lista_nao_leva_a_borda() {
-    // O disco tem quatro arcos com fita: não é só chanfro. Sem a coluna BordaInclinada, a borda
-    // dele já o cita e o recorte não o repete; com ela, a lista não leva a borda e o recorte avisa.
+fn fb025_disco_com_fita_sai_no_recorte_com_e_sem_a_coluna_da_borda() {
+    // O disco tem quatro arcos com fita: não é só chanfro, então o recorte avisa a peça com e sem a
+    // coluna BordaInclinada. Com a coluna, a lista leva a borda; sem ela, a borda inclinada também
+    // cita a peça (o achado da borda), e o recorte avisa mesmo assim.
     let disco = vec![
         canto_do_disco_com_fita((0.0, 0.0), 180.0, 270.0),
         canto_do_disco_com_fita((800.0, 0.0), 270.0, 360.0),
@@ -2040,7 +2055,10 @@ fn fb025_disco_com_fita_so_sai_no_recorte_quando_a_lista_nao_leva_a_borda() {
         canto_do_disco_com_fita((0.0, 800.0), 90.0, 180.0),
     ];
     let (proj, numero) = projeto_com_chapa_de_teste(disco, false);
-    assert!(numeros_do_aviso_de_recorte(&proj, false).is_empty());
+    assert_eq!(
+        numeros_do_aviso_de_recorte(&proj, false),
+        vec![numero.clone()]
+    );
     assert_eq!(numeros_do_aviso_de_recorte(&proj, true), vec![numero]);
 }
 
@@ -2053,9 +2071,9 @@ fn fb025_canto_diagonal_com_fita_nunca_repete_no_recorte() {
 }
 
 #[test]
-fn fb025_peca_com_chanfro_e_furo_so_sai_no_recorte_quando_a_lista_nao_leva_a_borda() {
+fn fb025_peca_com_chanfro_e_furo_sai_no_recorte_com_e_sem_a_coluna_da_borda() {
     // O chanfro com fita, mais um furo que atravessa (recorte interno de 4 arestas): o furo não é
-    // chanfro. Sem a coluna BordaInclinada a borda já cita a peça; com ela, o recorte avisa.
+    // chanfro, então a peça avisa no recorte com e sem a coluna BordaInclinada.
     let furo = Usinagem::Recorte {
         contorno: vec![
             Ponto2::novo(mm(300.0), mm(300.0)),
@@ -2067,7 +2085,10 @@ fn fb025_peca_com_chanfro_e_furo_so_sai_no_recorte_quando_a_lista_nao_leva_a_bor
         fita: None,
     };
     let (proj, numero) = projeto_com_chapa_de_teste(vec![chanfro_com_fita(), furo], false);
-    assert!(numeros_do_aviso_de_recorte(&proj, false).is_empty());
+    assert_eq!(
+        numeros_do_aviso_de_recorte(&proj, false),
+        vec![numero.clone()]
+    );
     assert_eq!(numeros_do_aviso_de_recorte(&proj, true), vec![numero]);
 }
 

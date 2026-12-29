@@ -1467,3 +1467,67 @@ fn canto_diagonal_com_fita_no_croqui_tem_a_diagonal_grossa() {
     assert!(perto((x1 - x2).abs(), 100.0 * escala), "{:?}", grossos[0]);
     assert!(perto((y1 - y2).abs(), 100.0 * escala), "{:?}", grossos[0]);
 }
+
+/// Peça de 699 x 499 mm de corte (chapa de 700 x 500 com fita de 1 mm em C1 e L1, descontada), com
+/// um recorte de fita no canto (0, 0) que, em coordenadas de corte, vai de (-1, -1) a (99, -1) e a
+/// (-1, 69) mm. Montada à mão com o que `pecas_do_projeto` daria.
+fn peca_com_diagonal_com_fita() -> PecaFabricacao {
+    let mut p = peca("A-01-01", "Base");
+    p.comprimento_corte = mm(699.0);
+    p.largura_corte = mm(499.0);
+    p.fitas.c1 = fita();
+    p.fitas.l1 = fita();
+    p.so_tem_chanfro = true;
+    p.usinagens = vec![Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(-1.0), mm(-1.0)),
+            Ponto2::novo(mm(99.0), mm(-1.0)),
+            Ponto2::novo(mm(-1.0), mm(69.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: Some(id::<Material>(9)),
+    }];
+    p
+}
+
+#[test]
+fn diagonal_com_fita_no_croqui_sai_grossa_com_o_arredondamento_do_micrometro() {
+    // O cruzamento da diagonal sai arredondado ao µm, então o meio do trecho fica a até 2 µm da reta
+    // e não exatamente nela. A diagonal tem de sair com traço de 2,0 (hoje sai 0,4).
+    let d = desenho(&gerar(&perfil(), &[peca_com_diagonal_com_fita()], false), 0);
+    let diagonais: Vec<_> = d
+        .tracos
+        .iter()
+        .filter(|t| (t.1 - t.3).abs() > 1.0 && (t.2 - t.4).abs() > 1.0)
+        .collect();
+    assert_eq!(diagonais.len(), 1, "{:?}", d.tracos);
+    assert!(perto(diagonais[0].0, 2.0), "{:?}", diagonais[0]);
+}
+
+#[test]
+fn aresta_sem_fita_a_0_1_mm_da_diagonal_com_fita_continua_fina() {
+    // Um segundo recorte, sem fita, com a hipotenusa paralela à da diagonal e deslocada 0,07 mm em x
+    // e em y (quase 0,1 mm perpendicular). Ele tem de sair fino: o limite de 2 µm não o puxa.
+    let mut p = peca_com_diagonal_com_fita();
+    p.usinagens.push(Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(-0.93), mm(-0.93)),
+            Ponto2::novo(mm(99.07), mm(-0.93)),
+            Ponto2::novo(mm(-0.93), mm(69.07)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    });
+    let d = desenho(&gerar(&perfil(), &[p], false), 0);
+    let diagonais: Vec<_> = d
+        .tracos
+        .iter()
+        .filter(|t| (t.1 - t.3).abs() > 1.0 && (t.2 - t.4).abs() > 1.0)
+        .collect();
+    assert!(!diagonais.is_empty(), "{:?}", d.tracos);
+    assert!(
+        diagonais.iter().all(|t| perto(t.0, 0.4)),
+        "a aresta sem fita saiu grossa: {:?}",
+        d.tracos
+    );
+}

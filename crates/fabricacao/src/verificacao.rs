@@ -1218,20 +1218,19 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
             .map(|p| p.numero.as_str())
             .collect()
     };
-    // Sem a coluna de observação, a peça com recorte perde o aviso "com recorte: ver desenho". Ficam
-    // de fora a peça já citada no achado da borda inclinada e a que tem borda inclinada e só recorte
-    // chanfro (o canto diagonal): a borda a cobre. Com a coluna BordaInclinada, a lista não leva a
-    // borda, então o disco com fita e a peça com chanfro e furo saem aqui (o recorte curvo e o furo
-    // não são chanfro).
+    // Sem a coluna de observação, a peça com recorte perde o aviso "com recorte: ver desenho". Fica
+    // de fora só a peça que tem borda inclinada e só recorte chanfro (o canto diagonal): a borda a
+    // cobre, com ou sem a coluna BordaInclinada. Qualquer outro recorte (disco com fita, peça com
+    // chanfro e furo) avisa aqui: o achado da borda pode citar a peça, mas não tira o aviso do
+    // recorte, que é o dado que a lista perde.
     let com_recorte: Vec<&str> = if tem(CampoColuna::Observacao) {
         Vec::new()
     } else {
         pecas
             .iter()
             .filter(|p| {
-                let citada_na_borda = com_borda.contains(&p.numero.as_str());
                 let so_chanfro = !p.bordas_inclinadas.is_empty() && p.so_tem_chanfro;
-                p.tem_recorte() && !citada_na_borda && !so_chanfro
+                p.tem_recorte() && !so_chanfro
             })
             .map(|p| p.numero.as_str())
             .collect()

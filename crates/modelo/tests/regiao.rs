@@ -546,8 +546,9 @@ fn linhas_disco_de_216_lados_pelos_quatro_cantos_sao_216() {
 #[test]
 fn linhas_disco_com_furo_de_72_lados_sao_288() {
     let mut contornos = chapa_com_quatro_cantos();
-    // Furo de 100 mm no centro (o contorno fecha no próprio ponto de partida).
-    contornos.push(arco(400_000.0, 400_000.0, 100_000.0, 0.0, 360.0, 72));
+    // Furo de 100 mm de diâmetro (raio 50 mm) no centro (o contorno fecha no próprio ponto de partida).
+    // Conta: o contorno da chapa dá 216 trechos e o furo de 72 lados dá 72; 216 + 72 = 288.
+    contornos.push(arco(400_000.0, 400_000.0, 50_000.0, 0.0, 360.0, 72));
     let linhas = linhas_da_regiao(&contornos, dentro_sem_recortes);
     assert_eq!(linhas.len(), 288);
 }

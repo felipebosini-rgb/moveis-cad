@@ -3566,3 +3566,20 @@ fn chapa_800_por_600_com_dois_triangulos_que_se_cruzam_e_um_losango_tem_malha_fe
     let esperada = 480_000.0 - (60_000.0 + 125_000.0 - 80_000.0 / 7.0) - 7_200.0;
     assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
 }
+
+#[test]
+fn quina_do_chanfro_na_montagem_mostra_as_cinco_quinas_da_chapa_sem_contorno_livre() {
+    // Chapa de 800 x 600 com um chanfro no canto (0, 0), de 600 x 100 mm. O contorno tem cinco
+    // vértices, e a chapa sem contorno livre mostra todas as quinas. A hipotenusa gira 9,46 graus
+    // numa ponta, abaixo do limite das quinas; por isso só a conta da montagem (`tem_contorno_livre`)
+    // deixa as cinco arestas verticais.
+    let projeto = projeto_com_chanfros(
+        800.0,
+        600.0,
+        &[(vec![(0.0, 0.0), (600.0, 0.0), (0.0, 100.0)], false)],
+        false,
+    );
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    assert_eq!(arestas_verticais(&cena.objetos[0].malha), 5);
+}

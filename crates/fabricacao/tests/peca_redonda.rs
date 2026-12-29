@@ -425,6 +425,28 @@ fn gcode_da_peca_a_sai_sem_erro_e_o_contorno_fica_a_403_mm() {
         aproximacao <= 10 && saida <= 10,
         "aproximação {aproximacao} e saída {saida} pontos (no máximo 10 e 10)"
     );
+    // O furo de 100 mm é aberto em várias passadas, então o critério não é o do contorno: nenhum
+    // corte no fundo a menos de 100 mm do centro passa de 47,07 mm (a fresa não entra na peça), e
+    // pelo menos 72 ficam a 47,00 ± 0,07 mm.
+    let no_furo: Vec<f64> = cortes
+        .iter()
+        .filter(|k| k.2 == fundo)
+        .map(|k| distancia((k.0, k.1), c))
+        .filter(|&d| d < 100.0)
+        .collect();
+    let maior = no_furo.iter().copied().fold(0.0_f64, f64::max);
+    assert!(
+        maior <= 47.07,
+        "corte no fundo a {maior:.3} mm do centro (no máximo 47,07)"
+    );
+    let no_raio_do_furo = no_furo
+        .iter()
+        .filter(|&&d| (d - 47.0).abs() <= 0.07)
+        .count();
+    assert!(
+        no_raio_do_furo >= 72,
+        "pontos no furo a 47,00 ± 0,07 mm: {no_raio_do_furo} (esperado pelo menos 72)"
+    );
 }
 
 /// Prova 5: nada de CH003 (qualquer nível) e nenhum FB de nível `Erro` sai na peça A, somando a

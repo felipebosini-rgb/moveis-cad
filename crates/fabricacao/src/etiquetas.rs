@@ -58,8 +58,8 @@
 //! pelas travas ([`crate::Saidas::furacao_na_etiqueta`]). Quando as travas (`FB004`, `FB005`,
 //! `FB009`, `FB014`) a bloqueiam, a etiqueta sai sem furos e com a linha "furação não
 //! liberada" nas peças que têm furo (com ou sem croqui). Furo fora do contorno de corte não se
-//! desenha (não se empurra para a borda): a etiqueta diz "furo fora do contorno". Rasgo,
-//! rasgo e rebaixo não se desenham (ficam no DXF), **exceto** o que o perfil manda para a bancada (face que
+//! desenha (não se empurra para a borda): a etiqueta diz "furo fora do contorno". Rasgo e
+//! rebaixo não se desenham (ficam no DXF), **exceto** o que o perfil manda para a bancada (face que
 //! a máquina não usina, furo de borda sem máquina): isso vai na linha "Bancada: ..." (o `FB006`).
 //! O recorte sai no croqui como o contorno da peça (a chapa menos os recortes), com a fita grossa
 //! no trecho que a tem.
@@ -930,9 +930,12 @@ fn desenhar_contorno_com_recorte(
     t.pagina.largura_do_traco(0.4);
 }
 
-/// Se o trecho `a`-`b` (µm) fica sobre a aresta `p`-`q` do recorte: o meio do trecho está na reta
-/// da aresta e dentro dela. Conta com o dobro das coordenadas (o meio sai inteiro) e em `i128`, que
-/// o produto com coordenadas no limite da `Medida` passa de `i64`. Aresta de comprimento zero não serve.
+/// Se o trecho `a`-`b` (µm) fica sobre a aresta `p`-`q` do recorte: o meio do trecho está a até 2 µm
+/// da reta da aresta e dentro dela. A tolerância é do arredondamento ao µm do cruzamento
+/// (`linhas_da_regiao`). Conta com o dobro das coordenadas (o meio sai inteiro): com
+/// `cruz = dx·my − dy·mx`, a distância em µm é `|cruz| / (2·√(dx²+dy²))`, então a condição é
+/// `cruz² ≤ 4²·(dx²+dy²)`. Em `i128`; se a conta estoura, compara em `f64`. Aresta de comprimento
+/// zero não serve.
 fn trecho_sobre_aresta(a: [i64; 2], b: [i64; 2], p: [i64; 2], q: [i64; 2]) -> bool {
     let m = [
         i128::from(a[0]) + i128::from(b[0]),
@@ -943,8 +946,13 @@ fn trecho_sobre_aresta(a: [i64; 2], b: [i64; 2], p: [i64; 2], q: [i64; 2]) -> bo
     let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
     let (mx, my) = (m[0] - p[0], m[1] - p[1]);
     let no_comprimento = dx != 0 || dy != 0;
-    let na_reta = dx * my - dy * mx == 0;
-    let dentro = (0..=dx * dx + dy * dy).contains(&(dx * mx + dy * my));
+    let comprimento2 = dx * dx + dy * dy;
+    let cruz = dx * my - dy * mx;
+    let na_reta = match (cruz.checked_mul(cruz), comprimento2.checked_mul(16)) {
+        (Some(cruz2), Some(limite)) => cruz2 <= limite,
+        _ => (cruz as f64).abs() <= 4.0 * (comprimento2 as f64).sqrt(),
+    };
+    let dentro = (0..=comprimento2).contains(&(dx * mx + dy * my));
     no_comprimento && na_reta && dentro
 }
 

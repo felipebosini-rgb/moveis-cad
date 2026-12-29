@@ -4722,3 +4722,12 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   Testes: `marcenaria_ficha.rs` (peças estreita, travessa e de 60 x 60 no teste de sobreposição; letra de furo fora dos
   rasgos da Base e da travessa a 1:5 e 1:10; C2 da peça estreita). Na peça de 60 x 60 a 1:10 nenhum lugar cabe inteiro na
   face, e a conferência de letra dentro da face é dispensada só para ela nessa escala.
+
+### Nome da fachada (A7)
+
+- **Regra:** o nome da fachada é o lado que ela mostra, a direção oposta ao olhar. `olhando_para: Sul` é "Fachada Norte"; `Norte` é "Fachada Sul"; `Oeste` é "Fachada Leste"; `Leste` é "Fachada Oeste". Quem olha para o sul vê a parede norte. O campo gravado `TipoDaVista::Fachada { olhando_para }` não mudou de sentido nem de formato: só o nome escrito. A função é `vistas::nome_da_fachada` (`crates/cad2d/src/vistas/arquitetura.rs`). O título no desenho segue o nome ("FACHADA NORTE" na folha "Fachada Norte").
+- **Elevação de cômodo** ("Elevação Norte") continua sendo o olhar.
+- **Ordem das folhas do caderno:** Norte, Sul, Leste, Oeste pelo nome. O primeiro é `olhando_para: Sul`.
+- **Nome sugerido no editor:** `nome_padrao_da_vista` usa o mesmo nome.
+- **Nome antigo em folha editada:** o programa antigo gravava "Fachada X" com o olhar em X. Na regeneração, uma folha preservada (editada) que ainda usa esse nome gera o aviso `A folha «…», editada à mão, usa o nome antigo: ela mostra o lado …. Confira o nome dela.`, uma vez por folha. O nome da folha não muda. Folha feita à mão fora do caderno não recebe aviso. A tela mostra os avisos da aplicação em `crates/app/src/saidas_arquitetura_ui.rs`.
+- **Testes:** `crates/cad2d/tests/fachada_nome.rs` (porta só na parede norte, título, regeneração a partir de nomes antigos, aviso uma vez) e `crates/editor/tests/fachada_nome.rs` (nome sugerido e elevação).

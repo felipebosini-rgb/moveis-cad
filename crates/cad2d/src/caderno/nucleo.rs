@@ -439,6 +439,60 @@ fn sai_na_regeneracao(
             || nomes_do_plano.contains(&prancha.nome))
 }
 
+/// O nome que o programa antigo dava à fachada: "Fachada" com a direção do olhar (`olhando_para: Norte`
+/// era "Fachada Norte", que mostra o lado sul). Só serve para achar o nome antigo nas folhas preservadas.
+fn direcao_do_nome_antigo(olhar: modelo::DirecaoCardeal) -> &'static str {
+    match olhar {
+        modelo::DirecaoCardeal::Norte => "Norte",
+        modelo::DirecaoCardeal::Sul => "Sul",
+        modelo::DirecaoCardeal::Leste => "Leste",
+        modelo::DirecaoCardeal::Oeste => "Oeste",
+    }
+}
+
+/// O aviso das folhas do caderno que a regeneração preserva (editadas à mão) e que ainda usam o nome
+/// antigo de fachada: o nome da folha ou o da vista é "Fachada X", com X igual ao olhar. Um aviso por folha.
+/// A folha não muda de nome; a pessoa confere.
+fn avisos_do_nome_antigo_da_fachada(
+    projeto: &Projeto,
+    tipo: TipoDeCaderno,
+    nomes_do_plano: &BTreeSet<String>,
+) -> Vec<String> {
+    let vista = projeto.vista();
+    let vistas_por_prancha = vistas_das_pranchas(vista);
+    let mut avisos = Vec::new();
+    for (id, _num, automatica, mudou) in classificar_pranchas(vista, tipo) {
+        let Some(p) = projeto.pranchas().obter(id) else {
+            continue;
+        };
+        if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano, tipo)
+            || caderno_da_prancha(&p.carimbo) != Some(tipo)
+        {
+            continue;
+        }
+        let olhar_antigo = vistas_por_prancha
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .find_map(|v| {
+                let def = projeto.vistas().obter(*v)?;
+                let modelo::TipoDaVista::Fachada { olhando_para } = def.tipo else {
+                    return None;
+                };
+                let velho = format!("Fachada {}", direcao_do_nome_antigo(olhando_para));
+                (p.nome == velho || def.nome == velho).then_some(olhando_para)
+            });
+        if let Some(olhar) = olhar_antigo {
+            avisos.push(format!(
+                "A folha «{}», editada à mão, usa o nome antigo: ela mostra o lado {}. Confira o nome dela.",
+                p.nome,
+                crate::vistas::nome_da_fachada(olhar).to_lowercase(),
+            ));
+        }
+    }
+    avisos
+}
+
 /// Os números das pranchas de um plano: o que cada prancha do plano vai levar (na ordem do plano) e os
 /// números das pranchas do mesmo caderno que ficam (preservadas). Quem decide os números é
 /// [`numeros_planejados`]; `aplicar_caderno` e o índice dos móveis usam os mesmos.
@@ -676,6 +730,7 @@ where
     let nomes_do_plano: BTreeSet<String> =
         plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
     let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, tipo, &nomes_do_plano);
+    let avisos_do_nome_antigo = avisos_do_nome_antigo_da_fachada(projeto, tipo, &nomes_do_plano);
     // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
     let edicoes_do_plano: BTreeMap<String, EdicoesDoCarimbo> = pranchas_que_saem
         .iter()
@@ -1014,7 +1069,12 @@ where
             pranchas_preservadas,
             pranchas_de_versao_anterior: de_versao_anterior,
             pendencias: plano.pendencias.clone(),
-            avisos: plano.avisos.clone(),
+            avisos: plano
+                .avisos
+                .iter()
+                .cloned()
+                .chain(avisos_do_nome_antigo)
+                .collect(),
         },
         registro,
     ))

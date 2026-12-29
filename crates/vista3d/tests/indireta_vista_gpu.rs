@@ -878,11 +878,17 @@ fn depois_de_completar_o_teto_mexer_a_camera_e_parar_volta_a_acumular() {
     );
     confere_estado_e_amostras(&r);
     // E chega ao teto outra vez, com o estado sempre igual às amostras (M3).
-    let mut quadros = 0;
-    while r.pede_novo_quadro() && quadros < 100 {
+    // O laço espera pelo relógio, não por um número de quadros: a mistura dura 300 ms de relógio,
+    // e em placa rápida 100 quadros acabam antes disso.
+    let limite = Instant::now() + Duration::from_secs(120);
+    while r.pede_novo_quadro() {
         quadro(&mut r, &outra, &o);
         confere_estado_e_amostras(&r);
-        quadros += 1;
+        assert!(
+            Instant::now() < limite,
+            "não terminou em 120 s: {:?}",
+            r.estado_da_indireta()
+        );
     }
     assert_eq!(
         r.estado_da_indireta(),

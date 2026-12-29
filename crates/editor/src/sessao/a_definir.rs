@@ -250,10 +250,18 @@ impl Sessao {
             .collect();
         // Quadro velho da arquitetura: uma linha sem objeto, como as pendências sem objeto (ver `quadros_velhos`).
         // O índice dos móveis não entra aqui: é da marcenaria.
+        let arquitetura: Vec<_> = projeto
+            .vista()
+            .pranchas_em_ordem()
+            .into_iter()
+            .filter(|(_, p)| {
+                caderno::caderno_da_prancha(&p.carimbo) == Some(caderno::TipoDeCaderno::Arquitetura)
+            })
+            .map(|(id, _)| id)
+            .collect();
         linhas.extend(
-            caderno::quadros_velhos(projeto)
+            caderno::quadros_velhos_de(projeto, &arquitetura)
                 .into_iter()
-                .filter(|q| q.quadro != caderno::QuadroDoCaderno::IndiceDosMoveis)
                 .map(|q| LinhaADefinir {
                     pendencia: Pendencia {
                         tipo: TipoDePendencia::QuadroDesatualizado,

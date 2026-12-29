@@ -12,6 +12,7 @@ use cad2d::caderno::{
 };
 use cad2d::prancha::{CacheDeVistas, IdentidadeDoProjeto, VersaoDoModelo};
 use editor::Sessao;
+use editor::prancha::saida::preparar_impressao;
 use editor::prancha::saida::{
     ComoSai, OrigemDoAviso, PedidoDeExportacao, Quais, gerar_dxfs, gerar_pdfs,
 };
@@ -124,16 +125,27 @@ fn folha_sem_pendencia_citada_sai_com_a_frase_de_outras_folhas() {
         .map(|(id, _)| id)
         .expect("há uma folha da arquitetura que nenhuma pendência cita");
     let saida = gerar_dxfs(&projeto, &pedido(Quais::Marcadas(vec![nao_citada]))).expect("exportar");
+    // No DXF não há selo: a frase termina em "em outras folhas.".
+    let total = pendencias.len();
+    let esperado = if total == 1 {
+        "O caderno da arquitetura tem 1 pendência em outras folhas.".to_owned()
+    } else {
+        format!("O caderno da arquitetura tem {total} pendências em outras folhas.")
+    };
     assert!(
         saida
             .avisos
             .iter()
-            .any(|a| a.origem == OrigemDoAviso::Caderno
-                && a.mensagem.starts_with("O caderno da arquitetura tem ")
-                && a.mensagem
-                    .contains("em outras folhas; por isso estas saem com CONFERIR.")),
-        "{:?}",
+            .any(|a| a.origem == OrigemDoAviso::Caderno && a.mensagem == esperado),
+        "{esperado}: {:?}",
         saida.avisos
+    );
+    assert!(
+        !saida
+            .avisos
+            .iter()
+            .any(|a| a.mensagem.contains("por isso estas saem com CONFERIR")),
+        "o DXF não tem selo"
     );
 }
 
@@ -265,9 +277,9 @@ fn mais_de_vinte_pendencias_resumem_o_resto_com_a_frase_exata() {
     assert_eq!(listadas, 20, "vinte pendências listadas");
     let resto = total - 20;
     let esperado = if resto == 1 {
-        "E mais 1 pendência do caderno.".to_owned()
+        "E mais 1 pendência do caderno da arquitetura.".to_owned()
     } else {
-        format!("E mais {resto} pendências do caderno.")
+        format!("E mais {resto} pendências do caderno da arquitetura.")
     };
     assert!(
         saida.avisos.iter().any(|a| a.mensagem == esperado),
@@ -367,4 +379,152 @@ fn painel_a_definir_mostra_o_quadro_velho_e_so_com_ele() {
     assert_eq!(linha.pendencia.descricao, velho.mensagem());
     assert_eq!(linha.pendencia.prancha, velho.nome_da_prancha);
     assert!(!linha.selecionavel);
+}
+
+/// PDF: a frase de "em outras folhas" leva "por isso estas saem com CONFERIR." (o PDF tem selo).
+#[test]
+fn pdf_de_folha_sem_pendencia_citada_diz_que_sai_com_conferir() {
+    let projeto = casa_com_caderno();
+    let pendencias = pendencias_do_caderno(&projeto, TipoDeCaderno::Arquitetura);
+    let nao_citada = projeto
+        .vista()
+        .pranchas_em_ordem()
+        .into_iter()
+        .find(|(_, p)| {
+            cad2d::caderno::caderno_da_prancha(&p.carimbo) == Some(TipoDeCaderno::Arquitetura)
+                && !pendencias
+                    .iter()
+                    .any(|pd| pd.prancha.split(", ").any(|n| n == p.nome))
+        })
+        .map(|(id, _)| id)
+        .expect("uma folha da arquitetura que nenhuma pendência cita");
+    let total = pendencias.len();
+    let esperado = if total == 1 {
+        "O caderno da arquitetura tem 1 pendência em outras folhas; por isso estas saem com CONFERIR."
+            .to_owned()
+    } else {
+        format!(
+            "O caderno da arquitetura tem {total} pendências em outras folhas; por isso estas saem com CONFERIR."
+        )
+    };
+    let saida = gerar_pdfs(
+        &projeto,
+        VersaoDoModelo::nova(IdentidadeDoProjeto::de_numero(1), 1),
+        &mut CacheDeVistas::novo(),
+        &[],
+        &pedido(Quais::Marcadas(vec![nao_citada])),
+        None,
+    )
+    .expect("pdf");
+    assert!(
+        saida
+            .avisos
+            .iter()
+            .any(|a| a.origem == OrigemDoAviso::Caderno && a.mensagem == esperado),
+        "{esperado}: {:?}",
+        saida.avisos
+    );
+}
+
+/// PDF: quadro de esquadrias velho sai com a mensagem exata.
+#[test]
+fn pdf_lista_a_mensagem_exata_do_quadro_de_esquadrias_velho() {
+    let mut projeto = casa_com_caderno();
+    mudar_porta(&mut projeto);
+    let velho = quadros_velhos(&projeto)
+        .into_iter()
+        .find(|q| q.quadro == QuadroDoCaderno::Esquadrias)
+        .expect("o quadro de esquadrias está velho");
+    let saida = gerar_pdfs(
+        &projeto,
+        VersaoDoModelo::nova(IdentidadeDoProjeto::de_numero(1), 1),
+        &mut CacheDeVistas::novo(),
+        &[],
+        &pedido(Quais::Todas),
+        None,
+    )
+    .expect("pdf");
+    assert!(
+        saida.avisos.iter().any(|a| a.mensagem == velho.mensagem()),
+        "{}: {:?}",
+        velho.mensagem(),
+        saida.avisos.iter().map(|a| &a.mensagem).collect::<Vec<_>>()
+    );
+}
+
+/// Impressão: `preparar_impressao` devolve a lista de avisos, com o quadro velho da folha impressa.
+#[test]
+fn impressao_lista_o_quadro_de_esquadrias_velho() {
+    let mut projeto = casa_com_caderno();
+    mudar_porta(&mut projeto);
+    let velho = quadros_velhos(&projeto)
+        .into_iter()
+        .find(|q| q.quadro == QuadroDoCaderno::Esquadrias)
+        .expect("o quadro de esquadrias está velho");
+    let imp = preparar_impressao(
+        &projeto,
+        VersaoDoModelo::nova(IdentidadeDoProjeto::de_numero(1), 1),
+        &mut CacheDeVistas::novo(),
+        &[],
+        velho.prancha,
+        "2026-12-29",
+        (1, 1),
+        None,
+    )
+    .expect("impressão");
+    assert!(
+        imp.avisos.iter().any(|a| a.mensagem == velho.mensagem()),
+        "{}: {:?}",
+        velho.mensagem(),
+        imp.avisos.iter().map(|a| &a.mensagem).collect::<Vec<_>>()
+    );
+}
+
+/// Grava o projeto num `.axarq` numa pasta temporária e o reabre, como o programa faz ao salvar e abrir.
+fn gravar_e_reabrir(projeto: &Projeto) -> Projeto {
+    let pasta = std::env::temp_dir().join(format!(
+        "axiordos-a6b-{}-{}",
+        std::process::id(),
+        modelo::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&pasta).expect("pasta temporária");
+    let caminho = pasta.join("obra.axarq");
+    let mut doc =
+        arquivo::Documento::novo(projeto, arquivo::Configuracao::padrao()).expect("doc novo");
+    doc.salvar_como(&caminho, projeto).expect("salvar");
+    doc.fechar().expect("fechar o documento que gravou");
+    let aberto = match arquivo::Documento::abrir(&caminho, arquivo::Configuracao::padrao())
+        .expect("abrir")
+    {
+        arquivo::Abertura::Aberto(a) => a,
+        _ => panic!("esperava Abertura::Aberto"),
+    };
+    let reaberto = aberto.projeto;
+    aberto
+        .documento
+        .fechar()
+        .expect("fechar o documento aberto");
+    let _ = std::fs::remove_dir_all(&pasta);
+    reaberto
+}
+
+/// A6b, item 6: o caderno gravado e reaberto não acusa quadro velho; mudando a porta depois de reabrir, acusa.
+#[test]
+fn caderno_gravado_e_reaberto_nao_acusa_quadro_velho() {
+    let projeto = casa_com_caderno();
+    assert!(quadros_velhos(&projeto).is_empty(), "logo depois de gerar");
+    let mut reaberto = gravar_e_reabrir(&projeto);
+    assert!(
+        quadros_velhos(&reaberto).is_empty(),
+        "gravado e reaberto: {:?}",
+        quadros_velhos(&reaberto)
+    );
+    mudar_porta(&mut reaberto);
+    let velhos = quadros_velhos(&reaberto);
+    assert!(
+        velhos
+            .iter()
+            .any(|q| q.quadro == QuadroDoCaderno::Esquadrias),
+        "porta mudada depois de reabrir: {velhos:?}"
+    );
 }

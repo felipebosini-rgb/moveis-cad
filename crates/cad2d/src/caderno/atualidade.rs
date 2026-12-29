@@ -7,10 +7,10 @@
 
 use std::collections::HashSet;
 
-use modelo::{Desenho2D, DonoDesenho, Forma2D, Id, Prancha, Projeto, TipoDaVista};
+use modelo::{Desenho2D, Forma2D, Id, Prancha, Projeto, TipoDaVista};
 
+use super::gerar_quadros_arquitetura;
 use super::nucleo::{TipoDeCaderno, caderno_da_prancha, editadas_do_caderno};
-use super::{TipoDePendencia, gerar_quadros_arquitetura, pendencias_do_caderno};
 use crate::vistas::camadas;
 
 /// Os títulos dos quadros da arquitetura: o texto que começa cada quadro na folha.
@@ -115,18 +115,6 @@ fn editada_a_mao(
             == Some(super::ETIQUETA_EDITADO)
 }
 
-/// O desenho gravado da prancha, se ela tem um.
-fn desenho_da_prancha(projeto: &Projeto, prancha: Id<Prancha>) -> Option<&Desenho2D> {
-    projeto
-        .vista()
-        .desenhos()
-        .iter()
-        .find_map(|(_, d)| match d.dono {
-            DonoDesenho::Prancha { prancha: p } if p == prancha => Some(d),
-            _ => None,
-        })
-}
-
 /// Prancha de índice: a do caderno dos móveis que não tem nenhuma janela de detalhe de marcenaria. É a
 /// mesma regra de `pendencias_do_caderno_dos_moveis` (`vistas.is_empty()`); lá ela também escolhe a
 /// prancha que a pendência cita.
@@ -145,13 +133,18 @@ fn e_prancha_de_indice(projeto: &Projeto, desenho: Option<&Desenho2D>) -> bool {
     })
 }
 
-/// Uma prancha da arquitetura com quadros gravados: (prancha, nome, editada à mão, quadros).
-type ArqPrancha = (
-    Id<Prancha>,
-    String,
-    bool,
-    Vec<(QuadroDoCaderno, Vec<String>)>,
-);
+/// Uma prancha pedida que pode ter quadro velho: a da arquitetura com quadros gravados, ou a de índice.
+enum Candidata<'a> {
+    Arquitetura {
+        id: Id<Prancha>,
+        prancha: &'a Prancha,
+        quadros: Vec<(QuadroDoCaderno, Vec<String>)>,
+    },
+    Indice {
+        id: Id<Prancha>,
+        prancha: &'a Prancha,
+    },
+}
 
 /// Os quadros velhos do projeto, na ordem das pranchas.
 ///
@@ -161,15 +154,29 @@ type ArqPrancha = (
 /// Marcenaria: o índice dos móveis é velho quando as pendências do caderno dos móveis têm alguma
 /// `MovelMudou` (um móvel mudou ou foi apagado depois de gerar).
 pub fn quadros_velhos(projeto: &Projeto) -> Vec<QuadroVelho> {
-    let vista = projeto.vista();
-    let editadas_arq = editadas_do_caderno(vista, TipoDeCaderno::Arquitetura);
-    let editadas_mar = editadas_do_caderno(vista, TipoDeCaderno::Marcenaria);
+    let todas: Vec<Id<Prancha>> = projeto
+        .vista()
+        .pranchas_em_ordem()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    quadros_velhos_de(projeto, &todas)
+}
 
-    // (prancha, nome, editada, quadros gravados) da arquitetura, e (prancha, nome, editada) dos índices.
-    let mut arq: Vec<ArqPrancha> = Vec::new();
-    let mut indices: Vec<(Id<Prancha>, String, bool)> = Vec::new();
+/// Os quadros velhos só das pranchas pedidas, na ordem das pranchas do projeto. Id que não é prancha de
+/// caderno fica de fora. Só calcula o que as pedidas pedem: a referência do quadro da arquitetura só se
+/// alguma pedida tem quadro gravado; o índice só se alguma pedida é índice; as editadas só do caderno que
+/// aparece entre elas.
+pub fn quadros_velhos_de(projeto: &Projeto, pranchas: &[Id<Prancha>]) -> Vec<QuadroVelho> {
+    let vista = projeto.vista();
+    let pedidas: HashSet<Id<Prancha>> = pranchas.iter().copied().collect();
+
+    let mut candidatas: Vec<Candidata> = Vec::new();
     for (id, prancha) in vista.pranchas_em_ordem() {
-        let desenho = desenho_da_prancha(projeto, id);
+        if !pedidas.contains(&id) {
+            continue;
+        }
+        let desenho = vista.desenho_da_prancha(id).map(|(_, d)| d);
         match caderno_da_prancha(&prancha.carimbo) {
             Some(TipoDeCaderno::Arquitetura) => {
                 let Some(desenho) = desenho else {
@@ -183,71 +190,129 @@ pub fn quadros_velhos(projeto: &Projeto) -> Vec<QuadroVelho> {
                     .collect();
                 let quadros = quadros_da_folha(&textos);
                 if !quadros.is_empty() {
-                    arq.push((
+                    candidatas.push(Candidata::Arquitetura {
                         id,
-                        prancha.nome.clone(),
-                        editada_a_mao(prancha, &editadas_arq, id, TipoDeCaderno::Arquitetura),
+                        prancha,
                         quadros,
-                    ));
+                    });
                 }
             }
             Some(TipoDeCaderno::Marcenaria) if e_prancha_de_indice(projeto, desenho) => {
-                let editada = editada_a_mao(prancha, &editadas_mar, id, TipoDeCaderno::Marcenaria);
-                indices.push((id, prancha.nome.clone(), editada));
+                candidatas.push(Candidata::Indice { id, prancha });
             }
             Some(TipoDeCaderno::Marcenaria) | None => {}
         }
     }
 
-    let mut velhos = Vec::new();
+    let tem_arquitetura = candidatas
+        .iter()
+        .any(|c| matches!(c, Candidata::Arquitetura { .. }));
+    let tem_indice = candidatas
+        .iter()
+        .any(|c| matches!(c, Candidata::Indice { .. }));
 
-    if !arq.is_empty() {
-        // O quadro que o projeto gera agora, calculado uma vez e só se alguma folha tem quadro.
+    // O quadro que o projeto gera agora, calculado uma vez e só se alguma pedida tem quadro.
+    let ref_quadros = if tem_arquitetura {
         let referencia = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
-        let ref_quadros = quadros_da_folha(&textos_dos_quadros(referencia.modelo.iter()));
-        for (id, nome, editada, quadros) in arq {
-            for (quadro, conteudo) in quadros {
-                let confere = ref_quadros
-                    .iter()
-                    .find(|(q, _)| *q == quadro)
-                    .is_some_and(|(_, c)| *c == conteudo);
-                if !confere {
+        quadros_da_folha(&textos_dos_quadros(referencia.modelo.iter()))
+    } else {
+        Vec::new()
+    };
+    let editadas_arq = if tem_arquitetura {
+        editadas_do_caderno(vista, TipoDeCaderno::Arquitetura)
+    } else {
+        HashSet::new()
+    };
+    let indice_velho = tem_indice && super::marcenaria::indice_dos_moveis_velho(projeto);
+    let editadas_mar = if indice_velho {
+        editadas_do_caderno(vista, TipoDeCaderno::Marcenaria)
+    } else {
+        HashSet::new()
+    };
+
+    let mut velhos = Vec::new();
+    for candidata in candidatas {
+        match candidata {
+            Candidata::Arquitetura {
+                id,
+                prancha,
+                quadros,
+            } => {
+                let editada = editada_a_mao(prancha, &editadas_arq, id, TipoDeCaderno::Arquitetura);
+                for (quadro, conteudo) in quadros {
+                    let confere = ref_quadros
+                        .iter()
+                        .find(|(q, _)| *q == quadro)
+                        .is_some_and(|(_, c)| *c == conteudo);
+                    if !confere {
+                        velhos.push(QuadroVelho {
+                            prancha: id,
+                            nome_da_prancha: prancha.nome.clone(),
+                            quadro,
+                            editada,
+                        });
+                    }
+                }
+            }
+            Candidata::Indice { id, prancha } => {
+                if indice_velho {
                     velhos.push(QuadroVelho {
                         prancha: id,
-                        nome_da_prancha: nome.clone(),
-                        quadro,
-                        editada,
+                        nome_da_prancha: prancha.nome.clone(),
+                        quadro: QuadroDoCaderno::IndiceDosMoveis,
+                        editada: editada_a_mao(
+                            prancha,
+                            &editadas_mar,
+                            id,
+                            TipoDeCaderno::Marcenaria,
+                        ),
                     });
                 }
             }
         }
     }
-
-    if !indices.is_empty() {
-        let mudou_um_movel = pendencias_do_caderno(projeto, TipoDeCaderno::Marcenaria)
-            .iter()
-            .any(|p| p.tipo == TipoDePendencia::MovelMudou);
-        if mudou_um_movel {
-            for (id, nome, editada) in indices {
-                velhos.push(QuadroVelho {
-                    prancha: id,
-                    nome_da_prancha: nome,
-                    quadro: QuadroDoCaderno::IndiceDosMoveis,
-                    editada,
-                });
-            }
-        }
-    }
-
     velhos
 }
 
-/// As pranchas com quadro velho que não foram editadas à mão: são as que levam o selo da exportação por
-/// causa do quadro (a editada não leva, por causa do quadro).
-pub(super) fn pranchas_com_quadro_velho_nao_editado(projeto: &Projeto) -> HashSet<Id<Prancha>> {
-    quadros_velhos(projeto)
+/// As pranchas pedidas com quadro velho que não foram editadas à mão: são as que levam o selo da exportação
+/// por causa do quadro (a editada não leva, por causa do quadro).
+pub(super) fn pranchas_com_quadro_velho_nao_editado(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+) -> HashSet<Id<Prancha>> {
+    quadros_velhos_de(projeto, pranchas)
         .into_iter()
         .filter(|q| !q.editada)
         .map(|q| q.prancha)
         .collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Item 4 (A6b): todo título de quadro que `gerar_quadros_arquitetura` desenha (o texto da camada
+    /// `AX-QUADRO` com o alinhamento horizontal 1, o do título em `desenhar_tabela_quadro`) tem entrada em
+    /// `QuadroDoCaderno::de_titulo`. Se um quadro novo não entra ali, a conta de `quadros_da_folha` cai.
+    /// Usa o projeto vazio: os três quadros saem sempre, com ou sem cômodo.
+    #[test]
+    fn quadro_novo_tem_entrada_em_de_titulo() {
+        let projeto = Projeto::novo("Teste");
+        let gerado = gerar_quadros_arquitetura(&projeto, (35.0, 270.0), 1.0);
+        let titulos_desenhados = gerado
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::QUADRO)
+            .filter_map(|e| match &e.forma {
+                Forma2D::Texto(t) if t.alinhamento_h == 1 => Some(t.valor.clone()),
+                _ => None,
+            })
+            .count();
+        let reconhecidos = quadros_da_folha(&textos_dos_quadros(gerado.modelo.iter())).len();
+        assert!(titulos_desenhados > 0, "nenhum título de quadro desenhado");
+        assert_eq!(
+            reconhecidos, titulos_desenhados,
+            "quadro novo sem entrada em QuadroDoCaderno: inclua em de_titulo"
+        );
+    }
 }

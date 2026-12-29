@@ -183,7 +183,11 @@ struct Montada {
 /// Os avisos do caderno da saída: uma linha por quadro velho de folha exportada, e as pendências do caderno
 /// das folhas exportadas (ou, se nenhuma cita folha exportada, a frase que diz que estão em outras folhas).
 /// Recebe o projeto original, sem o selo da cópia de exportação. Vêm antes dos demais avisos.
-fn avisos_do_caderno(projeto: &Projeto, ids: &[Id<Prancha>]) -> Vec<AvisoDaSaida> {
+fn avisos_do_caderno(
+    projeto: &Projeto,
+    ids: &[Id<Prancha>],
+    sai_com_selo: bool,
+) -> Vec<AvisoDaSaida> {
     let mut avisos: Vec<AvisoDaSaida> = Vec::new();
     let mut empurrar = |prancha: Option<Id<Prancha>>, mensagem: String| {
         if !avisos.iter().any(|a| a.mensagem == mensagem) {
@@ -194,10 +198,8 @@ fn avisos_do_caderno(projeto: &Projeto, ids: &[Id<Prancha>]) -> Vec<AvisoDaSaida
             });
         }
     };
-    for q in cad2d::caderno::quadros_velhos(projeto) {
-        if ids.contains(&q.prancha) {
-            empurrar(Some(q.prancha), q.mensagem());
-        }
+    for q in cad2d::caderno::quadros_velhos_de(projeto, ids) {
+        empurrar(Some(q.prancha), q.mensagem());
     }
     let exportadas: Vec<(Id<Prancha>, &str)> = ids
         .iter()
@@ -232,22 +234,25 @@ fn avisos_do_caderno(projeto: &Projeto, ids: &[Id<Prancha>]) -> Vec<AvisoDaSaida
                 );
             }
         }
+        let quem = match tipo {
+            TipoDeCaderno::Arquitetura => "da arquitetura",
+            TipoDeCaderno::Marcenaria => "dos móveis",
+        };
         if citadas == 0 {
-            let quem = match tipo {
-                TipoDeCaderno::Arquitetura => "da arquitetura",
-                TipoDeCaderno::Marcenaria => "dos móveis",
-            };
             let texto = if total == 1 {
                 "1 pendência".to_owned()
             } else {
                 format!("{total} pendências")
             };
-            empurrar(
-                None,
+            // No PDF e na impressão a folha sai com o selo CONFERIR; no DXF não há selo, então a frase não diz isso.
+            let frase = if sai_com_selo {
                 format!(
                     "O caderno {quem} tem {texto} em outras folhas; por isso estas saem com CONFERIR."
-                ),
-            );
+                )
+            } else {
+                format!("O caderno {quem} tem {texto} em outras folhas.")
+            };
+            empurrar(None, frase);
         } else if citadas > LIMITE_DE_PENDENCIAS_NO_CADERNO {
             let resto = citadas - LIMITE_DE_PENDENCIAS_NO_CADERNO;
             let texto = if resto == 1 {
@@ -255,7 +260,7 @@ fn avisos_do_caderno(projeto: &Projeto, ids: &[Id<Prancha>]) -> Vec<AvisoDaSaida
             } else {
                 format!("{resto} pendências")
             };
-            empurrar(None, format!("E mais {texto} do caderno."));
+            empurrar(None, format!("E mais {texto} do caderno {quem}."));
         }
     }
     avisos
@@ -273,7 +278,7 @@ fn montar_todas(
     hoje: &str,
     avisos: &mut Vec<AvisoDaSaida>,
 ) -> Result<Vec<Montada>, String> {
-    avisos.extend(avisos_do_caderno(projeto, ids));
+    avisos.extend(avisos_do_caderno(projeto, ids, true));
     let opcoes = OpcoesDaPrancha {
         hoje: hoje.to_owned(),
         area_visivel: None,
@@ -561,7 +566,7 @@ pub fn gerar_dxfs(projeto: &Projeto, pedido: &PedidoDeExportacao) -> Result<Said
         hoje: pedido.hoje.clone(),
         ..OpcoesDoDxf::default()
     };
-    let mut avisos: Vec<AvisoDaSaida> = avisos_do_caderno(projeto, &ids);
+    let mut avisos: Vec<AvisoDaSaida> = avisos_do_caderno(projeto, &ids, false);
     let mut arquivos: Vec<ArquivoGerado> = Vec::new();
     let gerar = |grupo: &[Id<Prancha>],
                  nome: String,

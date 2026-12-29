@@ -1124,7 +1124,8 @@ pub(super) fn projeto_com_selo(projeto: &Projeto, pranchas: &[Id<Prancha>]) -> O
         .filter(|&t| !pendencias_do_caderno(projeto, t).is_empty())
         .collect();
     // Quadro velho não editado: leva o selo só a sua prancha (ver `atualidade`).
-    let com_quadro_velho = super::atualidade::pranchas_com_quadro_velho_nao_editado(projeto);
+    let com_quadro_velho =
+        super::atualidade::pranchas_com_quadro_velho_nao_editado(projeto, pranchas);
     let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
         .iter()
         .filter_map(|&id| {

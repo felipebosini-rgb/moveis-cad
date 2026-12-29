@@ -41,7 +41,7 @@ mod marcenaria;
 mod nucleo;
 pub use atualidade::{
     QuadroDoCaderno, QuadroVelho, TITULO_ACABAMENTOS, TITULO_AREAS, TITULO_ESQUADRIAS,
-    quadros_velhos,
+    quadros_velhos, quadros_velhos_de,
 };
 pub use logotipo::{
     ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
@@ -1364,7 +1364,7 @@ pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) ->
     let tipo = caderno_da_prancha(&p.carimbo).unwrap_or(TipoDeCaderno::Arquitetura);
     // Quadro velho que não foi editado à mão também leva o selo, só nesta prancha (ver `atualidade`).
     let quadro_velho =
-        atualidade::pranchas_com_quadro_velho_nao_editado(projeto).contains(&prancha);
+        atualidade::pranchas_com_quadro_velho_nao_editado(projeto, &[prancha]).contains(&prancha);
     Some(nucleo::selo_da_exportacao(
         &p.carimbo,
         !pendencias_do_caderno(projeto, tipo).is_empty() || quadro_velho,

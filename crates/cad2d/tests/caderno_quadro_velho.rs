@@ -7,14 +7,15 @@ mod casa_d7;
 use cad2d::caderno::{
     CAMPO_FASE_CADERNO, CARIMBO_PENDENCIA, DadosDoCarimboDoCaderno, OpcoesDoCaderno,
     OpcoesDoCadernoDosMoveis, QuadroDoCaderno, QuadroVelho, SelecaoDeMoveis, TipoDeCaderno,
-    TipoDePendencia, aplicar, aplicar_caderno_dos_moveis, gerar, gerar_caderno_dos_moveis,
-    gerar_quadros_arquitetura, marcar_prancha_editada, pendencias_do_caderno, quadros_velhos,
-    selo_da_prancha_na_exportacao,
+    TipoDePendencia, aplicar, aplicar_caderno_dos_moveis, caderno_da_prancha, gerar,
+    gerar_caderno_dos_moveis, gerar_quadros_arquitetura, marcar_prancha_editada,
+    pendencias_do_caderno, quadros_velhos, quadros_velhos_de, selo_da_prancha_na_exportacao,
 };
 use cad2d::vistas::camadas;
 use modelo::{
     Abertura, Ambiente, Chapa, Comodo, Desenho2D, DonoDesenho, Fase, Forma2D, Forro, Id,
     LadoReferencia, Medida, Movel, Nivel, Parede, Piso, PontoPlanta, Projeto, TipoAbertura,
+    TipoDaVista,
 };
 
 /// A casa-teste completa com o caderno da arquitetura gerado e aplicado.
@@ -662,4 +663,181 @@ fn folha_velha_marcada_como_editada_nao_leva_selo_por_causa_do_quadro() {
         Some(CARIMBO_PENDENCIA),
         "a marcada não leva o selo por causa do quadro"
     );
+}
+
+/// O desenho da prancha que mostra a janela de detalhe de marcenaria do móvel, se ela existe.
+fn desenho_da_folha_do_movel(p: &Projeto, movel: Id<Movel>) -> Option<Id<Desenho2D>> {
+    p.vista()
+        .desenhos()
+        .iter()
+        .filter(|(_, d)| matches!(d.dono, DonoDesenho::Prancha { .. }))
+        .find(|(_, d)| {
+            d.documento.folhas.iter().any(|f| {
+                f.entidades.iter().any(|e| match &e.forma {
+                    Forma2D::Janela(j) => j
+                        .vista
+                        .and_then(|v| p.obter(v))
+                        .is_some_and(|def| {
+                            matches!(def.tipo, TipoDaVista::DetalheDeMarcenaria { movel: m, .. } if m == movel)
+                        }),
+                    _ => false,
+                })
+            })
+        })
+        .map(|(id, _)| id)
+}
+
+/// A1 (a6b, item 1): folha editada à mão que cita móvel apagado não faz o índice velho. Antes da correção,
+/// esta regra falha: a pendência `apagado_em_editada` virava `MovelMudou` e o índice ficava velho à toa.
+#[test]
+fn folha_editada_que_cita_movel_apagado_nao_faz_o_indice_velho() {
+    let mut casa = casa_d7::montar_casa_d7_completa();
+    aplicar_caderno_dos_moveis_de_tudo(&mut casa.projeto);
+    let balcao: Id<Movel> = casa
+        .projeto
+        .moveis()
+        .iter()
+        .find(|(_, m)| m.nome == "Balcão")
+        .map(|(id, _)| id)
+        .expect("a casa-teste tem o Balcão");
+    let folha = desenho_da_folha_do_movel(&casa.projeto, balcao).expect("folha do balcão");
+    // A pessoa tira uma linha ou um texto da folha, mas deixa a janela do balcão (a folha continua citando-o).
+    casa.projeto
+        .transacao("editar a folha do balcão", |tx| {
+            tx.alterar(folha, |d: &mut Desenho2D| {
+                for f in d.documento.folhas.iter_mut() {
+                    if let Some(i) = f
+                        .entidades
+                        .iter()
+                        .position(|e| !matches!(e.forma, Forma2D::Janela(_)))
+                    {
+                        f.entidades.remove(i);
+                    }
+                }
+            })
+        })
+        .expect("editar a folha do balcão");
+    let chapas: Vec<Id<Chapa>> = casa
+        .projeto
+        .chapas_do_movel(balcao)
+        .map(|(id, _)| id)
+        .collect();
+    casa.projeto
+        .transacao("apagar o balcão", |tx| {
+            for c in &chapas {
+                tx.remover(*c)?;
+            }
+            tx.remover(balcao)?;
+            Ok::<(), modelo::Erro>(())
+        })
+        .expect("apagar o balcão");
+    aplicar_caderno_dos_moveis_de_tudo(&mut casa.projeto);
+    let velhos = quadros_velhos(&casa.projeto);
+    assert!(
+        !velhos
+            .iter()
+            .any(|q| q.quadro == QuadroDoCaderno::IndiceDosMoveis),
+        "o índice não está velho por causa da folha editada: {velhos:?}"
+    );
+}
+
+/// A2 (a6b, item 1): móvel apagado sem gerar de novo (folha não editada) continua acusando o índice.
+#[test]
+fn movel_apagado_sem_gerar_de_novo_acusa_o_indice() {
+    let mut casa = casa_d7::montar_casa_d7_completa();
+    aplicar_caderno_dos_moveis_de_tudo(&mut casa.projeto);
+    let balcao: Id<Movel> = casa
+        .projeto
+        .moveis()
+        .iter()
+        .find(|(_, m)| m.nome == "Balcão")
+        .map(|(id, _)| id)
+        .expect("a casa-teste tem o Balcão");
+    let chapas: Vec<Id<Chapa>> = casa
+        .projeto
+        .chapas_do_movel(balcao)
+        .map(|(id, _)| id)
+        .collect();
+    casa.projeto
+        .transacao("apagar o balcão", |tx| {
+            for c in &chapas {
+                tx.remover(*c)?;
+            }
+            tx.remover(balcao)?;
+            Ok::<(), modelo::Erro>(())
+        })
+        .expect("apagar o balcão");
+    assert!(
+        quadros_velhos(&casa.projeto)
+            .iter()
+            .any(|q| q.quadro == QuadroDoCaderno::IndiceDosMoveis),
+        "móvel apagado sem gerar de novo: o índice está velho"
+    );
+}
+
+/// As pranchas de arquitetura do caderno, separadas: (com quadro gravado, sem quadro).
+fn pranchas_com_e_sem_quadro(
+    projeto: &Projeto,
+) -> (Vec<Id<modelo::Prancha>>, Vec<Id<modelo::Prancha>>) {
+    let mut com = Vec::new();
+    let mut sem = Vec::new();
+    for (id, p) in projeto.vista().pranchas_em_ordem() {
+        if caderno_da_prancha(&p.carimbo) != Some(TipoDeCaderno::Arquitetura) {
+            continue;
+        }
+        let tem_quadro = projeto
+            .vista()
+            .desenho_da_prancha(id)
+            .is_some_and(|(_, d)| {
+                d.documento
+                    .folhas
+                    .iter()
+                    .flat_map(|f| f.entidades.iter())
+                    .any(|e| e.comuns.camada == camadas::QUADRO)
+            });
+        if tem_quadro {
+            com.push(id);
+        } else {
+            sem.push(id);
+        }
+    }
+    (com, sem)
+}
+
+/// A6b, item 3: nenhuma prancha pedida, nenhum quadro velho, mesmo com a porta mudada.
+#[test]
+fn pedidas_vazias_nao_acusam_nada() {
+    let mut casa = casa_com_arquitetura();
+    mudar_porta_de_900(&mut casa.projeto, 1000.0);
+    assert!(
+        !quadros_velhos(&casa.projeto).is_empty(),
+        "o quadro está velho"
+    );
+    assert!(quadros_velhos_de(&casa.projeto, &[]).is_empty());
+}
+
+/// A6b, item 3: pedir só a folha da planta (sem quadro) não acusa o quadro velho da outra folha.
+#[test]
+fn pedir_so_a_folha_da_planta_nao_acusa_o_quadro_velho() {
+    let mut casa = casa_com_arquitetura();
+    mudar_porta_de_900(&mut casa.projeto, 1000.0);
+    let (_, sem) = pranchas_com_e_sem_quadro(&casa.projeto);
+    assert!(!sem.is_empty(), "a casa tem folha de planta sem quadro");
+    assert!(quadros_velhos_de(&casa.projeto, &sem).is_empty());
+}
+
+/// A6b, item 3: pedir a folha do quadro devolve só o quadro velho dela, igual à lista completa.
+#[test]
+fn pedir_a_folha_do_quadro_acusa_so_ela() {
+    let mut casa = casa_com_arquitetura();
+    mudar_porta_de_900(&mut casa.projeto, 1000.0);
+    let todos = quadros_velhos(&casa.projeto);
+    assert_eq!(todos.len(), 1, "um só quadro velho: {todos:?}");
+    let folha = todos[0].prancha;
+    let (com, _) = pranchas_com_e_sem_quadro(&casa.projeto);
+    assert!(
+        com.contains(&folha),
+        "a folha do quadro velho tem quadro gravado"
+    );
+    assert_eq!(quadros_velhos_de(&casa.projeto, &[folha]), todos);
 }

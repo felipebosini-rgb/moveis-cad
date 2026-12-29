@@ -27,7 +27,7 @@
 2567	crates/arquivo/src/documento.rs
 3961	crates/cad2d/src/caderno/marcenaria.rs
 414	crates/cad2d/src/caderno/marcenaria.rs::gerar_caderno_dos_moveis
-564	crates/cad2d/src/caderno/marcenaria.rs::pendencias_do_caderno_dos_moveis
+491	crates/cad2d/src/caderno/marcenaria.rs::pendencias_e_indice_velho
 4646	crates/cad2d/src/caderno/mod.rs
 529	crates/cad2d/src/caderno/mod.rs::gerar_com_dados
 477	crates/cad2d/src/caderno/mod.rs::pendencias

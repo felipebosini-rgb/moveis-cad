@@ -68,11 +68,19 @@ O conteúdo de cada planta do caderno (`conteudo` da vista `planta_do_caderno`) 
 
 A opção `meta.dados_e_tv_em_folha_propria` (padrão `false`, não gravada quando é `false`) decide onde ficam dados e TV. Desligada, saem na folha de força. Ligada, têm folha própria, depois da força.
 
+## Regras que o programa confere
+
+- Potência: de 1 a 100000 W. Fora disso, não grava.
+- Letras de comando: até 3 por ponto; cada uma de 1 ou 2 letras minúsculas, de a a z; nenhuma repetida.
+- Eletroduto: liga dois pontos que existem e não são o mesmo; a flecha é um número finito de -100000 a 100000 mm; o par de pontos não se repete, em nenhuma ordem nem em nenhum estado.
+- Não recusa: flecha maior que metade da distância, pontos de níveis ou famílias diferentes, pontos sobrepostos.
+- Cômodo do ponto de parede: o programa procura o cômodo a 21 mm da face, para dentro do cômodo. Um ponto de parede a menos de 20 mm de outra parede pode ficar sem cômodo nenhum; isso não é erro.
+- Eletroduto liga pontos da mesma família, ou qualquer ponto com o quadro; nunca com hidráulico. Ao trocar o tipo de um ponto, sai o eletroduto que o tipo novo não pode ligar. Apagar um ponto apaga os eletrodutos dele, num passo só; desfazer devolve tudo.
+
 ## Ainda não feito
 
 Cada item tem a etapa do plano.
 
-- Validação das regras novas: faixa de potência, formato das letras, eletroduto com ponto inexistente ou par repetido (E1b).
 - Desenho do eletroduto e dos textos de potência, circuito e letras (E2a). Legenda das folhas novas, com a quantidade e a frase fixa (E2b); hoje elas usam a legenda simples da folha "Pontos".
 - As folhas Luz, Força, Dados e TV e Hidráulica no caderno. Hoje ele ainda sai com a folha "Pontos" (E3).
 - Sugestão automática de eletrodutos e avisos da elétrica (E4).

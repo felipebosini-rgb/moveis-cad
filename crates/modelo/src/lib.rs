@@ -119,7 +119,7 @@ pub use construcao::{
     EscadaResolvida, FamiliaDoPonto, Fase, Forro, Laje, LanceResolvido, MAX_ABERTURAS_POR_LAJE,
     MedidaTravada, Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso, Ponto, SentidoDoCano,
     TipoDeEscada, TipoDePonto, TrechoDoCano, Viga, calcular_escada, motivo_de_cano_invalido,
-    ponto_no_poligono, resolver_escada,
+    podem_ser_ligados, ponto_no_poligono, resolver_escada,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -133,7 +133,10 @@ pub use diferenca::{
     AlteracaoDesenho, AlteracaoModeloLivre, Alterado, Celula, DeltaBloco, DeltaFolha,
     DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
 };
-pub use eletroduto::{Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto};
+pub use eletroduto::{
+    Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto, comodo_do_ponto,
+    posicao_do_ponto_em_planta,
+};
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,

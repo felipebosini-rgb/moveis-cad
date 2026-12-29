@@ -373,7 +373,12 @@ pub(crate) fn contorno_da_uniao(
     let mut cortes: Vec<f64> = Vec::new();
     for (i, pol) in polis.iter().enumerate() {
         grade.candidatos(&pol.caixa, TOL, &mut vizinhos);
-        vizinhos.retain(|&j| j as usize != i);
+        // Vizinho cuja caixa não toca a deste polígono não corta nenhuma aresta e não cobre nenhum
+        // meio de pedaço: os dois laços abaixo já o pulam com este mesmo teste. Tirá-lo aqui antes da
+        // conta do custo deixa o resultado igual e o gasto só cai.
+        vizinhos.retain(|&j| {
+            j as usize != i && caixas_se_tocam(&pol.caixa, &polis[j as usize].caixa, TOL)
+        });
         let custo = (vizinhos
             .iter()
             .map(|&j| polis[j as usize].pts.len() as u64)

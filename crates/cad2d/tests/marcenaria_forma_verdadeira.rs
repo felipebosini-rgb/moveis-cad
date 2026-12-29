@@ -7,8 +7,8 @@ mod comum_vistas;
 use cad2d::vistas::{CodigoDeAviso, ParametrosVista, Vista, camadas, gerar_detalhe_de_marcenaria};
 use comum_vistas::*;
 use modelo::{
-    Chapa, ConteudoDaMarcenaria, Forma2D, Id, Movel, OrigemUsinagem, Papel, Ponto2, Projeto,
-    Transformacao, Usinagem,
+    Chapa, ConteudoDaMarcenaria, Forma2D, Id, Material, Movel, OrigemUsinagem, Papel, Ponto2,
+    Projeto, Transformacao, Usinagem,
 };
 
 /// Tolerância para comparar coordenadas do desenho (mm).
@@ -563,6 +563,81 @@ fn movel_sem_pecas(p: &mut Projeto) -> Id<Movel> {
             bancada: None,
         },
     )
+}
+
+/// Um disco de 800 × 800 com os quatro cantos recortados e um furo de 100 mm, na posição `pos`.
+fn disco_furado_em(p: &mut Projeto, m: Id<Movel>, mat: Id<Material>, pos: [f64; 3]) {
+    let mut c = chapa(m, mat, Papel::Base, 800.0, 800.0, rot(IDENT, pos));
+    c.usinagens = recortes_do_disco();
+    c.usinagens.push(furo_redondo(50.0, 72));
+    inserir(p, c);
+}
+
+/// `n` discos furados lado a lado, 1000 mm um do outro em x (o primeiro é o de `movel_com_disco_furado`).
+fn movel_com_discos_lado_a_lado(n: u32) -> (Projeto, Id<Movel>) {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    let mat = material(&mut p);
+    for k in 1..n {
+        disco_furado_em(&mut p, m, mat, [1000.0 * f64::from(k), 0.0, 0.0]);
+    }
+    (p, m)
+}
+
+/// `n` discos furados empilhados na mesma posição, 100 mm um acima do outro em z.
+fn movel_com_discos_empilhados(n: u32) -> (Projeto, Id<Movel>) {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    let mat = material(&mut p);
+    for k in 1..n {
+        disco_furado_em(&mut p, m, mat, [0.0, 0.0, 100.0 * f64::from(k)]);
+    }
+    (p, m)
+}
+
+#[test]
+fn dez_discos_com_furo_lado_a_lado_saem_sem_aviso() {
+    let (p, m) = movel_com_discos_lado_a_lado(10);
+    let inicio = std::time::Instant::now();
+    let v = externa(&p, m);
+    // O tempo sai no relatório (com `--nocapture`); não é asserção.
+    eprintln!(
+        "dez discos com furo: vista externa em {:?}",
+        inicio.elapsed()
+    );
+    assert!(
+        v.avisos
+            .iter()
+            .all(|a| a.codigo != CodigoDeAviso::LimiteDeTrabalho
+                && a.codigo != CodigoDeAviso::PecaNaoDesenhada),
+        "{:?}",
+        v.avisos
+    );
+    // Cada disco tem 216 lados do contorno e 72 do furo, todos de cima e sem tapar um ao outro.
+    assert_eq!(superior_em_chapa(&v).len(), 10 * 288);
+}
+
+#[test]
+fn seis_discos_empilhados_na_mesma_posicao_saem_sem_aviso() {
+    let (p, m) = movel_com_discos_empilhados(6);
+    let inicio = std::time::Instant::now();
+    let v = externa(&p, m);
+    // O tempo sai no relatório (com `--nocapture`); não é asserção.
+    eprintln!(
+        "seis discos empilhados: vista externa em {:?}",
+        inicio.elapsed()
+    );
+    assert!(
+        v.avisos
+            .iter()
+            .all(|a| a.codigo != CodigoDeAviso::LimiteDeTrabalho
+                && a.codigo != CodigoDeAviso::PecaNaoDesenhada),
+        "{:?}",
+        v.avisos
+    );
+    // Só o disco de cima aparece: os de baixo têm o mesmo contorno e o mesmo furo, e a fronteira
+    // conta como tapada. Pelo furo não se vê nada, porque todos têm o furo no mesmo lugar.
+    assert_eq!(superior_em_chapa(&v).len(), 288);
 }
 
 #[test]

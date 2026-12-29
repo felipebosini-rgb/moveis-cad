@@ -329,7 +329,7 @@ fn caixa_600_400_18_sozinha_vira_movel_com_chapa_e_o_objeto_some() {
     s.entrar_na_edicao_livre(c.objeto).expect("entra na edição");
 
     let r = s
-        .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .expect("vira chapa");
 
     let movel = s.projeto().moveis().obter(r.movel).expect("móvel novo");
@@ -378,7 +378,7 @@ fn oito_cantos_da_chapa_na_obra_sao_os_da_peca_com_cota_do_nivel() {
         let pecas = pecas_na_obra(&m, &obra_do_objeto);
         let conv = s.preparar_virar_chapa(c.objeto, None).expect("prepara");
         let r = s
-            .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+            .virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
             .expect("vira chapa");
 
         let movel = s.projeto().moveis().obter(r.movel).expect("móvel");
@@ -435,7 +435,7 @@ fn converter_uma_de_tres_pecas_deixa_as_outras_como_estavam() {
         .expect("prepara a escolha");
     assert_eq!(escolha.linhas().len(), 1, "a escolha pega uma peça");
     let r = s
-        .virar_chapa(&escolha, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&escolha, DestinoDaConversao::MovelNovo, None)
         .expect("vira chapa");
     assert_eq!(r.chapas.len(), 1);
     assert!(!r.desenho_acabou, "sobram duas peças");
@@ -513,7 +513,7 @@ fn movel_de_destino_existente_recebe_a_chapa_nos_mesmos_cantos_com_numero_novo()
     let pecas = pecas_na_obra(&m, &obra_do_objeto);
     let conv = s.preparar_virar_chapa(c.objeto, None).expect("prepara");
     let r = s
-        .virar_chapa(&conv, DestinoDaConversao::Movel(movel_do_teste))
+        .virar_chapa(&conv, DestinoDaConversao::Movel(movel_do_teste), None)
         .expect("vira chapa no móvel");
 
     assert_eq!(
@@ -582,7 +582,7 @@ fn destino_que_nao_serve_recusa_e_o_projeto_fica_igual_byte_a_byte() {
         DestinoDaConversao::Movel(c.moveis[1]),
         DestinoDaConversao::Movel(Id::novo()),
     ] {
-        let erro = s.virar_chapa(&conv, destino).expect_err("não serve");
+        let erro = s.virar_chapa(&conv, destino, None).expect_err("não serve");
         assert_eq!(erro, ErroVirarChapa::DestinoNaoServe, "{destino:?}");
         assert_eq!(
             texto_do_projeto(s),
@@ -615,7 +615,7 @@ fn desenho_mudado_material_apagado_ou_nada_marcado_e_somente_leitura_recusam() {
     let mut s = Sessao::com_projeto(p_mudado);
     let texto = texto_do_projeto(&s);
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::Mudou)
     );
     assert_eq!(
@@ -632,7 +632,7 @@ fn desenho_mudado_material_apagado_ou_nada_marcado_e_somente_leitura_recusam() {
     let mut s = Sessao::com_projeto(p_sem_material);
     let texto = texto_do_projeto(&s);
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::Mudou)
     );
     assert_eq!(
@@ -659,7 +659,7 @@ fn desenho_mudado_material_apagado_ou_nada_marcado_e_somente_leitura_recusam() {
     let mut s = Sessao::com_projeto(p_outra_espessura);
     let texto = texto_do_projeto(&s);
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::Mudou)
     );
     assert_eq!(
@@ -674,7 +674,7 @@ fn desenho_mudado_material_apagado_ou_nada_marcado_e_somente_leitura_recusam() {
     let mut s = Sessao::com_projeto(projeto_de_antes.clone());
     let texto = texto_do_projeto(&s);
     assert_eq!(
-        s.virar_chapa(&conv_desmarcada, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv_desmarcada, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::NadaMarcado)
     );
     assert_eq!(
@@ -688,7 +688,7 @@ fn desenho_mudado_material_apagado_ou_nada_marcado_e_somente_leitura_recusam() {
     s.definir_somente_leitura(true);
     let texto = texto_do_projeto(&s);
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::SomenteLeitura)
     );
     assert_eq!(
@@ -831,7 +831,7 @@ fn virar_tudo(c: &mut Cena) -> ResultadoDaConversao {
         .preparar_virar_chapa(c.objeto, None)
         .expect("prepara");
     c.sessao
-        .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .expect("vira chapa")
 }
 
@@ -874,7 +874,7 @@ fn provisorios_um_por_origem_nome_espessura_e_veio_e_reusam_o_que_ja_existe() {
     let mut s2 = Sessao::com_projeto(p2);
     let conv2 = s2.preparar_virar_chapa(objeto2, None).expect("prepara");
     let r2 = s2
-        .virar_chapa(&conv2, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&conv2, DestinoDaConversao::MovelNovo, None)
         .expect("vira");
     assert_eq!(
         provisorios(&s2).len(),
@@ -1151,7 +1151,7 @@ fn desfazer_leva_o_projeto_de_volta_byte_a_byte_nos_quatro_casos() {
         assert_eq!(conv.linhas().len(), if parte { 1 } else { 3 }, "{nome}");
         let antes = texto_do_projeto(s);
         let pode_antes = s.pode_desfazer();
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
             .expect("vira chapa");
         let depois = texto_do_projeto(s);
         assert_ne!(depois, antes, "{nome}: a conversão mudou o projeto");
@@ -1206,7 +1206,7 @@ fn com_linha_guia_antes_da_conversao_cada_desfazer_tira_um_passo() {
     assert_eq!(contar_guias(s), 1, "uma guia");
 
     let conv = s.preparar_virar_chapa(objeto, None).expect("prepara");
-    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .expect("vira chapa");
     let depois = texto_do_projeto(s);
 
@@ -1266,7 +1266,7 @@ fn recusas_com_o_modo_aberto_e_escolhido_nao_mexem_no_modo_nem_na_escolha() {
         texto_do_projeto(&s),
     );
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::Mudou)
     );
     assert_eq!(s.pode_desfazer(), pode, "Mudou: pode_desfazer igual");
@@ -1297,7 +1297,7 @@ fn recusas_com_o_modo_aberto_e_escolhido_nao_mexem_no_modo_nem_na_escolha() {
         texto_do_projeto(s),
     );
     assert_eq!(
-        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo),
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None),
         Err(ErroVirarChapa::NadaMarcado)
     );
     assert_eq!(s.pode_desfazer(), pode, "NadaMarcado: pode_desfazer igual");
@@ -1334,7 +1334,7 @@ fn conversao_tira_do_modo_o_outro_objeto_que_ficou_vazio() {
     s.atualizar_modelos_livres();
     s.entrar_na_edicao_livre(b).expect("entra no modo de B");
     let conv = s.preparar_virar_chapa(c.objeto, None).expect("prepara A");
-    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .expect("vira A");
     assert!(
         s.projeto().modelos_livres().obter(b).is_none(),
@@ -1467,7 +1467,7 @@ fn curva_de_uma_peca_nao_mexe_na_outra_peca_que_fica() {
         .expect("prepara a primeira");
     assert_eq!(so_a_primeira.linhas().len(), 1, "só a caixa 1");
     c.sessao
-        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo, None)
         .expect("vira a caixa 1");
 
     let depois_geometria = c
@@ -1543,7 +1543,7 @@ fn peca_em_grupo_proprio_converte_e_a_outra_fica_e_o_arquivo_reabre() {
         .expect("prepara a primeira");
     let r = c
         .sessao
-        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&so_a_primeira, DestinoDaConversao::MovelNovo, None)
         .expect("vira a primeira");
     let chapa = c
         .sessao
@@ -1629,7 +1629,7 @@ fn caixa_oca_com_vazio_dentro_nao_sai_marcada() {
     let motivo = modelo_livre::placa::MotivoDeFicar::EspessuraVaria.to_string();
     let recusa = c
         .sessao
-        .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .err();
     assert_eq!(
         (linha.marcada, linha.motivo.as_deref(), recusa),

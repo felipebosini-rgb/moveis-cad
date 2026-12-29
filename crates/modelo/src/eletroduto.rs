@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ambiente::{LadoReferencia, Parede};
-use crate::construcao::{ApoioDoPonto, Comodo, Ponto, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, Comodo, Nivel, Ponto, ponto_no_poligono};
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
 use crate::projeto::Projeto;
@@ -93,6 +93,24 @@ pub fn comodo_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<Id<Comodo>> {
                 .iter()
                 .find(|(_, c)| c.nivel == nivel && ponto_no_poligono(fora, &c.contorno))
                 .map(|(id, _)| id)
+        }
+    }
+}
+
+/// Em qual nível o ponto está, para a sugestão de eletrodutos: parede, o nível dela (ou o mais
+/// baixo do projeto, se ela não tem nível); piso e forro, o do cômodo. `None` se a parede ou o
+/// cômodo não existe, ou se o projeto não tem nível.
+pub fn nivel_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<Id<Nivel>> {
+    match ponto.apoio {
+        ApoioDoPonto::Parede { parede, .. } => {
+            let p = projeto.paredes().obter(parede)?;
+            projeto
+                .vista()
+                .nivel_da_parede(p)
+                .or_else(|| projeto.vista().nivel_mais_baixo())
+        }
+        ApoioDoPonto::Piso { comodo, .. } | ApoioDoPonto::Forro { comodo, .. } => {
+            projeto.comodos().obter(comodo).map(|c| c.nivel)
         }
     }
 }

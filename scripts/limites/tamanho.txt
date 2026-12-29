@@ -28,8 +28,8 @@
 3961	crates/cad2d/src/caderno/marcenaria.rs
 414	crates/cad2d/src/caderno/marcenaria.rs::gerar_caderno_dos_moveis
 564	crates/cad2d/src/caderno/marcenaria.rs::pendencias_do_caderno_dos_moveis
-4665	crates/cad2d/src/caderno/mod.rs
-541	crates/cad2d/src/caderno/mod.rs::gerar_com_dados
+4646	crates/cad2d/src/caderno/mod.rs
+529	crates/cad2d/src/caderno/mod.rs::gerar_com_dados
 477	crates/cad2d/src/caderno/mod.rs::pendencias
 442	crates/cad2d/src/caderno/nucleo.rs::aplicar_caderno_com_rotulos
 257	crates/cad2d/src/comandos/comando.rs::aplicar

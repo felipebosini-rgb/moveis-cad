@@ -34,6 +34,7 @@ use crate::vistas::{
 };
 
 mod carimbo;
+mod instalacoes;
 mod logotipo;
 mod marcenaria;
 mod nucleo;
@@ -888,20 +889,6 @@ fn prancha_da_planta(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
     }
 }
 
-/// Nome da prancha dos pontos de um nível, como o `gerar` a nomeia: "Pontos - {nível}", e "Pontos"
-/// sem nível. Quando o nível não tem prancha de pontos, cita a planta do nível (S4 da revisão 2 do PR
-/// 143: a pendência do ponto aponta para a prancha em que ele aparece, e não para uma planta sem
-/// nome real).
-fn prancha_dos_pontos(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
-    if projeto.niveis().iter().next().is_none() {
-        return "Pontos".to_owned();
-    }
-    match nivel.filter(|n| projeto.obter(*n).is_some()) {
-        Some(n) => format!("Pontos - {}", nome_do_nivel(projeto, n)),
-        None => prancha_da_planta(projeto, nivel),
-    }
-}
-
 /// O campo `prancha` das pendências diz só as pranchas que o plano tem, pelo nome (R7 da revisão do
 /// PR 143): tira o que o plano não gera (cobertura desligada, quadros desligados). Se nenhuma sobrar,
 /// fica como estava.
@@ -1029,7 +1016,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 projeto.obter(comodo).map(|c| c.nivel)
             }
         };
-        let prancha = prancha_dos_pontos(projeto, nivel);
+        let prancha = instalacoes::prancha_do_ponto(projeto, nivel, pt.tipo);
         if pt.altura.is_none() {
             lista.push(pendencia(
                 TipoDePendencia::CampoVazio,
@@ -1942,8 +1929,14 @@ pub fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
                 expandir_caixa(&mut c, ci.centro.x + ci.raio, ci.centro.y + ci.raio);
             }
             Forma2D::Arco(a) => {
-                expandir_caixa(&mut c, a.centro.x - a.raio, a.centro.y - a.raio);
-                expandir_caixa(&mut c, a.centro.x + a.raio, a.centro.y + a.raio);
+                if e.comuns.camada == camadas::ELETRODUTO {
+                    let [x0, y0, x1, y1] = crate::documento::caixa_do_arco(a);
+                    expandir_caixa(&mut c, x0, y0);
+                    expandir_caixa(&mut c, x1, y1);
+                } else {
+                    expandir_caixa(&mut c, a.centro.x - a.raio, a.centro.y - a.raio);
+                    expandir_caixa(&mut c, a.centro.x + a.raio, a.centro.y + a.raio);
+                }
             }
             Forma2D::Ponto(pt) => expandir_caixa(&mut c, pt.posicao.x, pt.posicao.y),
             _ => {}
@@ -2007,7 +2000,7 @@ fn vista_nao_cabe_agora(
     let etiquetas = etiquetas_da_prancha_do_caderno(prancha).unwrap_or(EtiquetasDeComodo::Caderno);
     let documento =
         gerar_documentos_da_vista_com_etiquetas(projeto, id, LimitesDaVista::default(), etiquetas);
-    let caixa = caixa_do_documento(&documento.gerada);
+    let caixa = instalacoes::caixa_da_vista(&documento.gerada, &definicao.tipo);
     Some(!cabe_na_janela(
         caixa,
         definicao.escala.denominador(),
@@ -2047,7 +2040,7 @@ fn medir_vistas_em_escala(
         .iter()
         .zip(vistas)
         .map(|(id, vp)| {
-            caixa_do_documento(
+            instalacoes::caixa_da_vista(
                 &gerar_documentos_da_vista_com_etiquetas(
                     &copia,
                     *id,
@@ -2055,6 +2048,7 @@ fn medir_vistas_em_escala(
                     vp.etiquetas,
                 )
                 .gerada,
+                &vp.definicao.tipo,
             )
         })
         .collect())
@@ -3144,24 +3138,14 @@ pub fn gerar_com_dados(
         }
     }
 
-    // 5b. Pontos elétricos e hidráulicos (D7 item 5): uma planta por nível que tem ponto, com a
-    // etiqueta de altura (ou A DEFINIR) e a legenda dos tipos.
+    // 5b. Folhas de instalação (E3): Luz, Força, Dados e TV e Hidráulica por nível, na ordem dos
+    // níveis. Cada uma sai só se o nível tem ponto que ela mostra (ver `instalacoes.rs`).
     for (nivel_opt, sufixo) in &escopos_de_planta {
-        if pontos_do_nivel(projeto, *nivel_opt).is_empty() {
-            continue;
-        }
-        vistas.push(VistaPlanejada {
-            etiquetas: EtiquetasDeComodo::Caderno,
-            definicao: DefinicaoDeVista {
-                nome: format!("Pontos{sufixo}"),
-                tipo: TipoDaVista::PlantaDoCaderno {
-                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
-                    conteudo: ConteudoDaPlanta::Pontos,
-                },
-                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
-                    .unwrap_or(EscalaDaVista::PADRAO),
-            },
-        });
+        let escala = EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+            .unwrap_or(EscalaDaVista::PADRAO);
+        vistas.extend(instalacoes::vistas_de_instalacoes(
+            projeto, *nivel_opt, sufixo, escala,
+        ));
     }
 
     // 5c. Elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, depois dos pontos. A
@@ -3912,7 +3896,7 @@ fn caixas_das_vistas_planejadas(
                 TipoDaVista::DetalheDeMarcenaria { conteudo, .. } => {
                     marcenaria::caixa_da_janela(&doc, conteudo, vp.definicao.escala.denominador())
                 }
-                _ => caixa_do_documento(&doc),
+                _ => instalacoes::caixa_da_vista(&doc, &vp.definicao.tipo),
             }
         })
         .collect())

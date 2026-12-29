@@ -4479,7 +4479,7 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   Com peça entre a aba e o resto de um L, a aba sai sem a linha que a fecharia (vale na frontal e na lateral). E
   `sem_tapar` (`marcenaria/projecao.rs`) compara a menor profundidade da peça inteira, então peça inclinada entre a aba
   e o resto pode riscar sem contar no aviso.
-- **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena.rs`; o `vista3d` não mudou. Só desenhada,
+- **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena/montar.rs`; o `vista3d` não mudou. Só desenhada,
   fora da caixa do móvel e sem tapar nem ser tapada. Teste em `editor/tests/marcenaria_externa.rs`: a caixa de cada
   quadro é a da cena 3D, em móvel reto e em L.
 - **Testes.** `cad2d/tests/marcenaria_externa.rs` (30): título "A-01" depois de numerar o ambiente, "A DEFINIR" sem o código

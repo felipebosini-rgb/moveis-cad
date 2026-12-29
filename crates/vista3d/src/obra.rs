@@ -23,7 +23,7 @@ const ESPESSURA_PATAMAR_MM: f64 = 150.0;
 const COR_PONTO: [u8; 4] = [226, 110, 40, 255];
 const LADO_MARCADOR_MM: f64 = 80.0;
 
-/// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena.rs`).
+/// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena/montar.rs`).
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
     acrescentar_pontos(cena, projeto);
     if !projeto.coberturas().is_empty() {

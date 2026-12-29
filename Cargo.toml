@@ -195,6 +195,16 @@ opt-level = 2
 [profile.dev.package.rvt]
 opt-level = 2
 
+# União exata do Juntar: a `manifold-rust` (e a `dashu`, que faz as contas dela) em debug leva 3,6 s para unir duas chapas de 100
+# furos, contra menos de 0,5 s otimizada, e o Juntar tem prazo de 5 s. O código dela fica otimizado também no `cargo test`; o nosso
+# continua em debug.
+[profile.dev.package.manifold-rust]
+opt-level = 2
+[profile.dev.package.dashu-int]
+opt-level = 2
+[profile.dev.package.dashu-ratio]
+opt-level = 2
+
 # Offset e booleanas da trajetória de corte (`cavalier_contours`, só o `fabricacao` a usa). Em debug, um
 # `debug_assert` do `pline_view.rs` dela entrava em pânico em cerca de 1% das ovais varridas (ex.: oval de
 # 68 x 82 mm com 64 pontos), e derrubava testes e o app. A asserção é da biblioteca: desligada só para ela,

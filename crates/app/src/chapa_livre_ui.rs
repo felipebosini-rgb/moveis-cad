@@ -6,9 +6,6 @@
 //!
 //! As funções puras e o estado têm testes sem janela; a ligação com o Slint fica no fim do arquivo.
 
-// Até a B2 da E1 ligar o painel na bandeja, espelhar e ligar não são chamados.
-#![allow(dead_code)]
-
 use editor::chapa_livre::{PainelDaChapaLivre, ResultadoDaChapaLivre};
 use editor::{Comum, Item, Sessao};
 use modelo::{Id, Material, Projeto, Veio};
@@ -362,5 +359,18 @@ mod testes {
         }));
         assert_eq!(estado.erro, "");
         assert_eq!(estado.aviso, "A espessura passou de 18 para 25 mm.");
+    }
+
+    /// A ligação na bandeja fica no principal.slint: o painel só aparece com `ativo` e nunca junto com
+    /// o da peça (a seleção de chapa de móvel sem receita não é de peça).
+    #[test]
+    fn painel_da_chapa_livre_so_aparece_sem_o_da_peca() {
+        let principal = include_str!("../ui/principal.slint");
+        assert!(
+            principal.contains(
+                "if ChapaLivreUi.ativo && !PecaUi.ativo && !GaveteiroUi.ativo: PainelDaChapaLivre { }"
+            ),
+            "o painel da chapa livre precisa da condição com !PecaUi.ativo"
+        );
     }
 }

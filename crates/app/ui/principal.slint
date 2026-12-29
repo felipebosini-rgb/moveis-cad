@@ -31,7 +31,7 @@ import {
     TelaImprimirPrancha, TelaPenas, TelaImportarCarimbo,
 } from "prancha.slint";
 import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
-import { ChapaLivreUi } from "chapa_livre.slint";
+import { PainelDaChapaLivre, ChapaLivreUi } from "chapa_livre.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
@@ -2464,6 +2464,9 @@ export component Janela inherits Window {
                         if CorrerUi.ativo && !GaveteiroUi.ativo: PainelDasPortasDeCorrer { }
 
                         if PecaUi.ativo && !GaveteiroUi.ativo: PainelDaPeca { }
+
+                        // O painel da chapa livre (móvel sem receita) nunca junto com o da peça.
+                        if ChapaLivreUi.ativo && !PecaUi.ativo && !GaveteiroUi.ativo: PainelDaChapaLivre { }
 
                         if MovelUi.ativo && !GaveteiroUi.ativo: PainelDoMovel { }
 

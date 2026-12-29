@@ -266,7 +266,6 @@ struct Estado {
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
     /// O painel "Chapa livre" da bandeja direita (E1).
-    #[allow(dead_code)] // até a B2 da E1 ligar o painel na bandeja
     chapa_livre: chapa_livre_ui::EstadoDaChapaLivre,
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
@@ -672,6 +671,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     let _ = e.projeto.sessao.versao_da_cena();
     app.set_aviso_ferragens_3d(e.projeto.sessao.resumo_avisos_ferragens_3d().into());
     peca_ui::espelhar(app, e);
+    chapa_livre_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
     peso_projeto_ui::espelhar(app, e);
@@ -2108,6 +2108,7 @@ fn main() {
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
+    chapa_livre_ui::ligar(&ctx);
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);

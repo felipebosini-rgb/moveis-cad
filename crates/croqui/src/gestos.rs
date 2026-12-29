@@ -6,12 +6,14 @@
 //!
 //! - [`reconhecer`]: classifica o traço. Não falha e não entra em pânico; entrada ruim vira parede.
 //! - [`inserir`]: grava a porta ou a janela numa transação só, com lado e dobradiça do gesto.
+//! - [`inserir_pelo_arraste`]: porta, janela ou vão pelo traço do dedo junto da parede (botão ligado): a
+//!   largura é a extensão que o traço cobre ao longo da parede, qualquer que seja a forma do traço.
 //!
 //! Apagar não é gravado aqui: a tela o faz com `itens::vai_junto` e `itens::apagar`.
 
 use modelo::{
     Abertura, Fase, Id, LadoPorta, LadoReferencia, Nivel, Parede, PontoPlanta, Projeto, Registro,
-    SentidoAbertura,
+    SentidoAbertura, TipoAbertura,
 };
 
 use crate::itens::{self, Item, ModeloDeAbertura};
@@ -48,6 +50,19 @@ const FOLGA_DA_JANELA_MM: f64 = 150.0;
 /// Janela: a folga nunca passa disto (mm), mesmo com encaixe grande. Sem isto, um cômodo de 700 mm de
 /// lado centrado na parede (com encaixe de 300) cabia como janela.
 const FOLGA_MAXIMA_DA_JANELA_MM: f64 = 200.0;
+/// Janela: a transversal pode chegar a esta quantidade de tolerâncias (até [`ALTURA_MAXIMA_DA_JANELA_MM`]).
+/// Em tolerância 56,8 (o dedo no iPhone), 24 tolerâncias são cerca de 1.360 mm: o limite é o teto de 1.200 mm.
+/// O dedo erra em pixels, não em milímetros: com zoom afastado, uma tolerância cobre mais milímetros, e 24
+/// tolerâncias são ~96 px na tela. Antes o teto era só a espessura mais a folga (550 mm), e um desenho feito
+/// com o dedo na tela pequena não passava como janela.
+const ALTURA_DA_JANELA_EM_TOLERANCIAS: f64 = 24.0;
+/// Janela: teto da transversal (mm), qualquer que seja a tolerância. Ver [`ALTURA_DA_JANELA_EM_TOLERANCIAS`].
+const ALTURA_MAXIMA_DA_JANELA_MM: f64 = 1200.0;
+/// Janela: o centro do traço pode ficar a até esta fração da transversal do meio do corpo. O dedo erra o
+/// centro em pixels, e uma transversal grande erra em milímetros: um desvio de 0,12 da transversal ainda é
+/// janela, e de 0,3 já é parede (testes em `tests/gestos.rs`). Vale o maior entre este desvio, um quarto da
+/// espessura e meia tolerância (ver a conta em [`janela`]). Decidido pelo Felipe em 29/12/2026.
+const DESVIO_DO_CENTRO: f64 = 0.15;
 /// Porta e janela: o tamanho é arredondado a este passo (mm).
 const PASSO_DO_TAMANHO_MM: f64 = 50.0;
 /// Janela: o traço fechado preenche pelo menos esta fração da caixa da parede. Um retângulo dá perto
@@ -417,13 +432,19 @@ fn janela(rede: &Rede, pontos: &[PontoPlanta], tolerancia: f64, encaixe: f64) ->
         // de 20 mm, o traço de 100 mm passava também, e um shaft que parte do eixo passava com 100 mm.
         let face = encaixe.min(espessura / 4.0);
         let passa_as_faces = dmin <= lo + face - tolerancia && dmax >= hi - face + tolerancia;
-        // A transversal vai de uma tolerância a mais de três (a volta fina não é janela) até a espessura
-        // mais a folga; a janela tem de ser ao longo ≥ 1,2 × transversal (pilar 400 × 400 não é).
-        let cabe_na_transversal = transversal <= espessura + 2.0 * folga
+        // A transversal vai de uma tolerância a mais de três (a volta fina não é janela) até o maior entre a
+        // espessura mais a folga e 24 tolerâncias (teto de 1.200 mm); a janela tem de ser ao longo ≥ 1,2 ×
+        // transversal (pilar 400 × 400 não é).
+        let teto_da_transversal = (espessura + 2.0 * folga)
+            .max((ALTURA_DA_JANELA_EM_TOLERANCIAS * tolerancia).min(ALTURA_MAXIMA_DA_JANELA_MM));
+        let cabe_na_transversal = transversal <= teto_da_transversal
             && transversal >= (espessura / 2.0).max(3.0 * tolerancia);
-        // Centro a até max(espessura/4, tolerância/2) do meio do corpo (R4 do briefing consolidado).
+        // Centro a até o maior entre espessura/4, tolerância/2 e DESVIO_DO_CENTRO da transversal, do meio do
+        // corpo (R4 do briefing consolidado, com o desvio do dedo; ver a constante).
         let centro_no_meio = ((dmin + dmax) / 2.0 - (lo + hi) / 2.0).abs()
-            <= (espessura / 4.0).max(tolerancia / 2.0);
+            <= (espessura / 4.0)
+                .max(tolerancia / 2.0)
+                .max(DESVIO_DO_CENTRO * transversal);
         let longa_o_bastante = ao_longo >= 1.2 * transversal;
         let dentro_da_parede = smin >= -tolerancia && smax <= w.comprimento + tolerancia;
         if passa_as_faces
@@ -899,6 +920,27 @@ pub fn reconhecer(
     Gesto::Parede
 }
 
+/// O sentido da porta numa parede, a partir de `s` do centro e da dobradiça (mm do início) e de para que
+/// lado (mais ou menos `d`) a folha abre. A dobradiça na ponta de maior `s` é a do lado `Esquerda` quando a
+/// referência é `+n`. Igual para o gesto de traço ([`inserir`]) e para o arraste.
+fn sentido_da_porta(
+    w: &ParedeDaRede,
+    s_centro: f64,
+    s_dobradica: f64,
+    abre_para_mais: bool,
+) -> SentidoAbertura {
+    let dobradica_no_fim = s_dobradica > s_centro;
+    let ref_positiva = w.lado != LadoReferencia::Direito;
+    SentidoAbertura {
+        dobradica: if dobradica_no_fim == ref_positiva {
+            LadoPorta::Esquerda
+        } else {
+            LadoPorta::Direita
+        },
+        abre_para_referencia: abre_para_mais == ref_positiva,
+    }
+}
+
 /// Grava a porta ou a janela do gesto numa transação só. Devolve a abertura, a frase do que foi feito
 /// ("Porta de 800 mm." ou "Janela de 1200 mm.") e o registro para desfazer. Recusa em português, sem
 /// mudar nada, se não cabe (as regras são as de `itens::inserir_abertura`). Parede e apagar não são
@@ -932,17 +974,7 @@ pub fn inserir(
                 .ok_or_else(|| "A parede não está no croqui deste nível.".to_owned())?;
             let (s_centro, _) = no_eixo(w, *centro);
             let (s_dobradica, _) = no_eixo(w, *dobradica);
-            // A dobradiça na ponta de maior `s` é a do lado `Esquerda` quando a referência é `+n`.
-            let dobradica_no_fim = s_dobradica > s_centro;
-            let ref_positiva = w.lado != LadoReferencia::Direito;
-            let sentido = SentidoAbertura {
-                dobradica: if dobradica_no_fim == ref_positiva {
-                    LadoPorta::Esquerda
-                } else {
-                    LadoPorta::Direita
-                },
-                abre_para_referencia: *abre_para_mais == ref_positiva,
-            };
+            let sentido = sentido_da_porta(w, s_centro, s_dobradica, *abre_para_mais);
             let modelo = ModeloDeAbertura {
                 largura: *largura,
                 ..ModeloDeAbertura::porta()
@@ -982,4 +1014,154 @@ pub fn inserir(
             Ok((id, format!("Janela de {} mm.", largura.round()), registro))
         }
     }
+}
+
+/// Teto de amostras do traço do arraste. Com mais que isto, o passo entre amostras cresce até caber.
+const MAX_AMOSTRAS_DO_ARRASTE: usize = 20_000;
+/// Extensão do arraste (mm, ao longo da parede) abaixo da qual a largura é a do modelo: foi quase um toque.
+const EXTENSAO_MINIMA_DO_ARRASTE_MM: f64 = 300.0;
+
+/// Amostras do traço do arraste: cada segmento a passos de no máximo `raio / 2`, com as pontas. Se o total
+/// passa de [`MAX_AMOSTRAS_DO_ARRASTE`], o passo dobra até caber. Pontos finitos e `raio` > 0 (conferido antes).
+fn amostras_do_arraste(pontos: &[PontoPlanta], raio: f64) -> Vec<PontoPlanta> {
+    let total = |passo: f64| -> f64 {
+        1.0 + pontos
+            .windows(2)
+            .map(|p| (dist(p[0], p[1]) / passo).ceil().max(1.0))
+            .sum::<f64>()
+    };
+    let mut passo = raio / 2.0;
+    while total(passo) > MAX_AMOSTRAS_DO_ARRASTE as f64 {
+        passo *= 2.0;
+    }
+    let mut amostras = vec![pontos[0]];
+    for p in pontos.windows(2) {
+        let n = (dist(p[0], p[1]) / passo).ceil().max(1.0) as usize;
+        for i in 1..=n {
+            let t = i as f64 / n as f64;
+            amostras.push(PontoPlanta::novo(
+                p[0].x + (p[1].x - p[0].x) * t,
+                p[0].y + (p[1].y - p[0].y) * t,
+            ));
+        }
+    }
+    amostras
+}
+
+/// Uma parede que o arraste encosta: a extensão (s do menor ao maior das amostras perto, limitado ao
+/// comprimento), a distância média ao corpo e a primeira amostra perto na ordem do traço.
+struct CandidataDoArraste<'a> {
+    w: &'a ParedeDaRede,
+    smin: f64,
+    smax: f64,
+    media: f64,
+    inicio: PontoPlanta,
+}
+
+/// Entre duas candidatas, a de maior extensão; empate (até 1e-6): a de menor distância média ao corpo; depois a
+/// de menor `Id`.
+fn melhor_candidata_do_arraste<'a>(
+    a: CandidataDoArraste<'a>,
+    b: CandidataDoArraste<'a>,
+) -> CandidataDoArraste<'a> {
+    let (ea, eb) = (a.smax - a.smin, b.smax - b.smin);
+    let vence_b = if (ea - eb).abs() > 1e-6 {
+        eb > ea
+    } else if (a.media - b.media).abs() > 1e-6 {
+        b.media < a.media
+    } else {
+        b.w.id < a.w.id
+    };
+    if vence_b { b } else { a }
+}
+
+/// Porta, janela ou vão pelo arraste do dedo: o traço (reta, arco ou retângulo) junto da parede vira a abertura,
+/// com a largura igual à extensão que ele cobre ao longo da parede. O botão já disse o que é; a forma do traço
+/// não importa. `pontos` são o traço em mm, `raio` é a distância (mm) para o traço estar junto da parede.
+///
+/// Recusa com "Toque sobre uma parede." sem mudar o projeto se o traço é inválido (menos de 2 pontos, mais de
+/// [`MAX_PONTOS_DE_ENTRADA`], ponto não finito, `raio` não finito ou ≤ 0) ou se nenhuma amostra fica junto de
+/// parede nenhuma. Na porta, a dobradiça fica do lado em que o traço começou; a folha abre para o lado da
+/// amostra mais longe do meio do corpo (se ela sai por mais de `raio / 2`), senão para o lado de referência.
+pub fn inserir_pelo_arraste(
+    projeto: &mut Projeto,
+    nivel: Id<Nivel>,
+    pontos: &[PontoPlanta],
+    raio: f64,
+    modelo: &ModeloDeAbertura,
+    fase: Fase,
+) -> Result<(Id<Abertura>, Registro), String> {
+    let entrada_ok = pontos.len() >= 2
+        && pontos.len() <= MAX_PONTOS_DE_ENTRADA
+        && pontos.iter().all(|p| p.e_finito())
+        && raio.is_finite()
+        && raio > 0.0;
+    if !entrada_ok {
+        return Err("Toque sobre uma parede.".to_owned());
+    }
+    let amostras = amostras_do_arraste(pontos, raio);
+    let rede = Rede::do_nivel_com_mais_baixo(
+        projeto,
+        nivel,
+        projeto.vista().nivel_mais_baixo().or(Some(nivel)),
+    );
+    let mut candidatas: Vec<CandidataDoArraste<'_>> = Vec::new();
+    for w in rede.paredes() {
+        let (mut smin, mut smax) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut soma, mut n) = (0.0_f64, 0usize);
+        let mut inicio: Option<PontoPlanta> = None;
+        for p in &amostras {
+            let d = ate_o_corpo(w, *p);
+            if d > raio {
+                continue;
+            }
+            let s = no_eixo(w, *p).0.clamp(0.0, w.comprimento);
+            smin = smin.min(s);
+            smax = smax.max(s);
+            soma += d;
+            n += 1;
+            if inicio.is_none() {
+                inicio = Some(*p);
+            }
+        }
+        if let Some(inicio) = inicio {
+            candidatas.push(CandidataDoArraste {
+                w,
+                smin,
+                smax,
+                media: soma / n as f64,
+                inicio,
+            });
+        }
+    }
+    let Some(escolhida) = candidatas.into_iter().reduce(melhor_candidata_do_arraste) else {
+        return Err("Toque sobre uma parede.".to_owned());
+    };
+    let w = escolhida.w;
+    let extensao = escolhida.smax - escolhida.smin;
+    let largura = if extensao < EXTENSAO_MINIMA_DO_ARRASTE_MM {
+        modelo.largura
+    } else {
+        arredondar(extensao)
+    };
+    let modelo = ModeloDeAbertura { largura, ..*modelo };
+    let s_centro = (escolhida.smin + escolhida.smax) / 2.0;
+    let sentido = if modelo.tipo == TipoAbertura::Porta {
+        let (lo, hi) = w.faixa_do_corpo();
+        let meio = (lo + hi) / 2.0;
+        let mais_longe = amostras.iter().copied().max_by(|p, q| {
+            (no_eixo(w, *p).1 - meio)
+                .abs()
+                .total_cmp(&(no_eixo(w, *q).1 - meio).abs())
+        });
+        let abre_para_mais = match mais_longe {
+            Some(p) if ate_o_corpo(w, p) > raio / 2.0 => no_eixo(w, p).1 > meio,
+            _ => w.lado != LadoReferencia::Direito,
+        };
+        let s_dobradica = no_eixo(w, escolhida.inicio).0.clamp(0.0, w.comprimento);
+        Some(sentido_da_porta(w, s_centro, s_dobradica, abre_para_mais))
+    } else {
+        None
+    };
+    itens::inserir_abertura_na_parede(projeto, nivel, w.id, s_centro, &modelo, sentido, fase)
 }

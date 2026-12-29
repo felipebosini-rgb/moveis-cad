@@ -1703,6 +1703,17 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   (janela com moldura, porta com o triângulo de giro que converge na dobradiça) e os móveis com
   `encostado_em` nela; as frentes (porta, frente de gaveta, frente fixa) só aparecem se a frente do
   móvel aponta contra a direção do olhar.
+  **Bordas pela face vista (29/12/2026).** A origem de `h` continua no início do eixo (e `h = comprimento
+  - s` em `ParaDireita`); porta, janela, ponto, tubulação e móvel ficam no mesmo `h`. Só as **bordas** da
+  parede andam: a face vista é `0` em `ParaEsquerda` e `1` em `ParaDireita`, e o contorno, o piso, a laje
+  e o centro do título vão de `x0` a `x1` (as junções da face). As cotas de comprimento e de altura saem
+  dessas bordas. Motivo: a medida do eixo (4000 entre eixos) não é a que se mede na obra; de dentro, a
+  parede de 4000 entre eixos com paredes de 150 nos cantos tem 3850; de fora, 4150. Sem vizinha (ou com a
+  face engolida), a borda volta a `0` e `comprimento`.
+  O **piso** e a **laje** vão das bordas mais a folga (6 x escala): de dentro, de 75 - 300 a 3925 + 300
+  (escala 50); de fora, de -75 - 300 a 4075 + 300. Os **vãos** continuam medidos no eixo (`h` do
+  vão não muda com a face). A **cota e o desenho à mão antigos** ligados à ponta da parede ficam onde
+  estavam: a mudança não os move sozinha.
 - **D10. Corte simples** por um plano vertical que passa por dois pontos da planta. Só aparece o que o
   plano **corta**: paredes (contorno grosso e hachura; onde o plano passa por uma abertura sobram a
   **soleira** e a **verga**), móveis (contorno), piso e laje. O que está além do plano não é desenhado.
@@ -1742,10 +1753,21 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   várias paredes alinhadas, o comprimento externo de cada uma; **total** = comprimento externo (da
   parede, ou da fachada toda). A **espessura** é uma cota atravessando a parede no meio (não sai se o
   meio cai num vão). Móvel: largura (do lado da frente) e profundidade (do lado direito). Elevação:
-  em cima os vãos e o comprimento, à esquerda soleira/altura/verga e a altura da parede, embaixo a
+  em cima os vãos e o comprimento (**comprimento da face vista**, de borda a borda da face; uma borda que
+  cai estritamente dentro de um vão não entra na cadeia dos vãos), à esquerda soleira/altura/verga e a altura da parede, embaixo a
   largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
-  superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
-  os pontos são interseções do plano com o objeto, não pontos do objeto).
+  superior, profundidade e altura da lateral. Corte: em cima, a largura de cada parede **inteira** (sem os
+  vãos: a parede cortada por uma janela, porta ou vão conta de borda a borda), o **vão livre** entre duas
+  paredes e, com duas paredes ou mais, o **total** de fora a fora; a linha de corte não entra (ela só
+  sobra: `cota.plano` deixou de existir, A2). Cadeia **por andar** (A2b): as paredes de cada andar (a
+  `cota_base` delas) formam uma cadeia própria, da cota maior para a menor, cada uma numa fileira (a
+  cadeia `n` sobe `n` passos de papel); andares com as mesmas faixas saem uma vez; o total é só um, de
+  todas as cadeias, na fileira depois da última. O total sai com duas paredes ou mais, ou quando as pontas
+  diferem entre andares. A primeira fileira fica acima do topo da parede mais alta (cota do piso + altura
+  dela; no prédio, também a cota + pé-direito de cada nível). Vão entre andares diferentes não existe
+  (paredes de andares diferentes não formam um vão que cômodo nenhum mede). **Limitação:** o desnível no
+  mesmo pavimento (níveis de cotas diferentes) sai em cadeias separadas. Pé-direito (**sem ligação**: os pontos são interseções do
+  plano com o objeto, não pontos do objeto).
 - **Cota à mão no desenho livre da planta (A5).** O desenho livre da planta usa o estilo `AX-COTA-LIVRE` a 1:50, criado se faltar (com DIMSCALE 50 e DIMDEC 0), sem tocar em `AX-COTA`. A cota antiga fica no `Standard`. Estilo nomeado de propósito é respeitado. A vista 2D do corte usa o `AX-COTA` na escala dela; o estilo livre só vale com a unidade em mm. Ver `preparar_cota_livre` e o teste `cota_livre.rs`.
 
 - **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro

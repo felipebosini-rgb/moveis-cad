@@ -42,6 +42,8 @@ pub mod camadas {
     pub const ELETRO_DETALHE: &str = "AX-ELETRO-DETALHE";
     pub const ELETRO_ACIMA: &str = "AX-ELETRO-ACIMA";
     pub const ELETRO_DETALHE_ACIMA: &str = "AX-ELETRO-DETALHE-ACIMA";
+    /// Eletroduto da planta de instalações (E2a): contínuo no teto e na parede, tracejado no piso.
+    pub const ELETRODUTO: &str = "AX-ELETRODUTO";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -86,7 +88,7 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
 
 /// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
 /// byte a byte o DXF de projetos sem esses elementos.
-const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 13] = [
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 14] = [
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
     (camadas::PONTOS, 6, "Continuous", 18),
@@ -101,6 +103,8 @@ const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 13] = [
     (camadas::ELETRO_DETALHE, 8, "Continuous", 13),
     (camadas::ELETRO_ACIMA, 8, TRACEJADO, 18),
     (camadas::ELETRO_DETALHE_ACIMA, 8, TRACEJADO, 13),
+    // Eletroduto da planta de instalações (E2a): só sai quando a planta o desenha.
+    (camadas::ELETRODUTO, 5, "Continuous", 18),
 ];
 
 impl<'a> Construtor<'a> {
@@ -443,6 +447,13 @@ impl<'a> Construtor<'a> {
     pub(crate) fn colorir(&mut self, id: Id<Entidade2D>, cor: i32) {
         if let Some(e) = self.doc.modelo.iter_mut().rev().find(|e| e.id == id) {
             e.comuns.cor = cor;
+        }
+    }
+
+    /// Põe a entidade já desenhada no tipo de linha tracejado (o eletroduto do piso, E2a).
+    pub(crate) fn tracejar(&mut self, id: Id<Entidade2D>) {
+        if let Some(e) = self.doc.modelo.iter_mut().rev().find(|e| e.id == id) {
+            e.comuns.tipo_linha = TRACEJADO.to_owned();
         }
     }
 

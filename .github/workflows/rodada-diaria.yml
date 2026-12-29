@@ -1,0 +1,88 @@
+name: rodada-diaria
+
+# Rodada diária: roda o que o dia a dia não roda (testes pesados e os que medem velocidade) no programa otimizado
+# (`--release`), que é o que o cliente recebe. A marca desses testes é `#[cfg_attr(debug_assertions, ignore = "rodada diária: ...")]`:
+# em `cargo test` comum eles aparecem como ignorados, e em `--release` rodam sem `--ignored`.
+# O nome `rodada-diaria` é fixo: o `avisar-main.yml` escuta esse nome.
+
+on:
+  schedule:
+    # Na hora cheia o GitHub atrasa mais as rodadas agendadas; aos 17 minutos o atraso é menor.
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Economia de disco, como no `ci.yml`: sem incremental, para o `target` caber no runner.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  release:
+    name: release (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      # `mesa-vulkan-drivers` dá a placa de software que os testes de GPU usam quando `AXIORDOS_EXIGIR_GPU=1`.
+      - name: Instalar dependências de sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev pkg-config mesa-vulkan-drivers
+
+      # Chave exata e sem `restore-keys`, como no `ci.yml`: com `restore-keys` o cache herda o target do anterior e só cresce.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rodada-diaria-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+
+      # Um programa por vez e um teste por vez: há limites de 50 a 300 ms, que com outros programas ao lado falhariam à toa.
+      - name: Testes em release
+        run: AXIORDOS_EXIGIR_GPU=1 cargo test --release --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt -- --test-threads=1
+
+  windows:
+    name: release (windows-latest)
+    runs-on: windows-latest
+    # Folga até a primeira medida: job cancelado por tempo não grava o cache, e o seguinte também começaria frio.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      # Chave própria do Windows, sem `restore-keys`, como no `ci.yml`.
+      - name: Cache do cargo e do target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rodada-diaria-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+
+      # Os testes levados para a rodada diária rodavam no Windows a cada mescla, e o de 4,1 milhões grava e reabre arquivo.
+      # O Windows roda aqui só o `editor`, em release e um teste por vez; os marcados do `app`, `reconhecimento` e `preparar-objeto` ficam só no Linux.
+      - name: Testes em release
+        run: cargo test --release -p editor --locked --no-fail-fast -- --test-threads=1

@@ -1264,17 +1264,49 @@ fn recorte_em_l() -> Usinagem {
 }
 
 #[test]
-fn etiqueta_pequena_que_nem_sem_croqui_cabe_com_o_recorte_da_erro_com_a_peca() {
-    // Em 50 x 20 mm, a peça sem recorte sai com croqui; com a linha do recorte, nem sem croqui cabe.
+fn linha_do_recorte_e_opcional_e_nunca_vira_erro_em_etiqueta_pequena() {
+    // Em 50 x 20 mm a etiqueta cabe sem a linha do recorte: com ela, a linha sai e nada vira erro.
     let mut com = peca("A-01-01", "Base");
     com.usinagens = vec![recorte_em_l()];
     let sem = peca("A-01-02", "Base");
     let perfil = rolo_de(50.0, 20.0);
-    let ok = tentar_etiquetas_pdf(&perfil, "Casa Silva", &[sem], &|_| "MDF".to_owned(), false);
-    assert!(ok.is_ok(), "{ok:?}");
-    let erro = tentar_etiquetas_pdf(&perfil, "Casa Silva", &[com], &|_| "MDF".to_owned(), false);
-    let msg = erro.expect_err("a etiqueta com recorte não cabe");
-    assert!(msg.contains("A-01-01") && msg.contains("Base"), "{msg}");
+    let ok_sem = tentar_etiquetas_pdf(&perfil, "Casa Silva", &[sem], &|_| "MDF".to_owned(), false);
+    assert!(ok_sem.is_ok(), "{ok_sem:?}");
+    let ok_com = tentar_etiquetas_pdf(&perfil, "Casa Silva", &[com], &|_| "MDF".to_owned(), false);
+    assert!(ok_com.is_ok(), "{ok_com:?}");
+}
+
+#[test]
+fn etiqueta_47_x_19_sai_com_e_sem_recorte_e_com_o_croqui() {
+    // Em 47 x 19 mm a peça sai com croqui sem o recorte; com o recorte, o croqui continua.
+    let mut com = peca("A-01-01", "Base");
+    com.usinagens = vec![recorte_em_l()];
+    let sem = peca("A-01-02", "Base");
+    let perfil = rolo_de(47.0, 19.0);
+    for p in [sem, com] {
+        let bytes = tentar_etiquetas_pdf(&perfil, "Casa Silva", &[p], &|_| "MDF".to_owned(), false)
+            .expect("a etiqueta cabe");
+        assert_eq!(desenho(&bytes, 0).contornos.len(), 1);
+    }
+}
+
+#[test]
+fn linha_do_recorte_aparece_em_etiqueta_de_tamanho_normal() {
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![recorte_em_l()];
+    let d = desenho(&gerar(&rolo_de(100.0, 60.0), &[p], false), 0);
+    assert!(d.tem_texto("Com recorte: ver desenho"), "{:?}", d.textos);
+}
+
+#[test]
+fn em_etiqueta_apertada_sai_primeiro_o_nome_e_fica_a_linha_do_recorte() {
+    // Em 47 x 23 mm não cabe o nome da peça junto com a linha do recorte: o nome sai antes.
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![recorte_em_l()];
+    let d = desenho(&gerar(&rolo_de(47.0, 23.0), &[p], false), 0);
+    assert!(!d.tem_texto("Base"), "{:?}", d.textos);
+    assert!(d.tem_texto("Com recorte: ver desenho"), "{:?}", d.textos);
+    assert_eq!(d.contornos.len(), 1);
 }
 
 #[test]

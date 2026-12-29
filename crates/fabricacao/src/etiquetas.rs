@@ -454,20 +454,21 @@ fn texto_da_bancada(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Option<String>
     (!partes.is_empty()).then(|| format!("Bancada: {}", partes.join(", ")))
 }
 
-/// As linhas de bancada: "Bancada: ..." se a peça tem operação de bancada, e "Com recorte: ver
-/// desenho" se a peça tem recorte que a bancada não nomeia (um recorte que vai ao DXF).
+/// As linhas de bancada: "Bancada: ..." se a peça tem operação de bancada (essencial). O recorte
+/// não entra na bancada (o `planejar` manda todo recorte ao DXF), então a linha "Com recorte: ver
+/// desenho" é a de `linha_do_recorte`, opcional.
 fn linhas_de_bancada_e_recorte(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Vec<LinhaDeTexto> {
-    let bancada = texto_da_bancada(peca, ctx);
-    let recorte_na_bancada = bancada.as_deref().is_some_and(|b| b.contains("recorte"));
     let mut linhas = Vec::new();
-    if let Some(bancada) = bancada {
+    if let Some(bancada) = texto_da_bancada(peca, ctx) {
         linhas.push(LinhaDeTexto::essencial(bancada, Fonte::Normal, 1.0));
     }
-    if peca.tem_recorte() && !recorte_na_bancada {
-        linhas.push(LinhaDeTexto::essencial(
+    if peca.tem_recorte() {
+        // Importância 4: acima do nome da peça (3) e das demais opcionais, então é a última a sair.
+        linhas.push(LinhaDeTexto::opcional(
             "Com recorte: ver desenho".to_owned(),
             Fonte::Normal,
             1.0,
+            4,
         ));
     }
     linhas

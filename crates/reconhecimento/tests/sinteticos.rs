@@ -2170,11 +2170,13 @@ fn conferir_tempo_da_grade(doc: &Documento2D) {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: mede a velocidade")]
 fn d1_desempenho_50_mil_linhas_giradas() {
     conferir_tempo_da_grade(&grade_de_pares(30.0, 0.0));
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: mede a velocidade")]
 fn d1_desempenho_50_mil_linhas_uma_torta() {
     conferir_tempo_da_grade(&grade_de_pares(0.0, 0.5));
 }

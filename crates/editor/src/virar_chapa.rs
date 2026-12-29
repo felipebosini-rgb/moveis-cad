@@ -8,10 +8,11 @@ use std::fmt;
 
 use catalogo::CatalogoDaEmpresa;
 use modelo::{
-    CODIGO_A_DEFINIR_DESENHO, GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto,
-    TipoMaterial, Transformacao, Tx, Veio, material_do_projeto_pelo_nome,
+    CODIGO_A_DEFINIR_DESENHO, GeometriaLivre, Id, Material, Medida, ObjetoLivre, OrigemUsinagem,
+    Ponto2, Projeto, TipoMaterial, Transformacao, Tx, Usinagem, Veio, contorno_simples,
+    material_do_projeto_pelo_nome,
 };
-use modelo_livre::placa::{PecaDoDesenho, PlacaPlana};
+use modelo_livre::placa::{MotivoDeFicar, PecaDoDesenho, PlacaPlana};
 
 use crate::chapa_livre::OrigemDaOpcao;
 use crate::importacao::{
@@ -48,6 +49,11 @@ pub struct LinhaDeConversao {
     pub marcada: bool,
     /// Por que não serve.
     pub motivo: Option<String>,
+    /// A versão da peça com arco: `Some(true)` é a arredondada (como nasce); `Some(false)` é a facetada, com lados
+    /// retos. `None` se não há chapa ou se a peça não tem arco.
+    pub arredondar: Option<bool>,
+    /// A versão facetada (com a arredondada dentro, em `arredondada`), para trocar a versão em uso. `None` sem arco.
+    placa_original: Option<PlacaPlana>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,11 +66,17 @@ pub struct ChapaSugerida {
     pub veio: Veio,
     /// Posição da chapa no sistema do objeto do desenho livre.
     pub posicao: Transformacao,
+    /// Os recortes da peça (sobras e furos), um `Usinagem::Recorte` por item de `placa.recortes_um`, na ordem, em
+    /// `Medida` (µm), no plano da chapa. Vazio na peça retangular. Trocar material ou girar o veio não muda.
+    pub usinagens: Vec<Usinagem>,
     pub pinturas_diferentes: bool,
     pub perde_pintura: bool,
     /// A linha é provisória, ou o material do projeto está "a definir": a chapa ainda não tem o material de vez.
     pub a_definir: bool,
-    /// A medida exata, para refazer a conta ao trocar o material.
+    /// A peça tem curva que não é arco de círculo, ou a versão arredondada não coube: a janela avisa. Copiado da
+    /// placa em uso.
+    pub curva_em_lados_retos: bool,
+    /// A medida exata da versão em uso, para refazer a conta ao trocar o material.
     placa: PlacaPlana,
     /// O veio foi girado pela pessoa.
     veio_girado: bool,
@@ -226,6 +238,46 @@ impl Conversao {
         };
         chapa.veio = veio;
         chapa.veio_girado = !chapa.veio_girado;
+        true
+    }
+
+    /// Troca a versão da peça da linha `i`: `true` é a arredondada (arco de círculo), `false` a facetada (lados retos).
+    /// Refaz comprimento, largura, posição, recortes e `curva_em_lados_retos`; material, espessura, veio, giro,
+    /// `a_definir`, marcação e pinturas não mudam. Devolve se mudou. Índice inválido, linha sem arco, ou o valor que já
+    /// está na linha: `false`, e nada muda.
+    pub fn arredondar(&mut self, i: usize, arredondar: bool) -> bool {
+        let Some(linha) = self.linhas.get_mut(i) else {
+            return false;
+        };
+        if linha.arredondar.is_none() || linha.arredondar == Some(arredondar) {
+            return false;
+        }
+        let Some(original) = linha.placa_original.as_ref() else {
+            return false;
+        };
+        let nova = if arredondar {
+            match original.arredondada.as_deref() {
+                Some(arredondada) => arredondada.clone(),
+                None => return false,
+            }
+        } else {
+            original.clone()
+        };
+        let Some(chapa) = linha.chapa.as_mut() else {
+            return false;
+        };
+        let Ok((comprimento, largura, posicao, usinagens)) =
+            geometria_da_placa(&nova, chapa.espessura)
+        else {
+            return false;
+        };
+        chapa.comprimento = comprimento;
+        chapa.largura = largura;
+        chapa.posicao = posicao;
+        chapa.usinagens = usinagens;
+        chapa.curva_em_lados_retos = nova.curva_em_lados_retos;
+        chapa.placa = nova;
+        linha.arredondar = Some(arredondar);
         true
     }
 
@@ -460,7 +512,7 @@ pub(crate) fn conta_da_linha(
 /// A chapa sugerida para a placa: o material (do projeto, se a pintura bate; senão provisório), o veio e a posição.
 /// Não checa os limites da empresa (`conta_da_linha` checa depois).
 fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida, String> {
-    let Some((espessura, comprimento, largura)) = medidas_da_placa(placa) else {
+    let Some((espessura, _, _)) = medidas_da_placa(placa) else {
         return Err("é grande demais".to_string());
     };
     let pintado = placa
@@ -516,7 +568,7 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
     };
     // Pintura que some (material apagado do projeto) é perdida: a janela avisa.
     let perde_pintura = placa.perde_pintura || (placa.pintura.is_some() && pintado.is_none());
-    let posicao = posicao_da_placa(placa, espessura_gravada)?;
+    let (comprimento, largura, posicao, usinagens) = geometria_da_placa(placa, espessura_gravada)?;
     Ok(ChapaSugerida {
         comprimento,
         largura,
@@ -524,12 +576,54 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
         material,
         veio,
         posicao,
+        usinagens,
         pinturas_diferentes: placa.pinturas_diferentes,
         perde_pintura,
         a_definir,
+        curva_em_lados_retos: placa.curva_em_lados_retos,
         placa: placa.clone(),
         veio_girado: false,
     })
+}
+
+/// O comprimento, a largura, a posição e os recortes da chapa da placa, com a espessura gravada `espessura`. Usado
+/// ao virar a peça e ao trocar a versão (arredondada ou facetada): a mesma conta nos dois casos.
+fn geometria_da_placa(
+    placa: &PlacaPlana,
+    espessura: Medida,
+) -> Result<(Medida, Medida, Transformacao, Vec<Usinagem>), String> {
+    let Some((_, comprimento, largura)) = medidas_da_placa(placa) else {
+        return Err("é grande demais".to_string());
+    };
+    let posicao = posicao_da_placa(placa, espessura)?;
+    let usinagens = usinagens_dos_recortes(&placa.recortes_um)?;
+    Ok((comprimento, largura, posicao, usinagens))
+}
+
+/// Os recortes da placa como `Usinagem::Recorte`, na ordem. Recorte com coordenada que não cabe em `Medida` ou que não
+/// passa em `contorno_simples`: `Err` com a frase da peça travada.
+fn usinagens_dos_recortes(recortes: &[Vec<[i64; 2]>]) -> Result<Vec<Usinagem>, String> {
+    recortes
+        .iter()
+        .map(|recorte| {
+            let pontos: Option<Vec<Ponto2>> = recorte
+                .iter()
+                .map(|[x, y]| {
+                    let x = i32::try_from(*x).ok()?;
+                    let y = i32::try_from(*y).ok()?;
+                    Some(Ponto2::novo(Medida::de_um(x), Medida::de_um(y)))
+                })
+                .collect();
+            let contorno = pontos
+                .filter(|_| contorno_simples(recorte))
+                .ok_or_else(|| MotivoDeFicar::Recortada.to_string())?;
+            Ok(Usinagem::Recorte {
+                contorno,
+                origem: OrigemUsinagem::Manual,
+                fita: None,
+            })
+        })
+        .collect()
 }
 
 /// A posição da chapa: a face principal fica no lugar, e a diferença de espessura vai para o verso. Os eixos são o
@@ -570,12 +664,28 @@ pub(crate) fn linha_da_peca(
     limites: LimitesDeEspessura,
     posicao: usize,
 ) -> LinhaDeConversao {
+    // A chapa nasce da versão arredondada, se a peça tem arco; a facetada fica guardada para trocar.
     let (chapa, motivo) = match &peca.medida {
         Err(motivo) => (None, Some(motivo.to_string())),
-        Ok(placa) => match conta_da_linha(projeto, placa, limites) {
+        Ok(placa) => match conta_da_linha(
+            projeto,
+            placa.arredondada.as_deref().unwrap_or(placa),
+            limites,
+        ) {
             Ok(chapa) => (Some(chapa), None),
             Err(motivo) => (None, Some(motivo)),
         },
+    };
+    let placa_original = peca
+        .medida
+        .as_ref()
+        .ok()
+        .filter(|p| p.arredondada.is_some())
+        .cloned();
+    let arredondar = if chapa.is_some() && placa_original.is_some() {
+        Some(true)
+    } else {
+        None
     };
     LinhaDeConversao {
         faces: peca.faces.clone(),
@@ -584,6 +694,8 @@ pub(crate) fn linha_da_peca(
         chapa,
         marcada: motivo.is_none(),
         motivo,
+        arredondar,
+        placa_original,
     }
 }
 

@@ -268,7 +268,7 @@ impl Sessao {
                         material,
                         veio: c.veio,
                         fitas: Fitas::default(),
-                        usinagens: vec![],
+                        usinagens: c.usinagens.clone(),
                         posicao: *posicao,
                         etiquetas: vec![],
                     }));

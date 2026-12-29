@@ -345,3 +345,187 @@ fn losango_no_meio_da_chapa_tem_8_segmentos_de_cima() {
     // As 4 bordas da chapa quadrada e os 4 lados do losango.
     assert_eq!(superior.len(), 8, "{superior:?}");
 }
+
+/// Recorte côncavo de 6 pontos no canto (800, 800): tira um L de 400 mm. A chapa que sobra tem 8
+/// lados vistos de cima (o degrau do L entra como 3 lados).
+fn recorte_em_l() -> Usinagem {
+    Usinagem::Recorte {
+        contorno: vec![
+            p2(800.0, 800.0),
+            p2(800.0, 400.0),
+            p2(600.0, 400.0),
+            p2(600.0, 600.0),
+            p2(400.0, 600.0),
+            p2(400.0, 800.0),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    }
+}
+
+/// As vistas de cima do quadro externo, em coordenadas da chapa (o eixo da vista tirado).
+fn superior_em_chapa(v: &Vista) -> Vec<Seg> {
+    segmentos(v, camadas::CHAPA)
+        .into_iter()
+        .filter(|(a, b)| a.1 < 0.0 && b.1 < 0.0)
+        .map(|(a, b)| (de_cima_para_chapa(a), de_cima_para_chapa(b)))
+        .collect()
+}
+
+/// Uma chapa quadrada de `lado` mm, com canto em (`x0`, `x0`) e altura `z` (atrás do disco se `z` < 0).
+fn inserir_quadrada(p: &mut Projeto, m: Id<Movel>, x0: f64, lado: f64, z: f64) {
+    let mat = material(p);
+    inserir(
+        p,
+        chapa(m, mat, Papel::Base, lado, lado, rot(IDENT, [x0, x0, z])),
+    );
+}
+
+#[test]
+fn chapa_em_l_por_recorte_concavo_de_6_pontos_tem_8_lados_de_cima_e_4_de_frente() {
+    let mut p = Projeto::novo("t");
+    let (m, id) = movel_com_disco(&mut p);
+    p.transacao("L", |tx| {
+        tx.alterar(id, |ch: &mut Chapa| ch.usinagens = vec![recorte_em_l()])
+    })
+    .expect("recorte em L");
+    let v = externa(&p, m);
+    // Vista de cima: as 8 arestas do contorno do L (a de baixo, a da direita em duas partes, o
+    // degrau em 3 lados e as duas do fundo e da esquerda).
+    assert_eq!(superior_em_chapa(&v).len(), 8);
+    let frontal: Vec<Seg> = segmentos(&v, camadas::CHAPA)
+        .into_iter()
+        .filter(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|q| (-TOL..=800.0 + TOL).contains(&q.0) && (-TOL..=18.0 + TOL).contains(&q.1))
+        })
+        .collect();
+    // De frente é o retângulo 800 × 18: 4 lados.
+    assert_eq!(frontal.len(), 4, "{frontal:?}");
+}
+
+#[test]
+fn disco_em_pe_com_furo_tem_288_de_frente_e_4_de_lado() {
+    let mut p = Projeto::novo("t");
+    let (m, id) = movel_com_disco_furado(&mut p);
+    // Girado 90 graus em torno do X: o disco fica no plano XZ (altura em z, espessura em -y).
+    let em_pe = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+    p.transacao("disco em pé", |tx| {
+        tx.alterar(id, |ch: &mut Chapa| ch.posicao = rot(em_pe, [0.0; 3]))
+    })
+    .expect("disco em pé");
+    let v = externa(&p, m);
+    let todos = segmentos(&v, camadas::CHAPA);
+    // Quadro de frente (x de 0 a 800, z de 0 a 800): o contorno do disco com o furo.
+    let frente = todos
+        .iter()
+        .filter(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|q| (-TOL..=800.0 + TOL).contains(&q.0) && (-TOL..=800.0 + TOL).contains(&q.1))
+        })
+        .count();
+    assert_eq!(frente, 288);
+    // Os três quadros somam 296: 288 de frente, 4 de cima (abaixo do eixo) e 4 de lado.
+    assert_eq!(todos.len(), 296, "{todos:?}");
+    let de_cima = todos.iter().filter(|(a, b)| a.1 < 0.0 && b.1 < 0.0).count();
+    assert_eq!(de_cima, 4);
+}
+
+#[test]
+fn peca_de_600_atras_do_disco_com_furo_so_aparece_nos_cantos() {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    // 600 × 600 de x e y de 100 a 700, 40 mm atrás (z = -40): o disco tapa o meio das bordas.
+    inserir_quadrada(&mut p, m, 100.0, 600.0, -40.0);
+    let v = externa(&p, m);
+    let superior = superior_em_chapa(&v);
+    let na_borda = |c: f64| (c - 100.0).abs() <= TOL || (c - 700.0).abs() <= TOL;
+    let do_quadrado: Vec<Seg> = superior
+        .iter()
+        .copied()
+        .filter(|(a, b)| [a, b].iter().all(|q| na_borda(q.0) || na_borda(q.1)))
+        .collect();
+    // Só as 8 pontas de borda que passam fora do disco: 2 em cada um dos 4 lados.
+    assert_eq!(do_quadrado.len(), 8, "{do_quadrado:?}");
+    for (a, b) in &do_quadrado {
+        let meio = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let r = ((meio.0 - 400.0).powi(2) + (meio.1 - 400.0).powi(2)).sqrt();
+        assert!(
+            r >= 400.0 - 0.002,
+            "trecho visível dentro do disco: {meio:?} a {r}"
+        );
+    }
+    let tem_ponto = |alvo: (f64, f64)| {
+        do_quadrado.iter().any(|(a, b)| {
+            [a, b]
+                .iter()
+                .any(|q| (q.0 - alvo.0).abs() <= 0.002 && (q.1 - alvo.1).abs() <= 0.002)
+        })
+    };
+    for canto in [
+        (100.0, 100.0),
+        (700.0, 100.0),
+        (700.0, 700.0),
+        (100.0, 700.0),
+    ] {
+        assert!(tem_ponto(canto), "canto {canto:?} sumiu");
+    }
+    for meio in [
+        (100.0, 400.0),
+        (700.0, 400.0),
+        (400.0, 100.0),
+        (400.0, 700.0),
+    ] {
+        assert!(!tem_ponto(meio), "meio da borda {meio:?} apareceu");
+    }
+}
+
+#[test]
+fn peca_de_40_embaixo_do_furo_aparece_inteira() {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    // 40 × 40 centrada no furo, 40 mm atrás: cabe no furo, então nenhum lado é tapado.
+    inserir_quadrada(&mut p, m, 380.0, 40.0, -40.0);
+    let v = externa(&p, m);
+    let dentro = |q: (f64, f64)| {
+        (380.0 - TOL..=420.0 + TOL).contains(&q.0) && (380.0 - TOL..=420.0 + TOL).contains(&q.1)
+    };
+    let pequeno: Vec<Seg> = superior_em_chapa(&v)
+        .into_iter()
+        .filter(|(a, b)| dentro(*a) && dentro(*b))
+        .collect();
+    assert_eq!(pequeno.len(), 4, "{pequeno:?}");
+    for (a, b) in &pequeno {
+        let comp = (b.0 - a.0).hypot(b.1 - a.1);
+        assert!((comp - 40.0).abs() <= 0.002, "lado de {comp} mm");
+    }
+}
+
+#[test]
+fn corte_do_disco_com_furo_pelo_meio_da_duas_secoes_de_4_lados() {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    // Plano x = 400, pelo centro do furo: sobram dois retângulos, de y 0 a 350 e de y 450 a 800,
+    // ambos com 18 de altura. Cada um tem 2 lados de 350 e 2 de 18.
+    let v = gerar_detalhe_de_marcenaria(
+        &p,
+        m,
+        ConteudoDaMarcenaria::Corte {
+            trecho: 0,
+            posicao: Some(mm(400.0)),
+        },
+        &ParametrosVista::default(),
+    );
+    let secoes = segmentos(&v, camadas::MOVEL);
+    assert_eq!(secoes.len(), 8, "{secoes:?}");
+    let de = |alvo: f64| {
+        secoes
+            .iter()
+            .filter(|(a, b)| ((b.0 - a.0).hypot(b.1 - a.1) - alvo).abs() <= 0.002)
+            .count()
+    };
+    assert_eq!(de(350.0), 4, "{secoes:?}");
+    assert_eq!(de(18.0), 4, "{secoes:?}");
+}

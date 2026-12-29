@@ -29,8 +29,6 @@ const FOLGA_CAIXA_PLANO_M: f64 = 1e-6;
 const FOLGA_COSSENO: f64 = 1e-9;
 /// Folga (m) da distância entre os planos de contato.
 const FOLGA_DISTANCIA_PLANO_M: f64 = 1e-7;
-/// Tamanho (m) da célula da grade de vértices de entrada, e distância (m) até a qual um vértice é o de entrada.
-const RAIO_VERTICE_M: f64 = 1e-9;
 /// Folga (m) da trava 6: um ponto de entrada precisa estar a este tanto de algum triângulo do resultado.
 const FOLGA_PONTO_M: f64 = 5e-5;
 /// Folga absoluta (m³) da trava 3, e a relativa (sobre a soma dos volumes das peças).
@@ -43,8 +41,6 @@ const FRACAO_TOLERANCIA_TRAVA_5: f64 = 0.05;
 
 /// Volta: do ponto arredondado na grade da malha ao ponto de entrada (em metros, no mundo).
 type Volta = HashMap<[u64; 3], DVec3>;
-/// Grade (célula de `RAIO_VERTICE_M`) com os vértices de entrada de todas as peças.
-type Grade = HashMap<(i64, i64, i64), Vec<DVec3>>;
 
 /// O que a união sabe antes da solda, para conferir o que sobrou depois dela.
 pub(crate) struct Prova {
@@ -99,7 +95,6 @@ fn unir_pecas(
         }
     }
 
-    let grade = grade_de_vertices(pecas);
     let mut acumulado: Vec<Poly> = pecas.first().cloned().unwrap_or_default();
     let mut q = DQuat::IDENTITY;
     let mut o = DVec3::ZERO;
@@ -145,7 +140,7 @@ fn unir_pecas(
         relogio()?;
         let u = a.boolean_with_engine_and_token(&b, OpType::Add, BooleanEngine::Exact, None);
         conferir_status(&u, "união")?;
-        acumulado = polys(&u, &origem, q, o, &volta, &grade)?;
+        acumulado = polys(&u, &origem, q, o, &volta)?;
         acumulado_malha = Some(u);
     }
 
@@ -500,15 +495,14 @@ fn malha(
     Manifold::from_mesh_gl64(&g)
 }
 
-/// Polígonos do resultado `u`. Cada vértice volta ao ponto de entrada: pela `volta`; senão, pelo vértice de entrada a
-/// menos de 1e-9 m; senão, `o + q·p`.
+/// Polígonos do resultado `u`. Cada vértice volta ao ponto de entrada pela `volta` (guardada na montagem das malhas); um
+/// vértice que não está lá fica em `o + q·p`.
 fn polys(
     u: &Manifold,
     origem: &HashMap<u32, Option<String>>,
     q: DQuat,
     o: DVec3,
     volta: &Volta,
-    grade: &Grade,
 ) -> anyhow::Result<Vec<Poly>> {
     let g = u.get_mesh_gl64(-1);
     let vertice = |i: u64| -> anyhow::Result<DVec3> {
@@ -521,10 +515,7 @@ fn polys(
             bail!("vértice fora da malha");
         };
         let p = DVec3::new(*x, *y, *z);
-        Ok(volta.get(&ch(p)).copied().unwrap_or_else(|| {
-            let mundo = o + q * p;
-            vertice_de_entrada(grade, mundo).unwrap_or(mundo)
-        }))
+        Ok(volta.get(&ch(p)).copied().unwrap_or(o + q * p))
     };
     let mut saida = Vec::new();
     for (r, original) in g.run_original_id.iter().enumerate() {
@@ -548,50 +539,6 @@ fn polys(
         }
     }
     Ok(saida)
-}
-
-/// Célula (de `RAIO_VERTICE_M`) que contém o ponto.
-fn celula(v: DVec3) -> (i64, i64, i64) {
-    (
-        (v.x / RAIO_VERTICE_M).floor() as i64,
-        (v.y / RAIO_VERTICE_M).floor() as i64,
-        (v.z / RAIO_VERTICE_M).floor() as i64,
-    )
-}
-
-/// Grade de todos os vértices de entrada de todas as peças, montada uma vez.
-fn grade_de_vertices(pecas: &[Vec<Poly>]) -> Grade {
-    let mut grade: Grade = HashMap::new();
-    for peca in pecas {
-        for poligono in peca {
-            for v in &poligono.pts {
-                grade.entry(celula(*v)).or_default().push(*v);
-            }
-        }
-    }
-    grade
-}
-
-/// Vértice de entrada mais perto de `v`, a menos de `RAIO_VERTICE_M` (27 células vizinhas).
-fn vertice_de_entrada(grade: &Grade, v: DVec3) -> Option<DVec3> {
-    let (cx, cy, cz) = celula(v);
-    let mut melhor: Option<(f64, DVec3)> = None;
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            for dz in -1..=1 {
-                let Some(vizinhos) = grade.get(&(cx + dx, cy + dy, cz + dz)) else {
-                    continue;
-                };
-                for w in vizinhos {
-                    let d = (v - *w).length();
-                    if d < RAIO_VERTICE_M && melhor.is_none_or(|(atual, _)| d < atual) {
-                        melhor = Some((d, *w));
-                    }
-                }
-            }
-        }
-    }
-    melhor.map(|(_, w)| w)
 }
 
 /// Característica de Euler do grupo (V − E + F − H): V, os vértices dos laços; E, as arestas distintas; F, as faces;

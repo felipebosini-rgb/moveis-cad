@@ -290,7 +290,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
     // No tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com a thread ainda
-    // trabalhando, e o chamador segue em frente; a thread solta termina quando o cancelamento for
+    // trabalhando (em geral), e o chamador segue em frente; a thread solta termina quando o cancelamento for
     // visto (pode demorar: ver "Cancelamento"); até lá ela ocupa uma vaga em `leituras_em_andamento`.
     let thread = match thread {
         Ok(thread) => thread,

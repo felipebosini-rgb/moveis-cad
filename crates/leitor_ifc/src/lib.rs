@@ -325,7 +325,7 @@ pub(crate) fn executar_protegido<T: Send + 'static>(
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
     // No tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com a thread ainda
-    // trabalhando, e o chamador segue em frente; a thread solta é cancelada no próximo ponto de
+    // trabalhando (em geral), e o chamador segue em frente; a thread solta é cancelada no próximo ponto de
     // consulta.
     let thread = match thread {
         Ok(thread) => thread,

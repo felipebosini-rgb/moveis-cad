@@ -582,7 +582,7 @@ fn ler_com(
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
     // No cancelamento e no tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com
-    // a thread ainda trabalhando, e o chamador segue em frente; a thread solta termina quando o
+    // a thread ainda trabalhando (em geral), e o chamador segue em frente; a thread solta termina quando o
     // cancelamento for visto (pode demorar: ver "Cancelamento").
 
     // A espera é em fatias curtas: o cancelamento de quem chamou é visto em até 25 ms, e o prazo

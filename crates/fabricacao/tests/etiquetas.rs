@@ -72,6 +72,7 @@ fn peca(numero: &str, nome: &str) -> PecaFabricacao {
         largura_corte: mm(560.0),
         fitas: FitasDaPeca::default(),
         bordas_inclinadas: vec![],
+        so_tem_chanfro: true,
         veio: Veio::Indiferente,
         usinagens: vec![],
     }

@@ -262,6 +262,22 @@ impl Chapa {
         arestas
     }
 
+    /// Se a chapa só tem chanfro nos recortes: cada [`Usinagem::Recorte`] de três pontos ou mais tem
+    /// exatamente uma aresta que não fica sobre uma borda da chapa (o canto diagonal). O recorte
+    /// curvo e o furo que atravessa têm mais de uma, então não são chanfro. Sem recorte, vale
+    /// verdadeiro. Conta na medida final da chapa: o desconto de fita e a sobra não entram.
+    pub fn so_tem_chanfro(&self) -> bool {
+        let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
+        self.contornos_de_recorte()
+            .filter(|c| c.len() >= 3)
+            .all(|c| {
+                arestas_do_contorno(c)
+                    .filter(|&(a, b)| a != b && !sobre_borda(a, b, comprimento, largura))
+                    .count()
+                    == 1
+            })
+    }
+
     /// As partes da chapa como polígonos convexos anti-horários: as de
     /// [`partes_retangulares`](Self::partes_retangulares), cada uma recortada pelo semiplano de
     /// dentro de cada **chanfro** (recorte convexo, não retangular, com exatamente uma aresta

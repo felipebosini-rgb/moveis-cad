@@ -1230,7 +1230,7 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
             .iter()
             .filter(|p| {
                 let citada_na_borda = com_borda.contains(&p.numero.as_str());
-                let so_chanfro = !p.bordas_inclinadas.is_empty() && p.so_tem_chanfro();
+                let so_chanfro = !p.bordas_inclinadas.is_empty() && p.so_tem_chanfro;
                 p.tem_recorte() && !citada_na_borda && !so_chanfro
             })
             .map(|p| p.numero.as_str())

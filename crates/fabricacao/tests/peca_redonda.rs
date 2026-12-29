@@ -416,7 +416,15 @@ fn gcode_da_peca_a_sai_sem_erro_e_o_contorno_fica_a_403_mm() {
         .map(|k| (k.0, k.1))
         .filter(|&p| distancia(p, c) > 100.0)
         .collect();
-    conferir_raio(&contorno, c, 403.0, 0.07);
+    let (no_raio, aproximacao, saida) = conferir_raio(&contorno, c, 403.0, 0.07);
+    assert!(
+        no_raio >= 216,
+        "pontos no raio 403 mm: {no_raio} (esperado pelo menos 216)"
+    );
+    assert!(
+        aproximacao <= 10 && saida <= 10,
+        "aproximação {aproximacao} e saída {saida} pontos (no máximo 10 e 10)"
+    );
 }
 
 /// Prova 5: nada de CH003 (qualquer nível) e nenhum FB de nível `Erro` sai na peça A, somando a

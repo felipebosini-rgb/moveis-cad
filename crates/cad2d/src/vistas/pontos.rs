@@ -253,17 +253,19 @@ pub(crate) fn desenhar_pontos_na_planta(
         match ponto.apoio {
             ApoioDoPonto::Parede {
                 parede,
-                posicao,
                 lado_referencia,
+                ..
             } => {
                 let Some(g) = por_parede.get(&parede) else {
                     continue;
                 };
                 let ref_pos = g.referencia_positiva();
                 let para_mais_n = lado_referencia == ref_pos;
-                let f_face = if para_mais_n { g.f[1] } else { g.f[0] };
                 let dir = if para_mais_n { g.n } else { (-g.n.0, -g.n.1) };
-                let centro = g.ponto(posicao, f_face);
+                let Some(no_plano) = modelo::posicao_do_ponto_em_planta(projeto, ponto) else {
+                    continue;
+                };
+                let centro = (no_plano.x, no_plano.y);
                 desenhar_simbolo(c, id.uuid(), ponto, centro, dir, etiquetas);
             }
             ApoioDoPonto::Forro { comodo, ponto: pt }
@@ -313,5 +315,118 @@ pub(crate) fn desenhar_pontos_na_elevacao(
             _ => FAIXA_A_DEFINIR_MM,
         };
         desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0), etiquetas);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_posicao {
+    use std::collections::HashSet;
+
+    use crate::vistas::LimitesDaVista;
+    use crate::vistas::parede::paredes_do_nivel;
+    use modelo::{
+        Ambiente, ApoioDoPonto, Fase, LadoReferencia, Nivel, Parede, Ponto, PontoPlanta, Projeto,
+        TipoDePonto,
+    };
+
+    const POSICAO: f64 = 1234.5;
+
+    /// A posição de `posicao_do_ponto_em_planta` é a de `ParedeGeo::ponto`, bit a bit, para os três
+    /// lados de referência e para as duas faces, em parede inclinada.
+    #[test]
+    fn parede_inclinada_bate_bit_a_bit_com_parede_geo_ponto() {
+        for lado_parede in [
+            LadoReferencia::Centro,
+            LadoReferencia::Esquerdo,
+            LadoReferencia::Direito,
+        ] {
+            let mut projeto = Projeto::novo("inclinada");
+            let (nivel, parede) = projeto
+                .transacao("parede", |tx| {
+                    let nivel = tx.inserir(Nivel {
+                        nome: "Térreo".to_owned(),
+                        elevacao: 0.0,
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        etiquetas: vec![],
+                    });
+                    let amb = tx.inserir(Ambiente {
+                        nome: "Sala".to_owned(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: Some(nivel),
+                        etiquetas: vec![],
+                        codigo: 1,
+                    });
+                    let parede = tx.inserir(Parede {
+                        ambiente: amb,
+                        nivel: None,
+                        inicio: PontoPlanta::novo(0.0, 0.0),
+                        fim: PontoPlanta::novo(3000.0, 1700.0),
+                        espessura: 150.0,
+                        altura: 2700.0,
+                        lado_referencia: lado_parede,
+                        fase: Fase::Existente,
+                        etiquetas: vec![],
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                    });
+                    Ok::<_, modelo::Erro>((nivel, parede))
+                })
+                .unwrap()
+                .0;
+            let limites = LimitesDaVista {
+                max_paredes: usize::MAX,
+                max_moveis: usize::MAX,
+                max_entidades: usize::MAX,
+                max_cotas: usize::MAX,
+                max_trabalho: u64::MAX,
+            };
+            let mut avisos = Vec::new();
+            let paredes = paredes_do_nivel(&projeto, Some(nivel), None, &limites, &mut avisos);
+            let g = paredes
+                .iter()
+                .find(|g| g.id == parede)
+                .expect("a parede tem corpo");
+            let mut faces = HashSet::new();
+            for lado_ponto in [true, false] {
+                let ponto = Ponto {
+                    tipo: TipoDePonto::Interruptor,
+                    apoio: ApoioDoPonto::Parede {
+                        parede,
+                        posicao: POSICAO,
+                        lado_referencia: lado_ponto,
+                    },
+                    altura: Some(1100.0),
+                    cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
+                    circuito: None,
+                    observacao: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                };
+                let face = if lado_ponto == g.referencia_positiva() {
+                    g.f[1]
+                } else {
+                    g.f[0]
+                };
+                faces.insert(face.to_bits());
+                let (ex, ey) = g.ponto(POSICAO, face);
+                let obtido = modelo::posicao_do_ponto_em_planta(&projeto, &ponto)
+                    .expect("a parede tem corpo");
+                assert_eq!(
+                    obtido.x.to_bits(),
+                    ex.to_bits(),
+                    "x: {lado_parede:?}, lado {lado_ponto}"
+                );
+                assert_eq!(
+                    obtido.y.to_bits(),
+                    ey.to_bits(),
+                    "y: {lado_parede:?}, lado {lado_ponto}"
+                );
+            }
+            assert_eq!(faces.len(), 2, "{lado_parede:?}: as duas faces");
+        }
     }
 }

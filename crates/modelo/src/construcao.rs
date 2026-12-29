@@ -2082,6 +2082,19 @@ impl TipoDePonto {
     }
 }
 
+/// Se dois pontos podem ser ligados por eletroduto: nunca quando um deles é hidráulico; sempre
+/// quando um deles é o quadro; nos outros casos, só dentro da mesma família.
+pub fn podem_ser_ligados(a: TipoDePonto, b: TipoDePonto) -> bool {
+    let (fa, fb) = (a.familia(), b.familia());
+    if fa == FamiliaDoPonto::Hidraulica || fb == FamiliaDoPonto::Hidraulica {
+        return false;
+    }
+    if fa == FamiliaDoPonto::Quadro || fb == FamiliaDoPonto::Quadro {
+        return true;
+    }
+    fa == fb
+}
+
 /// Onde um [`Ponto`] está apoiado (parede, forro ou piso de um cômodo).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]

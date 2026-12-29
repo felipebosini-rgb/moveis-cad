@@ -119,7 +119,9 @@ fn imagens_de_comparacao_da_cozinha_de_exemplo() {
         let img = desenhar_maquete(&mut r, &camera, variante, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         cores_por_variante.push((variante, distintas.len()));
@@ -179,7 +181,9 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
         let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
@@ -222,7 +226,9 @@ fn imagens_das_loucas_por_variante() {
         let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
@@ -298,7 +304,9 @@ fn imagens_das_loucas_sombreado_e_realista() {
             let img = r.ler_imagem_cor().unwrap();
             let distintas: std::collections::BTreeSet<[u8; 3]> = img
                 .dados
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| [p[0], p[1], p[2]])
                 .collect();
             assert!(
@@ -729,12 +737,16 @@ fn casa_pr8() -> modelo::Projeto {
 fn gravar_png_pr8(pasta: &std::path::Path, nome: &str, img: &ImagemCor) {
     let rgb: Vec<u8> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let distintas: std::collections::BTreeSet<[u8; 3]> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| [p[0], p[1], p[2]])
         .collect();
     assert!(distintas.len() >= 3, "{nome}: {} cores", distintas.len());

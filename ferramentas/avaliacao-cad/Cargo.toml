@@ -2,7 +2,7 @@
 name = "avaliacao-cad"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 publish = false
 description = "Ferramenta fora do programa: avalia bibliotecas de leitura de Rhino 3DM e STEP (não entra no workspace)."
 

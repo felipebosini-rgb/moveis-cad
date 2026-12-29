@@ -300,7 +300,7 @@ fn separar(dados: &[u8], recuperar: bool) -> Result<Vec<Par<'_>>, ErroDxf> {
         });
     }
     let mut pares = Vec::with_capacity(linhas.len() / 2);
-    for (i, par) in linhas.chunks_exact(2).enumerate() {
+    for (i, par) in linhas.as_chunks::<2>().0.iter().enumerate() {
         let codigo = match val_inteiro(par[0]) {
             Some(c) => c,
             None if recuperar => CODIGO_INVALIDO,
@@ -1488,8 +1488,7 @@ impl<'a> Leitor<'a> {
     /// como em qualquer outra entidade (ver [`normalizar_valor`]); `grupos_guardados` guarda o
     /// valor já normalizado.
     fn conferir_valores_da_guardada(&self, a: usize, b: usize) -> Result<(), ErroDxf> {
-        for k in a..b {
-            let p = &self.pares[k];
+        for p in self.pares.iter().take(b).skip(a) {
             let valor = normalizar_valor(p.codigo, p.valor);
             match valor_valido(p.codigo, &valor) {
                 Ok(()) => {}

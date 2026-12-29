@@ -996,7 +996,9 @@ impl RenderRealista {
             .ok()?;
             Some(
                 bytes
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|p| {
                         std::array::from_fn(|i| {
                             meia_para_f32(u16::from_le_bytes([p[2 * i], p[2 * i + 1]]))
@@ -1019,7 +1021,9 @@ impl RenderRealista {
             )
             .ok()?;
             bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| {
                     let x = meia_para_f32(u16::from_le_bytes([p[0], p[1]]));
                     let y = meia_para_f32(u16::from_le_bytes([p[2], p[3]]));

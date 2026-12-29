@@ -161,8 +161,8 @@ fn movel_tem_largura_e_profundidade_ligadas_ao_canto_do_movel() {
     // Largura 900 e profundidade 618 (a porta de 18 mm sai da frente).
     assert_eq!(medidas, vec![618, 900]);
     for c in &do_movel {
-        for k in 0..2 {
-            assert_eq!(c.ligacoes[k].objeto.unwrap().objeto.id, m.uuid());
+        for ligacao in c.ligacoes.iter().take(2) {
+            assert_eq!(ligacao.objeto.unwrap().objeto.id, m.uuid());
         }
     }
     // Largura: do canto (1000, 982) ao (1900, 982), e a linha de cota fica na frente (y menor).

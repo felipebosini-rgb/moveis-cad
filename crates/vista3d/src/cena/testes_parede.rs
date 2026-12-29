@@ -982,16 +982,14 @@ fn material_na_face_larga_do_l_so_pega_a_face_e_a_ponta_fica_com_a_parede() {
         .expect("triângulo fora da face")];
     let com_material = m.aparencias[face[0]];
     assert_ne!(com_material, base, "a face larga não levou o material");
-    for i in 0..m.triangulos.len() {
+    assert_eq!(m.aparencias.len(), m.triangulos.len());
+    for (i, &aparencia) in m.aparencias.iter().enumerate() {
         let esperado = if face.contains(&i) {
             com_material
         } else {
             base
         };
-        assert_eq!(
-            m.aparencias[i], esperado,
-            "triângulo {i} com a aparência errada"
-        );
+        assert_eq!(aparencia, esperado, "triângulo {i} com a aparência errada");
     }
 }
 

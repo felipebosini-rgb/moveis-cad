@@ -35,10 +35,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Instala o Rust 1.97 com o alvo wasm32
+      - name: Instala o Rust 1.100 com o alvo wasm32
         run: |
-          rustup toolchain install 1.97 --profile minimal --target wasm32-unknown-unknown
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100
           rustc --version
       - uses: actions/cache@v4
         with:
@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: wasm-1.97-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: wasm-1.100-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
         run: cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel
       # O PWA do iPad compila o editor sem os leitores pesados (IFC, SKP): este passo confere que ainda compila.
@@ -56,17 +56,17 @@ jobs:
   # Os testes de GPU do vista3d pulam (com aviso) quando não há adaptador. Aqui o lavapipe
   # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.
   vista3d-gpu:
-    # Imagem 24.04 e Rust 1.97, como o resto do CI: o lavapipe de outra versão do Mesa dá resultado
+    # Imagem 24.04 e Rust 1.100, como o resto do CI: o lavapipe de outra versão do Mesa dá resultado
     # diferente nos raios de casos hostis (a conferência GPU x CPU falha só no runner novo).
     if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Instala o Rust 1.97
+      - name: Instala o Rust 1.100
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
           rustc --version
       - name: Instala o lavapipe e o que o build pede
         run: |
@@ -78,7 +78,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: gpu-1.100-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       # Só os testes que pedem placa (os sem placa do editor e do vista3d já rodam no job `verificar` do ci.yml).
       # `--vez 1`: um programa de cada vez; o testar.py roda cada programa com pilha de 512 KiB no Linux.
       - name: Testes de GPU (falta de adaptador é falha)

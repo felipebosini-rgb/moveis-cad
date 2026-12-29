@@ -311,8 +311,8 @@ class TestBibliotecaPadraoDoRust(unittest.TestCase):
 
 class TestComandos(unittest.TestCase):
     def test_comando_com_varios_pedacos_e_separado_por_espacos(self):
-        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97"}):
-            self.assertEqual(gerar.comando_cargo(), ["cargo", "+1.97"])
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.100"}):
+            self.assertEqual(gerar.comando_cargo(), ["cargo", "+1.100"])
 
     def test_arquivo_que_existe_vai_inteiro_mesmo_com_espacos(self):
         with tempfile.TemporaryDirectory() as pasta:
@@ -323,12 +323,12 @@ class TestComandos(unittest.TestCase):
                 self.assertEqual(gerar.comando_cargo(), [str(caminho)])
 
     def test_rustc_sem_variavel_usa_o_toolchain_do_cargo(self):
-        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97"}):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.100"}):
             os.environ.pop("RUSTC", None)
-            self.assertEqual(gerar.comando_rustc(), ["rustc", "+1.97"])
+            self.assertEqual(gerar.comando_rustc(), ["rustc", "+1.100"])
 
     def test_rustc_com_variavel_vence_o_toolchain_do_cargo(self):
-        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97", "RUSTC": "rustc +1.96"}):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.100", "RUSTC": "rustc +1.96"}):
             self.assertEqual(gerar.comando_rustc(), ["rustc", "+1.96"])
 
     def test_rustc_sem_toolchain_no_cargo_usa_rustc_puro(self):
@@ -346,7 +346,7 @@ class TestComandos(unittest.TestCase):
 
 class TestAmbienteDoCargo(unittest.TestCase):
     def test_rustc_com_toolchain_sai_do_ambiente(self):
-        with mock.patch.dict(os.environ, {"RUSTC": "rustc +1.97"}):
+        with mock.patch.dict(os.environ, {"RUSTC": "rustc +1.100"}):
             self.assertNotIn("RUSTC", gerar.ambiente_do_cargo())
 
     def test_rustc_que_e_arquivo_fica_no_ambiente(self):

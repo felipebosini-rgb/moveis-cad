@@ -16,7 +16,7 @@ Tudo em português: código, comentários, telas, commits e PRs.
 
 ## Compilar e testar
 
-Rust 1.97. No Linux, instale `libfontconfig1-dev` e `pkg-config`. Exporte antes, senão o `target` cresce várias vezes e enche o disco:
+Rust 1.100. No Linux, instale `libfontconfig1-dev` e `pkg-config`. Exporte antes, senão o `target` cresce várias vezes e enche o disco:
 
 ```bash
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0

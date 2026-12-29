@@ -904,8 +904,7 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
             for _ in 0..20_000 {
                 let tipo = sorteio_de(&mut r, 5);
                 let mut o = dentro(&mut r);
-                let d: [f32; 3];
-                match tipo {
+                let d: [f32; 3] = match tipo {
                     // Mira exatamente num vértice (arestas e cantos).
                     0 => {
                         let v = vertices[sorteio_de(&mut r, vertices.len())];
@@ -914,7 +913,7 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
                         if c < 1e-3 {
                             continue;
                         }
-                        d = [w[0] / c, w[1] / c, w[2] / c];
+                        [w[0] / c, w[1] / c, w[2] / c]
                     }
                     // Origem num plano de caixa (coordenada de vértice), direção alinhada a eixo;
                     // o tipo 2 põe a origem em dois planos (numa aresta).
@@ -926,7 +925,7 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
                             let e2 = (e + 1 + sorteio_de(&mut r, 2)) % 3;
                             o[e2] = p[e2];
                         }
-                        d = eixos[sorteio_de(&mut r, eixos.len())];
+                        eixos[sorteio_de(&mut r, eixos.len())]
                     }
                     // Origem num vértice, direção qualquer.
                     3 => {
@@ -937,11 +936,11 @@ fn raios_hostis_a_bvh_confere_com_a_forca_bruta() {
                             r.entre(-1.0, 1.0) as f32,
                         ];
                         let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
-                        d = [v[0] / c, v[1] / c, v[2] / c];
+                        [v[0] / c, v[1] / c, v[2] / c]
                     }
                     // Direção alinhada a eixo, origem qualquer.
-                    _ => d = eixos[sorteio_de(&mut r, eixos.len())],
-                }
+                    _ => eixos[sorteio_de(&mut r, eixos.len())],
+                };
                 let acertou = comparar(&bvh, o, d, 1e30, &mut ruins);
                 if acertou && let Some(b) = bvh.forca_bruta(o, d, 1e30) {
                     acertos += 1;

@@ -224,7 +224,7 @@ fn triangular_aneis_2d(aneis: &[&[PontoPlanta]]) -> Vec<[PontoPlanta; 3]> {
             cruzamentos.push((em(ym), em(y0), em(y1)));
         }
         cruzamentos.sort_by(|p, q| p.0.total_cmp(&q.0));
-        for par in cruzamentos.chunks_exact(2) {
+        for par in cruzamentos.as_chunks::<2>().0 {
             let (e, d) = (par[0], par[1]);
             let a = PontoPlanta::novo(e.1, y0);
             let b = PontoPlanta::novo(d.1, y0);

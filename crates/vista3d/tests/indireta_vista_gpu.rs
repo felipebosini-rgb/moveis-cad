@@ -285,7 +285,7 @@ fn confere_quase_iguais(nome: &str, a: &ImagemCor, b: &ImagemCor) {
 
 fn luminancia_media(img: &ImagemCor) -> f64 {
     let mut s = 0.0;
-    for p in img.dados.chunks_exact(4) {
+    for p in img.dados.as_chunks::<4>().0 {
         s += 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
     }
     s / (img.dados.len() / 4) as f64 / 255.0
@@ -1502,15 +1502,17 @@ fn o_vidro_e_redesenhado_por_cima_da_imagem_composta() {
         // é azul-claro e tinge o que está atrás; sem o passe do vidro a imagem parada fica sem a cor.
         let mascara: Vec<bool> = a_vidro
             .dados
-            .chunks_exact(4)
-            .zip(a_sem.dados.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(a_sem.dados.as_chunks::<4>().0.iter())
             .map(|(pv, ps)| (0..3).any(|i| pv[i].abs_diff(ps[i]) > 12))
             .collect();
         let n = mascara.iter().filter(|m| **m).count();
         assert!(n > 200, "o vidro aparece em só {n} pixels");
         let azulado = |img: &ImagemCor| {
             let (mut soma, mut k) = (0.0f64, 0usize);
-            for (p, m) in img.dados.chunks_exact(4).zip(&mascara) {
+            for (p, m) in img.dados.as_chunks::<4>().0.iter().zip(&mascara) {
                 if *m {
                     let (r, g, b) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
                     soma += (b - r) / (r + g + b + 1.0);

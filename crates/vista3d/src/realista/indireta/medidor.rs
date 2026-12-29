@@ -231,7 +231,7 @@ impl MedidorDeGpu {
     #[cfg(feature = "exemplos")]
     fn erro_agora(&self) -> bool {
         self.comandos_ate_o_erro
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok_and(|antes| antes == 1)
     }
 

@@ -63,9 +63,9 @@ fn conferir_ligacoes_cad22(nome: &str, d: &Documento2D, cota: Id<Entidade2D>) {
     }
     let bits: u32 = campo(&l, "90", 1, 0).parse().unwrap();
     let pontas: Vec<usize> = (0..4).filter(|k| bits & (1 << k) != 0).collect();
-    for k in 0..4 {
+    for (k, ligacao) in c.ligacoes.iter().enumerate() {
         if bits & (1 << k) == 0 {
-            assert!(c.ligacoes[k].entidade.is_none(), "{nome}: ponta {k} solta");
+            assert!(ligacao.entidade.is_none(), "{nome}: ponta {k} solta");
         }
     }
     let indice = IndiceEntidades::novo(d);

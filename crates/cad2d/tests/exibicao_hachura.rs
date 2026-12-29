@@ -47,7 +47,7 @@ fn aneis_da_solida(estilo: i32, quadrados: &[&[f64]]) -> (usize, f64) {
     h.estilo = estilo;
     for (k, q) in quadrados.iter().enumerate() {
         let mut pl = Polilinha::default();
-        for par in q.chunks_exact(2) {
+        for par in q.as_chunks::<2>().0 {
             pl.acrescentar(par[0], par[1], 0.0);
         }
         pl.fechada = true;

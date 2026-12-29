@@ -932,7 +932,9 @@ pub fn retificar(
         voltas += 1;
     };
     let mut pontos: Vec<PontoPlanta> =
-        aj.x.chunks_exact(2)
+        aj.x.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| PontoPlanta::novo(c[0], c[1]))
             .collect();
     // O ajuste já cumpre as retas (a quina fica na interseção): só o ponto exato é gravado exato.

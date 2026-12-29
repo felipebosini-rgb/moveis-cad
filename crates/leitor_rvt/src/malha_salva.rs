@@ -320,7 +320,9 @@ fn faixas_em(poligono: &[[f64; 2]], x: f64) -> Vec<[f64; 2]> {
         .collect();
     alturas.sort_by(f64::total_cmp);
     alturas
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|par| [par[0], par[1]])
         .collect()
 }
@@ -1776,7 +1778,9 @@ mod testes {
         for malha in lido.malhas.iter().filter(|m| m.tipo_ifc == "IFCWALL") {
             let volume: f64 = malha
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|t| {
                     let [a, b, c] = [t[0], t[1], t[2]].map(|i| malha.ponto_mm(i as usize));
                     let origem = malha.caixa_mm.minimo;

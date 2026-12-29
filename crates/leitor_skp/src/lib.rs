@@ -347,7 +347,7 @@ impl Vaga {
     /// Reserva uma vaga, ou `Err(Ocupado)` se já houver `maximo` leituras ativas.
     fn reservar(maximo: usize) -> Result<Self, Erro> {
         LEITURAS_ATIVAS
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |ativas| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |ativas| {
                 (ativas < maximo).then_some(ativas + 1)
             })
             .map(|_| Self)

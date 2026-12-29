@@ -53,7 +53,9 @@ fn vertice_que_nao_vira_f32_finito_some_com_seus_triangulos_e_os_outros_ficam_ce
     assert_eq!(distintos.len(), 4, "{distintos:?}");
     let mut triangulos: Vec<[[i64; 3]; 3]> = malha
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| [t[0], t[1], t[2]].map(|i| pontos(i as usize)))
         .collect();
     for t in &mut triangulos {

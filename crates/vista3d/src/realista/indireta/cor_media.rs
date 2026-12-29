@@ -59,7 +59,7 @@ pub fn media_de_rgba8(dados: &[u8]) -> CorMedia {
     let n = (dados.len() / 4).max(1) as f64;
     let mut soma = [0.0f64; 3];
     let mut alfa = 0.0f64;
-    for p in dados.chunks_exact(4) {
+    for p in dados.as_chunks::<4>().0 {
         for c in 0..3 {
             soma[c] += f64::from(srgb8_para_linear(p[c]));
         }

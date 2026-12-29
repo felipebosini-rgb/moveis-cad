@@ -76,7 +76,7 @@ pub(super) fn escrever(nome: &str, posicoes: &[f32], normais: &[f32], indices: &
     let mut minimo = [f32::INFINITY; 3];
     let mut maximo = [f32::NEG_INFINITY; 3];
     let inicio = bin.len();
-    for v in posicoes.chunks_exact(3) {
+    for v in posicoes.as_chunks::<3>().0 {
         let p = para_gltf(v[0], v[1], v[2]);
         for (k, c) in p.iter().enumerate() {
             minimo[k] = minimo[k].min(*c);
@@ -98,7 +98,7 @@ pub(super) fn escrever(nome: &str, posicoes: &[f32], normais: &[f32], indices: &
     // Normais, quando a malha tem (a biblioteca dá uma por vértice, ou zeros).
     if normais.len() == posicoes.len() && !normais.is_empty() {
         let inicio = bin.len();
-        for v in normais.chunks_exact(3) {
+        for v in normais.as_chunks::<3>().0 {
             let [x, y, z] = [v[0] + 0.0, v[2] + 0.0, (-v[1]) + 0.0];
             for c in [x, y, z] {
                 bin.extend_from_slice(&c.to_le_bytes());

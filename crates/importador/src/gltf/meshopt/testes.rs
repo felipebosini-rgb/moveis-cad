@@ -143,7 +143,9 @@ fn confere_triangulos(indices: &[u32], vertices_n: usize) {
     let mut saida = Vec::new();
     codec::decodificar_triangulos(&comp, indices.len(), 4, &mut saida).unwrap();
     let nosso: Vec<u32> = saida
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     // O codificador pode girar os triângulos; a referência é o decodificador do crate.
@@ -154,7 +156,9 @@ fn confere_triangulos(indices: &[u32], vertices_n: usize) {
     let mut saida16 = Vec::new();
     codec::decodificar_triangulos(&comp16, indices.len(), 2, &mut saida16).unwrap();
     let nosso16: Vec<u16> = saida16
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     assert_eq!(
@@ -203,7 +207,9 @@ fn sequencia_igual_ao_crate() {
     let mut saida = Vec::new();
     codec::decodificar_sequencia(&comp, sequencia.len(), 4, &mut saida).unwrap();
     let nosso: Vec<u32> = saida
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     assert_eq!(nosso, sequencia);
@@ -606,7 +612,9 @@ fn regras_de_modo_filtro_e_contagem() {
     )
     .unwrap();
     let lidos: Vec<u32> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
     assert_eq!(lidos, decode_index_buffer::<u32>(&comp, 6).unwrap());

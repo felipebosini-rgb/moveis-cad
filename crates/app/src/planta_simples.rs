@@ -395,7 +395,9 @@ fn gravar_captura(img: &vista3d::ImagemCor, nome: &str) {
     std::fs::create_dir_all(&pasta).expect("criar a pasta das capturas");
     let rgb: Vec<u8> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut textos = textos_padrao();
@@ -408,7 +410,9 @@ fn gravar_captura(img: &vista3d::ImagemCor, nome: &str) {
 /// Quantos pixels da imagem não são papel nem a cor do fundo da janela.
 fn pixels_com_tinta(img: &vista3d::ImagemCor) -> usize {
     img.dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[..3] != vista3d::desenho2d::FUNDO_PAPEL[..3])
         .count()
 }

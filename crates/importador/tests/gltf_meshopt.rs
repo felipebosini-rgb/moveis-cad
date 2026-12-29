@@ -850,7 +850,9 @@ fn indices_u16_em_atributos_sem_bytestride_no_core_ficam_juntos() {
     let indices16: Vec<u16> = indices.iter().map(|&v| v as u16).collect();
     let bytes: Vec<u8> = indices16.iter().flat_map(|v| v.to_le_bytes()).collect();
     let quadros: Vec<[u8; 4]> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| [c[0], c[1], c[2], c[3]])
         .collect();
     let mut m = Modelo::novo();

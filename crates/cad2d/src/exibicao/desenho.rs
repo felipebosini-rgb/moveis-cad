@@ -427,7 +427,7 @@ fn triangular(aneis: &[&[Ponto2D]], maximo: usize) -> Result<Vec<[Ponto2D; 3]>, 
             cruzamentos.push((em(ym), em(y0), em(y1)));
         }
         cruzamentos.sort_by(|p, q| p.0.total_cmp(&q.0));
-        for par in cruzamentos.chunks_exact(2) {
+        for par in cruzamentos.as_chunks::<2>().0 {
             let (e, d) = (par[0], par[1]);
             let (a, b) = (Ponto2D::novo(e.1, y0), Ponto2D::novo(d.1, y0));
             let (c, f) = (Ponto2D::novo(d.2, y1), Ponto2D::novo(e.2, y1));

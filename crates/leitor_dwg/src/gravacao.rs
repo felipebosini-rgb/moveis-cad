@@ -296,10 +296,8 @@ pub(crate) fn camadas_congeladas_por_janela(dxf: &[u8]) -> Vec<(u64, Vec<u64>)> 
     let mut saida = Vec::new();
     let mut atual: Option<(Option<u64>, Vec<u64>)> = None;
 
-    for par in linhas.chunks_exact(2) {
-        let [linha_codigo, linha_valor] = par else {
-            continue;
-        };
+    for par in linhas.as_chunks::<2>().0 {
+        let [linha_codigo, linha_valor] = par;
         let Some(codigo) = codigo_de(linha_codigo) else {
             continue;
         };

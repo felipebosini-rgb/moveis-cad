@@ -28,11 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar Rust 1.97
+      - name: Instalar Rust 1.100
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
           rustc --version
           cargo --version
 
@@ -50,7 +50,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rodada-diaria-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: rodada-diaria-1.100-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       # Um programa por vez e um teste por vez: há limites de 50 a 300 ms, que com outros programas ao lado falhariam à toa.
       - name: Testes em release
@@ -64,11 +64,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar Rust 1.97
+      - name: Instalar Rust 1.100
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
           rustc --version
           cargo --version
 
@@ -80,7 +80,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rodada-diaria-windows-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: rodada-diaria-windows-1.100-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       # Os testes levados para a rodada diária rodavam no Windows a cada mescla, e o de 4,1 milhões grava e reabre arquivo.
       # O Windows roda aqui só o `editor`, em release e um teste por vez; os marcados do `app`, `reconhecimento` e `preparar-objeto` ficam só no Linux.

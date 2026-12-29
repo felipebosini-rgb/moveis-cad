@@ -11,7 +11,7 @@
 
 /// Filtro octaédrico de vetores unitários com componentes de 8 bits (`byteStride` 4).
 pub(super) fn octaedrico_8(bytes: &mut [u8]) {
-    for quadro in bytes.chunks_exact_mut(4) {
+    for quadro in bytes.as_chunks_mut::<4>().0 {
         let entrada = [0, 1, 2].map(|k| f32::from(quadro[k] as i8));
         let saida = octaedrico(entrada, 127.0);
         for (k, v) in saida.into_iter().enumerate() {
@@ -23,7 +23,7 @@ pub(super) fn octaedrico_8(bytes: &mut [u8]) {
 /// Filtro octaédrico com componentes de 16 bits (`byteStride` 8). O quarto componente
 /// (dado extra, como a tangente) passa sem filtro.
 pub(super) fn octaedrico_16(bytes: &mut [u8]) {
-    for quadro in bytes.chunks_exact_mut(8) {
+    for quadro in bytes.as_chunks_mut::<8>().0 {
         let entrada = [0, 1, 2].map(|k| f32::from(i16_de(quadro, k)));
         let saida = octaedrico(entrada, 32767.0);
         for (k, v) in saida.into_iter().enumerate() {
@@ -56,7 +56,7 @@ fn octaedrico(entrada: [f32; 3], maximo: f32) -> [i32; 3] {
 /// índice do maior componente (2 bits) junto com o `1.0` codificado.
 pub(super) fn quaternio(bytes: &mut [u8]) {
     let escala = 32767.0f32 / 2.0f32.sqrt();
-    for quadro in bytes.chunks_exact_mut(8) {
+    for quadro in bytes.as_chunks_mut::<8>().0 {
         let q = [0, 1, 2, 3].map(|k| i32::from(i16_de(quadro, k)));
         let s = (q[3] | 3) as f32;
         let x = q[0] as f32;
@@ -86,7 +86,7 @@ pub(super) fn quaternio(bytes: &mut [u8]) {
 /// sinal) e `m` nos 24 baixos (com sinal). Cada palavra é decodificada sozinha, então o
 /// `byteStride` (múltiplo de 4) não muda o resultado.
 pub(super) fn exponencial(bytes: &mut [u8]) {
-    for palavra in bytes.chunks_exact_mut(4) {
+    for palavra in bytes.as_chunks_mut::<4>().0 {
         let v = u32::from_le_bytes([palavra[0], palavra[1], palavra[2], palavra[3]]);
         let m = ((v << 8) as i32) >> 8;
         let e = (v as i32) >> 24;

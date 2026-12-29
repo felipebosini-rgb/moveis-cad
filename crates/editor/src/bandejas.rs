@@ -153,6 +153,7 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
             | Item::Abertura(_)
             | Item::Escada(_)
             | Item::Ponto(_)
+            | Item::Eletroduto(_)
             | Item::Cobertura(_) => return None,
         };
         match dono {

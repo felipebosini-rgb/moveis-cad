@@ -83,6 +83,7 @@ própria parede; o de piso e de forro anda dentro do cômodo). Com `M` ele tamb�
 | `ABR` | Abertura (porta, janela, vão) | "Clique na parede" `[Tipo/Largura/Altura/Peitoril/Giro]`, vale `<porta 800 x 2100>`; o lado do clique decide para onde a porta abre |
 | `PTO` | Ponto de instalação | Pede `[Tipo/Altura]` e o clique. Tomadas, dados, TV e esgoto nascem na parede ou no piso do cômodo; interruptores, luz de parede, arandela, ar-condicionado, água, gás e registros só na parede; luz de teto no forro; ralo no piso. Altura em branco sai "A DEFINIR". Repete até Enter ou Esc. |
 | `COMANDA` (`CMD`) | Comanda | Com um interruptor (ou interruptor paralelo) selecionado, liga as luzes às teclas dele. Pede `[Tecla]` (a letra, ou `N` para tecla nova) e depois os cliques nas luzes; cada clique que muda algo é um passo de desfazer. Só com a planta gerada na tela e a instalação Luz. Detalhes em `docs/especificacoes/planta-luz-forca.md`. |
+| `LIGAR` (`LIG`) | Ligar | Dois cliques em pontos de instalação (Luz, Força ou Dados e TV) criam um eletroduto entre eles; depois pede o próximo par até Enter ou Esc. Ctrl+Z com o primeiro ponto escolhido solta esse ponto; sem ele, desfaz o último eletroduto criado neste comando. Detalhes em `docs/especificacoes/planta-luz-forca.md`. |
 
 Limites (mm): espessura 10 a 2000; altura da parede 100 a 20 000; cada parede de 10 a 100 000 de
 comprimento; abertura com largura e altura de 50 a 10 000 e peitoril de 0 a 10 000, e **peitoril +

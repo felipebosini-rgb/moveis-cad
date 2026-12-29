@@ -169,6 +169,8 @@ pub enum Acao {
     Comanda(Ponto2D),
     /// A tecla digitada na opção `Tecla` da Comanda: a letra, ou `N`/`NOVA` (tecla nova).
     TeclaDaComanda(String),
+    /// Um clique no comando Ligar: a `Planta` guarda o primeiro ponto ou cria o eletroduto (E6b).
+    Ligar(Ponto2D),
 }
 
 /// Como o comando termina.
@@ -250,6 +252,8 @@ pub struct ContextoDaMaquina<'a> {
     pub escala_da_vista: u32,
     /// A comanda em curso (só o verbo Comanda lê): a tecla que vale aparece no pedido (E5b).
     pub comanda: Option<&'a crate::planta::comanda::ComandaEmCurso>,
+    /// O Ligar em curso (só o verbo Ligar lê): o primeiro ponto escolhido muda o pedido (E6b).
+    pub ligar: Option<&'a crate::planta::ligar::LigarEmCurso>,
 }
 
 /// Uma pergunta menor feita por uma opção (`Raio`, `Diâmetro`, `Camada`...).
@@ -461,6 +465,7 @@ impl Maquina {
             construcao: &c,
             escala_da_vista: 1,
             comanda: None,
+            ligar: None,
         };
         Some(self.pergunta(&ctx))
     }
@@ -514,6 +519,7 @@ impl Maquina {
             Verbo::Abertura => self.pergunta_abertura(ctx),
             Verbo::PontoDeInstalacao => self.pergunta_ponto(ctx),
             Verbo::Comanda => self.pergunta_comanda(ctx),
+            Verbo::Ligar => self.pergunta_ligar(ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -553,6 +559,7 @@ impl Maquina {
             Verbo::Abertura => self.avancar_abertura(ev, ctx),
             Verbo::PontoDeInstalacao => self.avancar_ponto(ev, ctx),
             Verbo::Comanda => self.avancar_comanda(ev, ctx),
+            Verbo::Ligar => self.avancar_ligar(ev, ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer

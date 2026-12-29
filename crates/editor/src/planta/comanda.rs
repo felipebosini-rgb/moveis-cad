@@ -343,6 +343,17 @@ impl Planta {
     /// A luz sob a mira em `p`: o primeiro ponto LT, LP ou AR entre as entidades da vista gerada. Imita
     /// `objeto_do_modelo_em` (selecionar.rs), mas acha só luzes.
     pub(super) fn luz_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Id<Ponto>> {
+        self.ponto_em(mundo, p, e_luz)
+    }
+
+    /// O ponto sob a mira em `p` que passa em `aceita` (E6b: o Ligar aceita outros tipos). Mesma busca
+    /// da luz: a linha do desenho vale primeiro; sem ela, o meio do símbolo circular.
+    pub(super) fn ponto_em(
+        &mut self,
+        mundo: &Mundo<'_>,
+        p: Ponto2D,
+        aceita: fn(TipoDePonto) -> bool,
+    ) -> Option<Id<Ponto>> {
         self.garantir_caches(mundo);
         let (_, v) = self
             .cache_gerada
@@ -360,11 +371,11 @@ impl Planta {
                     .projeto
                     .pontos()
                     .obter(id)
-                    .filter(|q| e_luz(q.tipo))
+                    .filter(|q| aceita(q.tipo))
                     .map(|_| id),
                 _ => None,
             })
-            .or_else(|| luz_pelo_meio_do_simbolo(v, mundo.projeto, p))
+            .or_else(|| luz_pelo_meio_do_simbolo(v, mundo.projeto, p, aceita))
     }
 
     /// As conferências do seletor (planta na tela e instalação Luz). O começo e o clique usam as mesmas
@@ -506,6 +517,7 @@ fn luz_pelo_meio_do_simbolo(
     v: &VistaGeradaPronta,
     projeto: &Projeto,
     p: Ponto2D,
+    aceita: fn(TipoDePonto) -> bool,
 ) -> Option<Id<Ponto>> {
     let mut segmentos: BTreeMap<Id<Entidade2D>, Vec<Ponto2D>> = BTreeMap::new();
     for pr in &v.exibicao.primitivas {
@@ -523,7 +535,7 @@ fn luz_pelo_meio_do_simbolo(
         let Some(Item::Ponto(id)) = item_do_modelo(projeto, uuid) else {
             continue;
         };
-        if !projeto.pontos().obter(id).is_some_and(|q| e_luz(q.tipo)) {
+        if !projeto.pontos().obter(id).is_some_and(|q| aceita(q.tipo)) {
             continue;
         }
         let Some((centro, raio)) = anel_circular(pontos) else {

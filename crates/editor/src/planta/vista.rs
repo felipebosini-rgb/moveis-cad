@@ -29,8 +29,8 @@ use cad2d::vistas::{
     gerar_paginacao_de_piso, gerar_planta_com_caixas_p99, gerar_planta_de_forro,
 };
 use modelo::{
-    Abertura, Desenho2D, Entidade2D, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto,
-    Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
+    Abertura, Desenho2D, Eletroduto, Entidade2D, Escada, EstadoDoEletroduto, Id, Laje, Movel,
+    ObjetoMalha, Parede, Pilar, Ponto, Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
 };
 
 use crate::selecao::Item;
@@ -232,6 +232,15 @@ pub(crate) fn item_do_modelo(projeto: &Projeto, uuid: Uuid) -> Option<Item> {
     let ponto: Id<Ponto> = Id::de_uuid(uuid);
     if projeto.pontos().contem(ponto) {
         return Some(Item::Ponto(ponto));
+    }
+    // Eletroduto recusado (apagado) não é item: a planta não o desenha e não o seleciona (E6a).
+    let eletroduto: Id<Eletroduto> = Id::de_uuid(uuid);
+    if projeto
+        .eletrodutos()
+        .obter(eletroduto)
+        .is_some_and(|e| e.estado != EstadoDoEletroduto::Recusado)
+    {
+        return Some(Item::Eletroduto(eletroduto));
     }
     // Eletrodoméstico gerado por código (PR 6): o símbolo da planta é do próprio objeto.
     let malha: Id<ObjetoMalha> = Id::de_uuid(uuid);
@@ -536,6 +545,7 @@ impl Planta {
             self.que_mostrar = que;
             self.cache_gerada = None;
         }
+        self.conferir_escopo_do_ligar();
     }
 
     /// Joga fora os caches (use depois de mudar o projeto por fora da planta e sem subir
@@ -612,7 +622,7 @@ impl Planta {
     pub(super) fn recusa_de_construcao(&self) -> Option<String> {
         if !self.alvo.e_livre() {
             return Some(
-                "PAREDE, ABERTURA, PONTO DE INSTALAÇÃO e COMANDA só valem na aba Planta: aqui se desenha e se anota (linhas, \
+                "PAREDE, ABERTURA, PONTO DE INSTALAÇÃO, COMANDA e LIGAR só valem na aba Planta: aqui se desenha e se anota (linhas, \
                  textos, cotas)."
                     .to_owned(),
             );
@@ -628,7 +638,7 @@ impl Planta {
             return None;
         }
         Some(format!(
-            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA, PONTO DE INSTALAÇÃO e COMANDA) só valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
+            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA, PONTO DE INSTALAÇÃO, COMANDA e LIGAR) só valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
             self.que_mostrar.rotulo()
         ))
     }

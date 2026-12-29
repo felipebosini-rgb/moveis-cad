@@ -9,6 +9,7 @@ import {
     SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela, CaixaDeOpcoes,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
+import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -40,6 +41,7 @@ import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
 import { PainelADefinir, ADefinirUi, LinhaADefinirUi } from "a_definir.slint";
+import { PainelAvisosDaEletrica, AvisosDaEletricaUi, LinhaAvisoUi } from "avisos_da_eletrica.slint";
 import { PainelDadosEscritorio, DadosEscritorioUi } from "dados_escritorio.slint";
 import { BibliotecaUi, PainelGuardarNaBiblioteca, PainelEditarNaBiblioteca, PainelExcluirDaBiblioteca } from "biblioteca.slint";
 import { PainelDadosProjeto, DadosProjetoUi } from "dados_projeto.slint";
@@ -62,7 +64,7 @@ export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
-export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi, ChapaLivreUi, LinhaDeFitaUi }
+export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi, ChapaLivreUi, LinhaDeFitaUi, AvisosDaEletricaUi, LinhaAvisoUi }
 export { CompletarUi, LinhaCompletarUi }
 export { VirarChapaUi, LinhaVirarUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
@@ -267,7 +269,23 @@ export component Janela inherits Window {
     callback planta-ponto-escolher-tipo(int);
     callback planta-ponto-editar-altura(string);
     // A faixa do ponto, por dentro: a caixa ou o campo de altura têm o foco (o teclado é da planta).
-    property <bool> faixa-com-foco: (root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) || (root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco);
+    property <bool> faixa-com-foco: (root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) || (root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco) || faixa-dos-eletrodutos.com-foco;
+    // A faixa dos eletrodutos (E6c): o modo (0 escondida, 1 ações, 2 seleção) e os textos vêm da tela.
+    in property <int> planta-eletrodutos-modo: 0;
+    in property <bool> planta-eletrodutos-sugerir: true;
+    in property <bool> planta-eletrodutos-esquecer: false;
+    in property <string> planta-eletrodutos-texto: "";
+    in property <[string]> planta-eletrodutos-percursos;
+    in-out property <int> planta-eletrodutos-percurso: 0;
+    in property <bool> planta-eletrodutos-dica: false;
+    // O N do botão "Avisos (N)" (E6d), posto pela tela a cada `atualizar`.
+    in property <int> planta-eletrodutos-avisos: 0;
+    callback planta-eletrodutos-avisos-clique();
+    callback planta-eletrodutos-sugerir-clique();
+    callback planta-eletrodutos-ligar-clique();
+    callback planta-eletrodutos-esquecer-clique();
+    callback planta-eletrodutos-escolher-percurso(string);
+    callback planta-eletrodutos-apagar-clique();
     // Posições da faixa e dos controles na janela (para os testes de tela).
     out property <length> planta-faixa-x: faixa-do-ponto.absolute-position.x;
     out property <length> planta-faixa-y: faixa-do-ponto.absolute-position.y;
@@ -283,6 +301,20 @@ export component Janela inherits Window {
     out property <length> planta-comanda-faixa-y: faixa-da-comanda.absolute-position.y;
     out property <length> planta-comanda-caixa-x: caixa-tecla-da-comanda.absolute-position.x;
     out property <length> planta-comanda-caixa-y: caixa-tecla-da-comanda.absolute-position.y;
+    // A faixa dos eletrodutos (E6c), na janela: para os testes de posição e de largura (regra 8).
+    out property <length> planta-eletrodutos-x: faixa-dos-eletrodutos.absolute-position.x;
+    out property <length> planta-eletrodutos-y: faixa-dos-eletrodutos.absolute-position.y;
+    out property <length> planta-eletrodutos-largura: faixa-dos-eletrodutos.width;
+    out property <length> planta-eletrodutos-largura-desejada: faixa-dos-eletrodutos.largura-desejada;
+    out property <length> planta-eletrodutos-altura: faixa-dos-eletrodutos.height;
+    out property <length> planta-eletrodutos-altura-preferida: faixa-dos-eletrodutos.altura-preferida;
+    out property <length> planta-eletrodutos-pe: faixa-dos-eletrodutos.absolute-position.y + faixa-dos-eletrodutos.height;
+    // O topo do rodapé é a base do quadro da planta (`planta-quadro`): o pé da faixa tem de ficar acima dele.
+    out property <length> planta-base: planta-quadro.absolute-position.y + planta-quadro.height;
+    // A caixa "Percurso" da faixa, na janela (E6d; mesmo uso que `planta-comanda-caixa-x`).
+    out property <length> planta-eletrodutos-caixa-x: faixa-dos-eletrodutos.caixa-percurso-x;
+    out property <length> planta-eletrodutos-caixa-y: faixa-dos-eletrodutos.caixa-percurso-y;
+    out property <bool> planta-eletrodutos-titulo: faixa-dos-eletrodutos.mostra-titulo;
     // Se a ferramenta termina com o teclado na faixa, ele volta à linha de comando.
     changed planta-ponto-ativo => {
         if (!root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) {
@@ -2080,6 +2112,32 @@ export component Janela inherits Window {
                         }
                     }
 
+                    // A faixa dos eletrodutos (E6c): no mesmo lugar da faixa da Comanda; uma faixa por vez
+                    // (ver `eletrodutos_ui.rs`, que escolhe o modo).
+                    faixa-dos-eletrodutos := FaixaDosEletrodutos {
+                        visible: root.planta-eletrodutos-modo > 0 && !root.planta-ponto-ativo && !root.planta-comanda-ativa && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 60px;
+                        // A planta menos 24px; a faixa cabe nela e a dica só aparece se couber (regra 8).
+                        largura-maxima: parent.width - 24px;
+                        width: min(self.largura-maxima, self.largura-desejada);
+                        modo: root.planta-eletrodutos-modo;
+                        mostra-sugerir: root.planta-eletrodutos-sugerir;
+                        esquecer-habilitado: root.planta-eletrodutos-esquecer;
+                        texto-selecao: root.planta-eletrodutos-texto;
+                        percursos: root.planta-eletrodutos-percursos;
+                        percurso-atual <=> root.planta-eletrodutos-percurso;
+                        mostra-dica: root.planta-eletrodutos-dica;
+                        avisos: root.planta-eletrodutos-avisos;
+                        avisos-clique => { root.planta-eletrodutos-avisos-clique(); }
+                        sugerir => { root.planta-eletrodutos-sugerir-clique(); }
+                        ligar => { root.planta-eletrodutos-ligar-clique(); }
+                        esquecer-apagados => { root.planta-eletrodutos-esquecer-clique(); }
+                        escolher-percurso(v) => { root.planta-eletrodutos-escolher-percurso(v); }
+                        apagar => { root.planta-eletrodutos-apagar-clique(); }
+                        devolver-foco => { linha-entrada.focus(); }
+                    }
+
                     // O aviso da faixa: uma etiqueta logo acima dela, no estilo do aviso da planta.
                     if root.planta-ponto-ativo && !root.modo-prancha && root.planta-ponto-aviso != "": Rectangle {
                         x: 12px;
@@ -3201,6 +3259,7 @@ export component Janela inherits Window {
     if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
     if ADefinirUi.aberto: PainelADefinir { }
     if AConferirUi.aberto: PainelAConferir { }
+    if AvisosDaEletricaUi.aberta: PainelAvisosDaEletrica { }
     // ---- biblioteca da empresa (PR 9): guardar um objeto importado, editar e excluir um item da empresa
     if BibliotecaUi.guardar-aberto: PainelGuardarNaBiblioteca { }
     if BibliotecaUi.editar-aberto: PainelEditarNaBiblioteca { }

@@ -1533,7 +1533,8 @@ fn comanda_recusa_na_edicao_de_vista_e_na_prancha_com_a_mensagem_de_construcao()
         planta.linha_enter(&mut mundo, "COMANDA");
         assert!(planta.comando_ativo().is_none());
         assert!(
-            ultima_mensagem(&planta).contains("COMANDA só valem na aba Planta"),
+            ultima_mensagem(&planta).contains("COMANDA")
+                && ultima_mensagem(&planta).contains("só valem na aba Planta"),
             "{}",
             ultima_mensagem(&planta)
         );

@@ -4,7 +4,9 @@
 //! de desfazer da inserção, "Inserir <nome>".
 
 use catalogo::CatalogoDaEmpresa;
-use modelo::{Fase, Id, Medida, Movel};
+use modelo::{
+    Fase, Id, Medida, Movel, Parede, PontoPlanta, detectar_contornos_de_paredes, ponto_no_poligono,
+};
 
 use super::Sessao;
 use crate::movel::{ErroEdicao, PedidoDeInsercao, ResultadoDaEdicao};
@@ -12,8 +14,9 @@ use crate::movel::{ErroEdicao, PedidoDeInsercao, ResultadoDaEdicao};
 impl Sessao {
     /// Insere um móvel como [`Sessao::inserir_movel_com_medidas`] e, se ele é o primeiro do ambiente,
     /// leva-o ao canto mais perto. Um passo só de desfazer, "Inserir <nome>". Não leva ao canto se: já
-    /// há outro móvel no ambiente; o ambiente não tem parede; nenhum canto serve (com avisos, ou com
-    /// parede marcada para demolir). Nesses casos, o móvel fica onde a inserção de hoje o põe.
+    /// há outro móvel no ambiente; o ambiente não tem parede no próprio nível; nenhum canto serve (com
+    /// avisos, com parede marcada para demolir, ou fora do cômodo quando a sala tem contorno fechado).
+    /// Nesses casos, o móvel fica onde a inserção de hoje o põe.
     pub fn inserir_primeiro_no_canto(
         &mut self,
         pedido: &PedidoDeInsercao,
@@ -41,24 +44,56 @@ impl Sessao {
             .moveis()
             .iter()
             .any(|(id, o)| id != movel && o.ambiente == ambiente);
-        let ha_parede_no_ambiente = self
+        if outro_no_ambiente {
+            return Ok(());
+        }
+        let Some(amb) = self.projeto.ambientes().obter(ambiente) else {
+            return Ok(());
+        };
+        // Parede própria: do ambiente e do nível dele (sem nível, o mais baixo do projeto).
+        let mais_baixo = self.projeto.vista().nivel_mais_baixo();
+        let nivel_do_ambiente = amb.nivel.or(mais_baixo);
+        let propria = |p: &Parede| {
+            p.ambiente == ambiente
+                && self.projeto.vista().nivel_da_parede(p).or(mais_baixo) == nivel_do_ambiente
+        };
+        let eixos: Vec<(PontoPlanta, PontoPlanta)> = self
             .projeto
             .paredes()
             .iter()
-            .any(|(_, p)| p.ambiente == ambiente);
-        if outro_no_ambiente || !ha_parede_no_ambiente {
+            .filter(|(_, p)| propria(p))
+            .map(|(_, p)| (p.inicio, p.fim))
+            .collect();
+        if eixos.is_empty() {
             return Ok(());
         }
+        // Com contorno fechado (a sala, até em L), só vale o canto cujo centro cai dentro dele. As
+        // paredes de demolir entram na conta do contorno, mas não valem como canto.
+        let contornos = detectar_contornos_de_paredes(&eixos);
+        let Some(caixa) = self.caixa_do_encaixe(movel) else {
+            return Ok(());
+        };
+        let meio = [
+            (caixa.x.0 + caixa.x.1) / 2.0,
+            (caixa.y.0 + caixa.y.1) / 2.0,
+            0.0,
+        ];
+        let dentro_da_sala = |posicao: &modelo::Transformacao| {
+            let p = posicao.aplicar(meio);
+            let centro = PontoPlanta::novo(p[0], p[1]);
+            contornos.is_empty() || contornos.iter().any(|c| ponto_no_poligono(centro, c))
+        };
+        let valida = |id: Id<Parede>| {
+            self.projeto
+                .paredes()
+                .obter(id)
+                .is_some_and(|p| propria(p) && !matches!(p.fase, Fase::Demolir))
+        };
         let encaixe = self.encaixes_no_canto(movel).into_iter().find(|e| {
             e.avisos.is_empty()
-                && [e.parede_do_fundo, e.parede_do_lado]
-                    .into_iter()
-                    .all(|parede| {
-                        self.projeto
-                            .paredes()
-                            .obter(parede)
-                            .is_some_and(|p| !matches!(p.fase, Fase::Demolir))
-                    })
+                && valida(e.parede_do_fundo)
+                && valida(e.parede_do_lado)
+                && dentro_da_sala(&e.posicao)
         });
         let Some(encaixe) = encaixe else {
             return Ok(());

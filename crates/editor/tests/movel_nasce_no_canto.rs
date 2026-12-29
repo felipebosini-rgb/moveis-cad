@@ -8,8 +8,8 @@ use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Abertura, Ambiente, Fase, Id, ItemFerragem, LadoReferencia, Material, Medida, Movel, Parede,
-    PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
+    Abertura, Ambiente, Fase, Id, ItemFerragem, LadoReferencia, Material, Medida, Movel, Nivel,
+    Parede, PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
 };
 
 const TOL: f64 = 0.5;
@@ -393,7 +393,22 @@ fn so_ha_movel_em_outro_ambiente_o_novo_nasce_no_canto() {
             [None; 2],
         )
         .unwrap();
-    assert!(s.projeto().obter(m).unwrap().encostado_em.is_some());
+    let fundo = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .encostado_em
+        .expect("encostado");
+    assert_eq!(
+        s.projeto().paredes().obter(fundo).unwrap().ambiente,
+        cozinha
+    );
+    let caixa = caixa_no_mundo(&s, m);
+    assert!(
+        caixa.0 >= X0 - TOL && caixa.1 <= X1 + TOL && caixa.2 >= Y0 - TOL && caixa.3 <= Y1 + TOL,
+        "fora da sala: {}",
+        bbox(caixa)
+    );
 }
 
 #[test]
@@ -522,4 +537,248 @@ fn balcao_em_l_encosta_nas_duas_paredes_do_canto() {
         "não encosta no eixo Y: {}",
         bbox((x0, x1, y0, y1))
     );
+}
+
+/// Os dois níveis da casa: o térreo (cota 0) e o superior (cota 3000).
+#[derive(Clone, Copy, PartialEq)]
+enum Andar {
+    Terreo,
+    Superior,
+}
+
+/// Uma cozinha de 4000 × 3000 com os dois níveis. O ambiente fica no `ambiente_no`; cada parede da sala
+/// (na ordem dos cantos) sai no andar de `paredes`, na ordem em que é inserida.
+fn sala_em_andares(ambiente_no: Andar, paredes: &[Andar]) -> Sessao {
+    let mut p = Projeto::novo("Nasce");
+    p.transacao("Sala em andares", |tx| {
+        let terreo = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let superior = tx.inserir(Nivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2700.0,
+            ordem: 1,
+            etiquetas: vec![],
+        });
+        let nivel = |a: Andar| if a == Andar::Terreo { terreo } else { superior };
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nome: "Cozinha".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: Some(nivel(ambiente_no)),
+            etiquetas: vec![],
+        });
+        let cantos = [(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)];
+        for (i, andar) in paredes.iter().enumerate() {
+            // A sala de cima é deslocada 300 mm em X: o canto dela, (300, 0), fica mais perto do móvel.
+            let dx = if *andar == Andar::Superior {
+                300.0
+            } else {
+                0.0
+            };
+            let (a, b) = (cantos[i % 4], cantos[(i % 4 + 1) % 4]);
+            let mut w = parede(ambiente, (a.0 + dx, a.1), (b.0 + dx, b.1), Fase::Existente);
+            w.nivel = Some(nivel(*andar));
+            tx.inserir(w);
+        }
+        Ok(())
+    })
+    .unwrap();
+    Sessao::com_projeto(p)
+}
+
+/// Uma sala em L (eixos): a parede de baixo (y = 0) sai, e o canto reentrante é (2000, 1500).
+fn sala_em_l() -> Sessao {
+    let mut p = Projeto::novo("Nasce");
+    p.transacao("Sala em L", |tx| {
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nome: "Cozinha".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+        });
+        let eixos = [
+            ((0.0, 0.0), (4000.0, 0.0), Fase::Demolir),
+            ((4000.0, 0.0), (4000.0, 1500.0), Fase::Existente),
+            ((4000.0, 1500.0), (2000.0, 1500.0), Fase::Existente),
+            ((2000.0, 1500.0), (2000.0, 4000.0), Fase::Existente),
+            ((2000.0, 4000.0), (0.0, 4000.0), Fase::Existente),
+            ((0.0, 4000.0), (0.0, 0.0), Fase::Existente),
+        ];
+        for (a, b, fase) in eixos {
+            tx.inserir(parede(ambiente, a, b, fase));
+        }
+        Ok(())
+    })
+    .unwrap();
+    Sessao::com_projeto(p)
+}
+
+#[test]
+fn sala_em_l_o_balcao_nasce_dentro_do_contorno_e_encostado_numa_parede_que_fica() {
+    let c = catalogo();
+    let mut s = sala_em_l();
+    let (m, _) = s
+        .inserir_primeiro_no_canto(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let (x0, x1, y0, y1) = caixa_no_mundo(&s, m);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // A sala em L: a faixa de baixo (y até 1500) e a de cima à esquerda (x até 2000).
+    let dentro = (cy <= 1500.0 && cx <= 4000.0) || (cx <= 2000.0 && cy >= 1500.0);
+    assert!(
+        dentro,
+        "o centro ({cx:.1}, {cy:.1}) fora da sala: {}",
+        bbox((x0, x1, y0, y1))
+    );
+    let fundo = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .encostado_em
+        .expect("encostado");
+    assert!(!matches!(
+        s.projeto().paredes().obter(fundo).unwrap().fase,
+        Fase::Demolir
+    ));
+}
+
+#[test]
+fn ambiente_no_terreo_com_as_paredes_so_no_superior_fica_como_hoje() {
+    let c = catalogo();
+    let mut s = sala_em_andares(Andar::Terreo, &[Andar::Superior; 4]);
+    let (m, _) = s
+        .inserir_primeiro_no_canto(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let mut hoje = sala_em_andares(Andar::Terreo, &[Andar::Superior; 4]);
+    let (m_hoje, _) = hoje
+        .inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let movel = s.projeto().obter(m).unwrap();
+    assert_eq!(movel.encostado_em, None);
+    assert_eq!(movel.posicao, hoje.projeto().obter(m_hoje).unwrap().posicao);
+}
+
+#[test]
+fn paredes_iguais_nos_dois_andares_o_encosto_e_numa_do_nivel_do_ambiente() {
+    let c = catalogo();
+    // As de cima entram primeiro, nos mesmos cantos das de baixo.
+    let paredes = [
+        Andar::Superior,
+        Andar::Superior,
+        Andar::Superior,
+        Andar::Superior,
+        Andar::Terreo,
+        Andar::Terreo,
+        Andar::Terreo,
+        Andar::Terreo,
+    ];
+    let mut s = sala_em_andares(Andar::Terreo, &paredes);
+    let (m, _) = s
+        .inserir_primeiro_no_canto(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let movel = s.projeto().obter(m).unwrap();
+    let fundo = movel.encostado_em.expect("encostado");
+    let nivel_do_ambiente = s.projeto().ambientes().obter(movel.ambiente).unwrap().nivel;
+    assert_eq!(
+        s.projeto().paredes().obter(fundo).unwrap().nivel,
+        nivel_do_ambiente
+    );
+    // A sala de cima (x a partir de 300) tem cantos mais perto do móvel: o móvel tem de ficar dentro da
+    // sala do térreo, e não num canto da sala de cima.
+    let caixa = caixa_no_mundo(&s, m);
+    assert!(
+        caixa.0 >= X0 - TOL && caixa.1 <= X1 + TOL && caixa.2 >= Y0 - TOL && caixa.3 <= Y1 + TOL,
+        "fora da sala do térreo: {}",
+        bbox(caixa)
+    );
+}
+
+#[test]
+fn partindo_de_movel_aberto_em_edicao_em_outro_ambiente_diz_o_mesmo_que_hoje() {
+    let c = catalogo();
+    let (mut s, cozinha, sala) = dois_ambientes();
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Balcao, Some(sala)), &c)
+        .unwrap();
+    assert!(s.entrar_na_edicao_do_movel());
+    let (mut hoje, cozinha_hoje, sala_hoje) = dois_ambientes();
+    hoje.inserir_movel_de_partida(&pedido(PontoDePartida::Balcao, Some(sala_hoje)), &c)
+        .unwrap();
+    assert!(hoje.entrar_na_edicao_do_movel());
+    let (m, _) = s
+        .inserir_primeiro_no_canto(
+            &pedido(PontoDePartida::Balcao, Some(cozinha)),
+            &c,
+            [None; 2],
+        )
+        .unwrap();
+    let (m_hoje, _) = hoje
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao, Some(cozinha_hoje)),
+            &c,
+            [None; 2],
+        )
+        .unwrap();
+    assert_eq!(s.mensagem(), hoje.mensagem());
+    assert_eq!(
+        sem_ids(&format!("{:?}", s.selecao())),
+        sem_ids(&format!("{:?}", hoje.selecao()))
+    );
+    assert!(s.edicao_do_movel().is_none());
+    assert!(hoje.edicao_do_movel().is_none());
+    assert!(s.projeto().obter(m).unwrap().encostado_em.is_some());
+    assert!(hoje.projeto().obter(m_hoje).unwrap().encostado_em.is_none());
+}
+
+#[test]
+fn ambiente_no_nivel_de_3000_a_altura_e_a_de_hoje() {
+    let c = catalogo();
+    let mut s = sala_em_andares(Andar::Superior, &[Andar::Superior; 4]);
+    let (m, _) = s
+        .inserir_primeiro_no_canto(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let mut hoje = sala_em_andares(Andar::Superior, &[Andar::Superior; 4]);
+    let (m_hoje, _) = hoje
+        .inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao, None), &c, [None; 2])
+        .unwrap();
+    let movel = s.projeto().obter(m).unwrap();
+    assert!(movel.encostado_em.is_some());
+    assert_eq!(
+        movel.posicao.translacao[2],
+        hoje.projeto().obter(m_hoje).unwrap().posicao.translacao[2]
+    );
+}
+
+#[test]
+fn insercao_que_falha_nao_deixa_nada_no_projeto_e_diz_o_mesmo_que_hoje() {
+    let c = catalogo();
+    let mut p = pedido(PontoDePartida::Balcao, None);
+    p.material_caixa = "NAO-EXISTE".into();
+    let mut s = sala_centro();
+    let antes = s.projeto().clone();
+    let erro = match s.inserir_primeiro_no_canto(&p, &c, [None; 2]) {
+        Err(e) => e,
+        Ok(_) => panic!("o material que não existe devia recusar"),
+    };
+    let mut hoje = sala_centro();
+    let erro_hoje = match hoje.inserir_movel_com_medidas(&p, &c, [None; 2]) {
+        Err(e) => e,
+        Ok(_) => panic!("o material que não existe devia recusar"),
+    };
+    assert_eq!(erro.to_string(), erro_hoje.to_string());
+    assert_eq!(s.mensagem(), hoje.mensagem());
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(
+        format!("{:?}", s.selecao()),
+        format!("{:?}", hoje.selecao())
+    );
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.desfazer(), None);
 }

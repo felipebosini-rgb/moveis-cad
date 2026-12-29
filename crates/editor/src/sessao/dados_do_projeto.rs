@@ -60,6 +60,30 @@ impl Sessao {
         self.mensagem = "Dados do projeto salvos.".into();
         Ok(())
     }
+
+    /// Liga ou desliga "Dados e TV em folha própria" do caderno, numa transação de desfazer. Valor
+    /// igual não cria passo; com o projeto somente de leitura, recusa.
+    pub fn definir_dados_e_tv_em_folha_propria(&mut self, ligada: bool) -> Result<(), String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto somente para leitura.".to_owned());
+        }
+        if self.projeto.meta().dados_e_tv_em_folha_propria == ligada {
+            return Ok(());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Dados e TV em folha própria", |tx| {
+                tx.alterar_meta(|m| m.dados_e_tv_em_folha_propria = ligada);
+                Ok(())
+            })
+        })?;
+        self.mensagem = if ligada {
+            "Dados e TV em folha própria."
+        } else {
+            "Dados e TV junto com a Força."
+        }
+        .into();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

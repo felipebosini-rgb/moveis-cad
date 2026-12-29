@@ -121,6 +121,51 @@ pub fn seletor_de_desenhos(sessao: &Sessao) -> (Vec<String>, i32) {
     (nomes, atual as i32)
 }
 
+/// O seletor de instalações da planta: as opções de `InstalacoesNaPlanta::opcoes` e a em vigor. Só
+/// aparece na vista Planta (não no corte, na elevação nem no desenho livre).
+pub fn seletor_de_instalacoes(sessao: &Sessao) -> Option<(Vec<String>, i32)> {
+    let planta = sessao.planta();
+    if OpcaoDeVista::de(&planta.que_mostrar()) != OpcaoDeVista::Planta {
+        return None;
+    }
+    let projeto = sessao.projeto();
+    let em_vigor = planta.instalacoes(projeto);
+    let opcoes = editor::InstalacoesNaPlanta::opcoes(projeto);
+    let atual = opcoes.iter().position(|o| *o == em_vigor).unwrap_or(0);
+    let nomes = opcoes.iter().map(|o| o.rotulo().to_owned()).collect();
+    Some((nomes, atual as i32))
+}
+
+/// A faixa da Comanda: as teclas do interruptor em curso e a em vigor (a tecla que a Comanda guarda).
+/// `None` sem a Comanda ativa. "Tecla nova" é a tecla que o interruptor ainda não tem.
+pub fn seletor_de_teclas(sessao: &Sessao) -> Option<(Vec<String>, i32)> {
+    let planta = sessao.planta();
+    let em_curso = planta.comanda_em_curso()?;
+    let teclas = planta.teclas_da_comanda(sessao.projeto());
+    if teclas.is_empty() {
+        return None;
+    }
+    let atual = teclas
+        .iter()
+        .position(|t| *t == em_curso.tecla)
+        .unwrap_or(0);
+    let nomes = teclas
+        .iter()
+        .map(|t| match t {
+            None => "Tecla nova".to_owned(),
+            Some(letra) => format!("Tecla {letra}"),
+        })
+        .collect();
+    Some((nomes, atual as i32))
+}
+
+/// Grava na caixa "Tecla" o índice que vale no editor (mesmo que igual): a caixa nunca mostra opção que não vale.
+pub fn regravar_tecla_da_comanda(app: &crate::Janela, sessao: &Sessao) {
+    if let Some((_, atual)) = seletor_de_teclas(sessao) {
+        app.set_planta_tecla_da_comanda(atual);
+    }
+}
+
 /// Escreve na janela o que mudou desde `anterior`: a barra de baixo, a linha de comando, os modos,
 /// os botões e os campos da entrada dinâmica. As listas só são trocadas quando mudam (trocar o
 /// modelo recria os itens).
@@ -148,6 +193,27 @@ pub fn espelhar(
                 .collect::<Vec<_>>(),
         )))
     );
+    se_mudou!(instalacoes, {
+        let (nomes, atual) = r.instalacoes.clone().unwrap_or_default();
+        app.set_planta_instalacoes(ModelRc::new(VecModel::from(
+            nomes
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect::<Vec<_>>(),
+        )));
+        app.set_planta_instalacao(atual);
+    });
+    se_mudou!(comanda, {
+        let (nomes, atual) = r.comanda.clone().unwrap_or_default();
+        app.set_planta_comanda_ativa(r.comanda.is_some());
+        app.set_planta_teclas_da_comanda(ModelRc::new(VecModel::from(
+            nomes
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect::<Vec<_>>(),
+        )));
+        app.set_planta_tecla_da_comanda(atual);
+    });
     se_mudou!(desenho_atual, app.set_planta_desenho_atual(r.desenho_atual));
     se_mudou!(escala, app.set_planta_escala(r.escala.as_str().into()));
     se_mudou!(cursor, app.set_planta_cursor(r.cursor.as_str().into()));
@@ -322,6 +388,11 @@ pub struct Rotulos {
     /// A faixa do ponto de instalação: só com a ferramenta PTO ligada. O tipo é o índice em
     /// `TIPOS_DE_PONTO` e a altura, texto em mm (`None` é A DEFINIR).
     pub ponto_novo: Option<(i32, Option<String>)>,
+    /// O seletor de instalações da planta: (opções, a em vigor). `None` esconde o seletor (fora da
+    /// vista Planta, na aba Prancha).
+    pub instalacoes: Option<(Vec<String>, i32)>,
+    /// A faixa da Comanda: (teclas, a em vigor). `None` sem a Comanda ativa (ver [`seletor_de_teclas`]).
+    pub comanda: Option<(Vec<String>, i32)>,
 }
 
 /// O que muda de aba para aba nos [`Rotulos`]: o resto sai da [`Planta`] (a da aba Planta ou a da
@@ -338,6 +409,10 @@ pub struct DadosDosRotulos {
     /// O seletor de desenho (ver [`Rotulos::desenhos`]).
     pub desenhos: Vec<String>,
     pub desenho_atual: i32,
+    /// O seletor de instalações (ver [`Rotulos::instalacoes`]).
+    pub instalacoes: Option<(Vec<String>, i32)>,
+    /// A faixa da Comanda (ver [`Rotulos::comanda`]).
+    pub comanda: Option<(Vec<String>, i32)>,
 }
 
 /// A faixa do ponto de instalação: só com o comando PTO ativo. O tipo e a altura saem de
@@ -407,6 +482,8 @@ pub fn rotulos_da_planta(
         cursor_px: d.cursor_px,
         desenhos: d.desenhos,
         desenho_atual: d.desenho_atual,
+        instalacoes: d.instalacoes,
+        comanda: d.comanda,
         ponto_novo: ponto_novo_da_planta(planta),
     }
 }
@@ -643,6 +720,35 @@ impl EstadoDaPlanta {
         }
     }
 
+    /// A faixa da Comanda: a tecla de índice `indice` da lista (fora da lista não faz nada). Refaz o pedido.
+    pub fn escolher_tecla_da_comanda(&mut self, sessao: &mut Sessao, indice: i32) {
+        let teclas = sessao.planta().teclas_da_comanda(sessao.projeto());
+        let Some(tecla) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| teclas.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        sessao.planta_com(|p, m| p.escolher_tecla_da_comanda(&*m.projeto, tecla));
+        self.suja = true;
+    }
+
+    /// O seletor de instalações: a opção de índice `indice` (fora da lista não faz nada). Muda só o
+    /// que a planta mostra; a tela segue na hora.
+    pub fn escolher_instalacao(&mut self, sessao: &mut Sessao, indice: i32) {
+        let opcoes = editor::InstalacoesNaPlanta::opcoes(sessao.projeto());
+        let Some(opcao) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| opcoes.get(i))
+            .copied()
+        else {
+            return;
+        };
+        sessao.planta_com(|p, m| p.mostrar_instalacoes(m, opcao));
+        self.suja = true;
+    }
+
     /// O botão extra de índice `i` da faixa PLANTA 2D ([`planta_botoes::extras`]).
     pub fn acionar_extra(&mut self, sessao: &mut Sessao, i: usize) -> bool {
         match planta_botoes::extras().get(i).copied() {
@@ -771,6 +877,8 @@ impl EstadoDaPlanta {
         };
         let planta = sessao.planta();
         let (desenhos, desenho_atual) = seletor_de_desenhos(sessao);
+        let instalacoes = seletor_de_instalacoes(sessao);
+        let comanda = seletor_de_teclas(sessao);
         let rotulos = rotulos_da_planta(
             planta,
             sessao.somente_leitura(),
@@ -782,6 +890,8 @@ impl EstadoDaPlanta {
                 campos: quadro.campos.clone(),
                 desenhos,
                 desenho_atual,
+                instalacoes,
+                comanda,
                 cursor_px: quadro
                     .cursor
                     .map(|c| quadro.visao.para_tela(c))

@@ -229,6 +229,15 @@ export component Janela inherits Window {
     in property <[string]> planta-desenhos;
     in property <int> planta-desenho-atual;
     callback planta-escolher-desenho(int);
+    // Seletor de instalações da planta (E5c): lista vazia = escondido.
+    in property <[string]> planta-instalacoes;
+    in property <int> planta-instalacao: 0;
+    callback planta-escolher-instalacao(int);
+    // A faixa da Comanda (E5c): só com a Comanda ativa; as teclas são as do interruptor em curso.
+    in property <bool> planta-comanda-ativa: false;
+    in property <[string]> planta-teclas-da-comanda;
+    in-out property <int> planta-tecla-da-comanda: 0;
+    callback planta-escolher-tecla-comanda(int);
     in property <string> planta-escala;
     in property <string> planta-cursor;
     in property <string> planta-aviso;
@@ -258,7 +267,7 @@ export component Janela inherits Window {
     callback planta-ponto-escolher-tipo(int);
     callback planta-ponto-editar-altura(string);
     // A faixa do ponto, por dentro: a caixa ou o campo de altura têm o foco (o teclado é da planta).
-    property <bool> faixa-com-foco: root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus);
+    property <bool> faixa-com-foco: (root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) || (root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco);
     // Posições da faixa e dos controles na janela (para os testes de tela).
     out property <length> planta-faixa-x: faixa-do-ponto.absolute-position.x;
     out property <length> planta-faixa-y: faixa-do-ponto.absolute-position.y;
@@ -269,9 +278,20 @@ export component Janela inherits Window {
     out property <length> planta-campo-y: campo-altura-do-ponto.absolute-position.y;
     // A borda direita da planta (o retângulo `planta`), na janela: a faixa tem de caber nela.
     out property <length> planta-direita: planta.absolute-position.x + planta.width;
+    // A faixa da Comanda e a caixa "Tecla", na janela (para os testes de foco).
+    out property <length> planta-comanda-faixa-x: faixa-da-comanda.absolute-position.x;
+    out property <length> planta-comanda-faixa-y: faixa-da-comanda.absolute-position.y;
+    out property <length> planta-comanda-caixa-x: caixa-tecla-da-comanda.absolute-position.x;
+    out property <length> planta-comanda-caixa-y: caixa-tecla-da-comanda.absolute-position.y;
     // Se a ferramenta termina com o teclado na faixa, ele volta à linha de comando.
     changed planta-ponto-ativo => {
         if (!root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) {
+            linha-entrada.focus();
+        }
+    }
+    // A Comanda que termina com o foco na caixa "Tecla" devolve o teclado à linha de comando.
+    changed planta-comanda-ativa => {
+        if (!root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco) {
             linha-entrada.focus();
         }
     }
@@ -491,6 +511,11 @@ export component Janela inherits Window {
         } else {
             foco.focus();
         }
+    }
+
+    // A linha de comando da planta (não a área 3D, como `focar-area`).
+    public function focar-linha-da-planta() {
+        linha-entrada.focus();
     }
     function clicar-ferr(id: string, indice: int) {
         if (root.modo-planta) {
@@ -1718,6 +1743,13 @@ export component Janela inherits Window {
                             atual: root.planta-vista;
                             escolhida(i) => { root.planta-escolher-vista(i); }
                         }
+                        if root.planta-instalacoes.length > 0: SeletorDeVista {
+                            nome: "Instalações";
+                            prefixo: "Instalações: ";
+                            opcoes: root.planta-instalacoes;
+                            atual: root.planta-instalacao;
+                            escolhida(i) => { root.planta-escolher-instalacao(i); }
+                        }
                         if root.planta-desenhos.length > 1: SeletorDeVista {
                             opcoes: root.planta-desenhos;
                             atual: root.planta-desenho-atual;
@@ -1976,6 +2008,73 @@ export component Janela inherits Window {
                                     placeholder-text: "A DEFINIR";
                                     edited => { root.planta-ponto-editar-altura(self.text); }
                                     accepted => { linha-entrada.focus(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // A faixa da Comanda (E5c): no lugar da faixa do ponto, só com a Comanda ativa.
+                    faixa-da-comanda := Rectangle {
+                        visible: root.planta-comanda-ativa && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px;
+                        width: min(parent.width - 24px, 500px);
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        background: Paleta.papel;
+                        // O fundo da faixa: absorve o clique e devolve o teclado à linha de comando.
+                        TouchArea {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => { linha-entrada.focus(); }
+                        }
+                        FocusScope {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            focus-on-click: false;
+                            focus-on-tab-navigation: false;
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Escape) {
+                                    linha-entrada.focus();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Tecla";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                caixa-tecla-da-comanda := CaixaDeOpcoes {
+                                    min-width: 160px;
+                                    horizontal-stretch: 1;
+                                    model: root.planta-teclas-da-comanda;
+                                    current-index <=> root.planta-tecla-da-comanda;
+                                    selected(_) => {
+                                        root.planta-escolher-tecla-comanda(root.planta-tecla-da-comanda);
+                                        linha-entrada.focus();
+                                    }
+                                }
+                                Text {
+                                    text: "Clique nas luzes. Esc termina.";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto-suave;
+                                    vertical-alignment: center;
                                 }
                             }
                         }

@@ -76,6 +76,8 @@ pub enum Verbo {
     Abertura,
     /// Põe um ponto de instalação (tomada, interruptor, luz...) na parede, no piso ou no forro.
     PontoDeInstalacao,
+    /// `COMANDA`: com um interruptor selecionado, liga as luzes às teclas dele (E5b).
+    Comanda,
     /// `REF`: liga ou desliga o desenho de referência (DWG importado) por trás da vista gerada.
     Referencia,
     Alternar(ModoAlternavel),
@@ -100,6 +102,7 @@ impl Verbo {
             Verbo::Parede => "Parede",
             Verbo::Abertura => "Abertura",
             Verbo::PontoDeInstalacao => "Ponto de instalação",
+            Verbo::Comanda => "Comanda",
             Verbo::Referencia => "Desenho de referência",
             Verbo::Alternar(m) => m.nome(),
             Verbo::NaoFeito(n) => n,
@@ -123,6 +126,7 @@ impl Verbo {
             Verbo::Parede => "PAR",
             Verbo::Abertura => "ABR",
             Verbo::PontoDeInstalacao => "PTO",
+            Verbo::Comanda => "COMANDA",
             Verbo::Referencia => "REF",
             Verbo::Alternar(ModoAlternavel::Ortogonal) => "ORTHO",
             Verbo::Alternar(ModoAlternavel::Polar) => "POLAR",
@@ -146,6 +150,7 @@ impl Verbo {
                 | Verbo::Parede
                 | Verbo::Abertura
                 | Verbo::PontoDeInstalacao
+                | Verbo::Comanda
         )
     }
 }
@@ -293,6 +298,8 @@ pub const APELIDOS: &[(&str, Verbo)] = &[
     ("PTO", Verbo::PontoDeInstalacao),
     ("PONTODEINSTALACAO", Verbo::PontoDeInstalacao),
     ("INSTALACAO", Verbo::PontoDeInstalacao),
+    ("COMANDA", Verbo::Comanda),
+    ("CMD", Verbo::Comanda),
     ("REFERENCIA", Verbo::Referencia),
     ("REF", Verbo::Referencia),
     ("ORTHO", Alternar(ModoAlternavel::Ortogonal)),

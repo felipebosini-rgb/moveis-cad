@@ -276,7 +276,7 @@ fn operacao_sem_operandos_da_erro() {
 #[test]
 fn prazo_do_modelo_corta_uniao_pesada_e_sem_prazo_ela_termina() {
     // 12 caixas sobrepostas em grupos: com prazo zero a união para logo na entrada; com prazo de 2 ms
-    // ela tem de parar pelo prazo, em tempo curto; sem prazo, a mesma união termina e dá um sólido.
+    // ela para ou termina, mas volta em tempo curto; sem prazo, a mesma união termina e dá um sólido.
     let mut m = Model::default();
     let mut gids = Vec::new();
     for i in 0..12 {

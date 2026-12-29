@@ -1358,4 +1358,101 @@ mod testes {
         };
         assert!(raio_triangulo(&dentro, &t1).is_some());
     }
+
+    /// Um U de paredes de 150 mm e 2700 de altura: M (0,0)-(4000,0) entre W1 (0,0)-(0,3000) e W2 (4000,0)-(4000,3000).
+    fn cena_do_u() -> CenaVista {
+        let mut projeto = modelo::Projeto::novo("fita U");
+        projeto
+            .transacao("U", |tx| {
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 1,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                for (de, ate) in [
+                    ((0.0, 0.0), (4000.0, 0.0)),
+                    ((0.0, 0.0), (0.0, 3000.0)),
+                    ((4000.0, 0.0), (4000.0, 3000.0)),
+                ] {
+                    tx.inserir(modelo::Parede {
+                        ambiente,
+                        nivel: None,
+                        inicio: modelo::PontoPlanta::novo(de.0, de.1),
+                        fim: modelo::PontoPlanta::novo(ate.0, ate.1),
+                        espessura: 150.0,
+                        altura: 2700.0,
+                        lado_referencia: modelo::LadoReferencia::Centro,
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                        fase: modelo::Fase::Existente,
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(())
+            })
+            .expect("transacao");
+        vista3d::CenaVista::montar(&projeto, &vista3d::CenasImportadas::new())
+    }
+
+    /// Vista de cima do U: 1 px = 5 mm (o U tem 4150 mm de largura e cabe em 1000 px).
+    fn camera_do_u() -> CameraVista {
+        CameraVista {
+            olho: [2000.0, 1500.0, 5000.0],
+            alvo: [2000.0, 1500.0, 0.0],
+            cima: [0.0, 1.0, 0.0],
+            projecao: Projecao::Ortogonal { altura: A * 5.0 },
+            perto: -100.0,
+            longe: 20_000.0,
+        }
+    }
+
+    #[test]
+    fn fita_atrai_as_quinas_de_fora_a_4150_e_as_de_dentro_a_3850() {
+        let (c, cam) = (cena_do_u(), camera_do_u());
+        let perto = |p: V3| {
+            let (x, y) = px_de(&cam, p);
+            (x + 2.0, y - 2.0)
+        };
+        let quina = |p: V3| {
+            let s = achar_snap(&ctx(&c, &cam, None), perto(p)).expect("snap");
+            assert_eq!(s.tipo, TipoSnap::PontoFinal, "{p:?}");
+            s.ponto
+        };
+        let (fe, fd) = (
+            quina([-75.0, -75.0, 2700.0]),
+            quina([4075.0, -75.0, 2700.0]),
+        );
+        let (de, dd) = (quina([75.0, 75.0, 2700.0]), quina([3925.0, 75.0, 2700.0]));
+        for (ponto, esperado) in [
+            (fe, [-75.0, -75.0]),
+            (fd, [4075.0, -75.0]),
+            (de, [75.0, 75.0]),
+            (dd, [3925.0, 75.0]),
+        ] {
+            assert!(
+                (ponto[0] - esperado[0]).abs() < 1e-6 && (ponto[1] - esperado[1]).abs() < 1e-6,
+                "{ponto:?}"
+            );
+        }
+        assert!(
+            ((fd[0] - fe[0]).powi(2) + (fd[1] - fe[1]).powi(2)).sqrt() - 4150.0 < 1e-6,
+            "de fora"
+        );
+        assert!(
+            ((dd[0] - de[0]).powi(2) + (dd[1] - de[1]).powi(2)).sqrt() - 3850.0 < 1e-6,
+            "de dentro"
+        );
+    }
+
+    #[test]
+    fn cursor_perto_do_meio_da_aresta_de_fora_atrai_o_ponto_medio_em_x_2000() {
+        let (c, cam) = (cena_do_u(), camera_do_u());
+        let (x, y) = px_de(&cam, [2000.0, -75.0, 0.0]);
+        let s = achar_snap(&ctx(&c, &cam, None), (x + 2.0, y - 2.0)).expect("snap");
+        assert_eq!(s.tipo, TipoSnap::PontoMedio);
+        assert!((s.ponto[0] - 2000.0).abs() < 1e-6, "{:?}", s.ponto);
+    }
 }

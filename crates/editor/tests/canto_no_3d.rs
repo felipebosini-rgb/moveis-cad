@@ -51,19 +51,6 @@ fn projeto_de(trechos: &[Trecho]) -> Projeto {
     projeto
 }
 
-/// A distância de `p` ao segmento `a`-`b`.
-fn distancia_ao_segmento(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l2 = dx * dx + dy * dy;
-    let t = if l2 == 0.0 {
-        0.0
-    } else {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
-    };
-    let (x, y) = (a[0] + t * dx, a[1] + t * dy);
-    ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt()
-}
-
 fn distancia(p: [f64; 2], q: [f64; 2]) -> f64 {
     ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
 }
@@ -94,24 +81,14 @@ fn quinas_da_cena(cena: &CenaVista) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// Se `p` está dentro da união das paredes: pela regra par-ímpar sobre os segmentos do contorno.
-fn dentro_do_contorno(p: [f64; 2], segmentos: &[Segmento]) -> bool {
-    let mut cruzamentos = 0;
-    for s in segmentos {
-        let (a, b) = (s[0], s[1]);
-        if (a[1] > p[1]) != (b[1] > p[1]) {
-            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
-            if p[0] < x {
-                cruzamentos += 1;
-            }
-        }
-    }
-    cruzamentos % 2 == 1
+/// Confere nos dois sentidos: cada quina 3D (z = 0) é VÉRTICE do contorno da planta, a 0,01 mm, sem exceção.
+fn confere_canto(nome: &str, trechos: &[Trecho]) {
+    confere_canto_com(nome, trechos, &[]);
 }
 
-/// Confere nos dois sentidos: cada quina 3D está no contorno da planta (ou dentro da união, no miolo de um nó:
-/// o vértice interno da triangulação não é quina), e cada ponta da planta está no 3D.
-fn confere_canto(nome: &str, trechos: &[Trecho]) {
+/// Como `confere_canto`, com os pontos `aceitos` (listados à mão, cada um com o motivo): quina 3D que não é
+/// vértice da planta só passa se estiver nesta lista. Cada ponta da planta tem de estar numa quina 3D.
+fn confere_canto_com(nome: &str, trechos: &[Trecho], aceitos: &[([f64; 2], &str)]) {
     let projeto = projeto_de(trechos);
     let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
     let segmentos = contorno_da_planta(&projeto);
@@ -121,14 +98,13 @@ fn confere_canto(nome: &str, trechos: &[Trecho]) {
         "{nome}: planta sem contorno de parede"
     );
     assert!(!quinas.is_empty(), "{nome}: cena 3D sem quina na base");
+    let pontas: Vec<[f64; 2]> = segmentos.iter().flat_map(|s| [s[0], s[1]]).collect();
     for q in &quinas {
-        let d = segmentos
-            .iter()
-            .map(|s| distancia_ao_segmento(*q, s[0], s[1]))
-            .fold(f64::INFINITY, f64::min);
+        let e_vertice = pontas.iter().any(|p| distancia(*q, *p) <= TOLERANCIA);
+        let aceito = aceitos.iter().any(|(p, _)| distancia(*q, *p) <= TOLERANCIA);
         assert!(
-            d <= TOLERANCIA || dentro_do_contorno(*q, &segmentos),
-            "{nome}: quina 3D {q:?} fora da planta, a {d} mm do contorno"
+            e_vertice || aceito,
+            "{nome}: quina 3D {q:?} não é vértice do contorno da planta"
         );
     }
     for s in &segmentos {
@@ -166,19 +142,23 @@ fn t_tem_as_quinas_da_planta_no_3d() {
 
 #[test]
 fn no_de_tres_tem_as_quinas_da_planta_no_3d() {
-    confere_canto(
+    confere_canto_com(
         "nó de três",
         &[
             ((0.0, 0.0), (4000.0, 0.0)),
             ((4000.0, 0.0), (8000.0, 0.0)),
             ((4000.0, 0.0), (4000.0, -3000.0)),
         ],
+        &[(
+            [4000.0, -25.0],
+            "miolo do nó: vértice interno da triangulação, dentro da união",
+        )],
     );
 }
 
 #[test]
 fn cruz_de_quatro_tem_as_quinas_da_planta_no_3d() {
-    confere_canto(
+    confere_canto_com(
         "cruz de quatro",
         &[
             ((-2000.0, 0.0), (0.0, 0.0)),
@@ -186,6 +166,10 @@ fn cruz_de_quatro_tem_as_quinas_da_planta_no_3d() {
             ((0.0, 0.0), (0.0, 2000.0)),
             ((0.0, -2000.0), (0.0, 0.0)),
         ],
+        &[(
+            [0.0, 0.0],
+            "miolo da cruz: vértice interno da triangulação, dentro da união",
+        )],
     );
 }
 

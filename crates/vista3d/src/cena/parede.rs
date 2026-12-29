@@ -16,9 +16,13 @@ use modelo::{Fase, Id, Parede, Projeto, Transformacao};
 use crate::matematica::{V3, cruz, dot, normalizar, subtrair};
 
 use super::contorno::{
-    Casca, arestas_de, mm_de_um, subtrair_intervalos, trechos_de_materia, um_de_mm, z_da_borda,
+    Casca, mm_de_um, subtrair_intervalos, trechos_de_materia, um_de_mm, z_da_borda,
 };
 use super::malha::{EixoLocal, MalhaMundo};
+
+/// Quina da parede: a parede só tem faces planas, então toda mudança de direção é quina. Os 5 graus só perdoam o
+/// arredondamento de uma face minúscula (B2d).
+const ANGULO_DA_QUINA_DA_PAREDE_GRAUS: f64 = 5.0;
 
 /// Um ponto da planta, em micrômetros (x, y) do sistema local.
 type Ponto = (i64, i64);
@@ -158,30 +162,37 @@ pub(super) fn malha_com_pontas(
         })
         .collect();
 
-    // Linhas de x: as pontas das duas faces e as bordas dos vãos, sem repetir.
-    let mut xs = vec![s0_ini, s1_ini, s0_fim, s1_fim];
-    for v in &vaos_um {
-        xs.extend([v[0], v[1]]);
+    // Linhas de x em pares (x na face 0, x na face 1): a primeira é a ponta, a última é a outra ponta, e entre
+    // elas uma linha por borda de vão (sem repetir), com o x de cada face cortado pela face. Cada linha guarda
+    // o x original da borda do vão (None nas pontas), para os trechos de z.
+    let mut bordas: Vec<i64> = vaos_um.iter().flat_map(|v| [v[0], v[1]]).collect();
+    bordas.sort_unstable();
+    bordas.dedup();
+    let mut linhas: Vec<((i64, i64), Option<i64>)> = vec![((s0_ini, s1_ini), None)];
+    for x in bordas {
+        linhas.push(((x.clamp(s0_ini, s0_fim), x.clamp(s1_ini, s1_fim)), Some(x)));
     }
-    xs.sort_unstable();
-    xs.dedup();
+    linhas.push(((s0_fim, s1_fim), None));
 
-    // Células da planta: entre duas linhas seguidas, a célula das duas faces; os trechos de z vêm da
-    // faixa com os vãos originais (antes do clamp das faces).
+    // Células da planta: entre duas linhas seguidas. Entre duas bordas de vão, os trechos de z são os de
+    // `trechos_de_materia` com os x originais; da ponta à borda, e da borda à ponta, o trecho inteiro.
+    let inteiro_z = vec![[0, h_um]];
     let mut celulas: Vec<Celula> = Vec::new();
-    for w in xs.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let trechos = trechos_de_materia(&vaos_um, a, b, h_um);
-        let p0 = |x: i64| (x.clamp(s0_ini, s0_fim), 0);
-        let p1 = |x: i64| (x.clamp(s1_ini, s1_fim), e_um);
-        if let Some(cel) = celula(vec![p0(a), p0(b), p1(b), p1(a)], trechos) {
+    for w in linhas.windows(2) {
+        let ((a0, a1), oa) = w[0];
+        let ((b0, b1), ob) = w[1];
+        let trechos = match (oa, ob) {
+            (Some(xa), Some(xb)) => trechos_de_materia(&vaos_um, xa, xb, h_um),
+            _ => inteiro_z.clone(),
+        };
+        let pts = vec![(a0, 0), (b0, 0), (b1, e_um), (a1, e_um)];
+        if let Some(cel) = celula(pts, trechos) {
             celulas.push(cel);
         }
     }
 
     // Os triângulos de nó (miolo de cada ponta com miolo, com o degrau, se a ponta é dona dele), pela
     // mesma função da planta, e os de `fatias_de_fora`.
-    let inteiro = vec![[0, h_um]];
     let mut triangulos_de_no: Vec<[(f64, f64); 3]> = Vec::new();
     for ponta in 0..2 {
         triangulos_de_no.extend(fatias_da_ponta(geo, ponta));
@@ -195,7 +206,7 @@ pub(super) fn malha_com_pontas(
             .iter()
             .map(|&p| junta_ponto(local_um(geo, p), &mut conhecidos))
             .collect();
-        if let Some(cel) = celula(pts, inteiro.clone()) {
+        if let Some(cel) = celula(pts, inteiro_z.clone()) {
             celulas.push(cel);
         }
     }
@@ -258,7 +269,7 @@ pub(super) fn malha_com_pontas(
             ))
         })
         .collect();
-    let arestas = arestas_de(&triangulos, &normais);
+    let arestas = emendar_retas(&arestas_da_parede(&triangulos, &normais), &posicoes);
     MalhaMundo {
         cores: vec![cor; triangulos.len()],
         aparencias: Vec::new(),
@@ -371,4 +382,98 @@ pub(super) fn malha_da_parede(
     }
     let m = malha_com_pontas(t, g, vaos, cor);
     if m.triangulos.is_empty() { caixa() } else { m }
+}
+
+/// As arestas da parede: a fronteira da casca e as quinas. Com as normais para fora, a quina existe quando o
+/// produto escalar COM SINAL das normais das duas faces é menor que cos(`ANGULO_DA_QUINA_DA_PAREDE_GRAUS`). Com o módulo (como
+/// em `arestas_de`), a face larga de um canto agudo de menos de 60 graus virava plana e a vertical sumia (B2c).
+fn arestas_da_parede(triangulos: &[[u32; 3]], normais: &[V3]) -> Vec<[u32; 2]> {
+    let limite = ANGULO_DA_QUINA_DA_PAREDE_GRAUS.to_radians().cos();
+    // aresta -> (quantas faces, normal da primeira, é quina?)
+    let mut mapa: HashMap<(u32, u32), (u32, V3, bool)> = HashMap::new();
+    for (t, n) in triangulos.iter().zip(normais) {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let chave = (a.min(b), a.max(b));
+            let e = mapa.entry(chave).or_insert((0, *n, false));
+            if e.0 > 0 && dot(e.1, *n) < limite {
+                e.2 = true;
+            }
+            e.0 += 1;
+        }
+    }
+    let mut r: Vec<[u32; 2]> = mapa
+        .into_iter()
+        .filter(|(_, (n, _, quina))| *n != 2 || *quina)
+        .map(|((a, b), _)| [a, b])
+        .collect();
+    r.sort_unstable();
+    r
+}
+
+/// Emenda as arestas em linha reta: enquanto houver um vértice com duas arestas que saem dele em sentidos opostos
+/// (o produto escalar das direções unitárias é menor que -0,999999), troca as duas por uma só entre as pontas de
+/// fora. Vértice por vértice, na ordem do índice, até não sobrar par (um vértice pode emendar mais de um par).
+/// Uma aresta emendada volta ao mapa das suas pontas. Não cria aresta de comprimento zero; a saída é ordenada e
+/// sem repetição. Só mexe nas arestas: vértices e triângulos ficam (B2d).
+fn emendar_retas(arestas: &[[u32; 2]], posicoes: &[V3]) -> Vec<[u32; 2]> {
+    let mut vivas: Vec<Option<[u32; 2]>> = arestas.iter().map(|a| Some(*a)).collect();
+    let mut do_vertice: Vec<Vec<usize>> = vec![Vec::new(); posicoes.len()];
+    for (k, a) in arestas.iter().enumerate() {
+        for v in *a {
+            do_vertice[v as usize].push(k);
+        }
+    }
+    let direcao =
+        |v: u32, outro: u32| normalizar(subtrair(posicoes[outro as usize], posicoes[v as usize]));
+    let mut mudou = true;
+    while mudou {
+        mudou = false;
+        for v in 0..posicoes.len() {
+            loop {
+                let incidentes: Vec<usize> = do_vertice[v]
+                    .iter()
+                    .copied()
+                    .filter(|&k| vivas[k].is_some())
+                    .collect();
+                let mut par: Option<(usize, usize)> = None;
+                'busca: for (ii, &i) in incidentes.iter().enumerate() {
+                    for &j in &incidentes[ii + 1..] {
+                        let (ai, aj) = (vivas[i].expect("viva"), vivas[j].expect("viva"));
+                        let oi = if ai[0] as usize == v { ai[1] } else { ai[0] };
+                        let oj = if aj[0] as usize == v { aj[1] } else { aj[0] };
+                        if oi != oj
+                            && dot(direcao(v as u32, oi), direcao(v as u32, oj)) < -0.999_999
+                        {
+                            par = Some((i, j));
+                            break 'busca;
+                        }
+                    }
+                }
+                let Some((i, j)) = par else {
+                    break;
+                };
+                let ai = vivas[i].expect("viva");
+                let aj = vivas[j].expect("viva");
+                let oi = if ai[0] as usize == v { ai[1] } else { ai[0] };
+                let oj = if aj[0] as usize == v { aj[1] } else { aj[0] };
+                vivas[i] = None;
+                vivas[j] = None;
+                let nova = vivas.len();
+                vivas.push(Some([oi, oj]));
+                do_vertice[oi as usize].push(nova);
+                do_vertice[oj as usize].push(nova);
+                mudou = true;
+            }
+        }
+    }
+    let mut r: Vec<[u32; 2]> = vivas
+        .into_iter()
+        .flatten()
+        .map(|a| if a[0] <= a[1] { a } else { [a[1], a[0]] })
+        .filter(|a| a[0] != a[1])
+        .collect();
+    r.sort_unstable();
+    r.dedup();
+    r
 }

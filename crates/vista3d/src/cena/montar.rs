@@ -157,25 +157,22 @@ impl CenaVista {
             let com_recortes = !partes_medidas.is_empty() && partes_medidas != [inteira];
             let partes: Vec<[f64; 4]> = partes_medidas.iter().map(|p| p.map(|m| m.mm())).collect();
             let eixo_do_veio = EixoLocal::do_veio(chapa.veio);
-            // Com chanfro (canto diagonal), as partes poligonais: a chapa sai com a forma real, e a
-            // fita das faces laterais vem dos lados do contorno. Sem chanfro, o caminho de sempre.
-            let poligonos = if tem_recorte {
-                chapa.partes_poligonais()
-            } else {
-                Vec::new()
-            };
-            let com_chanfro =
-                !poligonos.is_empty() && poligonos != retangulos_como_poligonos(&partes_medidas);
-            let (malha, lados_do_chanfro) = if com_chanfro {
-                let poligonos_um: Vec<Vec<[i64; 2]>> = poligonos
-                    .iter()
-                    .map(|p| {
-                        p.iter()
-                            .map(|q| [i64::from(q.x.um()), i64::from(q.y.um())])
-                            .collect()
-                    })
-                    .collect();
-                MalhaMundo::caixa_de_poligonos_veio(&t, c, l, e, &poligonos_um, cor, eixo_do_veio)
+            // Com contorno que não é retângulo (canto diagonal, L, furo, disco), as partes poligonais:
+            // a chapa sai com a forma real, e a fita das faces laterais vem dos lados do contorno. Se
+            // todas as partes são retângulos, o caminho de sempre.
+            let contorno = contorno_da_chapa(chapa, &partes_medidas, tem_recorte);
+            let com_contorno = contorno.is_some();
+            let (malha, lados_do_contorno) = if let Some((poligonos_um, livre)) = &contorno {
+                MalhaMundo::caixa_de_poligonos_veio(
+                    &t,
+                    c,
+                    l,
+                    e,
+                    poligonos_um,
+                    cor,
+                    eixo_do_veio,
+                    *livre,
+                )
             } else if com_recortes {
                 (
                     MalhaMundo::caixa_de_partes_veio(&t, c, l, e, &partes, cor, eixo_do_veio),
@@ -188,11 +185,11 @@ impl CenaVista {
                 )
             };
             let mut malha = malha.com_aparencia(aparencia);
-            if com_chanfro {
+            if com_contorno {
                 // Cada lado do contorno: a fita da borda da chapa, se está sobre uma borda; senão, a
                 // fita do recorte (a aresta de recorte com fita que contém o lado).
                 let arestas_do_recorte = chapa.arestas_de_recorte();
-                for lado in &lados_do_chanfro {
+                for lado in &lados_do_contorno {
                     let fita = match lado.borda {
                         Some(borda) => chapa.fitas.obter(borda),
                         None => arestas_do_recorte
@@ -917,6 +914,32 @@ impl CenaVista {
         crate::obra::acrescentar_objetos_de_obra(&mut cena, projeto);
         cena
     }
+}
+
+/// O contorno que não é retângulo de uma chapa, em µm inteiros, com `Chapa::tem_contorno_livre`
+/// (a regra das quinas, ver `quinas_do_contorno`). `None` sem recorte ou quando as partes são só
+/// retângulos: vale o caminho de sempre.
+fn contorno_da_chapa(
+    chapa: &modelo::Chapa,
+    partes_medidas: &[[Medida; 4]],
+    tem_recorte: bool,
+) -> Option<(Vec<Vec<[i64; 2]>>, bool)> {
+    if !tem_recorte {
+        return None;
+    }
+    let poligonos = chapa.partes_poligonais();
+    if poligonos.is_empty() || poligonos == retangulos_como_poligonos(partes_medidas) {
+        return None;
+    }
+    let em_um = poligonos
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|q| [i64::from(q.x.um()), i64::from(q.y.um())])
+                .collect()
+        })
+        .collect();
+    Some((em_um, chapa.tem_contorno_livre()))
 }
 
 /// O rótulo de grupo de um móvel ou de uma decoração: o nome (ou `padrao` se vazio) e, se já está

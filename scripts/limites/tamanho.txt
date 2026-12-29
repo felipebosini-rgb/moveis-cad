@@ -91,7 +91,7 @@
 2680	crates/editor/src/sessao/edicao_livre.rs
 1849	crates/editor/src/sessao/importar.rs
 381	crates/editor/src/sessao/importar.rs::confirmar_sem_mensagem
-4025	crates/editor/src/sessao/movel.rs
+3991	crates/editor/src/sessao/movel.rs
 533	crates/editor/src/sessao/movel.rs::inserir_sem_mensagem
 259	crates/editor/src/simplificacao_bloco.rs::calcular_previa_simplificacao
 259	crates/fabricacao/src/arquivo_de_perfil.rs::limites

@@ -30,12 +30,15 @@ fn eixos_fachada(dir: DirecaoCardeal) -> (P, P) {
     }
 }
 
-fn nome_direcao(dir: DirecaoCardeal) -> &'static str {
-    match dir {
-        DirecaoCardeal::Norte => "NORTE",
-        DirecaoCardeal::Sul => "SUL",
-        DirecaoCardeal::Leste => "LESTE",
-        DirecaoCardeal::Oeste => "OESTE",
+/// O nome da fachada (o lado que ela mostra): a direção OPOSTA ao olhar. Quem olha para o sul vê a
+/// parede norte, então `olhando_para: Sul` é a "Fachada Norte". Só o nome escrito muda: o campo gravado
+/// `TipoDaVista::Fachada { olhando_para }` segue o olhar.
+pub fn nome_da_fachada(olhando_para: DirecaoCardeal) -> &'static str {
+    match olhando_para {
+        DirecaoCardeal::Norte => "Sul",
+        DirecaoCardeal::Sul => "Norte",
+        DirecaoCardeal::Leste => "Oeste",
+        DirecaoCardeal::Oeste => "Leste",
     }
 }
 
@@ -535,7 +538,7 @@ pub fn gerar_fachada(
                 id_tit,
                 ((h_min + h_max) * 0.5, z_min - 10.0 * escala),
                 3.5 * escala,
-                &format!("FACHADA {}", nome_direcao(olhando_para)),
+                &format!("FACHADA {}", nome_da_fachada(olhando_para).to_uppercase()),
                 0.0,
             );
         }

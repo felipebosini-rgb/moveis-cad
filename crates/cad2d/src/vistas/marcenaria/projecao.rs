@@ -5,7 +5,7 @@
 use super::super::avaliador::{limpar, posicao_no_detalhe};
 use super::super::geo::{
     P, Pedaco, Poligono, TOL, caixa_dos_pontos, caixas_se_tocam, contorno_da_uniao, cruz, dist,
-    finito, intervalos_no_poligono, sub,
+    finito, intervalos_no_poligono, juntar_na_mesma_reta, sub,
 };
 use super::super::movel::CaixaDoMovel;
 use super::pecas::Peca;
@@ -321,7 +321,7 @@ pub(super) fn linhas_visiveis_com(
             estourado = true;
         }
         // Os tapadores mudam só com a profundidade do pedaço: montados uma vez por valor.
-        let mut por_profundidade: Vec<(f64, Vec<Cow<Poligono>>)> = Vec::new();
+        let mut por_profundidade: Vec<(f64, Vec<Grupo>)> = Vec::new();
         let mut linhas = Vec::new();
         for Pedaco { a, b, .. } in contorno {
             let comp = dist(a, b);
@@ -329,22 +329,27 @@ pub(super) fn linhas_visiveis_com(
             let k = match por_profundidade.iter().position(|(p, _)| *p == prof) {
                 Some(k) => k,
                 None => {
-                    let mut lista =
+                    let mut grupos =
                         tapadores_de(i, prof, pecas, &vistos, q, trabalho, &mut estourado);
-                    lista.extend(extras_fixos.iter().map(Cow::Borrowed));
-                    por_profundidade.push((prof, lista));
+                    grupos.extend(Grupo::de(extras_fixos.iter().map(Cow::Borrowed).collect()));
+                    por_profundidade.push((prof, grupos));
                     por_profundidade.len() - 1
                 }
             };
-            let tapadores = &por_profundidade[k].1;
-            for (t0, t1) in visiveis_no_segmento(a, b, tapadores, trabalho, &mut estourado) {
+            let grupos = &por_profundidade[k].1;
+            for (t0, t1) in visiveis_no_segmento(a, b, grupos, trabalho, &mut estourado) {
                 if (t1 - t0) * comp < TOL {
                     continue;
                 }
                 linhas.push((lerp(a, b, t0), lerp(a, b, t1)));
             }
         }
-        segmentos.push(linhas);
+        // Peça de contorno livre: as linhas de cada reta viram uma só (depois de tapar).
+        if pecas[i].chapa.tem_contorno_livre() {
+            segmentos.push(juntar_na_mesma_reta(linhas));
+        } else {
+            segmentos.push(linhas);
+        }
     }
     let mut sem_tapar = Vec::new();
     for (i, vi) in vistos.iter().enumerate() {
@@ -410,6 +415,7 @@ pub(super) fn partes_visiveis_da_peca(
         let tapam: Vec<Poligono> =
             tapadores_de(i, *frente, pecas, &vistos.0, q, trabalho, &mut estourado)
                 .into_iter()
+                .flat_map(|g| g.polis)
                 .filter(|t| caixas_se_tocam(&t.caixa, &silhueta.caixa, TOL))
                 .map(|t| t.into_owned())
                 .collect();
@@ -427,6 +433,10 @@ pub(super) fn partes_visiveis_da_peca(
 /// contém o meio dele (nenhuma: a menor da peça). O meio basta porque `contorno_da_uniao` já corta
 /// a aresta onde outra parte começa ou acaba. Uma parte só, todas na mesma frente ou orçamento no
 /// fim: a menor da peça.
+///
+/// Gasto medido (vista externa, discos com furo de 100 mm lado a lado, `dez_discos_com_furo...`
+/// e a medição de 20 discos): o orçamento do trabalho aguenta 10 discos sem aviso; com 20, a vista
+/// passa do limite de cálculo e avisa `LimiteDeTrabalho`.
 fn profundidade_do_pedaco(a: P, b: P, vi: &Visto, trabalho: &mut u64, estourado: &mut bool) -> f64 {
     if vi.frentes.len() < 2 || vi.frentes.iter().all(|f| *f <= vi.prof.0 + TOL) {
         return vi.prof.0;
@@ -451,9 +461,32 @@ fn profundidade_do_pedaco(a: P, b: P, vi: &Visto, trabalho: &mut u64, estourado:
         .unwrap_or(vi.prof.0)
 }
 
-/// Os polígonos das outras peças que tapam um pedaço do contorno da peça `i` na profundidade
-/// `prof`: as silhuetas das partes que estão à frente dele e, das partes com chanfro em que ele
-/// começa no meio, só o que fica à frente (5b).
+/// Um grupo de tapadores: os polígonos de uma peça (ou dos extras) que podem tapar um pedaço, com a
+/// caixa que envolve todos eles. `visiveis_no_segmento` testa a caixa primeiro e só entra no grupo se
+/// ela toca a caixa do segmento.
+struct Grupo<'a> {
+    caixa: [f64; 4],
+    polis: Vec<Cow<'a, Poligono>>,
+}
+
+impl<'a> Grupo<'a> {
+    /// O grupo dos polígonos dados; `None` se não há nenhum (um grupo vazio não tapa nada).
+    fn de(polis: Vec<Cow<'a, Poligono>>) -> Option<Self> {
+        let caixa = polis.iter().map(|p| p.caixa).reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })?;
+        Some(Grupo { caixa, polis })
+    }
+}
+
+/// Os tapadores de um pedaço do contorno da peça `i` na profundidade `prof`, um grupo por peça: os
+/// polígonos das outras peças que estão à frente dele e, das partes com chanfro em que ele começa no
+/// meio, só o que fica à frente (5b). Os extras entram depois, em `linhas_visiveis_com`.
 fn tapadores_de<'a>(
     i: usize,
     prof: f64,
@@ -462,7 +495,7 @@ fn tapadores_de<'a>(
     q: &Quadro,
     trabalho: &mut u64,
     estourado: &mut bool,
-) -> Vec<Cow<'a, Poligono>> {
+) -> Vec<Grupo<'a>> {
     let outras = || {
         vistos
             .iter()
@@ -470,12 +503,15 @@ fn tapadores_de<'a>(
             .filter(|(j, _)| *j != i)
             .filter_map(|(j, v)| v.as_ref().map(|v| (j, v)))
     };
-    let mut tapadores: Vec<Cow<Poligono>> = outras()
-        .flat_map(|(_, v)| v.silhuetas.iter().zip(&v.tapa_depois_de))
-        .filter(|(_, depois)| prof > **depois)
-        .map(|(s, _)| Cow::Borrowed(s))
-        .collect();
+    let mut grupos = Vec::new();
     for (j, v) in outras() {
+        let mut polis: Vec<Cow<Poligono>> = v
+            .silhuetas
+            .iter()
+            .zip(&v.tapa_depois_de)
+            .filter(|(_, depois)| prof > **depois)
+            .map(|(s, _)| Cow::Borrowed(s))
+            .collect();
         for &(idx, min, max) in &v.chanfradas {
             if !(min + TOL < prof && prof <= max - TOL) {
                 continue;
@@ -486,17 +522,20 @@ fn tapadores_de<'a>(
                 continue;
             }
             *trabalho = trabalho.saturating_sub(parte.len() as u64);
-            tapadores.extend(frente_da_parte(&pecas[j], parte, q, prof - TOL).map(Cow::Owned));
+            polis.extend(frente_da_parte(&pecas[j], parte, q, prof - TOL).map(Cow::Owned));
         }
+        grupos.extend(Grupo::de(polis));
     }
-    tapadores
+    grupos
 }
 
-/// Os trechos do segmento `a`-`b` que as peças à frente não tapam, como parâmetros `(t0, t1)`.
+/// Os trechos do segmento `a`-`b` que as peças à frente não tapam, como parâmetros `(t0, t1)`. Grupo
+/// que não toca a caixa do segmento custa 1 e nenhum polígono dele é testado (nenhum tocaria). Grupo
+/// que toca paga os polígonos como antes.
 fn visiveis_no_segmento(
     a: P,
     b: P,
-    tapadores: &[Cow<Poligono>],
+    grupos: &[Grupo],
     trabalho: &mut u64,
     estourado: &mut bool,
 ) -> Vec<(f64, f64)> {
@@ -507,17 +546,23 @@ fn visiveis_no_segmento(
     }
     let caixa_do_segmento = caixa_dos_pontos(&[a, b]);
     let mut cobertos: Vec<(f64, f64)> = Vec::new();
-    for pol in tapadores {
-        *trabalho = trabalho.saturating_sub(1);
-        if !caixas_se_tocam(&caixa_do_segmento, &pol.caixa, TOL) {
+    for grupo in grupos {
+        if !caixas_se_tocam(&caixa_do_segmento, &grupo.caixa, TOL) {
+            *trabalho = trabalho.saturating_sub(1);
             continue;
         }
-        *trabalho = trabalho.saturating_sub(pol.pts.len() as u64);
-        if *trabalho == 0 {
-            *estourado = true;
-            return inteiro;
+        for pol in &grupo.polis {
+            *trabalho = trabalho.saturating_sub(1);
+            if !caixas_se_tocam(&caixa_do_segmento, &pol.caixa, TOL) {
+                continue;
+            }
+            *trabalho = trabalho.saturating_sub(pol.pts.len() as u64);
+            if *trabalho == 0 {
+                *estourado = true;
+                return inteiro;
+            }
+            cobertos.extend(intervalos_no_poligono(a, b, pol));
         }
-        cobertos.extend(intervalos_no_poligono(a, b, pol));
     }
     complemento(cobertos)
 }
@@ -556,7 +601,14 @@ pub(super) fn contorno_geral(
     let todas: Vec<Poligono> = pecas.iter().flat_map(|p| silhueta(p, q)).collect();
     let (pedacos, completo) = contorno_da_uniao(&todas, trabalho, CELULA_DA_GRADE);
     if completo {
-        return (pedacos.iter().map(|pd| (pd.a, pd.b)).collect(), true);
+        let segmentos: Vec<(P, P)> = pedacos.iter().map(|pd| (pd.a, pd.b)).collect();
+        // Peça de contorno livre: o contorno da união vem em pedaços de uma mesma reta (no disco
+        // com furo deitado, 584 segmentos viram 296 com a junção). Junta-se aqui, como em
+        // `linhas_visiveis`.
+        if pecas.iter().any(|p| p.chapa.tem_contorno_livre()) {
+            return (juntar_na_mesma_reta(segmentos), true);
+        }
+        return (segmentos, true);
     }
     let pontos: Vec<P> = todas.iter().flat_map(|s| s.pts.iter().copied()).collect();
     if pontos.is_empty() {

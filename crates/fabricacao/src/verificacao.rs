@@ -27,7 +27,7 @@
 //! | FB022 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
 //! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só o G-code) |
 //! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
-//! | FB025 | A lista não leva um dado da peça (borda inclinada, observação do arremate, ou veio na largura sem a coluna `Veio` e com o primeiro lado no comprimento) porque o perfil não tem a coluna: um aviso por dado, com os números das peças (até dez). Só com a lista ligada | Aviso |
+//! | FB025 | A lista não leva um dado da peça (borda inclinada, observação do arremate, aviso de recorte, ou veio na largura sem a coluna `Veio` e com o primeiro lado no comprimento) porque o perfil não tem a coluna: um aviso por dado, com os números das peças (até dez). Só com a lista ligada | Aviso |
 //! | FB026 | Peça com material "A definir" (a marca provisória da caixa, da frente, do fundo ou do desenho livre): o móvel não sai até escolher os materiais dele. Um erro por móvel, com a quantidade de peças | Erro |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só o G-code) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só o G-code) |
@@ -1180,11 +1180,13 @@ fn fb018(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     ));
 }
 
-/// `FB025`: a lista não leva um dado que a peça tem. São três: a borda inclinada (canto diagonal
-/// com fita), a observação do arremate (sobra para recorte em obra) e o veio na largura, que sem a
-/// coluna `Veio` e com o primeiro lado no comprimento não aparece na lista (o fornecedor pode cortar
-/// com o veio atravessado). Um aviso por dado e por exportação (não por peça), com os números das
-/// peças (até dez, depois "e mais N"). Só com a lista ligada: sem ela não há lista que perca o dado.
+/// `FB025`: a lista não leva um dado que a peça tem. São quatro: a borda inclinada (canto diagonal
+/// com fita), a observação do arremate (sobra para recorte em obra), o aviso de recorte (peça que não
+/// é um retângulo, sem a coluna de observação; não repete a peça que só tem canto diagonal com fita,
+/// o `so_tem_chanfro`, que a borda já avisa) e o veio na largura, que sem a coluna `Veio`
+/// e com o primeiro lado no comprimento não aparece na lista (o fornecedor pode cortar com o veio
+/// atravessado). Um aviso por dado e por exportação (não por peça), com os números das peças (até
+/// dez, depois "e mais N"). Só com a lista ligada: sem ela não há lista que perca o dado.
 fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     if !perfil.identificacao.saidas.lista {
         return;
@@ -1213,6 +1215,23 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
         pecas
             .iter()
             .filter(|p| observacao_do_arremate(p).is_some())
+            .map(|p| p.numero.as_str())
+            .collect()
+    };
+    // Sem a coluna de observação, a peça com recorte perde o aviso "com recorte: ver desenho". Fica
+    // de fora só a peça que tem borda inclinada e só recorte chanfro (o canto diagonal): a borda a
+    // cobre, com ou sem a coluna BordaInclinada. Qualquer outro recorte (disco com fita, peça com
+    // chanfro e furo) avisa aqui: o achado da borda pode citar a peça, mas não tira o aviso do
+    // recorte, que é o dado que a lista perde.
+    let com_recorte: Vec<&str> = if tem(CampoColuna::Observacao) {
+        Vec::new()
+    } else {
+        pecas
+            .iter()
+            .filter(|p| {
+                let so_chanfro = !p.bordas_inclinadas.is_empty() && p.so_tem_chanfro;
+                p.tem_recorte() && !so_chanfro
+            })
             .map(|p| p.numero.as_str())
             .collect()
     };
@@ -1262,6 +1281,11 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
         (
             com_observacao,
             "a observação do arremate (sobra para recorte em obra)",
+            "a coluna de observação",
+        ),
+        (
+            com_recorte,
+            "o aviso de recorte (peça que não é um retângulo)",
             "a coluna de observação",
         ),
     ];

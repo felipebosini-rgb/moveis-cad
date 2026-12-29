@@ -406,7 +406,8 @@ fn cruz_um(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 {
         - (i128::from(b[1]) - ay) * (i128::from(c[0]) - ax)
 }
 
-/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato).
+/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato). A junção de partes usa esta; a folga
+/// de 2 µm é só da montagem ([`sobre_o_trecho_com_folga`]).
 pub(super) fn sobre_o_trecho(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
     if cruz_um(a, b, v) != 0 {
         return false;
@@ -443,8 +444,11 @@ pub(super) fn sobre_o_trecho_com_folga(v: [i64; 2], a: [i64; 2], b: [i64; 2]) ->
     (t as f64) >= -folga && (t as f64) <= quadrado as f64 + folga
 }
 
-/// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas,
-/// inseridos na ordem da aresta: a junção fica com os mesmos vértices dos dois lados.
+/// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas
+/// (exatamente, por [`sobre_o_trecho`]), inseridos na ordem da aresta: a junção fica com os mesmos
+/// vértices dos dois lados. Entra o próprio ponto da vizinha, não a projeção. Sem folga: as
+/// junções de `partes_da_regiao` são horizontais e exatas em y, e uma folga deixava entrar ponto
+/// 1 µm fora da ponta, o que abria a malha.
 pub(super) fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> Vec<[i64; 2]> {
     let p = &poligonos[i];
     let n = p.len();
@@ -509,9 +513,48 @@ pub(super) fn borda_do_trecho(
     None
 }
 
-/// As pontas de cada trecho do contorno onde o contorno vira: os vértices que não ficam no meio de
-/// um trecho reto (dois trechos colineares opostos). Ordenados.
-pub(super) fn quinas_do_contorno(contorno: &[([i64; 2], [i64; 2], [f64; 2])]) -> Vec<[i64; 2]> {
+/// Giro mínimo, em graus, para um vértice do contorno ser quina (ganhar linha vertical). Abaixo
+/// disso o vértice é só um ponto de uma curva: cada vértice de um disco de 216 lados gira 1,67 grau.
+const GIRO_MINIMO_DA_QUINA_GRAUS: f64 = 10.0;
+
+/// O giro, em radianos (de 0 a π), do contorno no vértice `p` entre os vizinhos `a` e `b`: o ângulo
+/// entre a direção de chegada e a de saída, por `atan2(|cruz|, escalar)`. Não depende da ordem de
+/// `a` e `b`.
+fn giro_no_vertice(a: [i64; 2], p: [i64; 2], b: [i64; 2]) -> f64 {
+    let (ux, uy) = (
+        i128::from(p[0]) - i128::from(a[0]),
+        i128::from(p[1]) - i128::from(a[1]),
+    );
+    let (vx, vy) = (
+        i128::from(b[0]) - i128::from(p[0]),
+        i128::from(b[1]) - i128::from(p[1]),
+    );
+    let cruz = ux * vy - uy * vx;
+    let escalar = ux * vx + uy * vy;
+    (cruz.unsigned_abs() as f64).atan2(escalar as f64)
+}
+
+/// Se o vértice `p`, entre os vizinhos `v`, é quina. Um vértice com mais de dois vizinhos ou uma
+/// ponta sempre é. No contorno livre (`contorno_livre`), é quina o giro de 10 graus ou mais. Nas
+/// outras chapas, é quina todo vértice que não está numa reta, como antes da etapa T: um canto
+/// diagonal de 9,5 graus ganha a vertical.
+fn e_quina(p: [i64; 2], v: &[[i64; 2]], contorno_livre: bool) -> bool {
+    if v.len() != 2 {
+        return true;
+    }
+    if contorno_livre {
+        giro_no_vertice(v[0], p, v[1]) >= GIRO_MINIMO_DA_QUINA_GRAUS.to_radians()
+    } else {
+        cruz_um(p, v[0], v[1]) != 0
+    }
+}
+
+/// As pontas de cada trecho do contorno onde o contorno vira (ver [`e_quina`]). `contorno_livre`
+/// é `Chapa::tem_contorno_livre`. Ordenados.
+pub(super) fn quinas_do_contorno(
+    contorno: &[([i64; 2], [i64; 2], [f64; 2])],
+    contorno_livre: bool,
+) -> Vec<[i64; 2]> {
     let mut vizinhos: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
     for (a, b, _) in contorno {
         vizinhos.entry(*a).or_default().push(*b);
@@ -519,7 +562,7 @@ pub(super) fn quinas_do_contorno(contorno: &[([i64; 2], [i64; 2], [f64; 2])]) ->
     }
     let mut quinas: Vec<[i64; 2]> = vizinhos
         .into_iter()
-        .filter(|(p, v)| !(v.len() == 2 && cruz_um(*p, v[0], v[1]) == 0))
+        .filter(|(p, v)| e_quina(*p, v, contorno_livre))
         .map(|(p, _)| p)
         .collect();
     quinas.sort_unstable();

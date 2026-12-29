@@ -2116,7 +2116,7 @@ fn situacao_agora(
 /// vistas das pranchas do caderno e os do registro (`MOVEIS_DO_CADERNO`) que ainda existem, com peças ou não.
 /// O registro de um móvel está em todas as pranchas dele, editadas ou não. Móvel "mudou" (uma pendência por móvel) se
 /// alguma prancha NÃO editada dele tem digital diferente da de agora, ou se nenhum registro é igual a ela (M5b,
-/// correções 3, item 1). Senão, está em dia: a prancha editada que ficou para trás mede a janela das vistas dele, só
+/// correções 3, item 1). Senão, está em dia. Numa prancha editada que ficou para trás, a janela das vistas dele só
 /// acusa a vista que não cabe mais ou que ficou vazia, e confere se o caderno mostra todas as vistas do tipo dela
 /// (página do quadro, trecho). Móvel do registro que não existe mais é "apagado" (ver as regras no corpo). O "não
 /// cabe" gravado é refeito, com a vista de agora, numa prancha editada.

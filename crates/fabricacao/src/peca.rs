@@ -159,6 +159,8 @@ pub struct PecaFabricacao {
     /// Fitas das arestas que os recortes criam (a borda inclinada do canto diagonal), por
     /// material. Vazia sem recorte com fita (ver [`BordaInclinada`]).
     pub bordas_inclinadas: Vec<BordaInclinada>,
+    /// Se todo recorte da peça é chanfro (ver `modelo::Chapa::so_tem_chanfro`), conta na medida final.
+    pub so_tem_chanfro: bool,
     pub veio: Veio,
     /// Usinagens já em coordenadas de corte (ver a convenção do módulo).
     pub usinagens: Vec<Usinagem>,
@@ -171,6 +173,14 @@ impl PecaFabricacao {
         self.bordas_inclinadas
             .iter()
             .reduce(|a, b| if b.comprimento > a.comprimento { b } else { a })
+    }
+
+    /// Se a peça tem recorte com 3 pontos ou mais: peça que não é um retângulo (L, canto diagonal,
+    /// peça redonda) e também o furo que atravessa, que é um recorte interno.
+    pub fn tem_recorte(&self) -> bool {
+        self.usinagens
+            .iter()
+            .any(|u| matches!(u, Usinagem::Recorte { contorno, .. } if contorno.len() >= 3))
     }
 }
 
@@ -391,6 +401,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                 ),
                 fitas,
                 bordas_inclinadas: bordas_inclinadas_da_chapa(projeto, chapa, limite),
+                so_tem_chanfro: chapa.so_tem_chanfro(),
                 veio: chapa.veio,
                 usinagens: chapa
                     .usinagens

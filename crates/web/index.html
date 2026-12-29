@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
     <title>Axiordos Arq</title>
     <meta name="description" content="Abre projetos .axarq do Axiordos Arq no iPad e no iPhone.">
-    <meta name="theme-color" content="#15434d">
+    <meta name="theme-color" content="#ffffff">
 
     <!-- PWA no iPad: instalar na tela inicial, abrir em tela cheia. -->
     <link rel="manifest" href="manifest.webmanifest">
@@ -29,15 +29,16 @@
         :root {
             color-scheme: light;
             --azul: #15434d;
-            --creme: #f7f2e9;
-            --ouro: #c9a86a;
+            --claro: #f6f7f7;
+            --ouro: #d8b96e;
+            --borda: #cbd8d8;
             --texto: #1d1d1b;
         }
         * { box-sizing: border-box; }
         html, body {
             margin: 0;
             height: 100%;
-            background: var(--creme);
+            background: var(--claro);
             color: var(--texto);
             font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
             font-size: 18px;
@@ -59,8 +60,9 @@
             justify-content: space-between;
             gap: 12px;
             padding: 12px 16px;
-            background: var(--azul);
-            color: var(--creme);
+            background: #fff;
+            color: var(--azul);
+            box-shadow: 0 1px 4px rgba(21, 67, 77, 0.18);
         }
         .barra h1 { font-size: 22px; margin: 0; font-weight: 700; }
         /* Um `button` sem cor usa a do navegador: preta no Chromium e azul no Safari do iOS. Herdar o texto da página
@@ -74,9 +76,9 @@
             min-height: 44px;
             min-width: 44px;
             padding: 0 18px;
-            border-radius: 10px;
-            background: var(--ouro);
-            color: var(--azul);
+            border-radius: 14px;
+            background: var(--azul);
+            color: #fff;
             font-weight: 700;
             font-size: 17px;
             cursor: pointer;
@@ -152,8 +154,8 @@
             -webkit-user-select: none;
             user-select: none;
             background: #fff;
-            border: 1px solid #d8d2c4;
-            border-radius: 10px;
+            border: 1px solid var(--borda);
+            border-radius: 14px;
         }
         .lamina {
             position: absolute;
@@ -178,7 +180,7 @@
             min-height: 44px;
             padding: 0 16px;
             border: 2px solid var(--azul);
-            border-radius: 10px;
+            border-radius: 14px;
             background: transparent;
             color: var(--azul);
             font: inherit;
@@ -186,9 +188,11 @@
             font-weight: 700;
             cursor: pointer;
         }
-        .aba[aria-selected="true"] { background: var(--azul); color: var(--creme); }
+        .aba[aria-selected="true"] { background: var(--azul); color: var(--claro); }
         /* Um botão de ligar e desligar ligado (a "Desenhar com o dedo") mostra o estado com o fundo cheio. */
-        .botao.secundario[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
+        .botao.secundario[aria-pressed="true"] { background: var(--azul); color: var(--claro); }
+        /* A ferramenta ligada na parede de frente (o "Móvel ×" e o ponto armado, sem `.secundario`) fica dourada. */
+        .botao[aria-pressed="true"]:not(.secundario) { background: var(--ouro); color: var(--azul); }
         /* O canvas da vista 3D enche a área do palco; só ele recebe os gestos de órbita. */
         .tela3d {
             position: absolute;
@@ -214,8 +218,8 @@
             gap: 12px;
             padding: 12px 14px;
             background: #fff;
-            border: 1px solid #d8d2c4;
-            border-radius: 10px;
+            border: 1px solid var(--borda);
+            border-radius: 14px;
         }
         .projeto-texto { min-width: 0; flex: 1 1 14em; }
         .projeto h3 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
@@ -231,7 +235,7 @@
             min-height: 44px;
             padding: 0 12px;
             border: 2px solid var(--azul);
-            border-radius: 10px;
+            border-radius: 14px;
             font: inherit;
             font-size: 18px;
             color: var(--texto);
@@ -249,7 +253,7 @@
             white-space: nowrap;
             border: 0;
         }
-        /* Vários projetos abertos (T1): a faixa dentro do cabeçalho azul, com rolagem na horizontal. */
+        /* Vários projetos abertos (T1): a faixa dentro do cabeçalho claro, com rolagem na horizontal. */
         .barra .projetos-abertos {
             flex: 1;
             min-width: 0;
@@ -264,27 +268,27 @@
             min-height: 44px;
             min-width: 44px;
             padding: 0 14px;
-            border: 2px solid var(--creme);
-            border-radius: 10px;
+            border: 2px solid var(--azul);
+            border-radius: 14px;
             background: transparent;
-            color: var(--creme);
+            color: var(--azul);
             font: inherit;
             font-size: 17px;
             font-weight: 700;
             cursor: pointer;
         }
-        .projetos-lista[aria-current="page"] { background: var(--creme); color: var(--azul); }
+        .projetos-lista[aria-current="page"] { background: var(--azul); color: var(--claro); }
         .projeto-aberto {
             flex: none;
             display: flex;
             align-items: stretch;
             background: transparent;
-            color: var(--creme);
-            border: 2px solid var(--creme);
-            border-radius: 10px;
+            color: var(--azul);
+            border: 2px solid var(--azul);
+            border-radius: 14px;
             overflow: hidden;
         }
-        .projeto-aberto.atual { background: var(--creme); color: var(--azul); }
+        .projeto-aberto.atual { background: var(--azul); color: var(--claro); }
         .projeto-aberto-nome {
             display: inline-flex;
             align-items: center;
@@ -342,7 +346,7 @@
             padding: 14px 16px;
             background: #fff;
             border: 2px solid var(--azul);
-            border-radius: 10px;
+            border-radius: 14px;
             font-size: 17px;
         }
         .confirmar-fechar p { margin: 0; }
@@ -365,15 +369,15 @@
             width: 100%;
             height: 100%;
             background: #fff;
-            border: 1px solid #d8d2c4;
-            border-radius: 10px;
+            border: 1px solid var(--borda);
+            border-radius: 14px;
             touch-action: none;
             -webkit-user-select: none;
             user-select: none;
             overflow: hidden;
         }
-        .grade-fina { stroke: #e6e1d6; stroke-width: 1; }
-        .grade-forte { stroke: #cfc6b2; stroke-width: 1.5; }
+        .grade-fina { stroke: #e3eaea; stroke-width: 1; }
+        .grade-forte { stroke: #c3d0d0; stroke-width: 1.5; }
         .planta-croqui { pointer-events: none; }
         .tinta { pointer-events: none; }
         /* As faixas flutuam sobre a folha: mostrar um aviso não empurra o desenho. A caixa delas tem a largura do
@@ -472,7 +476,7 @@
         .croqui-barra button, .croqui-barra select { font: inherit; padding: 0 9px; }
         .ferramentas .ferramenta { border: 0; }
         .ferramentas .ferramenta { min-width: 44px; min-height: 44px; }
-        .ferramentas .ferramenta[aria-checked="true"] { background: var(--azul); color: var(--creme); }
+        .ferramentas .ferramenta[aria-checked="true"] { background: var(--ouro); color: var(--azul); }
         .cota { cursor: default; }
         .cota-linha, .cota-tracos { stroke: var(--texto); stroke-width: 1.2; fill: none; }
         .cota-valor { font-size: 18px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
@@ -481,7 +485,7 @@
         .cota-estimada .cota-valor { fill: #6b6b66; }
         /* O contador "Faltam N medidas": canto de baixo à esquerda da folha, fora do desenho. Desligado quando já não falta nada. */
         .contador-medidas { position: absolute; left: 8px; bottom: 8px; z-index: 1; min-height: 44px; padding: 0 14px; background: #fff; border: 2px solid var(--azul); border-radius: 8px; color: var(--azul); font: inherit; }
-        .contador-medidas:disabled { border-color: #d8d2c4; color: #5a5a55; opacity: 1; }
+        .contador-medidas:disabled { border-color: var(--borda); color: #5a5a55; opacity: 1; }
         /* A cota que o painel corrige: linha de 3 px e texto na cor de destaque (o mesmo vermelho do contorno do item). */
         .cota-edicao .cota-linha, .cota-edicao .cota-tracos { stroke: #b3261e; stroke-width: 3; }
         .cota-edicao .cota-valor { fill: #b3261e; }
@@ -523,7 +527,7 @@
         .tubulacao-do-ponto { display: grid; gap: 4px; }
         .ponto-texto { font-size: 16px; fill: var(--texto); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
         .guia-da-parede { stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
-        .miniatura-da-parede { position: absolute; top: 12px; right: 12px; z-index: 1; width: 176px; height: 116px; background: #fff; border: 1px solid #d8d2c4; border-radius: 6px; pointer-events: none; }
+        .miniatura-da-parede { position: absolute; top: 12px; right: 12px; z-index: 1; width: 176px; height: 116px; background: #fff; border: 1px solid var(--borda); border-radius: 6px; pointer-events: none; }
         .miniatura-da-parede line { vector-effect: non-scaling-stroke; }
         .miniatura-parede { stroke: var(--azul); stroke-width: 4px; stroke-linecap: round; fill: none; }
         .miniatura-seta { stroke: var(--azul); stroke-width: 2px; fill: none; }
@@ -536,7 +540,7 @@
         .peca-do-movel { fill: var(--azul); fill-opacity: .55; stroke: none; pointer-events: none; }
         .grade-de-tipos.quatro-tipos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         /* A passagem da planta para a parede: uma camada só de desenho, sobre a folha, sem toque. As faixas de aviso ficam por cima. */
-        .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 9px; }
+        .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 13px; }
         .camada-da-passagem ~ .croqui-secao .faixas-folha { z-index: 4; }
         .passagem-fundo { fill: #fff; }
         .passagem-outras, .passagem-blocos { fill: none; stroke: #6b6b66; stroke-width: 1; stroke-linejoin: round; }
@@ -566,8 +570,8 @@
             gap: 8px;
             padding: 12px;
             background: #fff;
-            border: 1px solid #d8d2c4;
-            border-radius: 12px;
+            border: 1px solid var(--borda);
+            border-radius: 16px;
             box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
         }
         .painel-croqui.painel-esquerda { left: 8px; right: auto; }
@@ -606,10 +610,10 @@
         .painel-passo .botao { min-width: 56px; min-height: 44px; font-size: 22px; }
         .painel-passo span { font-size: 17px; font-weight: 600; }
         .teclado-medida { display: grid; grid-template-columns: repeat(3, minmax(44px, 1fr)); gap: 8px; }
-        .tecla { min-height: 44px; min-width: 44px; font-size: 20px; border: 1px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); }
+        .tecla { min-height: 44px; min-width: 44px; font-size: 20px; border: 1px solid var(--borda); border-radius: 8px; background: #fff; color: var(--texto); }
         .tecla-larga { grid-column: 1 / -1; }
         .campos-medida { display: flex; gap: 8px; }
-        .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid #d8d2c4; border-radius: 8px; background: #fff; color: var(--texto); text-align: left; font-size: 14px; }
+        .campo-medida { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; padding: 4px 8px; border: 2px solid var(--borda); border-radius: 8px; background: #fff; color: var(--texto); text-align: left; font-size: 14px; }
         .campo-medida.ativo { border-color: var(--azul); }
         .campo-medida strong { font-size: 28px; font-weight: 700; }
         /* O painel de uma abertura na parede: grade de 6 colunas; cada linha leva a sua classe de largura (campo-col-N). */
@@ -637,7 +641,7 @@
         .numero-do-painel { font-size: 28px; font-weight: 700; }
         .escolhas { display: flex; flex-wrap: wrap; gap: 8px; }
         .escolha { min-width: 44px; min-height: 44px; padding: 0 10px; border: 2px solid var(--azul); border-radius: 8px; background: #fff; color: var(--azul); font-size: 17px; }
-        .escolha[aria-pressed="true"] { background: var(--azul); color: var(--creme); }
+        .escolha[aria-pressed="true"] { background: var(--azul); color: var(--claro); }
         .grade-de-tipos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
         .grade-de-tipos .escolha { font-size: 15px; padding: 0 6px; line-height: 1.15; }
         .painel-rotulo + .grade-de-tipos { margin-top: -4px; }
@@ -679,12 +683,12 @@
             right: 0;
             bottom: 0;
             padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
-            background: #ebe4d4;
+            background: #e4ebeb;
             color: var(--azul);
             font-size: 16px;
             font-weight: 600;
             text-align: center;
-            border-top: 1px solid #d8d2c4;
+            border-top: 1px solid var(--borda);
         }
     </style>
 </head>

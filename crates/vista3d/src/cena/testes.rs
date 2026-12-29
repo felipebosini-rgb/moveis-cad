@@ -2712,6 +2712,54 @@ fn disco_com_furo_de_100_mm_a_137_menos_61_do_centro_tem_malha_fechada() {
 }
 
 #[test]
+fn disco_girado_3_graus_tem_malha_fechada() {
+    // Disco de raio 400 com 24 lados (passo de 15 graus), girado 3 graus. O giro está só nos
+    // recortes: a chapa fica alinhada e é o retângulo que envolve o contorno do disco.
+    let contorno: Vec<(f64, f64)> = (0..24)
+        .map(|k| {
+            let t = (3.0 + 15.0 * f64::from(k)).to_radians();
+            (400.0 + 400.0 * t.cos(), 400.0 + 400.0 * t.sin())
+        })
+        .collect();
+    let x0 = contorno.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let x1 = contorno
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y0 = contorno.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let y1 = contorno
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let v: Vec<(f64, f64)> = contorno.iter().map(|&(x, y)| (x - x0, y - y0)).collect();
+    let (comprimento, largura) = (x1 - x0, y1 - y0);
+    // Os extremos caem em k = 0 (direita), 6 (cima), 12 (esquerda) e 18 (baixo).
+    let trecho =
+        |de: usize, ate: usize| -> Vec<(f64, f64)> { (de..=ate).map(|k| v[k % 24]).collect() };
+    let com_canto = |canto: (f64, f64), de: usize, ate: usize| {
+        let mut pontos = vec![canto];
+        pontos.extend(trecho(de, ate));
+        (pontos, false)
+    };
+    let recortes = vec![
+        com_canto((comprimento, largura), 0, 6),
+        com_canto((0.0, largura), 6, 12),
+        com_canto((0.0, 0.0), 12, 18),
+        com_canto((comprimento, 0.0), 18, 24),
+    ];
+    let projeto = projeto_com_chanfros(comprimento, largura, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    // Cada giro do contorno é de 15 graus, acima do limite de 10: os 24 vértices são quinas.
+    assert_eq!(arestas_verticais(m), 24);
+    let area = area_poligono_regular(24, 400.0);
+    assert!((area_de_cima(m) - area).abs() <= area * 1e-4);
+}
+
+#[test]
 fn vertice_da_vizinha_fora_da_aresta_por_1_micrometro_nao_entra_na_aresta() {
     use super::contorno::com_vertices_das_outras;
     // Parte 0: quadrado de 1000 µm. Parte 1: a aresta de baixo vai até x = 1001 µm, 1 µm além da

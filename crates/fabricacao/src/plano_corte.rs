@@ -614,6 +614,8 @@ pub fn planejar(
     perfil: &Perfil,
     pecas: &[PecaFabricacao],
 ) -> Result<Plano, ErroPlano> {
+    #[cfg(test)]
+    contagem::somar();
     // Com `plano.nesting` o espaço entre peças é a fresa mais a folga; sem ele, a serra.
     let nesting = match perfil.plano.nesting {
         Some(n) => {
@@ -764,6 +766,28 @@ pub fn planejar(
 
 fn razao(a: i128, b: i128) -> f64 {
     if b <= 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// Quantas vezes o [`planejar`] roda numa chamada de teste. Só existe em `cfg(test)`: o programa não
+/// conta nada. Cada thread de teste tem o seu contador, então testes em paralelo não se misturam.
+#[cfg(test)]
+pub(crate) mod contagem {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VEZES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn somar() {
+        VEZES.with(|v| v.set(v.get() + 1));
+    }
+
+    /// Zera o contador, roda `f` e devolve quantas vezes o [`planejar`] rodou nela.
+    pub(crate) fn zerar_e_contar(f: impl FnOnce()) -> usize {
+        VEZES.with(|v| v.set(0));
+        f();
+        VEZES.with(Cell::get)
+    }
 }
 
 #[cfg(test)]

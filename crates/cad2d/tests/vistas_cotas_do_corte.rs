@@ -313,8 +313,10 @@ fn predio_desalinhado_tem_uma_cadeia_por_andar() {
     // Cortes em y = 1500 (faixas de 150 no eixo, na divisória de 150):
     //   1º pavimento: -75 a 75, 3925 a 4075, 7925 a 8075. Vãos 3850 e 3850. Largura 150.
     //   Térreo: -75 a 75, 4425 a 4575, 7925 a 8075. Vãos 4350 e 3350. Largura 150.
-    // Total: de -75 a 8075 = 8150. A altura da linha: topo 2700 + 350 (recuo) = 3050 na fileira 0;
-    // + 350 (passo) = 3400 na fileira 1; a total na fileira 2 = 2700 + 700 + 350 = 3750.
+    // Total: de -75 a 8075 = 8150. O topo é a parede mais alta: o 1º pavimento vai do piso 3000 até
+    // 3000 + 2700 = 5700. A fileira 0 fica 350 (recuo) acima: 5700 + 350 = 6050; a 1 é 6050 + 350
+    // (passo) = 6400; a total, na fileira 2, é 5700 + 700 + 350 = 6750. A primeira fileira fica
+    // acima da parede mais alta, não acima do piso dela.
     let mut p = Projeto::novo("t");
     let terreo = nivel(&mut p, "Térreo", 0.0);
     let pavimento = nivel(&mut p, "1º pavimento", 3000.0);
@@ -343,9 +345,9 @@ fn predio_desalinhado_tem_uma_cadeia_por_andar() {
     assert_eq!(
         linhas_de_cota(&v),
         vec![
-            (3050, vec![150, 150, 150, 3850, 3850]),
-            (3400, vec![150, 150, 150, 3350, 4350]),
-            (3750, vec![8150]),
+            (6050, vec![150, 150, 150, 3850, 3850]),
+            (6400, vec![150, 150, 150, 3350, 4350]),
+            (6750, vec![8150]),
         ]
     );
     sem_sobreposicao(&v);
@@ -355,7 +357,7 @@ fn predio_desalinhado_tem_uma_cadeia_por_andar() {
 fn tres_andares_dois_iguais_e_um_diferente_dao_duas_cadeias() {
     // Térreo e 1º pavimento iguais (a sala de 4000); o 2º com a divisória em x = 2000 (vãos de
     // 1850: 75 a 1925 e 2075 a 3925). Duas cadeias: a do 2º na fileira 0 e a dos iguais na 1. A total
-    // de -75 a 4075 = 4150 na fileira 2.
+    // de -75 a 4075 = 4150 na fileira 2. Topo: 6000 + 2700 = 8700; as fileiras em 9050, 9400 e 9750.
     let mut p = Projeto::novo("t");
     let a = nivel(&mut p, "Térreo", 0.0);
     let b = nivel(&mut p, "1º pavimento", 3000.0);
@@ -378,9 +380,9 @@ fn tres_andares_dois_iguais_e_um_diferente_dao_duas_cadeias() {
     assert_eq!(
         linhas_de_cota(&v),
         vec![
-            (3050, vec![150, 150, 150, 1850, 1850]),
-            (3400, vec![150, 150, 3850]),
-            (3750, vec![4150]),
+            (9050, vec![150, 150, 150, 1850, 1850]),
+            (9400, vec![150, 150, 3850]),
+            (9750, vec![4150]),
         ]
     );
     sem_sobreposicao(&v);
@@ -390,7 +392,7 @@ fn tres_andares_dois_iguais_e_um_diferente_dao_duas_cadeias() {
 fn andar_com_uma_parede_e_outro_com_duas_dao_duas_cadeias_e_a_total() {
     // Térreo: uma parede só em x = 0 (faixa de 150). 1º pavimento: paredes em x = 0 e x = 4000
     // (faixas de 150, vão de 3850). Cadeias: a do pavimento (fileira 0) e a do térreo (fileira 1);
-    // total de -75 a 4075 = 4150 na fileira 2.
+    // total de -75 a 4075 = 4150 na fileira 2. Topo: 3000 + 2700 = 5700; fileiras em 6050, 6400 e 6750.
     let mut p = Projeto::novo("t");
     let a = nivel(&mut p, "Térreo", 0.0);
     let b = nivel(&mut p, "1º pavimento", 3000.0);
@@ -424,10 +426,85 @@ fn andar_com_uma_parede_e_outro_com_duas_dao_duas_cadeias_e_a_total() {
     assert_eq!(
         linhas_de_cota(&v),
         vec![
-            (3050, vec![150, 150, 3850]),
-            (3400, vec![150]),
-            (3750, vec![4150]),
+            (6050, vec![150, 150, 3850]),
+            (6400, vec![150]),
+            (6750, vec![4150]),
         ]
     );
     sem_sobreposicao(&v);
+}
+
+#[test]
+fn linha_de_corte_sobre_a_face_de_uma_parede_nao_da_panico() {
+    // A linha em y = 75 é a face de dentro do sul (a parede vai de y = -75 a 75). O corte encosta
+    // nela: o desenho segue sem pânico e as cotas continuam sem sobreposição.
+    let (p, amb, _) = sala_de_corte();
+    let v = corte(
+        &p,
+        Escopo::Ambiente(amb),
+        (-500.0, 75.0),
+        (4500.0, 75.0),
+        Olhar::ParaEsquerda,
+    );
+    sem_sobreposicao(&v);
+    assert!(!horizontais(&v).is_empty(), "{:?}", horizontais(&v));
+}
+
+#[test]
+fn dois_niveis_de_mesma_elevacao_sao_uma_cadeia() {
+    // Dois níveis na cota 0, cada um com a sala de 4000 x 3000: o mesmo andar, uma cadeia só. A
+    // total sai na fileira 1 (3050 + 350 = 3400), e a cadeia na fileira 0 (3050).
+    let mut p = Projeto::novo("t");
+    let n1 = nivel(&mut p, "Térreo A", 0.0);
+    let n2 = nivel(&mut p, "Térreo B", 0.0);
+    let a = ambiente(&mut p, "A", Some(n1));
+    let b = ambiente(&mut p, "B", Some(n2));
+    sala(&mut p, a, 4000.0, 3000.0, 150.0);
+    sala(&mut p, b, 4000.0, 3000.0, 150.0);
+    let v = corte_predio(&p);
+    assert_eq!(
+        linhas_de_cota(&v),
+        vec![(3050, vec![150, 150, 3850]), (3400, vec![4150])]
+    );
+    sem_sobreposicao(&v);
+}
+
+#[test]
+fn ids_das_cotas_nao_se_repetem_no_predio_com_duas_cadeias() {
+    // O prédio desalinhado: duas cadeias e o total. Cada cota tem o seu id.
+    let mut p = Projeto::novo("t");
+    let terreo = nivel(&mut p, "Térreo", 0.0);
+    let pavimento = nivel(&mut p, "1º pavimento", 3000.0);
+    let t = ambiente(&mut p, "T", Some(terreo));
+    let s = ambiente(&mut p, "S", Some(pavimento));
+    sala(&mut p, t, 8000.0, 3000.0, 150.0);
+    parede(
+        &mut p,
+        t,
+        (4500.0, 0.0),
+        (4500.0, 3000.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    sala(&mut p, s, 8000.0, 3000.0, 150.0);
+    parede(
+        &mut p,
+        s,
+        (4000.0, 0.0),
+        (4000.0, 3000.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    let v = corte_predio(&p);
+    let ids: Vec<_> = cotas(&v).iter().map(|(e, _)| e.id.uuid()).collect();
+    let unicos: std::collections::HashSet<_> = ids.iter().copied().collect();
+    // Horizontais: 5 (cadeia de cima) + 5 (do térreo) + 1 (total).
+    assert_eq!(
+        linhas_de_cota(&v)
+            .iter()
+            .map(|(_, m)| m.len())
+            .sum::<usize>(),
+        11
+    );
+    assert_eq!(unicos.len(), ids.len());
 }

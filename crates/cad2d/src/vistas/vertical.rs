@@ -717,10 +717,19 @@ pub fn gerar_corte(
         h,
         intervalos_no_poligono,
     );
-    let topo = desenhadas
+    // O topo é o da parede mais alta na cota dela: a parede desenhada parte de `cota_base`, então o
+    // topo é `cota_base + altura`. No prédio, conta também o topo de cada nível que entra.
+    let mut topo = desenhadas
         .iter()
-        .map(|g| g.altura)
+        .map(|g| g.cota_base + g.altura)
         .fold(pe.max(z_obra), f64::max);
+    if predio {
+        for (_, n) in projeto.niveis().iter() {
+            if n.elevacao.is_finite() && n.pe_direito.is_finite() {
+                topo = topo.max(n.elevacao + n.pe_direito);
+            }
+        }
+    }
     // X4: o pé-direito do corte é "A DEFINIR" quando um dos ambientes cortados tem a marca do perfil.
     let pe_direito_a_definir = ambientes
         .iter()

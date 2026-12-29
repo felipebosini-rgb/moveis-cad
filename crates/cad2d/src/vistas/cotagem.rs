@@ -15,7 +15,8 @@
 //!   altura de cada móvel.
 //! - **Detalhe do móvel:** largura e altura da frontal, profundidade da superior, profundidade e
 //!   altura da lateral.
-//! - **Corte:** a largura de cada parede cortada, o comprimento do plano e o pé-direito. As cotas
+//! - **Corte:** a largura de cada parede (a inteira, em cadeia por andar), o vão livre entre elas, o
+//!   total de fora a fora e o pé-direito. As cotas
 //!   do corte **não são ligadas**: os pontos dela são interseções do plano com o objeto, não
 //!   pontos do objeto.
 //!
@@ -1216,8 +1217,8 @@ pub(crate) fn cotas_da_elevacao(
 // Corte
 // ---------------------------------------------------------------------------------------
 
-/// Cota o corte, uma cadeia por andar. A cadeia `n` (0 é a da cota maior, a mais perto do desenho)
-/// tem a largura de cada faixa de parede (em `h`, a parede inteira) e o vão livre entre duas faixas
+/// Cota o corte, uma cadeia por andar. A cadeia 0 é a do andar mais alto, a mais perto do desenho; a
+/// cadeia `n` sobe `n` passos e tem a largura de cada faixa de parede (em `h`, a parede inteira) e o vão livre entre duas faixas
 /// dela; fica na fileira `n`, com a origem da linha subida `n` passos (`AFASTAMENTO_GERAL.passo`
 /// vezes a escala). O total de fora a fora de todas as cadeias sai na fileira depois da última, e só
 /// existe se alguma cadeia tem duas faixas ou mais, ou se as pontas das cadeias diferem. Com uma

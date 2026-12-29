@@ -355,7 +355,7 @@
         .inicio-acoes { margin-top: 16px; }
         .novo-projeto { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; max-width: 42em; }
         .croqui-secao { display: flex; flex-direction: column; gap: 8px; flex: 1 0 auto; }
-        .croqui-barra { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+        .croqui-barra { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; }
         .croqui-barra .rotulo-curto { flex: 0 1 auto; min-width: 9em; }
         .croqui-barra select.campo { min-height: 44px; }
         .folha-caixa { position: relative; flex: 1 0 auto; min-height: 500px; }
@@ -435,6 +435,12 @@
         }
         /* Os alvos de toque da folha têm pelo menos 44 px (os botões já têm; a espessura também). */
         .croqui-barra .botao { min-height: 44px; }
+        /* Espessura e altura da parede nova: nome em cima e valor embaixo, para a barra caber numa linha no iPad deitado. */
+        .croqui-barra .botao-medida { flex-direction: column; padding: 0 7px; line-height: 1.15; }
+        .botao-medida .medida-nome { font-size: 12px; font-weight: 600; }
+        .botao-medida .medida-valor { font-size: 16px; white-space: nowrap; }
+        /* Celular em pé (até 480 px): a barra com "Salvar alterações" cabe em 3 linhas, e não em 4. */
+        @media (max-width: 480px) { .croqui-barra button.botao { padding: 0 6px; } .croqui-barra button.botao-medida { padding: 0 5px; } }
         /* T1, PR 6b: "Era parede" na faixa (o único toque da faixa, o resto deixa a caneta passar), a segunda linha
            da dica, o "?" da barra e a ajuda "Como desenhar" (desenho de 64 x 40 px por gesto). */
         .faixa-acao {
@@ -462,8 +468,8 @@
         .ajuda-gesto { fill: none; stroke: var(--texto); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
         /* Cotas, rótulos de cômodo e painéis do croqui (T1, PR 5b). Cores do :root; alvos de toque de 44 px. */
         .ferramentas { display: flex; flex-wrap: wrap; gap: 6px; }
-        /* Botões da barra: mesma fonte, padding de 12 px, e sem a borda que o navegador põe por padrão. */
-        .croqui-barra button, .croqui-barra select { font: inherit; padding: 0 12px; }
+        /* Botões da barra: mesma fonte, padding de 9 px, e sem a borda que o navegador põe por padrão. */
+        .croqui-barra button, .croqui-barra select { font: inherit; padding: 0 9px; }
         .ferramentas .ferramenta { border: 0; }
         .ferramentas .ferramenta { min-width: 44px; min-height: 44px; }
         .ferramentas .ferramenta[aria-checked="true"] { background: var(--azul); color: var(--creme); }

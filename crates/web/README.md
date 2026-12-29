@@ -269,7 +269,7 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 - **Ferramentas:** Parede, Porta, Janela, Vão e Apagar (radiogroup). Porta, janela e vão são colocados por
   toque sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
   pergunta antes só se algo sai junto (aberturas, pontos, móveis, vistas ou cômodos).
-- **Parede nova:** o botão "Parede …" abre o painel com espessura e altura (2400 a 3000 mm).
+- **Parede nova:** dois botões na barra, "Espessura" e "Altura" (nome em cima, valor embaixo; `botoes_da_parede_nova`). Cada um abre o seu painel: as espessuras de `ESPESSURAS`, ou a altura, com "A do nível" e de 2400 a 3000 mm (`ALTURAS_DA_PAREDE_NOVA`).
 - **Destaque:** as outras medidas que a correção mudou ficam marcadas (círculos `destaque-ponto`) por 6 s
   (`DESTAQUE_MS`), e a faixa diz quais ("Também mudou: ..."). Desfazer ou um novo ajuste limpa o destaque.
 - **Estado de ferramenta e painel:** ficam na folha. Trocar de aba (Planta, 3D) zera a ferramenta para Parede
@@ -321,8 +321,8 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   `TEXTO_DOS_GESTOS`). O botão "?" (44 px, "Como desenhar") abre o painel com quatro linhas e um desenho de
   64×40 px cada (traço, arco, retângulo, rabisco; `LINHAS_DA_AJUDA`).
 - **Dedo:** com "Desenhar com o dedo" ligado, o dedo também faz gesto, do mesmo jeito que a caneta.
-- **Barra:** `.croqui-barra` tem `gap: 6px` (era 8). Com o "?" e "Salvar alterações", a barra continua em uma linha
-  no iPad na horizontal (1180×820); na vertical quebra em duas, como já era permitido.
+- **Barra:** `.croqui-barra` tem `gap: 4px` (era 6), e os botões têm padding de 9 px (Espessura e Altura usam 7 px; até 480 px de largura, 6 px nos botões e 5 px nesses dois). Com o "?" e "Salvar alterações", num projeto de um nível, a barra fica em uma linha
+  no iPad na horizontal (1180×820) e em três linhas no celular de 402 px; no iPad em pé (820×1180), quebra em duas, como já era permitido.
 - **Testes:** `cargo test -p web` (lógica pura de `src/croqui_tela.rs`, módulo `testes_de_gestos`) e, no
   navegador, `node testes/croqui.mjs` (blocos "PR6b ...").
 

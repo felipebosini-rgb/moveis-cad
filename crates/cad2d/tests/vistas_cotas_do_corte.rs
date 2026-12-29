@@ -354,6 +354,43 @@ fn predio_desalinhado_tem_uma_cadeia_por_andar() {
 }
 
 #[test]
+fn parede_alta_do_andar_de_cima_leva_o_topo_e_a_primeira_fileira() {
+    // O prédio desalinhado, mas a divisória do 1º pavimento (cortada pela linha) tem 3500 de altura,
+    // e o nível tem pé-direito 2700. O topo é a parede mais alta na cota dela: 3000 + 3500 = 6500. A
+    // primeira fileira fica 350 (recuo) acima: 6500 + 350 = 6850. (Se o topo fosse só `g.altura`, sem
+    // a cota do piso, daria 3500 e a fileira 6050, pelo nível de 2700 + 3000.)
+    let mut p = Projeto::novo("t");
+    let terreo = nivel(&mut p, "Térreo", 0.0);
+    let pavimento = nivel(&mut p, "1º pavimento", 3000.0);
+    let t = ambiente(&mut p, "T", Some(terreo));
+    let s = ambiente(&mut p, "S", Some(pavimento));
+    sala(&mut p, t, 8000.0, 3000.0, 150.0);
+    parede(
+        &mut p,
+        t,
+        (4500.0, 0.0),
+        (4500.0, 3000.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    sala(&mut p, s, 8000.0, 3000.0, 150.0);
+    let divisoria = parede(
+        &mut p,
+        s,
+        (4000.0, 0.0),
+        (4000.0, 3000.0),
+        150.0,
+        LadoReferencia::Centro,
+    );
+    alterar_parede(&mut p, divisoria, |w| w.altura = 3500.0);
+    let v = corte_predio(&p);
+    assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    let linhas = linhas_de_cota(&v);
+    assert_eq!(linhas[0], (6850, vec![150, 150, 150, 3850, 3850]));
+    sem_sobreposicao(&v);
+}
+
+#[test]
 fn tres_andares_dois_iguais_e_um_diferente_dao_duas_cadeias() {
     // Térreo e 1º pavimento iguais (a sala de 4000); o 2º com a divisória em x = 2000 (vãos de
     // 1850: 75 a 1925 e 2075 a 3925). Duas cadeias: a do 2º na fileira 0 e a dos iguais na 1. A total
@@ -437,7 +474,8 @@ fn andar_com_uma_parede_e_outro_com_duas_dao_duas_cadeias_e_a_total() {
 #[test]
 fn linha_de_corte_sobre_a_face_de_uma_parede_nao_da_panico() {
     // A linha em y = 75 é a face de dentro do sul (a parede vai de y = -75 a 75). O corte encosta
-    // nela: o desenho segue sem pânico e as cotas continuam sem sobreposição.
+    // nela e as peças se unem: o sul (0 a 4000, na face), a W4 (-75 a 75) e a W2 (3925 a 4075) dão
+    // uma faixa só, de -75 a 4075 = 4150, sem vão e sem total. Sem pânico e sem sobreposição.
     let (p, amb, _) = sala_de_corte();
     let v = corte(
         &p,
@@ -447,7 +485,7 @@ fn linha_de_corte_sobre_a_face_de_uma_parede_nao_da_panico() {
         Olhar::ParaEsquerda,
     );
     sem_sobreposicao(&v);
-    assert!(!horizontais(&v).is_empty(), "{:?}", horizontais(&v));
+    assert_eq!(horizontais(&v), vec![4150]);
 }
 
 #[test]

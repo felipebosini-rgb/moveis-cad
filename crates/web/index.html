@@ -439,6 +439,8 @@
         .croqui-barra .botao-medida { flex-direction: column; padding: 0 7px; line-height: 1.15; }
         .botao-medida .medida-nome { font-size: 12px; font-weight: 600; }
         .botao-medida .medida-valor { font-size: 16px; white-space: nowrap; }
+        /* Celular em pé (até 480 px): a barra com "Salvar alterações" cabe em 3 linhas, e não em 4. */
+        @media (max-width: 480px) { .croqui-barra button.botao { padding: 0 6px; } .croqui-barra button.botao-medida { padding: 0 5px; } }
         /* T1, PR 6b: "Era parede" na faixa (o único toque da faixa, o resto deixa a caneta passar), a segunda linha
            da dica, o "?" da barra e a ajuda "Como desenhar" (desenho de 64 x 40 px por gesto). */
         .faixa-acao {

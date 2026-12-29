@@ -175,15 +175,25 @@ fn disco_de_216_lados_e_uma_parte_com_area_de_gauss() {
 }
 
 #[test]
-fn disco_com_furo_de_72_lados_tem_partes_convexas() {
-    // A área exata não é conferida aqui: os pontos de junção dos cortes nas arestas curvas são
-    // arredondados ao µm, e o erro medido passa de 0,01 mm² (ver o relatório de T1).
+fn disco_com_furo_de_72_lados_tem_area_certa_e_partes_convexas() {
     let mut contornos = vec![quadrado(0, 0, 800_000, 800_000)];
     contornos.extend(quatro_cantos());
     // Furo de 200 mm de raio no centro, com 72 lados.
-    contornos.push(arco(400_000.0, 400_000.0, 200_000.0, 0.0, 360.0, 72));
+    let furo = arco(400_000.0, 400_000.0, 200_000.0, 0.0, 360.0, 72);
+    let esperado = dobro(&contornos[0])
+        - contornos[1..].iter().map(|c| dobro(c).abs()).sum::<i128>()
+        - dobro(&furo).abs();
+    contornos.push(furo);
     let partes = partes_da_regiao(&contornos, |d| d[0] && !d[1..].iter().any(|&x| x));
-    assert!(!partes.is_empty());
+    // Tolerância de 0,5 mm² (1 000 000 em dobro). Motivo: os pontos de junção dos cortes nas
+    // arestas curvas são arredondados ao µm (erro de até 0,5 µm na borda, vezes a altura da
+    // faixa, somado ao longo do perímetro). O erro medido é 0,0797 mm².
+    let soma: i128 = partes.iter().map(|p| dobro(p)).sum();
+    assert!(
+        (soma - esperado).abs() <= 1_000_000,
+        "diferença em dobro: {}",
+        soma - esperado
+    );
     for p in &partes {
         assert!(
             convexa_anti_horaria(p),

@@ -83,6 +83,7 @@ mod prancha;
 mod projeto;
 mod receita;
 mod registro;
+mod sugestao_eletroduto;
 mod tabela;
 mod tamanho;
 mod transacao;
@@ -138,7 +139,7 @@ pub use diferenca::{
     DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
 };
 pub use eletroduto::{
-    Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto, comodo_do_ponto,
+    Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto, comodo_do_ponto, nivel_do_ponto,
     posicao_do_ponto_em_planta,
 };
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
@@ -203,6 +204,7 @@ pub use receita::{
     recusa_do_diagonal, recusa_do_tamponamento,
 };
 pub use registro::{Entrada, Registro};
+pub use sugestao_eletroduto::{flecha_padrao, sugerir_eletrodutos};
 pub use tabela::Tabela;
 pub use transacao::Tx;
 pub use usinagem::{Borda, Dimensoes, Face, OrigemUsinagem, Usinagem};

@@ -357,7 +357,7 @@ impl Planta {
 
     /// Limpa a seleção do modelo da sessão (a seleção da planta e a do modelo são uma só: quem
     /// seleciona numa delas tira da outra).
-    fn limpar_selecao_do_modelo(mundo: &mut Mundo<'_>) {
+    pub(super) fn limpar_selecao_do_modelo(mundo: &mut Mundo<'_>) {
         if let Some(s) = mundo.selecao_do_modelo.as_deref_mut() {
             s.limpar();
         }

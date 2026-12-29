@@ -39,6 +39,7 @@ pub mod abas;
 pub mod bandejas;
 pub mod biblioteca_empresa;
 pub mod caixa_de_medidas;
+pub mod chapa_livre;
 /// O formato da biblioteca da empresa (`biblioteca`), reexportado para a interface, que o usa sem depender dele
 /// direto (o editor já depende dele).
 pub use biblioteca;
@@ -125,6 +126,7 @@ pub use peso::{
     peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::eletrodutos::{AvisoDaEletrica, ResumoDaSugestao, avisos_da_eletrica};
 pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
 pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,

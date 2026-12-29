@@ -4,7 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use modelo::{Chapa, Fitas, Id, Movel, ObjetoLivre, Origem, Papel, Projeto, Transformacao, Veio};
+use acervo::Acervos;
+use catalogo::CatalogoDaEmpresa;
+use modelo::{
+    Chapa, Fitas, Id, Material, Movel, ObjetoLivre, Origem, Papel, Projeto, Transformacao, Tx, Veio,
+};
 use modelo_livre::alvos::AlvoAresta;
 use modelo_livre::placa::{PecaDoDesenho, pecas_do_desenho};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3, ModeloLivre};
@@ -13,10 +17,12 @@ use super::Sessao;
 use super::desenho_livre::PRAZO_DA_ACAO;
 use super::grupos_livres::expandir_para_operar;
 use crate::importacao::LimitesDeEspessura;
+use crate::materiais_do_acervo::{ImagensLidas, ImagensPendentes, copia_existente, materializar};
 use crate::selecao::Item;
 use crate::virar_chapa::{
     ChapaSugerida, Conversao, DestinoDaConversao, ErroVirarChapa, LinhaDeConversao,
-    MaterialDaLinha, PedidoDeMaterial, ResultadoDaConversao, linha_da_peca, materiais_do_desenho,
+    MaterialDaLinha, PedidoDeMaterial, ResultadoDaConversao, catalogo_ainda_serve, linha_da_peca,
+    materiais_do_desenho,
 };
 
 /// O nome do passo de desfazer da conversão.
@@ -121,11 +127,13 @@ impl Sessao {
     }
 
     /// Vira as peças marcadas de `conversao` em chapas, num passo só ("Virar chapa"). Só grava se tudo confere; qualquer
-    /// erro deixa o projeto, o histórico, o modo e a escolha como estavam.
+    /// erro deixa o projeto, o histórico, o modo e a escolha como estavam. `catalogo` é o da empresa: as cópias das
+    /// chapas do catálogo entram no projeto no mesmo passo; uma linha cujo código sumiu do catálogo é `Mudou`.
     pub fn virar_chapa(
         &mut self,
         conversao: &Conversao,
         destino: DestinoDaConversao,
+        catalogo: Option<&CatalogoDaEmpresa>,
     ) -> Result<ResultadoDaConversao, ErroVirarChapa> {
         if self.somente_leitura {
             return Err(ErroVirarChapa::SomenteLeitura);
@@ -158,7 +166,8 @@ impl Sessao {
                 Some(movel.posicao)
             }
         };
-        let pares = pares_da_conversao(&self.projeto, &marcadas)?;
+        let pares = pares_da_conversao(&self.projeto, catalogo, &marcadas)?;
+        let fontes = fontes_dos_materiais(catalogo, &pares)?;
         // A geometria que fica: o desenho sem as peças marcadas.
         let base = self.base_em_cache(objeto);
         let mut m = match &base {
@@ -198,7 +207,7 @@ impl Sessao {
                     espessura: c.espessura,
                     tem_veio: c.veio != Veio::Indiferente,
                 }),
-                MaterialDaLinha::DoProjeto(_) => None,
+                MaterialDaLinha::DoProjeto(_) | MaterialDaLinha::DoCatalogo { .. } => None,
             })
             .collect();
         let nome_do_movel = match dados.nome.trim() {
@@ -212,22 +221,23 @@ impl Sessao {
             self.sair_da_edicao_livre();
         }
         let nova_para_tx = nova.clone();
+        let acervo = self.acervo();
+        let mut lidas = ImagensLidas::new();
+        let mut pendentes = ImagensPendentes::new();
+        let mut avisos = Vec::new();
         let ((movel, chapas), registro) = self
             .projeto
             .transacao(NOME_DO_PASSO_VIRAR_CHAPA, |tx| {
-                let mut provisorios = materiais_do_desenho(tx, &pedidos).into_iter();
-                // Um material por linha: o do projeto, ou o provisório que a lista de pedidos deu, na mesma ordem.
-                let mut materiais = Vec::with_capacity(pares.len());
-                for (_, c) in &pares {
-                    match &c.material {
-                        MaterialDaLinha::DoProjeto(id) => materiais.push(*id),
-                        MaterialDaLinha::Provisorio { .. } => {
-                            if let Some(id) = provisorios.next() {
-                                materiais.push(id);
-                            }
-                        }
-                    }
-                }
+                // Um material por linha, na mesma ordem das linhas marcadas.
+                let materiais = materiais_das_linhas(
+                    tx,
+                    &fontes,
+                    &pedidos,
+                    acervo.as_deref(),
+                    &mut lidas,
+                    &mut pendentes,
+                    &mut avisos,
+                );
                 let movel = match destino {
                     DestinoDaConversao::MovelNovo => tx.inserir_movel(Movel {
                         proximo_numero_peca: 1,
@@ -278,6 +288,7 @@ impl Sessao {
             .map_err(|erro| recusa(&erro.to_string()))?;
 
         self.registrar_passo(registro);
+        self.aplicar_imagens_pendentes(pendentes);
         match nova {
             Some(geometria) => self.guardar_modelo_livre(objeto, geometria, m),
             None => {
@@ -295,23 +306,12 @@ impl Sessao {
         self.atualizar_malhas_livres();
         self.selecao.selecionar_so(Item::Movel(movel));
 
-        let n = marcadas.len();
-        let mut mensagem = if n == 1 {
-            "1 peça virou chapa.".to_string()
-        } else {
-            format!("{n} peças viraram chapa.")
-        };
-        let k = conversao.provisorias();
-        if k > 0 {
-            mensagem.push_str(&format!(
-                " {k} com material a definir: escolha o material antes do corte."
-            ));
-        }
-        self.mensagem = mensagem;
+        self.mensagem = mensagem_da_conversao(marcadas.len(), conversao.provisorias(), &avisos);
         Ok(ResultadoDaConversao {
             movel,
             chapas,
             desenho_acabou,
+            avisos,
         })
     }
 }
@@ -319,6 +319,26 @@ impl Sessao {
 /// A frase de recusa do núcleo, com " Nada foi alterado." no fim.
 fn recusa(frase: &str) -> ErroVirarChapa {
     ErroVirarChapa::Recusado(format!("{frase} Nada foi alterado."))
+}
+
+/// A mensagem do passo "Virar chapa": quantas peças viraram, quantas ficaram com material a definir e, no fim, os
+/// avisos do acervo (um espaço antes de cada um), para não sumirem da tela.
+fn mensagem_da_conversao(n: usize, k: usize, avisos: &[String]) -> String {
+    let mut mensagem = if n == 1 {
+        "1 peça virou chapa.".to_string()
+    } else {
+        format!("{n} peças viraram chapa.")
+    };
+    if k > 0 {
+        mensagem.push_str(&format!(
+            " {k} com material a definir: escolha o material antes do corte."
+        ));
+    }
+    for aviso in avisos {
+        mensagem.push(' ');
+        mensagem.push_str(aviso);
+    }
+    mensagem
 }
 
 /// Tira `alvos` de `m`, do jeito da gravação. As curvas das arestas alvo saem antes: `apagar` estende cada aresta à
@@ -365,6 +385,7 @@ fn sobra_com_tudo_marcado(modelo: &ModeloLivre, linhas: &[LinhaDeConversao]) -> 
 /// (linha, chapa) de cada uma, na mesma ordem; a primeira que não bate é `Mudou`.
 fn pares_da_conversao<'a>(
     projeto: &Projeto,
+    catalogo: Option<&CatalogoDaEmpresa>,
     marcadas: &[&'a LinhaDeConversao],
 ) -> Result<Vec<(&'a LinhaDeConversao, &'a ChapaSugerida)>, ErroVirarChapa> {
     let mut pares: Vec<(&'a LinhaDeConversao, &'a ChapaSugerida)> =
@@ -381,6 +402,12 @@ fn pares_da_conversao<'a>(
                     return Err(ErroVirarChapa::Mudou);
                 }
             }
+            MaterialDaLinha::DoCatalogo { codigo, .. } => {
+                let mat = catalogo.and_then(|c| c.material(codigo));
+                if !mat.is_some_and(|m| catalogo_ainda_serve(chapa, m)) {
+                    return Err(ErroVirarChapa::Mudou);
+                }
+            }
             MaterialDaLinha::Provisorio {
                 origem: Some(id), ..
             } => {
@@ -393,6 +420,70 @@ fn pares_da_conversao<'a>(
         pares.push((linha, chapa));
     }
     Ok(pares)
+}
+
+/// De onde vem o material de cada linha marcada: do projeto, uma cópia do catálogo (trazida dentro da transação), ou
+/// provisório. Fica pronto antes de qualquer mudança.
+enum Fonte {
+    DoProjeto(Id<Material>),
+    DoCatalogo(Box<Material>),
+    Provisorio,
+}
+
+/// A fonte de cada par (na ordem dos pares). Código do catálogo que não está mais nele: `Mudou`.
+fn fontes_dos_materiais(
+    catalogo: Option<&CatalogoDaEmpresa>,
+    pares: &[(&LinhaDeConversao, &ChapaSugerida)],
+) -> Result<Vec<Fonte>, ErroVirarChapa> {
+    pares
+        .iter()
+        .map(|(_, c)| match &c.material {
+            MaterialDaLinha::DoProjeto(id) => Ok(Fonte::DoProjeto(*id)),
+            MaterialDaLinha::DoCatalogo { codigo, .. } => catalogo
+                .and_then(|cat| cat.material(codigo))
+                .map(|mat| Fonte::DoCatalogo(Box::new(mat.clone())))
+                .ok_or(ErroVirarChapa::Mudou),
+            MaterialDaLinha::Provisorio { .. } => Ok(Fonte::Provisorio),
+        })
+        .collect()
+}
+
+/// O material de cada linha, na ordem, dentro da transação de "Virar chapa": o do projeto; a cópia do catálogo (a que o
+/// projeto já tem, se há; senão a nova, materializada com as imagens do acervo); ou o provisório dos `pedidos`. Duas
+/// linhas com o mesmo código ficam com uma cópia só, porque a segunda acha a primeira.
+fn materiais_das_linhas(
+    tx: &mut Tx<'_>,
+    fontes: &[Fonte],
+    pedidos: &[PedidoDeMaterial],
+    acervo: Option<&Acervos>,
+    lidas: &mut ImagensLidas,
+    pendentes: &mut ImagensPendentes,
+    avisos: &mut Vec<String>,
+) -> Vec<Id<Material>> {
+    let mut provisorios = materiais_do_desenho(tx, pedidos).into_iter();
+    let mut materiais = Vec::with_capacity(fontes.len());
+    for fonte in fontes {
+        match fonte {
+            Fonte::DoProjeto(id) => materiais.push(*id),
+            Fonte::DoCatalogo(mat) => {
+                let id = match copia_existente(tx.projeto().materiais(), mat) {
+                    Some(id) => id,
+                    None => {
+                        let copia =
+                            materializar(tx, (**mat).clone(), acervo, lidas, pendentes, avisos);
+                        tx.inserir(copia)
+                    }
+                };
+                materiais.push(id);
+            }
+            Fonte::Provisorio => {
+                if let Some(id) = provisorios.next() {
+                    materiais.push(id);
+                }
+            }
+        }
+    }
+    materiais
 }
 
 /// Os alvos que saem com as peças marcadas: as faces delas, e as arestas com as duas pontas numa mesma peça marcada (do

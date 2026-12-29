@@ -12,6 +12,7 @@ use cad2d::documento::{
     Cota, CotaExt, Documento2D, Entidade2D, EstiloCota, Forma2D, TipoCota, Vetor3D, cota_por_id_mut,
 };
 use cad2d::setas::NOMES_DE_SETA;
+use cad2d::vistas::{ESTILO_DE_COTA_LIVRE, preparar_cota_livre};
 
 fn v(x: f64, y: f64) -> Vetor3D {
     Vetor3D::novo(x, y, 0.0)
@@ -50,6 +51,28 @@ fn cotas_novas() -> Documento2D {
         (-300.0, 800.0),
         (-500.0, 300.0),
         "Standard",
+    );
+    d
+}
+
+/// Cotas à mão da planta (estilo `AX-COTA-LIVRE`, letra das automáticas): uma linear e uma alinhada.
+fn cotas_livres() -> Documento2D {
+    let mut d = Documento2D::novo();
+    preparar_cota_livre(&mut d);
+    let _ = nova_cota_linear(
+        &mut d,
+        (0.0, 0.0),
+        (4000.0, 0.0),
+        (0.0, -600.0),
+        0.0,
+        ESTILO_DE_COTA_LIVRE,
+    );
+    let _ = nova_cota_alinhada(
+        &mut d,
+        (0.0, 0.0),
+        (-300.0, 800.0),
+        (-500.0, 300.0),
+        ESTILO_DE_COTA_LIVRE,
     );
     d
 }
@@ -162,11 +185,12 @@ fn main() -> ExitCode {
         eprintln!("{}: {e}", saida.display());
         return ExitCode::FAILURE;
     }
-    let casos: [(&str, Documento2D); 4] = [
+    let casos: [(&str, Documento2D); 5] = [
         ("cotas-novas.dxf", cotas_novas()),
         ("cotas-com-setas.dxf", cotas_com_setas()),
         ("cotas-sem-bloco.dxf", cotas_sem_bloco()),
         ("cotas-mudadas.dxf", cotas_mudadas()),
+        ("cotas-livres.dxf", cotas_livres()),
     ];
     let mut falhas = 0;
     for (nome, d) in &casos {

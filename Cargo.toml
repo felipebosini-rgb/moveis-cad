@@ -117,7 +117,7 @@ manifold-rust = { version = "=0.19.10", default-features = false }
 # menos chapas que o de hoje e passar na conferência. FIXADA em `=0.9.1`: versão nova pode mudar o arranjo e, com
 # ele, o plano de corte. Aprovada pelo Felipe em 29/12/2026. O sorteio dela vem do `rand`, que só o `Cargo.lock`
 # prende: subiu o `rand`, os testes de arranjo guardado dizem se o plano mudou.
-bin-packing ={ version = "=0.9.1", default-features = false, features = ["two-d"] }
+bin-packing = { version = "=0.9.1", default-features = false, features = ["two-d"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

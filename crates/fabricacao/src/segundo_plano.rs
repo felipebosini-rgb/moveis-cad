@@ -5,9 +5,10 @@
 //! ([`conferir_arranjo`]). No empate fica o de hoje. Se o cálculo novo falhar, der resultado inválido
 //! ou entrar em pânico, fica o de hoje, e o motivo vai para as informações do plano ([`texto`]).
 //!
-//! Antes de calcular, dois casos não rodam o cálculo novo: quando o de hoje já usa o mínimo possível
-//! de chapas (nada a ganhar), e quando o pedido passa de [`MAX_PECAS`] peças ou de [`MAX_MEDIDAS`]
-//! medidas diferentes (`GrandeDemais`).
+//! Antes de calcular, três casos não rodam o cálculo novo: quando o de hoje já usa o mínimo possível
+//! de chapas (nada a ganhar), quando a área útil é estreita (2 x espaço >= menor lado útil, que a
+//! biblioteca não aceita: fica o de hoje, sem motivo), e quando o pedido passa de [`MAX_PECAS`] peças
+//! ou de [`MAX_MEDIDAS`] medidas diferentes (`GrandeDemais`).
 //!
 //! Tudo em micrômetros e determinístico: a semente da biblioteca é fixa, e as peças de uma mesma
 //! medida recebem os índices em ordem crescente.

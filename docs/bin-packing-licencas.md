@@ -2,11 +2,11 @@
 
 Documento do segundo cálculo do plano de corte. Diz de onde vem a dependência nova, sob qual licença, quais pacotes entraram no `Cargo.lock` por causa dela e o que ainda falta para o crédito. Não é parecer jurídico.
 
-Como foi feito: comparei o `Cargo.lock` de antes e de depois do commit `0318453` (`git show 0318453 -- Cargo.lock`), li os campos `license`, `repository` e `authors` no `Cargo.toml` de cada pacote no registro local do Cargo (`~/.cargo/registry/src/*/<pacote>-<versão>/`) e conferi os arquivos `LICENSE*`. Onde o pacote não traz o dado, está escrito "não consta no pacote".
+Como foi feito: comparei o `Cargo.lock` de antes e de depois do PR da bin-packing, li os campos `license`, `repository` e `authors` no `Cargo.toml` de cada pacote no registro local do Cargo (`~/.cargo/registry/src/*/<pacote>-<versão>/`) e conferi os arquivos `LICENSE*`. Onde o pacote não traz o dado, está escrito "não consta no pacote".
 
 ## 1. bin-packing (dependência direta)
 
-- **O que é:** biblioteca de empacotamento de retângulos em chapas (e de outros cortes). Vai calcular o segundo arranjo do plano de corte, em `crates/fabricacao/src/segundo_plano.rs`. O plano só usa o resultado se gastar menos chapas que o de hoje e passar na conferência.
+- **O que é:** biblioteca de empacotamento de retângulos em chapas (e de outros cortes). Calcula o segundo arranjo do plano de corte, em `crates/fabricacao/src/segundo_plano.rs`. O plano só usa o resultado se gastar menos chapas que o de hoje e passar na conferência.
 - **Versão:** **0.9.1**, fixada com `=0.9.1` no `Cargo.toml` do workspace. Versão nova pode mudar o arranjo e, com ele, o plano de corte: subir de versão precisa dos testes do plano rodados de novo e de aprovação do Felipe.
 - **Autor e licença:** o pacote não traz campo `authors`; o `LICENSE` traz "Copyright (c) 2026 Doublesharp". Campo `license`: **MIT**. Repositório: https://github.com/0xdoublesharp/bin-packing.
 - **Texto da licença:** o pacote traz `LICENSE` (MIT License).
@@ -17,7 +17,7 @@ Como foi feito: comparei o `Cargo.lock` de antes e de depois do commit `0318453`
 
 ## 2. Pacotes no Cargo.lock
 
-Comparação antes e depois do commit `0318453`: entrou **um** pacote novo (bin-packing 0.9.1, com as dependências `rand`, `serde` e `thiserror`). `serde` (1.0.229) e `thiserror` (2.0.21) já estavam no lock. Nenhum outro pacote entrou.
+Comparação antes e depois do PR da bin-packing: entrou **um** pacote novo (bin-packing 0.9.1, com as dependências `rand`, `serde` e `thiserror`). `serde` (1.0.229) e `thiserror` (2.0.21) já estavam no lock. Nenhum outro pacote entrou.
 
 | Pacote | Versão | Licença (campo `license`) | Quem usa | Observação |
 | --- | --- | --- | --- | --- |
@@ -38,8 +38,8 @@ Saída de `cargo tree --locked -i rand@0.10.5 -e normal --target all`:
 
 ## 5. Pendências
 
-- [ ] Crédito na aba Créditos do instalador ("bin-packing", "Plano de corte com menos chapas", MIT): pendente nesta entrega.
-- [ ] Linha na tela Sobre do programa, com autor e licença: pendente nesta entrega.
+- [x] Crédito na aba Créditos do instalador ("bin-packing", "Plano de corte com menos chapas", MIT): feito neste PR.
+- [x] Linha na tela Sobre do programa, com autor e licença: feita neste PR.
 - [x] `bin-packing` acrescentado a `NOMES_NO_PROGRAMA` do `scripts/licencas/gerar.py`.
 - [ ] `scripts/licencas/gerar.py` rodado com o cargo-about: pendente.
 - [ ] Quando a biblioteca subir de versão: conferir o `Cargo.lock`, os campos `license`, os textos e o `rand` de novo.

@@ -6,7 +6,7 @@ Como foi feito: comparei o `Cargo.lock` de antes da dependência com o de depois
 
 ## 1. manifold-rust (dependência direta)
 
-- **O que é:** porte em Rust puro da biblioteca Manifold, para união, diferença e interseção de sólidos (com curvas e furos). Vai usar o Juntar do `crates/modelo_livre`. Nesta entrega ela ainda não é usada por nenhum código.
+- **O que é:** porte em Rust puro da biblioteca Manifold, para união, diferença e interseção de sólidos (com curvas e furos). Usada pelo Juntar do `crates/modelo_livre` quando a conta de hoje recusa a união (desde a entrega 5).
 - **Versão:** **0.19.10**, fixada com `=0.19.10` no `Cargo.toml` do workspace. Subir de versão é decisão, com os testes do Juntar rodados de novo.
 - **Autor e licença:** Lars Brubaker (campo `authors`), **Apache-2.0** (campo `license`). Repositório: https://github.com/larsbrubaker/manifold-rust.
 - **Texto da licença:** o pacote traz `LICENSE` (Apache License 2.0).

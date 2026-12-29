@@ -5,8 +5,9 @@
 //! união num clone, a conferência do resultado, as sumidas e, só no fim, a troca do modelo.
 //!
 //! Limites: uma face que se toca num canto (o contorno passa duas vezes pelo mesmo vértice) não é peça fechada, e a
-//! união é recusada com `SemPecaFechada`. Com curvas de mais de 120 lados, a união do núcleo costuma sair com defeito
-//! e também é recusada.
+//! união é recusada com `SemPecaFechada`. A conta de hoje costuma falhar em curva com mais de 120 lados, em curvas que
+//! se cruzam e em chapas com muitos furos; aí tenta a conta nova (`uniao_exata`), fora do wasm. Se as duas recusam,
+//! vale o erro da de hoje, salvo prazo estourado.
 //!
 //! Limite: a coordenada de textura por canto (`uv`, `tex`, `vcol`) não sobrevive à união. Nenhuma ferramenta nossa cria essas coordenadas.
 
@@ -25,12 +26,11 @@ use crate::alvos::AlvoRef;
 #[cfg(feature = "casos")]
 use crate::caminho::conta_chamada_da_nova;
 use crate::caminho::{
-    Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, falha_na_cor,
+    Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, conta_sumida_conferida,
+    falha_na_cor,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::caminho::{
-    aplicar_ganchos, contagem_da_thread, ganchos_da_nova, somar_segundas_sem_cor,
-};
+use crate::caminho::{aplicar_ganchos, contagem_da_thread, ganchos_da_nova, somar_contagem};
 use crate::celulas;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::conta_separada::{self, Falha};
@@ -54,6 +54,8 @@ pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
 pub use crate::caminho::{com_demora_na_nova, com_panico_na_nova};
 #[cfg(feature = "casos")]
 pub use crate::caminho::{segundas_sem_cor, zerar_segundas_sem_cor};
+#[cfg(feature = "casos")]
+pub use crate::caminho::{sumidas_conferidas, zerar_sumidas_conferidas};
 #[cfg(all(feature = "casos", not(target_arch = "wasm32")))]
 pub use crate::conta_separada::{threads_criadas_da_nova, threads_vivas_da_nova};
 
@@ -151,7 +153,7 @@ impl fmt::Display for ErroJuntar {
             ),
             ErroJuntar::SemPecaFechada => write!(
                 f,
-                "A união não fecharia. Mova uma das peças um pouco; em curva com mais de 120 lados, desenhe com menos."
+                "Não consegui juntar estas peças sem risco de estragar a forma. Mova uma das peças um pouco e tente de novo."
             ),
             ErroJuntar::DetalheDemais => write!(
                 f,
@@ -181,7 +183,9 @@ pub(crate) struct Escolhida {
     pub(crate) viradas: BTreeSet<Id>,
 }
 
-/// Une as peças escolhidas por `alvos` (só faces contam). Modelo como estava se algo recusar.
+/// Une as peças escolhidas por `alvos` (só faces contam). No programa, a conta de hoje; se ela recusa por não conseguir
+/// unir (`chama_a_nova`), a conta nova (`uniao_exata`, fora do wasm). O prazo vale para as duas, e se a nova também
+/// recusa vale o erro da de hoje, salvo prazo estourado. Modelo como estava se algo recusar.
 pub fn juntar(
     m: &mut ModeloLivre,
     alvos: &[AlvoRef],
@@ -231,8 +235,8 @@ fn juntar_na_nova(
         (r, copia, contagem_da_thread())
     });
     match feito {
-        Ok((resultado, copia, segundas)) => {
-            somar_segundas_sem_cor(segundas);
+        Ok((resultado, copia, contagem)) => {
+            somar_contagem(contagem);
             if resultado.is_ok() {
                 *m = copia;
             }
@@ -1011,6 +1015,7 @@ fn uniao_iguala_a_maior(
     prazo: Option<Duration>,
     conta: Conta,
 ) -> Result<bool, ErroJuntar> {
+    conta_sumida_conferida(conta);
     let Ok(Bancada {
         modelo: mut d,
         grupos,

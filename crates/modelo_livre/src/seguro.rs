@@ -786,7 +786,8 @@ fn grupos_de_pontos_cruzam(m: &Model) -> bool {
     false
 }
 
-fn mensagem_do_panico(pano: &(dyn Any + Send)) -> String {
+/// O texto de um pânico, se ele é `&str` ou `String` (usado pela porta e pela conta nova).
+pub(crate) fn mensagem_do_panico(pano: &(dyn Any + Send)) -> String {
     if let Some(s) = pano.downcast_ref::<&str>() {
         s.to_string()
     } else if let Some(s) = pano.downcast_ref::<String>() {

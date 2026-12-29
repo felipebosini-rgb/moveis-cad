@@ -9,7 +9,8 @@ use glam::DVec3;
 use modelo_livre::desenho;
 use modelo_livre::juntar::Caminho::{HojeDepoisNova, SoHoje};
 use modelo_livre::juntar::{
-    Caminho, ErroJuntar, Juntado, chamadas_da_nova, com_caminho, juntar, zerar_chamadas_da_nova,
+    Caminho, ErroJuntar, Juntado, chamadas_da_nova, com_caminho, juntar, sumidas_conferidas,
+    zerar_chamadas_da_nova, zerar_sumidas_conferidas,
 };
 use modelo_livre::puxar::puxar;
 use modelo_livre::{AlvoRef, ModeloLivre};
@@ -309,4 +310,66 @@ fn par_que_a_conta_de_hoje_recusa_chama_a_nova_uma_vez() {
     );
     let (_, chamadas) = tenta(HojeDepoisNova, &cilindros_cruzados, Some(PRAZO));
     assert_eq!(chamadas, 1, "a conta nova tinha de ser chamada uma vez");
+}
+
+/// A caixa de 0,1 m dentro da caixa A: a conta de hoje une e conta a sumida; a conta nova não é chamada nem conta.
+#[test]
+fn sumida_na_conta_de_hoje() {
+    let (mut m, alvos) = caixa_dentro_da_outra();
+    zerar_sumidas_conferidas();
+    zerar_chamadas_da_nova();
+    let j = com_caminho(HojeDepoisNova, || juntar(&mut m, &alvos, Some(PRAZO))).expect("juntar");
+    assert_eq!(j.sumidas, 1, "a caixa dentro da outra tinha de sumir");
+    assert_eq!(
+        chamadas_da_nova(),
+        0,
+        "a conta nova não tinha de ser chamada"
+    );
+    let (de_hoje, da_nova) = sumidas_conferidas();
+    assert_eq!(da_nova, 0, "a conta nova não tinha de conferir sumida");
+    assert!(
+        de_hoje >= 1,
+        "a conta de hoje tinha de conferir a sumida: {de_hoje}"
+    );
+}
+
+/// Os cilindros cruzados mais uma caixa de 0,02 m dentro do cilindro de eixo X, longe das faces (x de 0,08 a 0,10 m):
+/// a conta de hoje recusa antes de conferir sumida; a nova une, a caixa some, e o volume é o dos cilindros sem a caixa.
+#[test]
+fn sumida_na_conta_nova() {
+    let (mut sem_caixa, alvos_sem) = cilindros_cruzados();
+    let sem = com_caminho(HojeDepoisNova, || {
+        juntar(&mut sem_caixa, &alvos_sem, Some(Duration::from_secs(20)))
+    })
+    .expect("os cilindros sem a caixa");
+    let (mut m, mut alvos) = cilindros_cruzados();
+    let caixinha = caixa(&mut m, p(0.08, 0.24, 0.24), [0.02, 0.02, 0.02]);
+    alvos.push(primeira(&faces_do(&m, caixinha)));
+    zerar_sumidas_conferidas();
+    zerar_chamadas_da_nova();
+    let j = com_caminho(HojeDepoisNova, || {
+        juntar(&mut m, &alvos, Some(Duration::from_secs(20)))
+    })
+    .expect("juntar");
+    assert_eq!(j.sumidas, 1, "a caixinha dentro do cilindro tinha de sumir");
+    assert_eq!(
+        chamadas_da_nova(),
+        1,
+        "a conta nova tinha de ser chamada uma vez"
+    );
+    let (de_hoje, da_nova) = sumidas_conferidas();
+    assert_eq!(
+        de_hoje, 0,
+        "a conta de hoje recusa antes de conferir sumida"
+    );
+    assert!(
+        da_nova >= 1,
+        "a conta nova tinha de conferir a sumida: {da_nova}"
+    );
+    assert!(
+        (j.volume_m3 - sem.volume_m3).abs() <= 1e-9,
+        "volume {} com a caixinha, {} sem ela",
+        j.volume_m3,
+        sem.volume_m3
+    );
 }

@@ -7,18 +7,20 @@
 mod solidos;
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::DVec3;
 use modelo_livre::juntar::Caminho::{HojeDepoisNova, SoNova};
-use modelo_livre::juntar::{Caminho, ErroJuntar, Juntado, com_caminho, juntar};
+use modelo_livre::juntar::{
+    Caminho, ErroJuntar, Juntado, chamadas_da_nova, com_caminho, juntar, zerar_chamadas_da_nova,
+};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::{AlvoRef, ModeloLivre};
 use sketchcraft::csg::Poly;
 use sketchcraft::model::Id;
 use solidos::{
     Caso, Sorteio, alvos_dos_grupos, area_dos_furos, caso_10, caso_12, caso_13, caso_14,
-    caso_de_dois, duas_chapas_com_furos, gera_tipo, levar, monta,
+    caso_de_dois, duas_chapas_com_furos, faces_do, gera_tipo, levar, monta,
 };
 
 /// Prazo de cada união (segundos).
@@ -194,6 +196,7 @@ fn forma_cilindro_na_chapa(caso: &Caso, m: &ModeloLivre, j: &Juntado) {
 #[test]
 fn caixas_encostadas() {
     for caminho in [HojeDepoisNova, SoNova] {
+        zerar_chamadas_da_nova();
         todos_ok(
             semente(0),
             quantos(1000, 200),
@@ -203,6 +206,13 @@ fn caixas_encostadas() {
             |s| caso_de_dois(gera_tipo(0, s)),
             sem_forma,
         );
+        if caminho == HojeDepoisNova {
+            assert_eq!(
+                chamadas_da_nova(),
+                0,
+                "a conta nova não tinha de ser chamada: a de hoje une as caixas"
+            );
+        }
     }
 }
 
@@ -210,6 +220,7 @@ fn caixas_encostadas() {
 #[test]
 fn caixas_giradas_encostadas() {
     for caminho in [HojeDepoisNova, SoNova] {
+        zerar_chamadas_da_nova();
         todos_ok(
             semente(1),
             quantos(1000, 200),
@@ -219,6 +230,13 @@ fn caixas_giradas_encostadas() {
             |s| caso_de_dois(gera_tipo(1, s)),
             sem_forma,
         );
+        if caminho == HojeDepoisNova {
+            assert_eq!(
+                chamadas_da_nova(),
+                0,
+                "a conta nova não tinha de ser chamada: a de hoje une as caixas"
+            );
+        }
     }
 }
 
@@ -424,6 +442,62 @@ fn cem_furos_nas_duas_chapas() {
 #[test]
 fn quatro_furos_nas_duas_chapas() {
     confere_duas_chapas_com_furos(2);
+}
+
+/// Cem furos nas duas chapas, uma azul e outra vermelha (só release, como `cem_furos_nas_duas_chapas`): a conta nova
+/// une com o prazo de 30 s, as duas cores ficam e cada face grande tem 100 laços internos.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "rodada diária: em debug a união demora demais (o teste tem prazo de 30 s)"
+)]
+fn cem_furos_em_duas_cores() {
+    let (mut m, grupos) = duas_chapas_com_furos(10);
+    let cores: Vec<(Vec<Id>, &str)> = grupos
+        .iter()
+        .zip(["Azul", "Vermelha"])
+        .map(|(g, cor)| (faces_do(&m, *g).into_iter().collect(), cor))
+        .collect();
+    m.operar(None, |x| {
+        for (fs, cor) in &cores {
+            x.materials.insert((*cor).into(), Default::default());
+            for f in fs {
+                x.faces.get_mut(f).expect("face").material = Some((*cor).into());
+            }
+        }
+        Ok(())
+    })
+    .expect("cores");
+    let alvos = alvos_dos_grupos(&m, &grupos);
+    let inicio = Instant::now();
+    let j = com_caminho(HojeDepoisNova, || {
+        juntar(&mut m, &alvos, Some(Duration::from_secs(30)))
+    })
+    .unwrap_or_else(|erro| panic!("duas cores com 100 furos: `{erro}`"));
+    eprintln!(
+        "cem furos em duas cores: {:.3} s",
+        inicio.elapsed().as_secs_f64()
+    );
+    let presentes: BTreeSet<String> = faces_do(&m, j.grupo)
+        .iter()
+        .filter_map(|f| m.modelo().faces.get(f)?.material.clone())
+        .collect();
+    assert!(
+        presentes.contains("Azul") && presentes.contains("Vermelha"),
+        "as duas cores tinham de ficar: {presentes:?}"
+    );
+    let com_laco: Vec<usize> = j
+        .faces
+        .iter()
+        .filter_map(|f| m.modelo().faces.get(f))
+        .map(|face| face.holes.len())
+        .filter(|n| *n > 0)
+        .collect();
+    assert_eq!(
+        com_laco,
+        vec![100, 100],
+        "as duas faces grandes, cada uma com 100 laços internos"
+    );
 }
 
 /// Três cilindros que se cruzam, na conta nova, sem prazo. Folga 1e-8 m³. Em debug, sem cilindro de mais de 48 lados.

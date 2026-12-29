@@ -8,7 +8,7 @@
 //! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
 //! - `fresta`: a conferência de fresta do Juntar (a conta; sem tela).
 //! - `caminho`: qual conta une o Juntar (a de hoje ou a nova) e como os testes a trocam. Sem tela.
-//! - `uniao_exata`: a união do Juntar para curvas e furos (biblioteca manifold-rust). Por enquanto só os testes a usam.
+//! - `uniao_exata`: a união do Juntar para curvas e furos (biblioteca manifold-rust), usada quando a conta de hoje recusa.
 //! - `pintar`: pinta faces com um material do projeto, guardado na tabela de materiais (etapa 2E, P7a). Só o modelo; sem tela.
 //! - `veio`: o veio da face pintada, em mm: onde a foto do material cai em cada face (etapa 2E, P8a). Só a conta; sem tela.
 //! - `placa`: cada peça do desenho como chapa (V1a): medidas, pintura e veio, ou o motivo de não ser placa. Só a conta.
@@ -27,11 +27,9 @@ mod caminho;
 pub mod casos;
 mod celulas;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 mod conta_separada;
 pub mod contorno_da_placa;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 mod cor_da_uniao;
 pub mod desenho;
 mod fresta;
@@ -49,7 +47,6 @@ pub mod puxar;
 pub mod seguro;
 pub mod transformar;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 mod uniao_exata;
 pub mod unidades;
 mod veio;

@@ -3505,6 +3505,12 @@ fn quadro_desligado_sem_pecas_2_acusa_e_ligar_resolve() {
         "{:?}",
         de_mudanca(&p)
     );
+    // O móvel está em dia: a vista que falta não deixa o índice velho.
+    assert!(
+        cad2d::caderno::quadros_velhos(&p).is_empty(),
+        "{:?}",
+        cad2d::caderno::quadros_velhos(&p)
+    );
 
     regerar(&mut p, &op);
     assert!(de_mudanca(&p).is_empty(), "{:?}", de_mudanca(&p));

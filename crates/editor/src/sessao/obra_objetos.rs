@@ -80,6 +80,97 @@ pub struct PropriedadesDoPonto {
     /// Circuito; vazio quer dizer que o ponto não tem circuito.
     pub circuito: String,
     pub observacao: String,
+    /// Potência em watts; só vale nos tipos que têm (ver [`tipo_tem_potencia`]). `None` é sem potência.
+    pub potencia_w: Option<u32>,
+    /// Letras de comando (a luz tem uma; o interruptor, até três), em minúsculas.
+    pub comandos: Vec<String>,
+}
+
+/// Se o tipo tem potência em watts no painel: tomadas (TB, TM, TA, TUE), luz (LT, LP, AR) e AC.
+pub fn tipo_tem_potencia(tipo: TipoDePonto) -> bool {
+    matches!(
+        tipo,
+        TipoDePonto::TomadaBaixa
+            | TipoDePonto::TomadaMedia
+            | TipoDePonto::TomadaAlta
+            | TipoDePonto::TomadaDeUsoEspecifico
+            | TipoDePonto::LuzDeTeto
+            | TipoDePonto::LuzDeParede
+            | TipoDePonto::Arandela
+            | TipoDePonto::ArCondicionado
+    )
+}
+
+/// Quantas letras de comando o tipo leva: uma na luz (LT, LP, AR), três no interruptor e nenhuma no resto.
+pub fn letras_do_tipo(tipo: TipoDePonto) -> usize {
+    match tipo {
+        TipoDePonto::LuzDeTeto | TipoDePonto::LuzDeParede | TipoDePonto::Arandela => 1,
+        TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo => 3,
+        _ => 0,
+    }
+}
+
+const MENSAGEM_DA_POTENCIA: &str = "A potência é um número inteiro de watts, de 1 a 100000.";
+
+/// Lê a potência digitada. Vazio ou só espaços é `None`; aceita "100", " 100 ", "100 W" e "100w".
+pub fn ler_potencia(texto: &str) -> Result<Option<u32>, String> {
+    let limpo = texto.trim();
+    if limpo.is_empty() {
+        return Ok(None);
+    }
+    let sem_unidade = match limpo.strip_suffix(['w', 'W']) {
+        Some(antes) => antes.trim_end(),
+        None => limpo,
+    };
+    let so_digitos = !sem_unidade.is_empty() && sem_unidade.bytes().all(|b| b.is_ascii_digit());
+    match sem_unidade.parse::<u32>() {
+        Ok(w) if so_digitos && (1..=100_000).contains(&w) => Ok(Some(w)),
+        _ => Err(MENSAGEM_DA_POTENCIA.to_owned()),
+    }
+}
+
+/// Lê as letras de comando digitadas, separadas por vírgula, ponto e vírgula ou espaço, em minúsculas.
+/// `quantas` é o máximo do tipo. Ex.: "A, b" dá ["a", "b"]; "" dá [].
+pub fn ler_letras(texto: &str, quantas: usize) -> Result<Vec<String>, String> {
+    let pedacos: Vec<String> = texto
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(str::to_owned)
+        .collect();
+    conferir_letras(pedacos, quantas)
+}
+
+/// As regras de [`ler_letras`] para uma lista já separada (as letras gravadas no ponto). Pedaço vazio
+/// é ignorado; o resto é passado a minúsculas e conferido.
+fn conferir_letras(pedacos: Vec<String>, quantas: usize) -> Result<Vec<String>, String> {
+    let pedacos: Vec<String> = pedacos
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_lowercase())
+        .collect();
+    if quantas == 0 {
+        return if pedacos.is_empty() {
+            Ok(pedacos)
+        } else {
+            Err("Este tipo não tem letras.".to_owned())
+        };
+    }
+    if pedacos.len() > quantas {
+        return Err(match quantas {
+            1 => "Uma luz tem uma letra só.".to_owned(),
+            _ => "O interruptor tem no máximo 3 teclas.".to_owned(),
+        });
+    }
+    if pedacos.iter().any(|p| {
+        !(1..=2).contains(&p.chars().count()) || !p.chars().all(|c| c.is_ascii_lowercase())
+    }) {
+        return Err("Cada letra tem de uma a duas letras, de a a z.".to_owned());
+    }
+    for (i, p) in pedacos.iter().enumerate() {
+        if pedacos[..i].contains(p) {
+            return Err(format!("A letra «{p}» está repetida."));
+        }
+    }
+    Ok(pedacos)
 }
 
 fn nome_valido(nome: &str, o_que: &str) -> Result<String, String> {
@@ -481,8 +572,20 @@ impl Sessao {
         Ok(id)
     }
 
-    /// Troca os dados de um ponto técnico existente.
+    /// Troca os dados de um ponto técnico existente. A potência e as letras não mudam aqui.
     pub fn editar_ponto(&mut self, ponto: Id<Ponto>, dados: DadosDePonto) -> Result<(), String> {
+        self.editar_ponto_com(ponto, dados, None, None)
+    }
+
+    /// [`Sessao::editar_ponto`] com a potência e as letras: `None` não mexe no campo. Tudo numa
+    /// transação ("Editar ponto"); a troca de tipo vem antes, e ela já tira o que o tipo novo não leva.
+    fn editar_ponto_com(
+        &mut self,
+        ponto: Id<Ponto>,
+        dados: DadosDePonto,
+        potencia: Option<Option<u32>>,
+        comandos: Option<Vec<String>>,
+    ) -> Result<(), String> {
         validar_ponto(&dados)?;
         self.apoio_existe(&dados.apoio)?;
         if !self.projeto.pontos().contem(ponto) {
@@ -496,6 +599,12 @@ impl Sessao {
                     p.altura = dados.altura;
                     p.circuito = dados.circuito;
                     p.observacao = dados.observacao;
+                    if let Some(w) = potencia {
+                        p.potencia_w = w;
+                    }
+                    if let Some(lista) = comandos {
+                        p.comandos = lista;
+                    }
                 })
             })
         })?;
@@ -523,12 +632,15 @@ impl Sessao {
             altura: p.altura,
             circuito: p.circuito.clone().unwrap_or_default(),
             observacao: p.observacao.clone(),
+            potencia_w: p.potencia_w,
+            comandos: p.comandos.clone(),
         })
     }
 
     /// Troca os valores de um ponto pelos do painel. Sem mudança, não cria passo de desfazer. Com
     /// mudança, é um passo só ("Editar ponto"). A altura se confere de novo se mudou a altura ou o
-    /// lugar.
+    /// lugar. Potência e letras valem pelo tipo novo: tipo sem potência ignora o valor do painel; letras
+    /// acima do limite do tipo novo são recusadas, salvo quando o tipo mudou e a lista é a gravada (aí corta no limite).
     pub fn aplicar_propriedades_do_ponto(
         &mut self,
         ponto: Id<Ponto>,
@@ -537,16 +649,25 @@ impl Sessao {
         if self.somente_leitura {
             return Err("O projeto está aberto somente para leitura.".into());
         }
-        let Some((tipo_atual, apoio_atual, altura_atual, circuito_atual, observacao_atual)) =
-            self.projeto.pontos().obter(ponto).map(|p| {
-                (
-                    p.tipo,
-                    p.apoio.clone(),
-                    p.altura,
-                    p.circuito.clone(),
-                    p.observacao.clone(),
-                )
-            })
+        let Some((
+            tipo_atual,
+            apoio_atual,
+            altura_atual,
+            circuito_atual,
+            observacao_atual,
+            potencia_atual,
+            comandos_atual,
+        )) = self.projeto.pontos().obter(ponto).map(|p| {
+            (
+                p.tipo,
+                p.apoio.clone(),
+                p.altura,
+                p.circuito.clone(),
+                p.observacao.clone(),
+                p.potencia_w,
+                p.comandos.clone(),
+            )
+        })
         else {
             return Err("Esse ponto não existe mais.".into());
         };
@@ -589,6 +710,34 @@ impl Sessao {
             }
         }
         self.apoio_existe(&apoio)?;
+        // Potência e letras pelo tipo novo.
+        let com_potencia = tipo_tem_potencia(valores.tipo);
+        if com_potencia
+            && valores
+                .potencia_w
+                .is_some_and(|w| !(1..=100_000).contains(&w))
+        {
+            return Err(MENSAGEM_DA_POTENCIA.into());
+        }
+        let potencia = com_potencia.then_some(valores.potencia_w);
+        let limite = letras_do_tipo(valores.tipo);
+        let comandos = if limite == 0 {
+            None
+        } else if valores.tipo == tipo_atual && valores.comandos == comandos_atual {
+            // Lista e tipo iguais aos gravados: o painel não mexeu nas letras.
+            None
+        } else if valores.comandos == comandos_atual {
+            // Só o tipo mudou: a lista gravada corta no limite do tipo novo.
+            Some(
+                comandos_atual
+                    .iter()
+                    .take(limite)
+                    .cloned()
+                    .collect::<Vec<String>>(),
+            )
+        } else {
+            Some(conferir_letras(valores.comandos.clone(), limite)?)
+        };
         let dados = DadosDePonto {
             tipo: valores.tipo,
             apoio,
@@ -603,11 +752,13 @@ impl Sessao {
             || dados.apoio != apoio_atual
             || dados.altura != altura_atual
             || dados.circuito != circuito_atual
-            || dados.observacao != observacao_atual;
+            || dados.observacao != observacao_atual
+            || potencia.is_some_and(|p| p != potencia_atual)
+            || comandos.as_ref().is_some_and(|c| *c != comandos_atual);
         if !mudou {
             return Ok(());
         }
-        self.editar_ponto(ponto, dados)
+        self.editar_ponto_com(ponto, dados, potencia, comandos)
     }
 
     /// Remove um ponto técnico.

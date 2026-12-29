@@ -454,6 +454,49 @@ impl Maquina {
         }
     }
 
+    // ------------------------------------------------------------------ COMANDA (E5b)
+
+    /// O pedido da Comanda: clique nas luzes da tecla. A opção `Tecla` troca a tecla; a `Planta`
+    /// guarda a tecla que vale e refaz este pedido quando ela muda.
+    pub(super) fn pergunta_comanda(&self, ctx: &ContextoDaMaquina<'_>) -> Pergunta {
+        let valor = ctx
+            .comanda
+            .and_then(|c| c.tecla.clone())
+            .unwrap_or_else(|| "nova".to_owned());
+        Pergunta::nova(
+            Pedido::novo(TipoDePedido::Ponto, "Clique nas luzes da tecla")
+                .com_opcoes(&["Tecla"])
+                .com_valor(valor),
+            ModoDePedido::Ponto { base: None },
+        )
+    }
+
+    pub(super) fn avancar_comanda(&mut self, ev: Evento, ctx: &ContextoDaMaquina<'_>) -> Saida {
+        match ev {
+            Evento::Ponto { ponto, .. } => Saida::com(Acao::Comanda(ponto)),
+            Evento::Enter => Saida::terminar(),
+            Evento::Opcao(i) => {
+                let rotulo = self
+                    .pergunta_comanda(ctx)
+                    .pedido
+                    .opcoes
+                    .get(i)
+                    .map(|o| o.rotulo);
+                match rotulo {
+                    Some("Tecla") => self.perguntar(
+                        Destino::TeclaDaComanda,
+                        Pergunta::nova(
+                            Pedido::novo(TipoDePedido::Texto, "Letra da tecla, ou N para nova"),
+                            ModoDePedido::Texto,
+                        ),
+                    ),
+                    _ => Saida::continua(),
+                }
+            }
+            _ => Saida::aviso("Clique numa luz."),
+        }
+    }
+
     // ------------------------------------------------------------------ respostas das opções
 
     pub(super) fn responder_parametro(

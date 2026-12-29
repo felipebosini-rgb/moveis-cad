@@ -483,11 +483,24 @@ impl Planta {
             }))
         })?;
         self.mudancas += 1;
+        let em_vigor = self.instalacoes(mundo.projeto);
+        let fora = em_vigor.conteudo().is_some_and(|c| {
+            !c.mostra_ponto(tipo, mundo.projeto.meta().dados_e_tv_em_folha_propria)
+        });
         if let Some(selecao) = mundo.selecao_do_modelo.as_deref_mut() {
             selecao.limpar();
-            selecao.clicar_objeto_do_modelo(Item::Ponto(id), ModoSelecao::Somar);
+            if !fora {
+                selecao.clicar_objeto_do_modelo(Item::Ponto(id), ModoSelecao::Somar);
+            }
         }
         self.selecao.limpar();
-        Ok(format!("{}: ponto criado {onde}.", tipo.nome()))
+        let mut mensagem = format!("{}: ponto criado {onde}.", tipo.nome());
+        if fora {
+            mensagem = format!(
+                "{mensagem} Não aparece em {}: volte a \"Só símbolos\" para ver.",
+                em_vigor.rotulo()
+            );
+        }
+        Ok(mensagem)
     }
 }

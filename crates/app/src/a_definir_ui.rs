@@ -13,7 +13,8 @@
 //! A parede ou a abertura marcada pela leitura do Revit tem "Abrir em A conferir": a marca sai por aquela lista
 //! (`a_conferir_ui`), que abre no lugar deste painel, na linha do objeto.
 
-use editor::{LinhaADefinir, Sessao, medida::formatar_mm};
+use editor::{InstalacoesNaPlanta, LinhaADefinir, Sessao, medida::formatar_mm};
+use modelo::{IdQualquer, Objeto, Ponto};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
@@ -233,6 +234,22 @@ fn linha(e: &Estado, i: i32) -> Option<LinhaADefinir> {
         .and_then(|i| e.a_definir.linhas.get(i).cloned())
 }
 
+/// A mensagem de "Ver na planta" quando a planta não mostra o objeto. Num ponto, com as instalações
+/// fora de "Só símbolos", diz como voltar o seletor; nos outros casos, a de sempre.
+pub(crate) fn mensagem_de_fora_da_planta(sessao: &Sessao, objeto: IdQualquer) -> String {
+    if objeto.tabela == <Ponto as Objeto>::TABELA {
+        let projeto = sessao.projeto();
+        let em_vigor = sessao.planta().instalacoes(projeto);
+        if em_vigor != InstalacoesNaPlanta::SoSimbolos {
+            return format!(
+                "O ponto não aparece em {}: volte o seletor Instalações para \"Só símbolos\" e clique de novo.",
+                em_vigor.rotulo()
+            );
+        }
+    }
+    "O objeto não aparece na vista atual da planta: troque o nível ou o seletor da planta e clique de novo.".to_owned()
+}
+
 /// "Ver na planta": seleciona o objeto e o enquadra. Se a planta não mostra o objeto agora, o
 /// painel fica aberto com o motivo. Se mostra, o painel fecha para a planta aparecer.
 fn ver(app: &Janela, e: &mut Estado, i: i32) {
@@ -247,7 +264,7 @@ fn ver(app: &Janela, e: &mut Estado, i: i32) {
                 e.a_definir.mensagem.clear();
                 e.a_definir.aberto = false;
             } else {
-                e.a_definir.mensagem = "O objeto não aparece na vista atual da planta: troque o nível ou o seletor da planta e clique de novo.".into();
+                e.a_definir.mensagem = mensagem_de_fora_da_planta(&e.projeto.sessao, objeto);
             }
         }
     }

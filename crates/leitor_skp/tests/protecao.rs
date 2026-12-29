@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use comum::{gerar_cadeia, gerar_chapa_texturizada, gerar_skp, opcoes_padrao};
 use leitor_skp::interno_para_testes::{
-    leitor_com_panic, leitor_com_panic_sem_texto, leitor_lento, ler_bytes_com_leitor,
+    leitor_com_panic, leitor_com_panic_sem_texto, leitor_de_saida_lenta, leitor_lento,
+    ler_bytes_com_leitor,
 };
 use leitor_skp::{Erro, Grandeza, Opcoes, ler_arquivo, ler_bytes, ler_como_cena};
 
@@ -466,4 +467,20 @@ fn zero_leituras_simultaneas_recusa_toda_leitura_sem_criar_thread() {
     };
     let erro = ler_bytes(gerar_skp(), &opcoes).expect_err("zero vagas recusa");
     assert_eq!(erro, Erro::Ocupado);
+}
+
+#[test]
+fn a_leitura_espera_a_thread_sair() {
+    let saiu = Arc::new(AtomicBool::new(false));
+    let deu_erro = ler_bytes_com_leitor(
+        gerar_skp(),
+        &opcoes_padrao(),
+        leitor_de_saida_lenta(Duration::from_millis(200), Arc::clone(&saiu)),
+    )
+    .is_err();
+    assert!(deu_erro, "a leitura deveria devolver erro");
+    assert!(
+        saiu.load(Ordering::SeqCst),
+        "a leitura devolveu antes de a thread de leitura sair"
+    );
 }

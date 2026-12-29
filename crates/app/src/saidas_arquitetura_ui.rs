@@ -12,7 +12,7 @@ use std::path::Path;
 
 use cad2d::caderno::{self, ConfigDaVista, EscalaPedida, FolhaPedida, OpcoesDoCaderno};
 use editor::sessao::{perfis_de_ifc, perfis_de_quantitativos};
-use editor::{LinhaDaPrevia, PreviaDoCaderno};
+use editor::{LinhaDaPrevia, PreviaDoCaderno, Sessao};
 use ifc::PerfilIfc;
 use modelo::FormatoDaPrancha;
 use quantitativos::PerfilQuantitativos;
@@ -153,7 +153,7 @@ impl TelaSaidas {
             }
             Saida::Caderno => {
                 "Escolha a escala e a folha de cada tipo de vista (Automático segue a regra do \
-                 caderno). A prévia mostra as pranchas que saem; nada muda no projeto até Aplicar."
+                 caderno). A prévia mostra as pranchas que saem; nada muda no projeto até Aplicar. A opção de dados e TV vale para o projeto na hora."
             }
         }
     }
@@ -420,24 +420,52 @@ fn abrir_caderno(app: &Janela, e: &mut Estado) {
 
 /// Recalcula a prévia do caderno com as opções da tela. Não muda o projeto (a prévia sai de uma cópia).
 fn atualizar_previa(e: &mut Estado) {
-    let Some(tela) = e.saidas.tela.as_ref() else {
+    let Some(tela) = e.saidas.tela.as_mut() else {
         return;
     };
     if tela.saida != Saida::Caderno {
         return;
     }
+    previa_da_tela(&e.projeto.sessao, tela);
+}
+
+/// Refaz a prévia da tela com as opções dela, a partir do projeto (não muda o projeto).
+pub(crate) fn previa_da_tela(sessao: &Sessao, tela: &mut TelaSaidas) {
     let opcoes = tela.opcoes.clone();
-    let resultado = e.projeto.sessao.previa_do_caderno(&opcoes);
-    let Some(tela) = e.saidas.tela.as_mut() else {
-        return;
-    };
-    match resultado {
+    match sessao.previa_do_caderno(&opcoes) {
         Ok(previa) => tela.previa = previa,
         Err(erro) => {
             tela.previa = PreviaDoCaderno::default();
             tela.mensagem = format!("Prévia não calculada: {erro}");
         }
     }
+}
+
+/// O valor da caixa "Dados e TV em folha própria": o do projeto (a caixa volta a ele quando não grava).
+pub(crate) fn valor_da_caixa_dados_e_tv(sessao: &Sessao) -> bool {
+    sessao.projeto().meta().dados_e_tv_em_folha_propria
+}
+
+/// A caixa "Dados e TV em folha própria": grava no projeto na hora e refaz a prévia. Se não grava, o erro
+/// vai para a tela, e a caixa volta ao valor do projeto (`espelhar`).
+pub(crate) fn mudar_dados_e_tv_em_folha(sessao: &mut Sessao, tela: &mut TelaSaidas, ligada: bool) {
+    match sessao.definir_dados_e_tv_em_folha_propria(ligada) {
+        Ok(()) => {
+            tela.mensagem.clear();
+            previa_da_tela(sessao, tela);
+        }
+        Err(erro) => tela.mensagem = erro,
+    }
+}
+
+fn editar_dados_e_tv(app: &Janela, e: &mut Estado, ligada: bool) {
+    if let Some(tela) = e.saidas.tela.as_mut()
+        && tela.saida == Saida::Caderno
+    {
+        mudar_dados_e_tv_em_folha(&mut e.projeto.sessao, tela, ligada);
+    }
+    espelhar(app, e);
+    redesenhar(app, e);
 }
 
 /// Fecha a tela sem exportar nada.
@@ -643,6 +671,7 @@ fn espelhar(app: &Janela, e: &Estado) {
         ));
         ui.set_previa(textos(linhas_da_previa(&tela.previa)));
         ui.set_mensagem(SharedString::from(tela.mensagem.as_str()));
+        ui.set_dados_e_tv_em_folha(valor_da_caixa_dados_e_tv(&e.projeto.sessao));
         ui.set_pode_gerar(true);
         return;
     }
@@ -732,6 +761,12 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         g.on_editar_fase(move |t| {
             ctx.com_estado_e_janela(|app, e| editar_fase(app, e, t.to_string()));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_editar_dados_e_tv(move |ligada| {
+            ctx.com_estado_e_janela(|app, e| editar_dados_e_tv(app, e, ligada));
         });
     }
     {

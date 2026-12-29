@@ -129,7 +129,78 @@ Exemplos: `LT A DEFINIR a 100 W C1`, `S h=110cm a,b`, `TB h=30cm 600 W C3`. Numa
 
 Cada item tem a etapa do plano.
 
-- A opção de dados e TV em folha própria não tem tela: hoje muda só pelo arquivo.
 - Botões e lista na tela para sugerir, esquecer, ligar, editar e avisar (E6). Os comandos e os avisos já estão na sessão do `editor`.
-- Telas: potência e letras no painel do ponto, ligar e editar eletroduto, sugerir e esquecer apagados (E5 e E6). Marcar, arrastar e editar o ponto na aba Planta já existem.
 - iPad e ficha do celular abrem e gravam o arquivo novo sem perder nada, mas não marcam quadro, potência, letras nem eletroduto.
+
+## Instalações na planta (núcleo, E5a)
+
+A aba Planta mostra só um grupo de pontos por vez: **Só símbolos** (o padrão), **Luz**, **Força**, **Dados e TV** e **Hidráulica**. A escolha é estado da tela: não é gravada no projeto.
+
+- "Dados e TV" só é oferecida com a opção do caderno **Dados e TV em folha própria** ligada. Com ela desligada, uma escolha antiga de Dados e TV vale como Força.
+- Trocar a opção troca a vista gerada; trocar pela mesma opção não refaz nada. Os pontos que o grupo novo não mostra saem da seleção; o resto fica selecionado.
+- Criar um ponto que a opção em vigor não mostra avisa: "Não aparece em Luz: volte a "Só símbolos" para ver.", e o ponto criado não fica selecionado.
+- O painel do ponto tem **potência** (só em tomadas, luzes e ar-condicionado; inteiro de 1 a 100000 W) e **letras de comando** (uma na luz, até três no interruptor, de a a z, uma ou duas letras cada, sem repetir). Tipo que não tem o campo ignora o valor do painel. Trocar o tipo segue as regras de `trocar_tipo_do_ponto`: hidráulico perde a potência, e a luz e o interruptor cortam as letras no limite do tipo novo.
+- Potência e letras entram no mesmo passo de desfazer ("Editar ponto").
+
+A tela está em "Tela da aba Planta (E5c)", e o comando que liga luzes às teclas em "Comanda (E5b)".
+
+## Comanda (E5b): ligar luzes às teclas
+
+Comando `COMANDA` (ou `CMD`). Liga as luzes às teclas de um interruptor, pela planta.
+
+Como começa:
+- A planta precisa estar gerada na tela (não no desenho livre) e a instalação "Luz" escolhida.
+- Selecione um interruptor (ou interruptor paralelo) e digite `COMANDA`. Com outra coisa selecionada, ou com mais de um item, o comando não começa e diz o que fazer.
+- Um interruptor tem até 3 teclas. Cada tecla é uma letra (a, b, c...).
+
+Como funciona:
+- Uma letra vale dentro do nível. A letra nova é a primeira que nenhum ponto do nível usa (interruptor, luz ou a demolir): a, b, ..., z, depois aa, ab, ...
+- Clique numa luz (teto, parede ou arandela). A luz recebe a tecla atual.
+- Vale clicar na linha ou no meio do símbolo da luz.
+- Se a luz não tem letra, ela recebe a tecla atual. Se a tecla é nova (`N`), a primeira letra livre vai para o interruptor e para a luz.
+- Com uma tecla existente escolhida, luz de outra tecla é recusada e nada muda. Com tecla nova, o interruptor adota a letra que a luz já tem (é o paralelo: dois interruptores na mesma luz).
+- Se a luz já é da tecla atual, ela perde a letra. Se era a última luz da tecla, o interruptor também perde a tecla.
+- Opção `Tecla`: digite a letra da tecla que o interruptor tem, `N` ou `NOVA` para tecla nova, ou deixe em branco para manter a tecla atual. Letra que o interruptor não tem é recusada.
+- Luz a demolir não recebe tecla.
+- Cada clique que muda algo é um passo de desfazer. O comando continua até Enter ou Esc. A seleção fica no interruptor.
+
+## Tela da aba Planta (E5c)
+
+### Seletor "Instalações" (aba Planta)
+
+- Na barra de cima da planta, entre o seletor de vista e o de desenhos, aparece o seletor "Instalações: ".
+- Opções: "Só símbolos", "Luz", "Força", "Hidráulica" e, com a folha própria de dados e TV ligada no projeto, "Dados e TV".
+- Só aparece na vista Planta. Não aparece no corte, na elevação, no desenho livre nem na aba Prancha.
+- Escolher uma opção muda só o que a planta mostra. Não muda o projeto e não cria passo de desfazer.
+- Índice fora da lista não muda nada.
+
+### Painel "Propriedades do ponto"
+
+- Depois de "Altura", aparece "Potência (W)" para os tipos que têm potência (tomadas, luzes e ar-condicionado). A linha segue o tipo escolhido na caixa e muda na hora.
+- Aparece "Letra" (luz) ou "Teclas (letras)" (interruptor), para os tipos com letras. O exemplo do campo é "a" ou "a, b".
+- Interruptor já gravado mostra o botão "Comanda...", ao lado de "Aplicar". O botão fecha o painel e começa a Comanda. Se a planta não está em Luz, ela muda para Luz antes. Se a Comanda não começa (por exemplo, em somente leitura), o motivo sai na linha de comando. Com mudança não aplicada, a Comanda não começa: o painel fica aberto com o aviso "Há mudança não aplicada. Use Aplicar para gravá-la." O botão leva à aba Planta quando a planta não está visível. Se a Comanda é recusada, o seletor de instalações volta ao que era.
+- Potência: vazio é sem potência; "100", "100 W" e "100w" são aceitos; o intervalo é de 1 a 100 000 W. O texto que não é número dá aviso e não grava.
+- Letras: separadas por vírgula, ponto e vírgula ou espaço, em minúsculas. A luz leva uma letra; o interruptor, até três.
+- Campo sem toque, e linha escondida, mantêm o valor gravado. As letras gravadas voltam sem toque mesmo que passem do limite do tipo novo; o editor corta ao gravar (um interruptor com "a, b, c" trocado para luz de parede vira "a", num passo só).
+- O miolo do painel rola; "Aplicar" e "Comanda..." ficam fora dele, sempre visíveis.
+
+### Faixa da Comanda
+
+- Aparece no lugar da faixa do ponto, só com a Comanda ativa. As duas faixas nunca aparecem juntas.
+- Tem a caixa "Tecla" e o texto de ajuda "Clique nas luzes. Esc termina.".
+- Opções: "Tecla nova" (só quando o interruptor tem menos de três teclas), depois "Tecla x" para cada letra do interruptor.
+- No começo, sem teclas, a caixa mostra "Tecla nova". Depois do primeiro clique numa luz, mostra a tecla que a luz recebeu (por exemplo, "Tecla a").
+- Esc na caixa devolve o teclado à linha de comando, sem encerrar a Comanda.
+- Com as teclas do interruptor já completas (três), a caixa não oferece "Tecla nova".
+- O botão "Comanda" fica na faixa PLANTA 2D, como texto, sem ícone novo.
+
+### Caderno de pranchas
+
+- Abaixo da tabela de escalas há a caixa "Dados e TV em folha própria", com a dica "Desligada, dados e TV saem na folha de Força."
+- A caixa vale para o projeto na hora: grava a opção no projeto e refaz a prévia. O texto do alto da tela diz: "A opção de dados e TV vale para o projeto na hora."
+- Em somente leitura, a mensagem aparece na tela e a caixa volta ao valor do projeto.
+
+### "A DEFINIR"
+
+- Quando um ponto não aparece na planta e as instalações não estão em "Só símbolos", a mensagem diz: "O ponto não aparece em <opção em vigor>: volte o seletor Instalações para "Só símbolos" e clique de novo."
+- Nos outros casos, a mensagem é a de sempre.

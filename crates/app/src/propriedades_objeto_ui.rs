@@ -6,7 +6,10 @@
 
 use std::cell::Cell;
 
+use crate::planta_ui::EstadoDaPlanta;
 use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
+use editor::planta::{Ferramenta2D, Verbo};
+use editor::{InstalacoesNaPlanta, ler_letras, ler_potencia, letras_do_tipo, tipo_tem_potencia};
 use editor::{
     Item, LugarDoPonto, PropriedadesDaAbertura, PropriedadesDaParede, PropriedadesDoPonto, Sessao,
     ler_posicao,
@@ -31,12 +34,7 @@ pub fn ligar(ctx: &Ctx) {
         return;
     };
     let ui = app.global::<PropriedadesObjetoUi>();
-    ui.set_ponto_tipos(ModelRc::new(VecModel::from(
-        TIPOS_DE_PONTO
-            .iter()
-            .map(|t| SharedString::from(t.nome()))
-            .collect::<Vec<_>>(),
-    )));
+    preencher_tipos_do_ponto(&app);
     {
         let ctx = ctx.clone();
         ui.on_aplicar_ponto(move || {
@@ -51,6 +49,12 @@ pub fn ligar(ctx: &Ctx) {
                 };
                 concluir(app, e, resultado);
             });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_comanda_ponto(move || {
+            ctx.com_estado_e_janela(comecar_comanda_do_ponto);
         });
     }
     {
@@ -195,6 +199,14 @@ pub fn espelhar(app: &Janela, sessao: &Sessao) {
                 ui.set_ponto_altura(v.altura.map(mm_em_texto).unwrap_or_default().into());
                 ui.set_ponto_circuito(v.circuito.into());
                 ui.set_ponto_observacao(v.observacao.into());
+                ui.set_ponto_potencia(
+                    v.potencia_w
+                        .map(|w| w.to_string())
+                        .unwrap_or_default()
+                        .into(),
+                );
+                ui.set_ponto_letras(v.comandos.join(", ").into());
+                ui.set_ponto_com_comanda(eh_interruptor(v.tipo));
             }
             None => ui.set_tipo(0),
         },
@@ -311,7 +323,150 @@ pub(crate) fn ler_ponto(
         altura: altura_do_campo(&ui.get_ponto_altura(), gravado.altura)?,
         circuito: ui.get_ponto_circuito().to_string(),
         observacao: ui.get_ponto_observacao().to_string(),
+        potencia_w: potencia_do_campo(&ui.get_ponto_potencia(), gravado.potencia_w, tipo)?,
+        comandos: letras_do_campo(&ui.get_ponto_letras(), &gravado.comandos, tipo)?,
     })
+}
+
+/// As listas da caixa de tipo e as que dizem, por tipo, se a linha de potência e a de letras aparecem.
+pub(crate) fn preencher_tipos_do_ponto(app: &Janela) {
+    let ui = app.global::<PropriedadesObjetoUi>();
+    ui.set_ponto_tipos(ModelRc::new(VecModel::from(
+        TIPOS_DE_PONTO
+            .iter()
+            .map(|t| SharedString::from(t.nome()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_ponto_tipos_com_potencia(ModelRc::new(VecModel::from(
+        TIPOS_DE_PONTO
+            .iter()
+            .map(|t| tipo_tem_potencia(*t))
+            .collect::<Vec<bool>>(),
+    )));
+    ui.set_ponto_tipos_letras(ModelRc::new(VecModel::from(
+        TIPOS_DE_PONTO
+            .iter()
+            .map(|t| letras_do_tipo(*t) as i32)
+            .collect::<Vec<i32>>(),
+    )));
+}
+
+/// O interruptor é o tipo que liga as luzes às teclas pela Comanda.
+fn eh_interruptor(tipo: TipoDePonto) -> bool {
+    matches!(
+        tipo,
+        TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo
+    )
+}
+
+/// A potência do ponto, em W. Linha escondida (o tipo da caixa não tem potência) e texto igual ao
+/// gravado mantêm o valor gravado.
+fn potencia_do_campo(
+    texto: &str,
+    gravado: Option<u32>,
+    tipo: TipoDePonto,
+) -> Result<Option<u32>, String> {
+    let gravado_texto = gravado.map(|w| w.to_string()).unwrap_or_default();
+    if !tipo_tem_potencia(tipo) || texto.trim() == gravado_texto {
+        return Ok(gravado);
+    }
+    ler_potencia(texto)
+}
+
+/// As letras de comando do ponto. Linha escondida (o tipo da caixa não tem letra) e texto igual ao
+/// gravado mantêm o gravado, mesmo que passem do limite do tipo novo (o `editor` corta ao gravar); o
+/// resto passa por `ler_letras`.
+fn letras_do_campo(
+    texto: &str,
+    gravado: &[String],
+    tipo: TipoDePonto,
+) -> Result<Vec<String>, String> {
+    let quantas = letras_do_tipo(tipo);
+    if quantas == 0 || texto.trim() == gravado.join(", ") {
+        return Ok(gravado.to_vec());
+    }
+    ler_letras(texto, quantas)
+}
+
+/// Se o painel do ponto tem mudança não aplicada: a mesma conta do aviso de "Aplicar" da abertura (Err ou
+/// falta de gravado contam como mudança).
+fn mudou_no_ponto<E>(
+    lido: Result<&PropriedadesDoPonto, E>,
+    gravado: Option<&PropriedadesDoPonto>,
+) -> bool {
+    match (lido, gravado) {
+        (Ok(lido), Some(gravado)) => gravado != lido,
+        _ => true,
+    }
+}
+
+/// Se o ponto selecionado tem mudança não aplicada no painel (a mesma conta do aviso de "Aplicar").
+pub(crate) fn ponto_com_mudanca_nao_aplicada(app: &Janela, sessao: &Sessao) -> bool {
+    match selecionado(sessao) {
+        Some(Item::Ponto(p)) => match sessao.propriedades_do_ponto(p) {
+            Some(gravado) => mudou_no_ponto(ler_ponto(app, &gravado).as_ref(), Some(&gravado)),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// O que o botão "Comanda..." faz: recusar (mudança não aplicada, e nada muda), ir para a aba Planta antes
+/// (a planta não está visível) ou começar a Comanda. Só olha; quem executa é `comecar_comanda_do_ponto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassoDoBotaoComanda {
+    Recusar,
+    IrParaPlanta,
+    Comecar,
+}
+
+pub(crate) fn passo_do_botao_comanda(
+    mudanca_nao_aplicada: bool,
+    abas: &editor::AreaDeVistas,
+) -> PassoDoBotaoComanda {
+    if mudanca_nao_aplicada {
+        PassoDoBotaoComanda::Recusar
+    } else if !abas.dividida() && abas.ativa() != editor::Aba::Planta {
+        PassoDoBotaoComanda::IrParaPlanta
+    } else {
+        PassoDoBotaoComanda::Comecar
+    }
+}
+
+/// A parte da sessão: põe a planta em Luz (se não está), aciona a Comanda e, se ela não começou (por
+/// exemplo, somente leitura), devolve o seletor de instalações ao que era. O motivo fica na linha de comando.
+pub(crate) fn comecar_comanda_na_sessao(sessao: &mut Sessao, planta: &mut EstadoDaPlanta) {
+    let antes = sessao.planta().instalacoes(sessao.projeto());
+    if antes != InstalacoesNaPlanta::Luz {
+        sessao.planta_com(|p, m| p.mostrar_instalacoes(m, InstalacoesNaPlanta::Luz));
+    }
+    planta.acionar(sessao, Ferramenta2D::Comanda);
+    if sessao.planta().comando_ativo() != Some(Verbo::Comanda) {
+        sessao.planta_com(|p, m| p.mostrar_instalacoes(m, antes));
+    }
+}
+
+/// O botão "Comanda...": conforme `passo_do_botao_comanda`. Recusar só mostra o aviso do painel (a aba não
+/// muda); ir para a planta usa a troca de aba da janela (que mantém a tela e a sessão de acordo).
+pub(crate) fn comecar_comanda_do_ponto(app: &Janela, e: &mut Estado) {
+    let mudanca = ponto_com_mudanca_nao_aplicada(app, &e.projeto.sessao);
+    match passo_do_botao_comanda(mudanca, e.projeto.sessao.abas()) {
+        PassoDoBotaoComanda::Recusar => {
+            app.global::<PropriedadesObjetoUi>()
+                .set_aviso("Há mudança não aplicada. Use Aplicar para gravá-la.".into());
+            return;
+        }
+        PassoDoBotaoComanda::IrParaPlanta => {
+            app.global::<PropriedadesObjetoUi>().set_aberto(false);
+            crate::trocar_de_aba(app, e, editor::Aba::Planta);
+        }
+        PassoDoBotaoComanda::Comecar => {
+            app.global::<PropriedadesObjetoUi>().set_aberto(false);
+        }
+    }
+    comecar_comanda_na_sessao(&mut e.projeto.sessao, &mut e.planta);
+    app.invoke_focar_linha_da_planta();
+    crate::depois_da_planta(app, e);
 }
 
 /// O valor de um campo de milímetros. Texto igual ao que `mm_em_texto` dá para o valor gravado é o

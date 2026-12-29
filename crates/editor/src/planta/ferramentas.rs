@@ -50,6 +50,7 @@ pub enum Ferramenta2D {
     Parede,
     Abertura,
     PontoDeInstalacao,
+    Comanda,
 }
 
 impl Ferramenta2D {
@@ -95,6 +96,7 @@ impl Ferramenta2D {
         Ferramenta2D::Parede,
         Ferramenta2D::Abertura,
         Ferramenta2D::PontoDeInstalacao,
+        Ferramenta2D::Comanda,
     ];
 
     /// O verbo que o botão roda.
@@ -141,6 +143,7 @@ impl Ferramenta2D {
             F::Parede => Verbo::Parede,
             F::Abertura => Verbo::Abertura,
             F::PontoDeInstalacao => Verbo::PontoDeInstalacao,
+            F::Comanda => Verbo::Comanda,
         }
     }
 
@@ -211,6 +214,7 @@ impl Ferramenta2D {
             F::Parede => "parede",
             F::Abertura => "abertura",
             F::PontoDeInstalacao => "ponto-de-instalacao",
+            F::Comanda => "comanda",
         }
     }
 

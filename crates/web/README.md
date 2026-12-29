@@ -267,7 +267,7 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   diz o que muda ("Voltar" e "Aplicar assim mesmo"). As outras medidas que mudaram aparecem em "Também mudou".
   Quem decide é o `croqui`: a tela só mostra.
 - **Ferramentas:** Parede, Porta, Janela, Vão e Apagar (radiogroup). Porta, janela e vão são colocados por
-  toque sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
+  toque ou arraste sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
   pergunta antes só se algo sai junto (aberturas, pontos, móveis, vistas ou cômodos).
 - **Parede nova:** dois botões na barra, "Espessura" e "Altura" (nome em cima, valor embaixo; `botoes_da_parede_nova`). Cada um abre o seu painel: as espessuras de `ESPESSURAS`, ou a altura, com "A do nível" e de 2400 a 3000 mm (`ALTURAS_DA_PAREDE_NOVA`).
 - **Destaque:** as outras medidas que a correção mudou ficam marcadas (círculos `destaque-ponto`) por 6 s
@@ -316,7 +316,7 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   saiu, pelo passo que se desfez). Vale só enquanto a
   revisão e o nível são os do gesto (`era_parede_vale` em `src/croqui_tela.rs`). Também aparece na pergunta do
   Apagar, e na recusa de porta ou janela.
-- **Ferramenta Porta:** continua como antes; o traço não vira gesto.
+- **Ferramenta Porta:** com Porta, Janela ou Vão ligada, arrastar sobre a parede cria a abertura com a largura do traço.
 - **Dica e ajuda:** a folha vazia diz "Arco na parede vira porta, retângulo vira janela, rabisco apaga." (texto em
   `TEXTO_DOS_GESTOS`). O botão "?" (44 px, "Como desenhar") abre o painel com quatro linhas e um desenho de
   64×40 px cada (traço, arco, retângulo, rabisco; `LINHAS_DA_AJUDA`).

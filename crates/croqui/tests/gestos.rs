@@ -1405,7 +1405,6 @@ fn nao_podem_ser_gesto_so_parede() {
         Forma::AoLongoDoCorpo,
         Forma::Pilar,
         Forma::Shaft,
-        Forma::ComodoCentrado,
         Forma::TrianguloRepassado,
     ];
     for forma in formas {
@@ -1450,11 +1449,93 @@ fn nicho_de_cantos_redondos_e_parede() {
     conferir_casos_em(&casos);
 }
 
-/// Item 5: pilar 400 × 400, shaft 600 × 300 desde o eixo e cômodo 1500 × 700 centrado são parede (a janela
-/// tem de ser ao longo ≥ 1,2 × transversal, com o centro no meio do corpo e folga de até 200 mm).
+/// Item 5: pilar 400 × 400 e shaft 600 × 300 desde o eixo são parede (a janela tem de ser ao longo ≥ 1,2 ×
+/// transversal, com o centro no meio do corpo e folga de até 200 mm). O cômodo 1500 × 700 centrado saiu daqui:
+/// ver `comodo_centrado_de_perto_e_parede_e_de_longe_e_janela`.
 #[test]
-fn pilar_shaft_e_comodo_centrado_sao_parede() {
-    conferir_casos(&[Forma::Pilar, Forma::Shaft, Forma::ComodoCentrado]);
+fn pilar_e_shaft_sao_parede() {
+    conferir_casos(&[Forma::Pilar, Forma::Shaft]);
+}
+
+/// Cômodo 1500 × 700 centrado na parede (Felipe, 29/12/2026). Com a tolerância de perto (5 e 20 mm) é parede. Com
+/// a tolerância de longe (40, 60 e 100 mm, o zoom afastado), o desenho fica com a altura da janela e se confunde
+/// com o retângulo que o projetista desenhou: é janela, sem tremor, em 0 e 45 graus e nos três lados de referência.
+#[test]
+fn comodo_centrado_de_perto_e_parede_e_de_longe_e_janela() {
+    conferir_casos_nos_pares(&[Forma::ComodoCentrado], &[(5.0, 22.5), (20.0, 90.0)]);
+    for graus in [0.0, 45.0] {
+        for lado in LADOS {
+            for (tol, enc) in [(40.0, 180.0), (60.0, 270.0), (100.0, 300.0)] {
+                let (c, id, q) = cenario(graus, lado, false);
+                let pontos =
+                    traco_na_planta(Forma::ComodoCentrado, &q, lado, 1.0, false, tol, None);
+                match reconhecer(&c.projeto, c.nivel, &pontos, tol, enc) {
+                    Gesto::Janela {
+                        parede, largura, ..
+                    } => {
+                        assert!(parede == id, "{graus} graus, {lado:?}, tolerância {tol}");
+                        assert_eq!(largura, 1500.0, "{graus} graus, {lado:?}, tolerância {tol}");
+                    }
+                    outro => panic!("{graus} graus, {lado:?}, tolerância {tol}: {outro:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Janela pelo dedo no iPhone (Felipe, 29/12/2026): 0,0704 px/mm, tolerância 56,8 mm, encaixe 255,7 mm, parede de
+/// 150 mm (a espessura do cenário). Retângulo de 1374 mm ao longo, com a transversal de 26, 38, 50, 64 e 70 px e o
+/// centro desviado do meio do corpo em -0,12, 0 e +0,12 da transversal: é janela de 1350 mm (1374 arredonda a 1350).
+/// Com desvio de 0,3 da transversal, nas transversais de 50 e 70 px, é parede.
+#[test]
+fn janela_do_dedo_no_iphone() {
+    const PX_POR_MM: f64 = 0.0704;
+    const TOLERANCIA: f64 = 56.8;
+    const ENCAIXE: f64 = 255.7;
+    const AO_LONGO: f64 = 1374.0;
+    // Retângulo sobre a parede: `desvio` em fração da transversal, a partir do meio do corpo.
+    let retangulo = |q: &Quadro, lado: LadoReferencia, transversal: f64, desvio: f64| {
+        let (lo, hi) = corpo(lado);
+        let centro = (lo + hi) / 2.0 + desvio * transversal;
+        let (d0, d1) = (centro - transversal / 2.0, centro + transversal / 2.0);
+        let (s0, s1) = (1000.0, 1000.0 + AO_LONGO);
+        na_planta(
+            q,
+            &amostrar(&[(s0, d0), (s1, d0), (s1, d1), (s0, d1), (s0, d0)], 40.0),
+        )
+    };
+    for lado in LADOS {
+        for px in [26.0, 38.0, 50.0, 64.0, 70.0] {
+            let transversal = px / PX_POR_MM;
+            for desvio in [-0.12, 0.0, 0.12] {
+                let (c, id, q) = cenario(0.0, lado, false);
+                let pontos = retangulo(&q, lado, transversal, desvio);
+                match reconhecer(&c.projeto, c.nivel, &pontos, TOLERANCIA, ENCAIXE) {
+                    Gesto::Janela {
+                        parede, largura, ..
+                    } => {
+                        assert!(parede == id, "{px} px, desvio {desvio}, {lado:?}");
+                        assert_eq!(largura, 1350.0, "{px} px, desvio {desvio}, {lado:?}");
+                    }
+                    outro => panic!("{px} px, desvio {desvio}, {lado:?}: {outro:?}"),
+                }
+            }
+        }
+    }
+    for lado in LADOS {
+        for px in [50.0, 70.0] {
+            let transversal = px / PX_POR_MM;
+            for desvio in [-0.3, 0.3] {
+                let (c, _, q) = cenario(0.0, lado, false);
+                let pontos = retangulo(&q, lado, transversal, desvio);
+                assert_eq!(
+                    reconhecer(&c.projeto, c.nivel, &pontos, TOLERANCIA, ENCAIXE),
+                    Gesto::Parede,
+                    "{px} px, desvio {desvio}, {lado:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Item 1: encostar não é cruzar. A divisória nascida na parede, repassada 5 vezes, não a apaga.

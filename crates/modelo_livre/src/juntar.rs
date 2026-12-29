@@ -22,6 +22,8 @@ use sketchcraft::geom;
 use sketchcraft::model::{Edge, Group, Id, Material, Model, Vertex};
 
 use crate::alvos::AlvoRef;
+#[cfg(feature = "casos")]
+use crate::caminho::conta_chamada_da_nova;
 use crate::caminho::{Conta, caminho, chama_a_nova, conta_nova};
 use crate::celulas;
 use crate::fresta::ha_fresta;
@@ -36,6 +38,8 @@ use crate::uniao_exata;
 pub use crate::caminho::Caminho;
 #[cfg(feature = "casos")]
 pub use crate::caminho::com_caminho;
+#[cfg(feature = "casos")]
+pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
 
 /// Quantas peças o Juntar aceita de cada vez.
 pub const MAXIMO_DE_PECAS: usize = 80;
@@ -170,9 +174,15 @@ pub fn juntar(
     let inicio = Instant::now();
     match caminho() {
         Caminho::SoHoje => juntar_com(m, alvos, prazo, inicio, Conta::Hoje),
-        Caminho::SoNova => juntar_com(m, alvos, prazo, inicio, conta_nova()),
+        Caminho::SoNova => {
+            #[cfg(feature = "casos")]
+            conta_chamada_da_nova();
+            juntar_com(m, alvos, prazo, inicio, conta_nova())
+        }
         Caminho::HojeDepoisNova => match juntar_com(m, alvos, prazo, inicio, Conta::Hoje) {
             Err(erro) if chama_a_nova(&erro) => {
+                #[cfg(feature = "casos")]
+                conta_chamada_da_nova();
                 match juntar_com(m, alvos, prazo, inicio, conta_nova()) {
                     Ok(achado) => Ok(achado),
                     Err(ErroJuntar::Livre(ErroLivre::PrazoEstourado)) => {

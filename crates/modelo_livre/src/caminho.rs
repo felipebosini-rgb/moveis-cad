@@ -75,6 +75,30 @@ pub fn com_caminho<T>(c: Caminho, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+#[cfg(feature = "casos")]
+thread_local! {
+    /// Quantas vezes a conta nova foi chamada nesta thread (só os testes).
+    static CHAMADAS_DA_NOVA: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Zera o contador de chamadas da conta nova desta thread (só os testes).
+#[cfg(feature = "casos")]
+pub fn zerar_chamadas_da_nova() {
+    CHAMADAS_DA_NOVA.with(|c| c.set(0));
+}
+
+/// Quantas vezes a conta nova foi chamada nesta thread desde o último zerar (só os testes).
+#[cfg(feature = "casos")]
+pub fn chamadas_da_nova() -> u32 {
+    CHAMADAS_DA_NOVA.with(|c| c.get())
+}
+
+/// Conta uma chamada da conta nova nesta thread (só os testes).
+#[cfg(feature = "casos")]
+pub(crate) fn conta_chamada_da_nova() {
+    CHAMADAS_DA_NOVA.with(|c| c.set(c.get() + 1));
+}
+
 /// A conta nova, ou a de hoje no wasm (onde a nova não existe).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn conta_nova() -> Conta {

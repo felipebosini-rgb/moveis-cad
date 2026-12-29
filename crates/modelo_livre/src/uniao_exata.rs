@@ -57,6 +57,16 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         m.check_deadline()?;
         pecas.push(csg::solid_polys(m, *id)?);
     }
+    let (acumulado, prova) = unir_pecas(&pecas, &|| m.check_deadline())?;
+    trocar_pelo_grupo(m, ids, &acumulado).map(|grupo| (grupo, prova))
+}
+
+/// A conta da união, sem o modelo: as travas 1 a 3. Devolve os polígonos do resultado e a `Prova`. `relogio` confere o
+/// prazo (em `unir`, o do modelo); cada passo chama `relogio()?`.
+fn unir_pecas(
+    pecas: &[Vec<Poly>],
+    relogio: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<(Vec<Poly>, Prova)> {
     let referencia = pecas
         .first()
         .and_then(|p| p.first())
@@ -65,8 +75,8 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         .ok_or_else(|| anyhow!("peça sem polígono"))?;
 
     // Travas 1 e 2 nas peças de entrada: cada uma na própria malha, sem giro.
-    for peca in &pecas {
-        m.check_deadline()?;
+    for peca in pecas {
+        relogio()?;
         let propria = malha(
             peca,
             &mut HashMap::new(),
@@ -75,13 +85,13 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
             &mut Volta::new(),
         );
         conferir_status(&propria, "peça de entrada")?;
-        m.check_deadline()?;
+        relogio()?;
         if propria.has_self_intersections() {
             bail!("trava 1: uma peça de entrada tem autointerseção");
         }
     }
 
-    let grade = grade_de_vertices(&pecas);
+    let grade = grade_de_vertices(pecas);
     let mut acumulado: Vec<Poly> = pecas.first().cloned().unwrap_or_default();
     let mut q = DQuat::IDENTITY;
     let mut o = DVec3::ZERO;
@@ -92,7 +102,7 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
     let mut trechos = 0.0_f64;
 
     for peca in pecas.iter().skip(1) {
-        m.check_deadline()?;
+        relogio()?;
         let contato = contato_por_plano(&acumulado, peca);
         let mut refazer = acumulado_malha.is_none();
         if let Some((_, nova_q, nova_o)) = contato {
@@ -116,13 +126,13 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         conferir_status(&a, "montagem do acumulado")?;
         conferir_status(&b, "montagem da peça")?;
 
-        m.check_deadline()?;
+        relogio()?;
         let comum =
             a.boolean_with_engine_and_token(&b, OpType::Intersect, BooleanEngine::Exact, None);
         conferir_status(&comum, "interseção")?;
         trechos += comum.volume();
 
-        m.check_deadline()?;
+        relogio()?;
         let u = a.boolean_with_engine_and_token(&b, OpType::Add, BooleanEngine::Exact, None);
         conferir_status(&u, "união")?;
         acumulado = polys(&u, &origem, q, o, &volta, &grade)?;
@@ -130,7 +140,7 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
     }
 
     let final_malha = acumulado_malha.ok_or_else(|| anyhow!("união sem malha final"))?;
-    m.check_deadline()?;
+    relogio()?;
     // Sem a trava 1 no resultado: o ponto novo, arredondado para f64, deixa dois triângulos vizinhos se cruzarem em 1e-16 m
     // (medido no sorteio s4, par 6146, em união boa). As travas 3 a 6 conferem o resultado.
 
@@ -149,8 +159,7 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id]) -> anyhow::Result<(Id, Prova)> {
         euler: 2 - 2 * i64::from(final_malha.genus()),
         pontos: pontos_distintos(&acumulado),
     };
-    let grupo = trocar_pelo_grupo(m, ids, &acumulado)?;
-    Ok((grupo, prova))
+    Ok((acumulado, prova))
 }
 
 /// Travas 4, 5 e 6: o grupo depois da solda e da limpeza continua sendo a mesma peça. A trava 5 compara o volume da
@@ -896,3 +905,7 @@ mod testes {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "uniao_exata_defeitos.rs"]
+mod defeitos;

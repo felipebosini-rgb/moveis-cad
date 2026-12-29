@@ -301,11 +301,12 @@ impl Chapa {
             .collect()
     }
     /// Se algum [`Usinagem::Recorte`] não é simples (se cruza, ou não tem área), e por isso fica
-    /// fora de [`partes_poligonais`](Self::partes_poligonais). A vista de marcenaria não tapa linha
+    /// fora de [`partes_poligonais`](Self::partes_poligonais). Retângulo alinhado não conta, em
+    /// qualquer ordem de pontos. A vista de marcenaria não tapa linha
     /// atrás de peça com recorte assim (a aresta fica visível) e avisa.
     pub fn tem_recorte_ignorado(&self) -> bool {
         self.contornos_de_recorte()
-            .any(|c| !contorno_simples(&pontos_i64(c)))
+            .any(|c| retangulo_alinhado(c).is_none() && !contorno_simples(&pontos_i64(c)))
     }
 
     /// Os contornos de todos os recortes da chapa, na ordem.
@@ -336,11 +337,7 @@ impl Chapa {
             i64::from(self.largura.um()),
         );
         let mut contornos = vec![vec![[0, 0], [c, 0], [c, l], [0, l]]];
-        contornos.extend(
-            self.contornos_de_recorte()
-                .map(pontos_i64)
-                .filter(|p| contorno_simples(p)),
-        );
+        contornos.extend(self.contornos_de_recorte().filter_map(contorno_da_regiao));
         partes_da_regiao(&contornos, |d| d[0] && !d[1..].iter().any(|&x| x))
             .into_iter()
             .filter_map(|parte| {
@@ -514,6 +511,18 @@ fn retangulo_alinhado(contorno: &[Ponto2]) -> Option<[i32; 4]> {
     Some([x0, x1, y0, y1])
 }
 
+/// O contorno do recorte como entra na região: o retângulo alinhado (em qualquer ordem de pontos)
+/// sai em volta anti-horária; o contorno simples sai como veio; o resto não entra (`None`).
+fn contorno_da_regiao(contorno: &[Ponto2]) -> Option<Vec<[i64; 2]>> {
+    if let Some([x0, x1, y0, y1]) = retangulo_alinhado(contorno) {
+        let (x0, x1) = (i64::from(x0), i64::from(x1));
+        let (y0, y1) = (i64::from(y0), i64::from(y1));
+        return Some(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    }
+    let pontos = pontos_i64(contorno);
+    contorno_simples(&pontos).then_some(pontos)
+}
+
 /// O retângulo recortado à chapa `[0, comprimento] × [0, largura]`; `None` se não sobra área.
 fn recortado_na_chapa(r: [i32; 4], comprimento: i32, largura: i32) -> Option<[i32; 4]> {
     let x0 = r[0].max(0);
@@ -636,6 +645,42 @@ mod testes {
             ])],
         );
         assert_eq!(partes_mm(&c).len(), 2);
+    }
+
+    #[test]
+    fn retangulo_com_pontos_em_ordem_cruzada_entra_na_regiao_e_nao_e_ignorado() {
+        // Retângulo de 200 × 100 mm com os pontos em ordem cruzada (o contorno se cruza, mas é
+        // retângulo alinhado), e um losango de 100 mm de diagonal fora dele, na mesma chapa.
+        let gravata = recorte(&[
+            (100.0, 100.0),
+            (300.0, 200.0),
+            (300.0, 100.0),
+            (100.0, 200.0),
+        ]);
+        let losango = recorte(&[
+            (500.0, 250.0),
+            (550.0, 300.0),
+            (500.0, 350.0),
+            (450.0, 300.0),
+        ]);
+        let c = chapa(600.0, 400.0, vec![gravata, losango]);
+        assert!(!c.tem_recorte_ignorado());
+        let area_das_partes: f64 = c
+            .partes_poligonais()
+            .iter()
+            .map(|p| {
+                let n = p.len();
+                let dobro: f64 = (0..n)
+                    .map(|i| {
+                        let (a, b) = (&p[i], &p[(i + 1) % n]);
+                        a.x.mm() * b.y.mm() - b.x.mm() * a.y.mm()
+                    })
+                    .sum();
+                dobro.abs() / 2.0
+            })
+            .sum();
+        // 240 000 mm² da chapa, menos 20 000 do retângulo e 5 000 do losango.
+        assert!((area_das_partes - 215_000.0).abs() < 1e-3);
     }
 
     #[test]

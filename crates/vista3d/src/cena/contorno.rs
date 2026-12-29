@@ -406,9 +406,8 @@ fn cruz_um(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 {
         - (i128::from(b[1]) - ay) * (i128::from(c[0]) - ax)
 }
 
-/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato). Só os testes usam: a junção de partes
-/// usa [`sobre_o_trecho_com_folga`].
-#[cfg(test)]
+/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato). A junção de partes usa esta; a folga
+/// de 2 µm é só da montagem ([`sobre_o_trecho_com_folga`]).
 pub(super) fn sobre_o_trecho(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
     if cruz_um(a, b, v) != 0 {
         return false;
@@ -446,8 +445,10 @@ pub(super) fn sobre_o_trecho_com_folga(v: [i64; 2], a: [i64; 2], b: [i64; 2]) ->
 }
 
 /// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas
-/// (com a folga de 2 µm de [`sobre_o_trecho_com_folga`]), inseridos na ordem da aresta: a junção
-/// fica com os mesmos vértices dos dois lados. Entra o próprio ponto da vizinha, não a projeção.
+/// (exatamente, por [`sobre_o_trecho`]), inseridos na ordem da aresta: a junção fica com os mesmos
+/// vértices dos dois lados. Entra o próprio ponto da vizinha, não a projeção. Sem folga: as
+/// junções de `partes_da_regiao` são horizontais e exatas em y, e uma folga deixava entrar ponto
+/// 1 µm fora da ponta, o que abria a malha.
 pub(super) fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> Vec<[i64; 2]> {
     let p = &poligonos[i];
     let n = p.len();
@@ -460,7 +461,7 @@ pub(super) fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> 
             .enumerate()
             .filter(|(j, _)| *j != i)
             .flat_map(|(_, q)| q.iter().copied())
-            .filter(|v| *v != a && *v != b && sobre_o_trecho_com_folga(*v, a, b))
+            .filter(|v| *v != a && *v != b && sobre_o_trecho(*v, a, b))
             .collect();
         // Na ordem de a para b (produto escalar com `b - a`).
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);

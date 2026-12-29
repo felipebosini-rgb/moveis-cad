@@ -2639,18 +2639,46 @@ fn quina_so_quando_o_contorno_gira_dez_graus_ou_mais() {
 }
 
 #[test]
-fn vertice_da_vizinha_1_micrometro_fora_da_aresta_entra_na_aresta() {
+fn vertice_da_vizinha_fora_da_aresta_por_1_micrometro_nao_entra_na_aresta() {
     use super::contorno::com_vertices_das_outras;
-    // A aresta direita de `i` vai de (1000, 0) a (1000, 1000) µm. Um vértice da outra parte está
-    // 1 µm fora dela, em (1001, 500): a junção arredondada faz isso. Tem de entrar na aresta, com
-    // o mesmo ponto da vizinha, para as duas partes terem os mesmos vértices na junção.
-    let i = vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
-    let j = vec![[1001, 500], [5000, 500], [5000, 600]];
-    let poligonos = vec![i, j];
+    // Parte 0: quadrado de 1000 µm. Parte 1: a aresta de baixo vai até x = 1001 µm, 1 µm além da
+    // quina (1000, 1000) da parte 0, então a ponta fica fora do trecho da parte 0 e não entra.
+    let parte0 = vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+    let parte1 = vec![[0, 1000], [1001, 1000], [1001, 2000], [0, 2000]];
+    let poligonos = vec![parte0.clone(), parte1.clone()];
+    assert_eq!(com_vertices_das_outras(0, &poligonos), parte0);
+    // A parte 1 ganha o vértice (1000, 1000) da parte 0, que cai exatamente sobre a sua aresta de
+    // baixo, de (0, 1000) a (1001, 1000).
     assert_eq!(
-        com_vertices_das_outras(0, &poligonos),
-        vec![[0, 0], [1000, 0], [1001, 500], [1000, 1000], [0, 1000]]
+        com_vertices_das_outras(1, &poligonos),
+        vec![
+            [0, 1000],
+            [1000, 1000],
+            [1001, 1000],
+            [1001, 2000],
+            [0, 2000]
+        ]
     );
+}
+
+#[test]
+fn partes_com_junta_de_1_micrometro_fecham_a_malha() {
+    // A mesma junta de 1 µm, agora na malha: a parte 1 tem a aresta de baixo 1 µm mais comprida
+    // que a de cima da parte 0. A malha das duas partes fecha: nenhuma aresta de triângulo fica
+    // solta, nem sobra.
+    use super::malha::EixoLocal;
+    let parte0 = vec![[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+    let parte1 = vec![[0, 1000], [1001, 1000], [1001, 2000], [0, 2000]];
+    let (m, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &modelo::Transformacao::identidade(),
+        2.0,
+        2.0,
+        18.0,
+        &[parte0, parte1],
+        [200, 200, 200, 255],
+        EixoLocal::X,
+    );
+    assert!(fechada(&m));
 }
 
 /// O material cinza de sRGB 0,5 (como o leitor de .skp e o glTF o entregam) aparece como 128 na

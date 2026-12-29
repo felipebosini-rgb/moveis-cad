@@ -360,6 +360,28 @@ fn dentro_do_poligono(p: &[Pt], q: Pt) -> bool {
     dentro
 }
 
+/// Distância, em µm, de `q` ao trecho de `a` a `b`.
+fn distancia_ao_trecho(q: Pt, a: Pt, b: Pt) -> f64 {
+    let (px, py) = (q[0] as f64, q[1] as f64);
+    let (ax, ay) = (a[0] as f64, a[1] as f64);
+    let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 == 0.0 {
+        0.0
+    } else {
+        (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+    };
+    ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
+}
+
+/// Se `q` está a menos de `limite` µm de alguma aresta de algum contorno.
+fn perto_de_alguma_aresta(contornos: &[Vec<Pt>], q: Pt, limite: f64) -> bool {
+    contornos.iter().any(|c| {
+        let n = c.len();
+        (0..n).any(|i| distancia_ao_trecho(q, c[i], c[(i + 1) % n]) < limite)
+    })
+}
+
 #[test]
 fn propriedade_com_300_casos_de_semente_fixa() {
     let lado = 800_000i64;
@@ -378,12 +400,23 @@ fn propriedade_com_300_casos_de_semente_fixa() {
             );
         }
         let mut contagem = 0usize;
+        let mut validos = 0usize;
         for _ in 0..2000 {
             let q = [g.entre(0, lado), g.entre(0, lado)];
-            if !estrelas.iter().any(|e| dentro_do_poligono(e, q)) {
+            // Ponto a menos de 2 µm de uma aresta fica fora: do contorno da chapa e dos recortes, e
+            // dos cortes entre as partes (um ponto sobre um corte não está em parte nenhuma, pelo
+            // teste estrito abaixo). O arredondamento ao µm põe a aresta até 1 µm do lugar.
+            if perto_de_alguma_aresta(&contornos, q, 2.0) || perto_de_alguma_aresta(&partes, q, 2.0)
+            {
+                continue;
+            }
+            validos += 1;
+            // Dentro da região: na chapa e fora de todas as estrelas. Então está em exatamente uma
+            // parte; fora dela, em nenhuma.
+            let dentro_da_regiao = !estrelas.iter().any(|e| dentro_do_poligono(e, q));
+            if dentro_da_regiao {
                 contagem += 1;
             }
-            // Nenhum ponto da amostra cai em duas partes (interior de cada uma).
             let nas_partes = partes
                 .iter()
                 .filter(|p| {
@@ -391,10 +424,14 @@ fn propriedade_com_300_casos_de_semente_fixa() {
                     (0..n).all(|i| cruz(p[i], p[(i + 1) % n], q) > 0)
                 })
                 .count();
-            assert!(nas_partes <= 1, "caso {caso}: ponto em {nas_partes} partes");
+            assert_eq!(
+                nas_partes,
+                usize::from(dentro_da_regiao),
+                "caso {caso}: ponto {q:?} em {nas_partes} partes"
+            );
         }
         let area_partes = partes.iter().map(|p| dobro(p)).sum::<i128>() as f64 / 2.0;
-        let area_amostra = contagem as f64 / 2000.0 * area_chapa;
+        let area_amostra = contagem as f64 / validos as f64 * area_chapa;
         assert!(
             (area_partes - area_amostra).abs() <= 0.03 * area_chapa,
             "caso {caso}: partes {area_partes} x amostra {area_amostra}"
@@ -464,21 +501,21 @@ fn contorno_simples_aceita_triangulo_e_l_e_recusa_gravata_pico_e_reta() {
     assert!(!contorno_simples(&[[0, 0], [0, 0], [1000, 0]]));
 }
 
-/// A chapa de 800 mm e os quatro recortes de canto (quarto de círculo de 400 mm, 54 lados cada).
-/// Contorno 0 é a chapa; 1 a 4 são os recortes. A peça é a chapa menos os recortes.
+/// A chapa de 800 mm e os quatro recortes de canto. O arco de cada um é de 400 mm, centrado no
+/// meio da chapa (400, 400), com 54 lados; o canto mais o arco dá o recorte. Contorno 0 é a chapa;
+/// 1 a 4 são os recortes. A peça é o disco de 400 mm no meio, menos os recortes.
 fn chapa_com_quatro_cantos() -> Vec<Vec<Pt>> {
-    let r = 400_000.0;
-    let canto = |cx: f64, cy: f64, ini: f64, fim: f64| {
-        let mut p = vec![[cx as i64, cy as i64]];
-        p.extend(arco(cx, cy, r, ini, fim, 54));
+    let canto = |cx: i64, cy: i64, ini: f64, fim: f64| {
+        let mut p = vec![[cx, cy]];
+        p.extend(arco(400_000.0, 400_000.0, 400_000.0, ini, fim, 54));
         p
     };
     vec![
         quadrado(0, 0, 800_000, 800_000),
-        canto(0.0, 0.0, 0.0, 90.0),
-        canto(800_000.0, 0.0, 180.0, 90.0),
-        canto(800_000.0, 800_000.0, 270.0, 180.0),
-        canto(0.0, 800_000.0, 0.0, -90.0),
+        canto(0, 0, 270.0, 180.0),
+        canto(800_000, 0, 270.0, 360.0),
+        canto(800_000, 800_000, 0.0, 90.0),
+        canto(0, 800_000, 90.0, 180.0),
     ]
 }
 
@@ -497,18 +534,11 @@ fn linhas_quadrado_sem_recorte_sao_4() {
 fn linhas_disco_de_216_lados_pelos_quatro_cantos_sao_216() {
     let linhas = linhas_da_regiao(&chapa_com_quatro_cantos(), dentro_sem_recortes);
     assert_eq!(linhas.len(), 216);
-    // Todo trecho é corda de um dos quatro arcos de 400 mm: o meio dele fica a ~400 mm de um canto.
-    let cantos = [
-        (0.0, 0.0),
-        (800_000.0, 0.0),
-        (800_000.0, 800_000.0),
-        (0.0, 800_000.0),
-    ];
+    // Todo vértice do resultado está a 400 mm do meio da chapa, com 1 µm de folga do arredondamento.
     assert!(linhas.iter().all(|&(p, q)| {
-        let m = ((p[0] + q[0]) as f64 / 2.0, (p[1] + q[1]) as f64 / 2.0);
-        cantos.iter().any(|c| {
-            let d = ((m.0 - c.0).powi(2) + (m.1 - c.1).powi(2)).sqrt();
-            (399_000.0..=401_000.0).contains(&d)
+        [p, q].iter().all(|v| {
+            let d = ((v[0] - 400_000) as f64).hypot((v[1] - 400_000) as f64);
+            (d - 400_000.0).abs() <= 1.0
         })
     }));
 }

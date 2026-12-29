@@ -27,7 +27,13 @@ use crate::caminho::conta_chamada_da_nova;
 use crate::caminho::{
     Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, falha_na_cor,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::caminho::{
+    aplicar_ganchos, contagem_da_thread, ganchos_da_nova, somar_segundas_sem_cor,
+};
 use crate::celulas;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::conta_separada::{self, Falha};
 use crate::fresta::ha_fresta;
 use crate::grupos::GruposDoUsuario;
 use crate::peca_fechada::{self, DefeitoDaPeca, area_pelo_contorno};
@@ -44,8 +50,12 @@ pub use crate::caminho::com_caminho;
 pub use crate::caminho::com_falha_na_cor;
 #[cfg(feature = "casos")]
 pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
+#[cfg(all(feature = "casos", not(target_arch = "wasm32")))]
+pub use crate::caminho::{com_demora_na_nova, com_panico_na_nova};
 #[cfg(feature = "casos")]
 pub use crate::caminho::{segundas_sem_cor, zerar_segundas_sem_cor};
+#[cfg(all(feature = "casos", not(target_arch = "wasm32")))]
+pub use crate::conta_separada::{threads_criadas_da_nova, threads_vivas_da_nova};
 
 /// Quantas peças o Juntar aceita de cada vez.
 pub const MAXIMO_DE_PECAS: usize = 80;
@@ -183,13 +193,13 @@ pub fn juntar(
         Caminho::SoNova => {
             #[cfg(feature = "casos")]
             conta_chamada_da_nova();
-            juntar_com(m, alvos, prazo, inicio, conta_nova())
+            juntar_na_nova(m, alvos, prazo, inicio)
         }
         Caminho::HojeDepoisNova => match juntar_com(m, alvos, prazo, inicio, Conta::Hoje) {
             Err(erro) if chama_a_nova(&erro) => {
                 #[cfg(feature = "casos")]
                 conta_chamada_da_nova();
-                match juntar_com(m, alvos, prazo, inicio, conta_nova()) {
+                match juntar_na_nova(m, alvos, prazo, inicio) {
                     Ok(achado) => Ok(achado),
                     Err(ErroJuntar::Livre(ErroLivre::PrazoEstourado)) => {
                         Err(ErroJuntar::Livre(ErroLivre::PrazoEstourado))
@@ -200,6 +210,50 @@ pub fn juntar(
             resultado => resultado,
         },
     }
+}
+
+/// A conta nova numa thread própria, com o prazo que resta (contrato 4a). Quando o prazo acaba, a recusa volta na hora e
+/// o modelo fica como estava. O modelo só muda se a conta nova der Ok; ela trabalha numa cópia.
+#[cfg(not(target_arch = "wasm32"))]
+fn juntar_na_nova(
+    m: &mut ModeloLivre,
+    alvos: &[AlvoRef],
+    prazo: Option<Duration>,
+    inicio: Instant,
+) -> Result<Juntado, ErroJuntar> {
+    let mut copia = m.clone();
+    let alvos_da_thread = alvos.to_vec();
+    let ganchos = ganchos_da_nova();
+    let restante = resta(prazo, inicio)?;
+    let feito = conta_separada::em_separado(restante, move || {
+        aplicar_ganchos(ganchos);
+        let r = juntar_com(&mut copia, &alvos_da_thread, prazo, inicio, conta_nova());
+        (r, copia, contagem_da_thread())
+    });
+    match feito {
+        Ok((resultado, copia, segundas)) => {
+            somar_segundas_sem_cor(segundas);
+            if resultado.is_ok() {
+                *m = copia;
+            }
+            resultado
+        }
+        Err(Falha::Prazo) => Err(ErroJuntar::Livre(ErroLivre::PrazoEstourado)),
+        Err(Falha::Quebrou(causa)) => Err(ErroJuntar::Livre(ErroLivre::Interno(format!(
+            "a conta nova quebrou por dentro: {causa}"
+        )))),
+    }
+}
+
+/// No wasm a conta nova não existe: `juntar_com` com a de hoje.
+#[cfg(target_arch = "wasm32")]
+fn juntar_na_nova(
+    m: &mut ModeloLivre,
+    alvos: &[AlvoRef],
+    prazo: Option<Duration>,
+    inicio: Instant,
+) -> Result<Juntado, ErroJuntar> {
+    juntar_com(m, alvos, prazo, inicio, conta_nova())
 }
 
 /// O corpo do Juntar, com a conta escolhida. `inicio` é o do `juntar`: o prazo vale para as duas contas.

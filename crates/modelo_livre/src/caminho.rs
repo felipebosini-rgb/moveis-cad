@@ -205,6 +205,120 @@ pub(crate) fn chama_a_nova(erro: &ErroJuntar) -> bool {
     }
 }
 
+/// Os ganchos desta thread, levados à thread da conta nova (que não os enxerga sozinha).
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Ganchos {
+    falha_na_cor: bool,
+    panico: bool,
+    demora: Option<std::time::Duration>,
+}
+
+#[cfg(feature = "casos")]
+thread_local! {
+    /// Se a conta nova deve entrar em pânico nesta thread (só os testes; ver `com_panico_na_nova`).
+    static PANICO_NA_NOVA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Quanto a conta nova dorme no começo nesta thread (só os testes; ver `com_demora_na_nova`).
+    static DEMORA_NA_NOVA: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Põe a conta nova em pânico nesta thread, roda `f` e devolve o que ele der, mesmo se `f` entrar em pânico (só os
+/// testes).
+#[cfg(feature = "casos")]
+pub fn com_panico_na_nova<T>(f: impl FnOnce() -> T) -> T {
+    struct Restaura(bool);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            PANICO_NA_NOVA.with(|x| x.set(self.0));
+        }
+    }
+    let anterior = PANICO_NA_NOVA.with(|x| x.replace(true));
+    let _guarda = Restaura(anterior);
+    f()
+}
+
+/// Põe uma demora de `d` no começo da conta nova desta thread, sem olhar o prazo; roda `f` e devolve o que ele der (só
+/// os testes).
+#[cfg(feature = "casos")]
+pub fn com_demora_na_nova<T>(d: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    struct Restaura(Option<std::time::Duration>);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            DEMORA_NA_NOVA.with(|x| x.set(self.0));
+        }
+    }
+    let anterior = DEMORA_NA_NOVA.with(|x| x.replace(Some(d)));
+    let _guarda = Restaura(anterior);
+    f()
+}
+
+/// Os ganchos que valem nesta thread, para levar à thread da conta nova.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "casos")]
+pub(crate) fn ganchos_da_nova() -> Ganchos {
+    Ganchos {
+        falha_na_cor: falha_na_cor(),
+        panico: PANICO_NA_NOVA.with(|x| x.get()),
+        demora: DEMORA_NA_NOVA.with(|x| x.get()),
+    }
+}
+
+/// No programa, não há ganchos.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "casos"))]
+pub(crate) fn ganchos_da_nova() -> Ganchos {
+    Ganchos {
+        falha_na_cor: false,
+        panico: false,
+        demora: None,
+    }
+}
+
+/// Põe os ganchos na thread da conta nova; antes da conta, dorme a demora e entra em pânico se for o caso (só os testes).
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "casos")]
+pub(crate) fn aplicar_ganchos(g: Ganchos) {
+    FALHA_NA_COR.with(|x| x.set(g.falha_na_cor));
+    if let Some(d) = g.demora {
+        std::thread::sleep(d);
+    }
+    if g.panico {
+        panic!("pânico de teste na conta nova");
+    }
+}
+
+/// No programa, nada a aplicar.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "casos"))]
+pub(crate) fn aplicar_ganchos(_g: Ganchos) {}
+
+/// Quantas segundas tentativas, sem a cor, rodaram nesta thread (para somar na thread de quem pediu).
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "casos")]
+pub(crate) fn contagem_da_thread() -> u32 {
+    SEGUNDAS_SEM_COR.with(|c| c.get())
+}
+
+/// No programa, não há contagem.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "casos"))]
+pub(crate) fn contagem_da_thread() -> u32 {
+    0
+}
+
+/// Soma `n` segundas tentativas à contagem desta thread (só os testes).
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "casos")]
+pub(crate) fn somar_segundas_sem_cor(n: u32) {
+    SEGUNDAS_SEM_COR.with(|c| c.set(c.get() + n));
+}
+
+/// No programa, não há contagem.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "casos"))]
+pub(crate) fn somar_segundas_sem_cor(_n: u32) {}
+
 #[cfg(test)]
 mod testes {
     use std::panic::{AssertUnwindSafe, catch_unwind};

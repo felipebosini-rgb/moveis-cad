@@ -26,6 +26,9 @@ mod caminho;
 #[cfg(feature = "casos")]
 pub mod casos;
 mod celulas;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+mod conta_separada;
 pub mod contorno_da_placa;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "casos"), allow(dead_code))]

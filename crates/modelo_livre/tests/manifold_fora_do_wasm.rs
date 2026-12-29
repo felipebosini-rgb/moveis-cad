@@ -1,7 +1,7 @@
 //! A biblioteca manifold-rust só entra fora do wasm: o bloco `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`
-//! do `Cargo.toml` do modelo_livre. O `cargo check` de wasm não acusaria a mudança, porque, se a linha saísse dali, a
-//! biblioteca simplesmente não seria compilada no wasm e nenhum erro apareceria. Este teste lê o `Cargo.toml` como texto
-//! (sem pacote novo) e confere que a linha `manifold-rust` está nessa seção, e só nela.
+//! do `Cargo.toml` do modelo_livre. O `cargo check` de wasm não acusaria se ela fosse para `[dependencies]`: é Rust puro,
+//! compilaria no iPad sem erro e só o deixaria maior. Este teste lê o `Cargo.toml` como texto e confere que a linha
+//! `manifold-rust` está nessa seção, e só nela.
 
 const SECAO_FORA_DO_WASM: &str = "[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]";
 

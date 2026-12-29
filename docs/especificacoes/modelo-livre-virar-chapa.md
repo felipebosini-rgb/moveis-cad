@@ -27,7 +27,9 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 ## Material e pintura
 
 - Sugestão: o material do projeto que pintou a peça, se é chapa e a espessura bate, mesmo que esteja "a definir" (nesse caso, a janela avisa). Senão, provisório: "Desenho · <material> · <espessura> mm (a definir)", ou "Desenho · Sem material · <espessura> mm (a definir)" quando não há pintura ou o material pintado não existe mais no projeto.
-- Trocar: as setas andam entre "Sugestão" e os materiais do projeto que servem (chapa, sem "a definir", espessura dentro da folga), por nome, sem diferença de maiúscula.
+- Trocar: as setas andam entre "Sugestão", os materiais do projeto que servem (chapa, sem "a definir", espessura dentro da folga) e as chapas do catálogo da empresa que servem e que o projeto ainda não tem. Por nome, sem diferença de maiúscula; empate pelo projeto antes do catálogo. A do catálogo mostra "do catálogo" ao lado do nome (ex.: "Cinza 18 · do catálogo"). A sugestão inicial não muda.
+- Chapa do catálogo: a cópia só entra no projeto ao virar a chapa, no mesmo passo. Se o código sumiu do catálogo, ou a espessura ou o veio mudaram desde a janela, a virada recusa com "Mudou" e nada grava.
+- Sem opção: se a peça está provisória e nem o projeto nem o catálogo têm chapa da espessura dela, a linha do material avisa "Nenhuma chapa de <espessura> mm no projeto nem no catálogo".
 - Chapa com material "a definir" trava o pedido de corte com FB026 até o material ser escolhido. A janela avisa.
 - Ao virar, cada material provisório vira material novo do projeto, com a cor, a textura e a aparência do material pintado. Um provisório igual já existente é reaproveitado.
 - Pintura que se perde: face com material diferente do da chapa, ou pintada com material que não existe mais no projeto. A janela avisa "Parte da pintura desta peça se perde na chapa." e o rodapé conta as peças marcadas nessa situação.

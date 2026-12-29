@@ -15,7 +15,7 @@
 //! - [`conferidor`]: lê o G-code como a máquina leria e prova que ele faz a trajetória (não gera nada).
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
-//! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`plano_corte`]: plano de corte (dois cálculos, fica o de menos chapas) e o `plano.pdf` (módulo interno `plano_pdf`).
 //! - [`segundo_plano`] (interno): o segundo cálculo do plano de corte com `bin-packing`, que só fica se gastar menos chapas.
 //! - [`conferencia_do_plano`]: confere o plano de corte pronto, sem usar o código que o calculou.
 //! - [`nesting`] (interno): arranjo livre das peças na chapa, com a fresa de contorno e a folga.

@@ -1,0 +1,126 @@
+// Painel "Chapa livre" da bandeja direita: a chapa de um móvel sem receita. Mostra o título, as
+// medidas, o material (a lista, com as de outra espessura depois de um rótulo), o veio e "Girar
+// veio". Cada botão só devolve o número da sua ação; o que ele faz é decidido em `chapa_livre_ui.rs`
+// e no pacote `editor`.
+
+import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { BotaoPequeno } from "movel.slint";
+import { OpcaoPecaUi, OpcaoDeMaterial, AvisoAmbar } from "peca.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export global ChapaLivreUi {
+    in property <bool> ativo: false;
+    in property <string> titulo;
+    in property <string> medidas;
+    in property <string> material-atual;
+    in property <string> aviso-a-definir;
+    in property <[OpcaoPecaUi]> materiais;
+    // A posição da primeira opção de outra espessura na lista (-1 quando não há nenhuma).
+    in property <int> indice-outras: -1;
+    in property <string> veio;
+    in property <bool> pode-girar: false;
+    in property <string> erro;
+    in property <string> aviso;
+
+    // O índice da opção na lista `materiais`, e o pedido de girar o veio.
+    callback material(int);
+    callback girar-veio();
+}
+
+export component PainelDaChapaLivre inherits Rectangle {
+    height: conteudo.preferred-height;
+    conteudo := VerticalLayout {
+        Secao {
+            espacamento: 10px;
+            RotuloGrupo { text: "CHAPA LIVRE"; letter-spacing: 0.96px; }
+            Text {
+                text: ChapaLivreUi.titulo;
+                font-family: Paleta.titulo;
+                font-weight: 600;
+                font-size: 18px;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            if ChapaLivreUi.medidas != "": Text {
+                text: ChapaLivreUi.medidas;
+                font-family: Paleta.mono;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if ChapaLivreUi.aviso-a-definir != "": AvisoAmbar { texto: ChapaLivreUi.aviso-a-definir; }
+
+            // Material: o atual em cima, a lista embaixo.
+            Text {
+                text: "Material";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+            }
+            if ChapaLivreUi.material-atual != "": Text {
+                text: ChapaLivreUi.material-atual;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                font-weight: 500;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            // Mais de 8 materiais rolam dentro de 260 px.
+            ScrollView {
+                height: min(260px, lista.preferred-height);
+                lista := VerticalLayout {
+                    spacing: 4px;
+                    for opcao[i] in ChapaLivreUi.materiais: VerticalLayout {
+                        spacing: 4px;
+                        if i == ChapaLivreUi.indice-outras: Text {
+                            text: "Outra espessura";
+                            font-family: Paleta.sans;
+                            font-size: 11px;
+                            color: Paleta.rotulo;
+                        }
+                        OpcaoDeMaterial {
+                            opcao: opcao;
+                            clicado => { ChapaLivreUi.material(i); }
+                        }
+                    }
+                }
+            }
+
+            // Veio: só leitura, com o botão de girar.
+            if ChapaLivreUi.veio != "": Text {
+                text: ChapaLivreUi.veio;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                BotaoPequeno {
+                    texto: "Girar veio";
+                    habilitado: ChapaLivreUi.pode-girar;
+                    clicado => { ChapaLivreUi.girar-veio(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if ChapaLivreUi.erro != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #c98b7e;
+                background: #fbeeea;
+                height: erro-txt.preferred-height + 14px;
+                erro-txt := Text {
+                    x: 10px;
+                    y: 7px;
+                    width: parent.width - 20px;
+                    text: ChapaLivreUi.erro;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: #8a2d1c;
+                    wrap: word-wrap;
+                }
+            }
+            if ChapaLivreUi.aviso != "": AvisoAmbar { texto: ChapaLivreUi.aviso; }
+        }
+    }
+}

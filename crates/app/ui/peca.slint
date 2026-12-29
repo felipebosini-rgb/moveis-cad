@@ -120,7 +120,7 @@ component CampoDaPeca inherits VerticalLayout {
     }
 }
 
-component OpcaoDeMaterial inherits Rectangle {
+export component OpcaoDeMaterial inherits Rectangle {
     in property <OpcaoPecaUi> opcao;
     callback clicado();
     height: 28px;
@@ -158,7 +158,7 @@ component OpcaoDeMaterial inherits Rectangle {
     }
 }
 
-component AvisoAmbar inherits Rectangle {
+export component AvisoAmbar inherits Rectangle {
     in property <string> texto;
     border-radius: 6px;
     border-width: 1px;

@@ -46,6 +46,7 @@ mod carimbo_disco;
 mod catalogo_ui;
 mod centralizacao_janela;
 mod ceu_ui;
+mod chapa_livre_ui;
 #[cfg(test)]
 mod codigos_sistema_teste;
 mod completar_ui;
@@ -264,6 +265,9 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Chapa livre" da bandeja direita (E1).
+    #[allow(dead_code)] // até a B2 da E1 ligar o painel na bandeja
+    chapa_livre: chapa_livre_ui::EstadoDaChapaLivre,
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
@@ -1968,6 +1972,7 @@ fn main() {
         },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        chapa_livre: chapa_livre_ui::EstadoDaChapaLivre::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
         vista_corte: vista_corte_ui::EstadoDaVistaCorte::default(),

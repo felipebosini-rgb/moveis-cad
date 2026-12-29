@@ -720,7 +720,7 @@ fn gancho_de_teste(app: &Janela, e: &mut Estado, modo: &str) {
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::*;
     use editor::Modificadores;
     use fabricacao::{pecas_do_projeto, perfis_de_fabrica, verificar};
@@ -729,7 +729,7 @@ mod testes {
     use modelo_livre::{DVec3, ModeloLivre, desenho, para_geometria, puxar};
     use vista3d::ReferenciaObjeto;
 
-    fn chapa(nome: &str, codigo: &str, espessura_mm: f64, tem_veio: bool) -> Material {
+    pub(crate) fn chapa(nome: &str, codigo: &str, espessura_mm: f64, tem_veio: bool) -> Material {
         Material {
             nome: nome.into(),
             codigo: codigo.into(),
@@ -748,7 +748,7 @@ mod testes {
         }
     }
 
-    fn projeto_com(materiais: Vec<Material>) -> (Projeto, Vec<Id<Material>>) {
+    pub(crate) fn projeto_com(materiais: Vec<Material>) -> (Projeto, Vec<Id<Material>>) {
         let mut p = Projeto::novo("Teste");
         let (ids, _) = p
             .transacao("materiais", |tx| {
@@ -786,7 +786,7 @@ mod testes {
     }
 
     /// O desenho com uma caixa por posição de `xs` (em mm); pintado com `mat` se houver.
-    fn desenho_com(xs: &[f64], mat: Option<Id<Material>>) -> ModeloLivre {
+    pub(crate) fn desenho_com(xs: &[f64], mat: Option<Id<Material>>) -> ModeloLivre {
         let mut m = ModeloLivre::novo();
         for &x in xs {
             caixa_em(&mut m, x);
@@ -807,7 +807,7 @@ mod testes {
 
     /// A sessão do projeto `p` com o desenho `m` numa sala de 850 mm. Com `movel_livre`, também um móvel livre
     /// (sem receita) na mesma sala. Devolve a sessão, o objeto e o móvel livre.
-    fn sessao_do_desenho(
+    pub(crate) fn sessao_do_desenho(
         mut p: Projeto,
         m: &ModeloLivre,
         movel_livre: bool,
@@ -860,7 +860,7 @@ mod testes {
     }
 
     /// Entra no modo de edição do objeto (sem escolha) e abre a janela sobre o desenho inteiro.
-    fn abrir_no_modo(s: &mut Sessao, objeto: Id<ObjetoLivre>) -> EstadoDeVirarChapa {
+    pub(crate) fn abrir_no_modo(s: &mut Sessao, objeto: Id<ObjetoLivre>) -> EstadoDeVirarChapa {
         s.entrar_na_edicao_livre(objeto).expect("entra");
         let mut e = EstadoDeVirarChapa::default();
         e.abrir(s).expect("abre");

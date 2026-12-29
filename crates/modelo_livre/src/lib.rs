@@ -6,6 +6,7 @@
 //! - `seguro`: `ModeloLivre`, a única porta de alteração (`operar`), com checagens, desfazer e prazo.
 //! - `peca_fechada`: conferência de peça fechada (volume e faces viradas para dentro). Só a conta, sem tela.
 //! - `juntar`: une de 2 a 80 peças fechadas numa só, ou recusa com o motivo (etapa 2E, PR 4). Só a conta, sem tela.
+//! - `uniao_exata`: a união do Juntar para curvas e furos (biblioteca manifold-rust). Por enquanto só os testes a usam.
 //! - `pintar`: pinta faces com um material do projeto, guardado na tabela de materiais (etapa 2E, P7a). Só o modelo; sem tela.
 //! - `veio`: o veio da face pintada, em mm: onde a foto do material cai em cada face (etapa 2E, P8a). Só a conta; sem tela.
 //! - `placa`: cada peça do desenho como chapa (V1a): medidas, pintura e veio, ou o motivo de não ser placa. Só a conta.
@@ -37,6 +38,9 @@ mod placa_curva;
 pub mod puxar;
 pub mod seguro;
 pub mod transformar;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "casos"), allow(dead_code))]
+mod uniao_exata;
 pub mod unidades;
 mod veio;
 

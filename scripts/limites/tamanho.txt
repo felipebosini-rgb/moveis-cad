@@ -125,7 +125,7 @@
 665	crates/modelo/src/erro.rs::fmt
 3993	crates/modelo/src/validacao.rs
 251	crates/modelo/src/validacao.rs::regra
-239	crates/modelo_livre/src/juntar.rs::juntar
+239	crates/modelo_livre/src/juntar.rs::juntar_com
 2437	crates/modelo_livre/src/puxar.rs
 381	crates/modelo_livre/src/puxar.rs::aplicar
 244	crates/modelo_livre/src/puxar.rs::fundir

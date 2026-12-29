@@ -82,7 +82,8 @@ SOZINHOS = {
     ("leitor_skp", "acompanhamento"), ("leitor_skp", "cancelamento"),
     ("leitor_skp", "descompressao"), ("leitor_skp", "protecao"),
     ("modelo_livre", "copiar"), ("modelo_livre", "correcoes"), ("modelo_livre", "dobra"),
-    ("modelo_livre", "juntar"), ("modelo_livre", "peca_fechada"), ("modelo_livre", "puxar"),
+    ("modelo_livre", "juntar"), ("modelo_livre", "juntar_curvas"), ("modelo_livre", "juntar_defeitos"), ("modelo_livre", "juntar_prazo"),
+    ("modelo_livre", "peca_fechada"), ("modelo_livre", "puxar"),
     ("vista_corte", "corte"),
 }
 PESADOS = (

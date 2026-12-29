@@ -26,12 +26,11 @@ use crate::alvos::AlvoRef;
 #[cfg(feature = "casos")]
 use crate::caminho::conta_chamada_da_nova;
 use crate::caminho::{
-    Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, falha_na_cor,
+    Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, conta_sumida_conferida,
+    falha_na_cor,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::caminho::{
-    aplicar_ganchos, contagem_da_thread, ganchos_da_nova, somar_segundas_sem_cor,
-};
+use crate::caminho::{aplicar_ganchos, contagem_da_thread, ganchos_da_nova, somar_contagem};
 use crate::celulas;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::conta_separada::{self, Falha};
@@ -55,6 +54,8 @@ pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
 pub use crate::caminho::{com_demora_na_nova, com_panico_na_nova};
 #[cfg(feature = "casos")]
 pub use crate::caminho::{segundas_sem_cor, zerar_segundas_sem_cor};
+#[cfg(feature = "casos")]
+pub use crate::caminho::{sumidas_conferidas, zerar_sumidas_conferidas};
 #[cfg(all(feature = "casos", not(target_arch = "wasm32")))]
 pub use crate::conta_separada::{threads_criadas_da_nova, threads_vivas_da_nova};
 
@@ -234,8 +235,8 @@ fn juntar_na_nova(
         (r, copia, contagem_da_thread())
     });
     match feito {
-        Ok((resultado, copia, segundas)) => {
-            somar_segundas_sem_cor(segundas);
+        Ok((resultado, copia, contagem)) => {
+            somar_contagem(contagem);
             if resultado.is_ok() {
                 *m = copia;
             }
@@ -1014,6 +1015,7 @@ fn uniao_iguala_a_maior(
     prazo: Option<Duration>,
     conta: Conta,
 ) -> Result<bool, ErroJuntar> {
+    conta_sumida_conferida(conta);
     let Ok(Bancada {
         modelo: mut d,
         grupos,

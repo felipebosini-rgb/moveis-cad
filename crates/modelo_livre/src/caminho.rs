@@ -160,6 +160,41 @@ pub(crate) fn conta_segunda_sem_cor() {
 #[cfg(not(feature = "casos"))]
 pub(crate) fn conta_segunda_sem_cor() {}
 
+#[cfg(feature = "casos")]
+thread_local! {
+    /// Quantas sumidas foram conferidas nesta thread: (pela conta de hoje, pela nova) (só os testes).
+    static SUMIDAS_CONFERIDAS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Zera o contador de sumidas conferidas desta thread (só os testes).
+#[cfg(feature = "casos")]
+pub fn zerar_sumidas_conferidas() {
+    SUMIDAS_CONFERIDAS.with(|c| c.set((0, 0)));
+}
+
+/// Quantas sumidas foram conferidas nesta thread desde o último zerar: (pela conta de hoje, pela nova) (só os testes).
+#[cfg(feature = "casos")]
+pub fn sumidas_conferidas() -> (u32, u32) {
+    SUMIDAS_CONFERIDAS.with(|c| c.get())
+}
+
+/// Conta uma sumida conferida pela conta `conta` nesta thread (só os testes).
+#[cfg(feature = "casos")]
+pub(crate) fn conta_sumida_conferida(conta: Conta) {
+    SUMIDAS_CONFERIDAS.with(|c| {
+        let (de_hoje, da_nova) = c.get();
+        c.set(match conta {
+            Conta::Hoje => (de_hoje + 1, da_nova),
+            #[cfg(not(target_arch = "wasm32"))]
+            Conta::Nova => (de_hoje, da_nova + 1),
+        });
+    });
+}
+
+/// No programa, a sumida conferida não é contada.
+#[cfg(not(feature = "casos"))]
+pub(crate) fn conta_sumida_conferida(_conta: Conta) {}
+
 /// A conta nova, ou a de hoje no wasm (onde a nova não existe).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn conta_nova() -> Conta {
@@ -292,31 +327,43 @@ pub(crate) fn aplicar_ganchos(g: Ganchos) {
 #[cfg(not(feature = "casos"))]
 pub(crate) fn aplicar_ganchos(_g: Ganchos) {}
 
-/// Quantas segundas tentativas, sem a cor, rodaram nesta thread (para somar na thread de quem pediu).
+/// O que a thread da conta nova devolve a quem pediu: as segundas tentativas sem a cor e as sumidas conferidas (pela de
+/// hoje, pela nova). Só os testes contam; no programa, zeros.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Contagem = (u32, (u32, u32));
+
+/// Quanto a thread da conta nova contou, para somar na thread de quem pediu.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
-pub(crate) fn contagem_da_thread() -> u32 {
-    SEGUNDAS_SEM_COR.with(|c| c.get())
+pub(crate) fn contagem_da_thread() -> Contagem {
+    (
+        SEGUNDAS_SEM_COR.with(|c| c.get()),
+        SUMIDAS_CONFERIDAS.with(|c| c.get()),
+    )
 }
 
 /// No programa, não há contagem.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
-pub(crate) fn contagem_da_thread() -> u32 {
-    0
+pub(crate) fn contagem_da_thread() -> Contagem {
+    (0, (0, 0))
 }
 
-/// Soma `n` segundas tentativas à contagem desta thread (só os testes).
+/// Soma a contagem da thread da conta nova à desta thread (só os testes).
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
-pub(crate) fn somar_segundas_sem_cor(n: u32) {
-    SEGUNDAS_SEM_COR.with(|c| c.set(c.get() + n));
+pub(crate) fn somar_contagem((segundas, (de_hoje, da_nova)): Contagem) {
+    SEGUNDAS_SEM_COR.with(|c| c.set(c.get() + segundas));
+    SUMIDAS_CONFERIDAS.with(|c| {
+        let (h, n) = c.get();
+        c.set((h + de_hoje, n + da_nova));
+    });
 }
 
 /// No programa, não há contagem.
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
-pub(crate) fn somar_segundas_sem_cor(_n: u32) {}
+pub(crate) fn somar_contagem(_contagem: Contagem) {}
 
 #[cfg(test)]
 mod testes {

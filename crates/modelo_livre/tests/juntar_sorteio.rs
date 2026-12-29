@@ -7,12 +7,17 @@ use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::desenho;
-use modelo_livre::juntar::{ErroJuntar, juntar};
+use modelo_livre::juntar::ErroJuntar;
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::transformar;
 use modelo_livre::{AlvoRef, ModeloLivre};
 use sketchcraft::model::Id;
+
+#[path = "comum/nos_dois_caminhos.rs"]
+mod nos_dois_caminhos;
+
+use nos_dois_caminhos::juntar;
 
 /// Lado do cubinho (m): todo lado e toda posição do sorteio é múltiplo dele.
 const PASSO_M: f64 = 0.05;

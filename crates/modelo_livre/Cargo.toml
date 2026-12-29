@@ -19,6 +19,10 @@ glam = "0.30"
 anyhow = "1"
 serde_json.workspace = true
 
+# A conta nova do Juntar (curvas e furos). Não entra no iPad (wasm). Ainda sem uso: a conta vem no próximo passo.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+manifold-rust.workspace = true
+
 [features]
 # Casos de prova (`casos`): fora do programa. Os testes do próprio crate e os de outros crates ligam esta feature.
 casos = []

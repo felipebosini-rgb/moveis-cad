@@ -887,3 +887,68 @@ limitation the rights to use, copy, modify, merge, publish, distribute, sublicen
 and/or sell copies of the Software, and to permit persons who receive
 copies from any such party to do so, with the only requirement being
 that this copyright notice remain intact.
+
+================================================================================
+dashu-int 0.5.1 (contas exatas da união de peças; partes da ibig-rs)
+Licença: MIT (partes da ibig-rs)
+Endereço: https://github.com/cmpute/dashu
+Origem do texto: arquivo NOTICE.md do pacote dashu-int 0.5.1, copiado inteiro abaixo.
+
+Following is the copy of the MIT license of ibig-rs crate:
+
+```
+MIT License
+
+Copyright (c) 2020 Tomek Czajka
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+Initial modifications (at version 0.1.0) on the `ibig` library:
+
+1. The underlying represetation of the UBig is vastly changed, the new representation
+   supports inline double words and embedded sign bit, and the IBig doesn't support get
+   the magnitude as reference now.
+2. Operation traits are moved to the `dashu-base` crate.
+3. The trait `NextPowerOfTwo` is changed to `PowerOfTwo` with modified definition.
+4. Bitwise operators with primitive integers between different signedness are removed to
+   enforce explicitness. However, operators between UBig and IBig are added to reduce
+   copying overhead.
+5. `AndNot` trait is made private because it's not widely used and the naming doesn't
+   follow the BitXXX style in the std library.
+6. MSRV is increased to 1.56
+
+The other modifications from later versions can be found in the CHANGELOG.md
+
+================================================================================
+manifold-rust 0.19.10 (funções trigonométricas adaptadas do FreeBSD msun)
+Licença: aviso da Sun Microsystems (permissiva), texto abaixo
+Endereço: https://github.com/larsbrubaker/manifold-rust
+Origem do texto: comentário do arquivo src/math.rs do pacote manifold-rust 0.19.10, linhas 15 a 24, copiado abaixo.
+
+Deterministic trigonometric helpers.
+
+Adapted from FreeBSD msun implementations via musl libc sources.
+These produce bit-identical results across all platforms, unlike
+the platform-dependent std::f64::sin/cos/etc.
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+Developed at SunPro/SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this software is freely
+granted, provided that this notice is preserved.

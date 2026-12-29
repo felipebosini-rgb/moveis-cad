@@ -107,6 +107,11 @@ obvhs = "0.4.0"
 # Offset (compensação de contorno) e operações booleanas de polilinhas, em f64 (MIT/Apache-2.0, sem
 # features extras). Só a trajetória de corte (`fabricacao::trajetoria`) a usa, e converte para µm na saída.
 cavalier_contours = "0.9"
+# União exata de sólidos com curvas e furos, para o Juntar do modelo livre (Apache-2.0, Rust puro, `forbid(unsafe_code)`; porte da
+# Manifold). FIXADA em `=0.19.10`: biblioteca jovem; subir de versão é uma decisão, com os testes do Juntar rodados de novo. Só o
+# `modelo_livre` a usa, e fora do wasm. Sem a feature `parallel` (rayon: threads que o nosso prazo não controla). Traz clipper2-rust
+# (BSL-1.0), dashu-base, dashu-int e dashu-ratio (MIT/Apache-2.0) e num-modular (Apache-2.0). Aprovada pelo Felipe em 29/12/2026.
+manifold-rust = { version = "=0.19.10", default-features = false }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

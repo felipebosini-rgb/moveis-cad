@@ -79,6 +79,8 @@ NOMES_NO_PROGRAMA = (
     "wgpu",
     "serde_json",
     "cavalier_contours",
+    "manifold-rust",
+    "clipper2-rust",
 )
 
 # Textos fixos que têm de estar no arquivo inteiro.
@@ -93,6 +95,8 @@ NOMES_NO_ARQUIVO = (
     "Microsoft",
     "W3C",
     "Anthony Dekker",
+    "Tomek Czajka",
+    "SunPro",
 )
 
 # Bibliotecas cujo texto de copyright o cargo-about traz genérico ("<copyright holders>"). Só elas
@@ -123,6 +127,8 @@ BIBLIOTECAS_COM_VERSAO_CITADA = (
     "accesskit_windows",
     "accesskit_macos",
     "color_quant",
+    "dashu-int",
+    "manifold-rust",
 )
 PADRAO_VERSAO_CITADA = re.compile(
     r"\b(" + "|".join(re.escape(nome) for nome in BIBLIOTECAS_COM_VERSAO_CITADA) + r")\s+(\d+\.\d+\.\d+)\b",

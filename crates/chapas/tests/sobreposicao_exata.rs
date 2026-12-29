@@ -239,15 +239,19 @@ fn dois_recortes_que_se_cruzam_acusam() {
 
 #[test]
 fn coordenadas_no_limite_da_medida_nao_estouram() {
-    // A `Medida` é i32 em micrômetros: com o triângulo e o furo nos extremos, a conta de aresta
-    // não pode entrar em pânico por estouro. Só se exige que a verificação termine.
-    let triangulo = recorte(&[
-        (-2147.483648, -2147.483648),
-        (2147.483647, -2147.483648),
-        (0.0, 2147.483647),
-    ]);
-    let furo_no_centro = furo(Face::Principal, 0.0, 0.0, 2337.468, 8.0);
-    let _ = tampo_com(vec![triangulo, furo_no_centro]);
+    // L é o maior valor da `Medida` em milímetros: 2^31 − 1 µm. O furo tem diâmetro L e centro
+    // (−L/4, L/4), a L/(2·√2) ≈ 0,354·L da diagonal y = x, menos que o raio 0,5·L: ele cruza o
+    // triângulo. Na aresta de baixo, (−L, −L)–(L, −L), em µm: ab = (2^32, 0), ac = (3L/4, 5L/4),
+    // a projeção cai no meio e cr = 2,5·L²; 4·cr² = 25·L⁴ ≈ 25·2^124 > 2^127 (i128). A conta
+    // tem de responder "sobrepõe", sem pânico.
+    let l = 2_147_483.647;
+    let triangulo = recorte(&[(-l, -l), (l, -l), (l, l)]);
+    let furo_de_face = furo(Face::Principal, -l / 4.0, l / 4.0, l, 8.0);
+    dispara(
+        &tampo_com(vec![triangulo, furo_de_face]),
+        Codigo::UsinagensSobrepostas,
+        &[chapa(TAMPO)],
+    );
 }
 
 #[test]

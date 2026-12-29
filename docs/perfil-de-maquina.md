@@ -110,7 +110,7 @@ Mensagens de erro dizem o campo (por exemplo `maquina.ferramentas[2].diametro`) 
 ## Nesting e chapas (`plano.nesting` e `identificacao.saidas.chapas`)
 
 O nesting arranja as peças livremente sobre a chapa (MaxRects), em vez de cortar por faixas. Ele só
-entra quando o perfil tem `plano.nesting`. Sem o bloco, o plano segue por faixas (guilhotina), como antes.
+entra quando o perfil tem `plano.nesting`. Sem o bloco, o plano sai por faixas (guilhotina), como antes, salvo quando o segundo cálculo, descrito abaixo, gasta menos chapas.
 
 | Campo | Tipo | Unidade | O que significa | Aceito |
 | --- | --- | --- | --- | --- |
@@ -119,6 +119,8 @@ entra quando o perfil tem `plano.nesting`. Sem o bloco, o plano segue por faixas
 
 O espaço entre peças é `diametro_da_fresa + folga`. O espaço conta só entre peças: a borda da
 área útil não entra nele. Uma peça que encosta exatamente nas duas bordas da área útil cabe.
+
+O programa calcula o plano de corte de dois jeitos: o de sempre (por faixas, ou o arranjo livre quando há `plano.nesting`) e um segundo, com a biblioteca `bin-packing`. Fica com o que gasta menos chapas; no empate vale o de sempre. Isso vale para a serra e para a fresa. Todo resultado do segundo cálculo é conferido antes de valer; se ele falhar, der resultado inválido ou parar no meio, vale o de sempre e o resumo avisa. Acima de 128 medidas diferentes ou de 4.096 peças de um material, o segundo cálculo nem roda, vale o de sempre e o resumo avisa. Exportar de novo depois de atualizar o programa pode dar outro plano: use sempre o pacote inteiro da mesma exportação.
 
 Com `plano.nesting`, `usinagem.momento = depois_da_fita` é erro: as peças vão para a chapa crua, então a
 usinagem é antes da fita (`antes_da_fita`).

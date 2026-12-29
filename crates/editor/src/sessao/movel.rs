@@ -2130,6 +2130,11 @@ impl Sessao {
             Item::Abertura(a) => self.projeto.aberturas().contem(a),
             Item::Escada(e) => self.projeto.escadas().contem(e),
             Item::Ponto(q) => self.projeto.pontos().contem(q),
+            Item::Eletroduto(e) => self
+                .projeto
+                .eletrodutos()
+                .obter(e)
+                .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
             Item::Cobertura(c) => self.projeto.coberturas().contem(c),
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.

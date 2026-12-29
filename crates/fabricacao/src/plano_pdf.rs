@@ -242,7 +242,7 @@ fn resumo(
                 if plano.nesting.is_some() {
                     "Arranjo livre, não ótimo."
                 } else {
-                    "Plano por faixas, não ótimo."
+                    "Plano com menos chapas entre dois métodos, não ótimo."
                 }
             ),
         );
@@ -953,7 +953,7 @@ mod testes {
         assert!(
             serra
                 .iter()
-                .any(|t| t.contains("Plano por faixas, não ótimo.")),
+                .any(|t| t.contains("Plano com menos chapas entre dois métodos, não ótimo.")),
             "{serra:?}"
         );
     }

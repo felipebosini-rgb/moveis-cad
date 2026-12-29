@@ -74,7 +74,7 @@ Ao regenerar o caderno (D8), a "Pontos" automática de uma versão antiga some. 
 
 ## Sugestão, comandos e avisos (E4)
 
-A sessão tem os comandos abaixo; os botões e a lista na tela ainda não existem (E6). Cada comando que muda o projeto é um passo só de desfazer. Comando sem mudança não cria passo e não altera a barra, com duas exceções: "Nada a esquecer." (esquecer sem apagados) e a contagem de sugerir, que sempre sai.
+A sessão tem os comandos abaixo; os botões e a lista na tela estão em "Faixa dos eletrodutos e avisos", mais adiante neste documento. Cada comando que muda o projeto é um passo só de desfazer. Comando sem mudança não cria passo e não altera a barra, com duas exceções: "Nada a esquecer." (esquecer sem apagados) e a contagem de sugerir, que sempre sai.
 
 - **Do nível e da família:** o eletroduto tem uma ponta no nível, e cada ponta que não é quadro é da família. Quadro com quadro vale para todas as famílias.
 - **Sugerir** (`sugerir_eletrodutos`, nível e família): propõe os eletrodutos de Luz ou de Força do nível, pelas regras D10 a D14 do plano. Um `sugerido` atual igual ao novo (mesmo par, mesmo sentido, flecha e percurso) fica com o mesmo identificador; os outros saem; os que faltam entram. `manual` e `recusado` não mudam. A mensagem sai como "12 sugeridos, 3 seus mantidos, 1 apagado respeitado.", com singular e plural. Dados e TV não têm sugestão: "Dados e TV não têm sugestão: ligue os pontos à mão." Hidráulica não tem sugestão: "Hidráulica não tem eletroduto."
@@ -125,11 +125,34 @@ Exemplos: `LT A DEFINIR a 100 W C1`, `S h=110cm a,b`, `TB h=30cm 600 W C3`. Numa
 
 **Ids.** Os símbolos e os textos da legenda têm Id derivado do nível e do item, nunca o de um ponto: clicar na legenda não seleciona ponto.
 
+## Eletroduto na planta (E6a e E6b)
+
+**Clicar e selecionar.** Clique no arco do eletroduto e ele fica selecionado. Se o clique cai na ponta do arco, sobre o símbolo de um ponto, o ponto ganha. A ordem é: abertura, depois ponto, pilar, móvel, escada e decoração; depois o eletroduto; depois parede e viga.
+
+**Apagar.** Com o eletroduto selecionado, aperte Del (ou o comando E). Ele não some do arquivo: fica apagado, e a sugestão não o traz de volta. Desfazer devolve. Se o ponto e o eletroduto dele são apagados juntos, sai tudo num passo só.
+
+**Mudar a curva (arrastar o meio).** Com um só eletroduto selecionado, aperte no meio do arco e arraste. A curva segue o cursor:
+- a flecha é a distância, em milímetros, da reta até o cursor, medida na perpendicular. É positiva do lado esquerdo de quem vai do primeiro ponto ao segundo, e negativa do lado direito;
+- ela para na metade da distância entre os dois pontos: arrastar mais longe não aumenta a curva;
+- ao soltar, a curva vira do arquiteto (estado "Manual"), e sugerir de novo não a muda;
+- Esc cancela o arrasto, e soltar no mesmo lugar não cria passo de desfazer;
+- o arrasto não usa SALTO, ORTO nem captura: vale o cursor exato. Ele só começa se o aperto cai na área do meio (a mira mais 4 px), e a diferença entre o aperto e o meio é descontada, então a curva não pula;
+- se o eletroduto ou um dos pontos mudar no meio do arrasto, ou se a vista trocar, nada é gravado e aparece "Esse eletroduto não existe mais.".
+
+**Mover, esticar e copiar.** O eletroduto acompanha os pontos: M, S e copiar não o movem sozinho. Se só o eletroduto está selecionado, o comando recusa com "O eletroduto acompanha os pontos. Para mudar a curva, arraste o meio dele.". Se o ponto e o eletroduto estão juntos, só o ponto anda.
+
+**Ligar (LIGAR, `LIG`).** Dois cliques em pontos de instalação criam um eletroduto entre eles, com a curva padrão e o estado "Manual". Depois do segundo, pede o próximo par até Enter ou Esc. Regras principais:
+- começa só com a planta gerada na tela, em Luz, Força ou Dados e TV;
+- o clique é cru (sem SALTO, ORTO nem captura) e pega o ponto pela linha ou pelo meio do símbolo; os pontos que a tela não mostra não contam;
+- o segundo clique usa a mesma conta de `ligar_pontos`; a mensagem de erro é a dela, e nada é gravado;
+- a seleção não muda durante o comando;
+- Ctrl+Z com o primeiro ponto escolhido solta esse ponto; sem ele, desfaz o último eletroduto criado neste comando;
+- se o primeiro ponto some, ou o seletor ou a vista mudam, o comando solta o ponto com a mensagem do caso e não grava nada.
+
 ## Ainda não feito
 
 Cada item tem a etapa do plano.
 
-- Botões e lista na tela para sugerir, esquecer, ligar, editar e avisar (E6). Os comandos e os avisos já estão na sessão do `editor`.
 - iPad e ficha do celular abrem e gravam o arquivo novo sem perder nada, mas não marcam quadro, potência, letras nem eletroduto.
 
 ## Instalações na planta (núcleo, E5a)
@@ -204,3 +227,9 @@ Como funciona:
 
 - Quando um ponto não aparece na planta e as instalações não estão em "Só símbolos", a mensagem diz: "O ponto não aparece em <opção em vigor>: volte o seletor Instalações para "Só símbolos" e clique de novo."
 - Nos outros casos, a mensagem é a de sempre.
+
+## Faixa dos eletrodutos e avisos (E6c e E6d)
+
+A faixa embaixo da planta, em Luz, Força e Dados e TV, tem "Sugerir", "Ligar", "Esquecer apagados" e "Avisos (N)". "Ligar" começa o comando de dois cliques em pontos. Com eletrodutos selecionados, a faixa mostra a caixa "Percurso" (Teto, Piso, Parede; "Vários" quando misturados) e "Apagar". O título "Eletrodutos" aparece quando a faixa cabe na janela; na metade da tela, some.
+
+"Avisos (N)" conta os avisos do nível em exibição, de todas as famílias. O diálogo "Avisos da elétrica" lista cada um, com o lugar em uma linha menor. Tocar numa linha com ponto ou eletroduto fecha o diálogo, troca a instalação da planta se ela não mostra o item, seleciona só esse item e o põe na vista. "Nível sem quadro" não tem item e não reage. Esc e "Fechar" também fecham. A lista é a foto do momento em que abriu; com ela aberta, muda junto com o projeto.

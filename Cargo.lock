@@ -682,6 +682,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bin-packing"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "712bc53b5b11d84a3bff623eacc03fdd9f95ab7de8d715b9880a9587c9202bcc"
+dependencies = [
+ "rand",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1993,6 +2004,7 @@ name = "fabricacao"
 version = "0.1.0"
 dependencies = [
  "arquivo",
+ "bin-packing",
  "cavalier_contours",
  "chapas",
  "modelo",
@@ -5507,9 +5519,9 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "getrandom",
  "rand_core",

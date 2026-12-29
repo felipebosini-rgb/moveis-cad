@@ -821,6 +821,7 @@ fn selecao_e_do_movel(sessao: &Sessao, movel: Id<Movel>) -> bool {
             | editor::Item::Escada(_)
             | editor::Item::Cobertura(_)
             | editor::Item::Ponto(_)
+            | editor::Item::Eletroduto(_)
             | editor::Item::Abertura(_)
             | editor::Item::Parede(_) => None,
         };

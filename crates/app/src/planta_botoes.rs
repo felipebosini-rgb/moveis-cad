@@ -19,7 +19,7 @@
 //! | 13 | `texto` | `T` |
 //!
 //! `empurrar`, `pintar`, `seguir`, `fita`, `movel` e `chapa` são ferramentas do 3D: ficam
-//! apagadas na planta. As demais [`Ferramenta2D`] (21) saem na faixa `PLANTA 2D`
+//! apagadas na planta. As demais [`Ferramenta2D`] (24, com a `Ligar`) saem na faixa `PLANTA 2D`
 //! ([`extras`]). `Desfazer`, `Refazer` e `Selecionar tudo` são da barra e do menu Editar, e `Pan`
 //! e `Zoom` do botão do meio, da roda e de "Enquadrar tudo".
 
@@ -192,7 +192,7 @@ mod testes {
     use editor::exemplo::projeto_de_exemplo_com_obra;
 
     #[test]
-    fn o_mapa_cobre_as_40_ferramentas_sem_repetir() {
+    fn o_mapa_cobre_as_42_ferramentas_sem_repetir() {
         let mut vistas: Vec<Ferramenta2D> = (0..IDS_DESENHADOS.len())
             .filter_map(alvo_do_indice)
             .filter_map(|a| match a {
@@ -210,9 +210,9 @@ mod testes {
             vistas.len(),
             "nenhum botão aparece duas vezes"
         );
-        // Mais as cinco da barra, do menu e do mouse: as 40 do `editor`.
+        // Mais as cinco da barra, do menu e do mouse: as 42 do `editor`.
         assert_eq!(vistas.len() + 5, Ferramenta2D::TODAS.len());
-        assert_eq!(extras().len(), 23);
+        assert_eq!(extras().len(), 24);
         assert!(!extras().contains(&Ferramenta2D::Desfazer));
         assert!(extras().contains(&Ferramenta2D::Aparar));
     }

@@ -14,8 +14,8 @@
 use std::collections::BTreeSet;
 
 use modelo::{
-    Abertura, Chapa, Cobertura, Escada, Id, Laje, Movel, ObjetoLivre, ObjetoMalha, Parede, Pilar,
-    Ponto, Viga,
+    Abertura, Chapa, Cobertura, Eletroduto, Escada, Id, Laje, Movel, ObjetoLivre, ObjetoMalha,
+    Parede, Pilar, Ponto, Viga,
 };
 use vista3d::corte::recortar_triangulo_pelo_corte;
 use vista3d::matematica::{Mat4, recortar};
@@ -43,6 +43,8 @@ pub enum Item {
     Abertura(Id<Abertura>),
     Escada(Id<Escada>),
     Ponto(Id<Ponto>),
+    /// Eletroduto da planta de instalações (E6a). Seleciona e apaga; a curva muda arrastando o meio.
+    Eletroduto(Id<Eletroduto>),
     Cobertura(Id<Cobertura>),
 }
 
@@ -62,6 +64,7 @@ impl Item {
             Item::Laje(l) => Some(l.uuid()),
             Item::Escada(e) => Some(e.uuid()),
             Item::Ponto(p) => Some(p.uuid()),
+            Item::Eletroduto(e) => Some(e.uuid()),
             Item::Cobertura(c) => Some(c.uuid()),
             Item::Chapa(_) | Item::ModeloLivre(_) | Item::Luminaria(_) => None,
         }

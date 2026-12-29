@@ -25,6 +25,7 @@ macro_rules! contexto {
             construcao: &$s.construcao,
             escala_da_vista: $s.denominador_do_alvo(),
             comanda: $s.comanda.as_ref(),
+            ligar: $s.ligar.as_ref(),
         }
     };
 }
@@ -81,6 +82,7 @@ impl Planta {
         self.mudancas += 1;
         self.voltar_se_o_nivel_sumiu(mundo.projeto);
         self.filtrar_selecao(mundo);
+        self.conferir_primeiro_do_ligar(mundo.projeto);
         if self.ajustar_tecla_da_comanda(mundo.projeto) {
             self.pedir_de_novo();
         }
@@ -140,7 +142,11 @@ impl Planta {
         if verbo.modifica()
             && let Some(recusa) = if matches!(
                 verbo,
-                Verbo::Parede | Verbo::Abertura | Verbo::PontoDeInstalacao | Verbo::Comanda
+                Verbo::Parede
+                    | Verbo::Abertura
+                    | Verbo::PontoDeInstalacao
+                    | Verbo::Comanda
+                    | Verbo::Ligar
             ) {
                 self.recusa_de_construcao()
             } else {
@@ -157,6 +163,16 @@ impl Planta {
                 .erro("Escolha a Planta no seletor: no desenho livre o ponto não aparece.");
             self.linha.pedir("Comando:");
             return;
+        }
+        if verbo == Verbo::Ligar {
+            match self.comecar_ligar(mundo) {
+                Ok(estado) => self.ligar = Some(estado),
+                Err(erro) => {
+                    self.linha.erro(erro);
+                    self.linha.pedir("Comando:");
+                    return;
+                }
+            }
         }
         if verbo == Verbo::Comanda {
             match self.comecar_comanda(mundo) {
@@ -514,6 +530,7 @@ impl Planta {
                 construcao: &self.construcao,
                 escala_da_vista,
                 comanda: self.comanda.as_ref(),
+                ligar: self.ligar.as_ref(),
             };
             maq.avancar(ev, &ctx)
         };
@@ -645,6 +662,7 @@ impl Planta {
                 Err(e) => self.linha.erro(e),
             },
             Acao::Comanda(p) => self.clicar_na_comanda(mundo, p),
+            Acao::Ligar(p) => self.clicar_no_ligar(mundo, p),
             Acao::TeclaDaComanda(t) => self.escolher_tecla_texto(mundo, &t),
             Acao::PontoDeInstalacao(ponto) => match self.criar_ponto_de_instalacao(mundo, ponto) {
                 Ok(m) => {
@@ -683,6 +701,15 @@ impl Planta {
     /// barra, a vista 3D) já o tirou, o passo de baixo é de antes do comando e não é tocado: avisa
     /// com `sem_passo`.
     pub(super) fn desfazer_passo_do_comando(&mut self, mundo: &mut Mundo<'_>, sem_passo: &str) {
+        // Ligar (E6b, regra 6): com o primeiro ponto escolhido, o Ctrl+Z só o solta.
+        if self.comando_ativo() == Some(Verbo::Ligar)
+            && self.ligar.as_ref().is_some_and(|l| l.primeiro.is_some())
+        {
+            self.soltar_primeiro_do_ligar();
+            self.linha.info("Primeiro ponto solto.");
+            self.pedir_de_novo();
+            return;
+        }
         let topo = mundo.historico.id_do_topo();
         let vale = self
             .maquina
@@ -708,6 +735,7 @@ impl Planta {
                 self.linha.info(format!("Desfeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                self.conferir_primeiro_do_ligar(mundo.projeto);
                 if self.ajustar_tecla_da_comanda(mundo.projeto) {
                     self.pedir_de_novo();
                 }
@@ -725,6 +753,7 @@ impl Planta {
                 self.linha.info(format!("Refeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                self.conferir_primeiro_do_ligar(mundo.projeto);
                 if self.ajustar_tecla_da_comanda(mundo.projeto) {
                     self.pedir_de_novo();
                 }

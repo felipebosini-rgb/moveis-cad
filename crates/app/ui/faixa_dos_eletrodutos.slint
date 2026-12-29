@@ -1,0 +1,193 @@
+// A faixa dos eletrodutos (E6c), embaixo da planta, no lugar da faixa da Comanda. Uma faixa por vez:
+// a da seleção (1 ou N eletrodutos) ou a de ações (Sugerir, Ligar, Esquecer apagados). A tela decide
+// qual aparece (`modo`, calculado em `eletrodutos_ui.rs`); esta faixa só desenha e avisa os cliques.
+
+import { Paleta, Botao, CaixaDeOpcoes } from "estilo.slint";
+
+export component FaixaDosEletrodutos inherits Rectangle {
+    // 0 escondida, 1 ações (Luz, Força, Dados e TV), 2 seleção de eletrodutos.
+    in property <int> modo: 0;
+    // Teto da largura (a planta menos a margem, passada pela instância). A dica só aparece se couber nele.
+    in property <length> largura-maxima: 500px;
+    // A largura que o conteúdo pede: os itens de sempre e, quando a dica cabe em `largura-maxima`, a dica.
+    // A instância usa `min(largura-maxima, largura-desejada)`.
+    out property <length> largura-desejada: root.modo == 2
+        ? conteudo-selecao.preferred-width + 20px + (root.mostra-dica && root.cabe-dica ? 8px + medida-da-dica.preferred-width : 0px)
+        : conteudo-acoes.preferred-width + 20px;
+    // A altura que o conteúdo pede: o botão de 44 px com 4 px em cima e embaixo.
+    out property <length> altura-preferida: root.modo == 2
+        ? conteudo-selecao.preferred-height + 8px
+        : conteudo-acoes.preferred-height + 8px;
+    // Ações: "Sugerir" não aparece em Dados e TV.
+    in property <bool> mostra-sugerir: true;
+    in property <bool> esquecer-habilitado: false;
+    // Seleção: "1 eletroduto" ou "N eletrodutos"; a caixa "Percurso" tem "Vários" só quando misturados.
+    in property <string> texto-selecao: "";
+    in property <[string]> percursos;
+    in-out property <int> percurso-atual: 0;
+    in property <bool> mostra-dica: false;
+    // O N do botão "Avisos (N)" (E6d): a tela põe o total dos avisos do nível em exibição.
+    in property <int> avisos: 0;
+    // O título "Eletrodutos" aparece quando ele e os botões cabem em `largura-maxima` (regra 8, medido
+    // como a dica do modo 2: os botões não dependem do título, então não há ciclo).
+    out property <bool> mostra-titulo: root.cabe-titulo;
+    property <bool> cabe-titulo: root.modo == 1
+        && conteudo-botoes.preferred-width + 28px + medida-do-titulo.preferred-width <= root.largura-maxima;
+    medida-do-titulo := Text {
+        visible: false;
+        text: "Eletrodutos";
+        font-family: Paleta.sans;
+        font-size: 13px;
+    }
+    callback avisos-clique();
+    // A posição da caixa "Percurso" na janela (a tela a usa para o que precisa saber dela).
+    out property <length> caixa-percurso-x: caixa-percurso.absolute-position.x;
+    out property <length> caixa-percurso-y: caixa-percurso.absolute-position.y;
+    callback sugerir();
+    callback ligar();
+    callback esquecer-apagados();
+    callback escolher-percurso(string);
+    callback apagar();
+    // Esc na caixa, o clique no fundo e cada botão devolvem o teclado à linha de comando.
+    callback devolver-foco();
+    // A caixa "Percurso" tem o teclado: a planta não deve tirá-lo quando ele está aqui.
+    out property <bool> com-foco: percurso-com-foco;
+    property <bool> percurso-com-foco: false;
+    // A dica cabe ao lado dos itens quando a soma (com as margens e o espaço) não passa de `largura-maxima`.
+    // Medida com um Text invisível fora de layout: não depende de a dica estar visível, e não há ciclo.
+    property <bool> cabe-dica: root.modo == 2
+        && conteudo-selecao.preferred-width + 28px + medida-da-dica.preferred-width <= root.largura-maxima;
+    medida-da-dica := Text {
+        visible: false;
+        text: "Arraste o meio para mudar a curva.";
+        font-family: Paleta.sans;
+        font-size: 12px;
+    }
+    height: 52px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Paleta.borda-forte;
+    background: Paleta.papel;
+    // Se a seleção some com o teclado na caixa, ele volta à linha de comando.
+    changed modo => {
+        if (root.modo != 2 && root.percurso-com-foco) {
+            root.percurso-com-foco = false;
+            root.devolver-foco();
+        }
+    }
+    // O fundo absorve o clique e devolve o teclado à linha de comando.
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.devolver-foco(); }
+    }
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Del e Backspace na caixa não apagam o eletroduto: a tecla é engolida aqui.
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.devolver-foco();
+                return accept;
+            }
+            if (ev.text == Key.Delete || ev.text == Key.Backspace) {
+                return accept;
+            }
+            return reject;
+        }
+        // Os dois blocos ficam sempre no componente (sem `if`), para que a largura de cada um seja lida
+        // pelo `largura-desejada`; só um aparece, pelo `visible`.
+        HorizontalLayout {
+            visible: root.modo == 1;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            conteudo-acoes := HorizontalLayout {
+                spacing: 8px;
+                if root.mostra-titulo: Text {
+                    text: "Eletrodutos";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                }
+                conteudo-botoes := HorizontalLayout {
+                    spacing: 8px;
+                    if root.mostra-sugerir: Botao {
+                        texto: "Sugerir";
+                        clicado => { root.sugerir(); root.devolver-foco(); }
+                    }
+                    Botao {
+                        texto: "Ligar";
+                        clicado => { root.ligar(); root.devolver-foco(); }
+                    }
+                    Botao {
+                        texto: "Esquecer apagados";
+                        habilitado: root.esquecer-habilitado;
+                        clicado => { root.esquecer-apagados(); root.devolver-foco(); }
+                    }
+                    Botao {
+                        texto: "Avisos (\{root.avisos})";
+                        clicado => { root.avisos-clique(); root.devolver-foco(); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            visible: root.modo == 2;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 8px;
+            conteudo-selecao := HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.texto-selecao;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "Percurso";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                }
+                caixa-percurso := CaixaDeOpcoes {
+                    min-width: 120px;
+                    model: root.percursos;
+                    current-index <=> root.percurso-atual;
+                    init => { root.percurso-com-foco = self.com-foco; }
+                    changed com-foco => { root.percurso-com-foco = self.com-foco; }
+                    selected(valor) => {
+                        root.escolher-percurso(valor);
+                        root.devolver-foco();
+                    }
+                }
+                Botao {
+                    texto: "Apagar";
+                    clicado => { root.apagar(); root.devolver-foco(); }
+                }
+            }
+            // A dica sai primeiro quando a faixa não cabe na largura máxima (a metade da tela em 1366x768).
+            if root.mostra-dica && root.cabe-dica: Text {
+                text: "Arraste o meio para mudar a curva.";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

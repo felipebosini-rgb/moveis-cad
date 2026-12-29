@@ -29,6 +29,11 @@ mod acervo_tela;
 mod acervo_teste;
 mod acervo_ui;
 mod arquivo_ui;
+#[cfg(test)]
+mod avisos_da_eletrica_teste;
+mod avisos_da_eletrica_ui;
+#[cfg(test)]
+mod avisos_dialogo_teste;
 mod biblioteca_tela;
 mod biblioteca_ui;
 #[cfg(test)]
@@ -63,6 +68,9 @@ mod dialogo_na_frente_teste;
 mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;
+mod eletrodutos_ui;
+#[cfg(test)]
+mod eletrodutos_ui_teste;
 mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
@@ -2480,6 +2488,34 @@ fn main() {
         app.set_planta_ponto_aviso(aviso.into());
         depois_da_planta(&app, e);
     });
+    // Os avisos da elétrica (E6d): o botão, o diálogo (abrir, fechar, tocar).
+    avisos_da_eletrica_ui::ligar(&app, &estado);
+    // A faixa dos eletrodutos (E6c): cada botão chama `eletrodutos_ui`, que refaz a faixa.
+    ligar!(on_planta_eletrodutos_sugerir_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::sugerir(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_ligar_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::ligar(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_esquecer_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::esquecer_apagados(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_escolher_percurso, |app, e, rotulo| {
+        if !na_prancha(e) {
+            eletrodutos_ui::escolher_percurso(&app, e, rotulo.as_str());
+        }
+    });
+    ligar!(on_planta_eletrodutos_apagar_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::apagar(&app, e);
+        }
+    });
     ligar!(on_planta_executar, |app, e, id| {
         // O nome lógico do ícone (`apagar`, `selecionar-tudo`, `linha`...).
         if let Some(f) = editor::planta::Ferramenta2D::TODAS
@@ -3570,6 +3606,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<PropriedadesObjetoUi>().get_aberto()
         || app.global::<AConferirUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
+        || app.global::<AvisosDaEletricaUi>().get_aberta()
         || app.global::<BibliotecaUi>().get_guardar_aberto()
         || app.global::<BibliotecaUi>().get_editar_aberto()
         || app.global::<BibliotecaUi>().get_excluir_aberto()
@@ -3919,6 +3956,7 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
     if let Ok(imagem) = slint::Image::try_from(textura) {
         app.set_planta_textura(imagem);
     }
+    eletrodutos_ui::atualizar(app, e);
     let planta = &mut e.planta;
     planta_ui::espelhar(
         app,

@@ -1854,14 +1854,26 @@ await bloco('T1 espessura e altura da parede nova em dois botões', async (conte
     confere(parede.altura === 2600, `(C1) a parede sai com altura 2600 (${parede.altura})`);
   }
 
-  // Celular em pé (402 x 874): os dois botões aparecem e a página não tem rolagem lateral.
+  // Altura de volta a "A do nível" (o padrão), com a parede feita: "Salvar alterações" fica na barra.
+  await pagina.getByRole('button', { name: 'Altura 2600', exact: true }).click();
+  await pagina.waitForSelector(painelAltura, { timeout: 5_000 });
+  await pagina.locator(painelAltura).getByRole('button', { name: 'A do nível', exact: true }).click();
+  await pagina.locator(painelAltura).getByRole('button', { name: 'Fechar', exact: true }).click();
+  await pagina.waitForSelector(painelAltura, { state: 'detached', timeout: 5_000 });
+  confere((await pagina.getByRole('button', { name: 'Altura do nível', exact: true }).count()) === 1, '(C1) tocar "A do nível" faz o botão voltar a "Altura do nível"');
+  confere((await pagina.getByRole('button', { name: /Salvar alterações/ }).count()) === 1, '(C1) com a parede feita, "Salvar alterações" está na barra');
+
+  // Celular em pé (402 x 874): os dois botões aparecem, a barra tem até 140 px (3 linhas de 44 e 2 vãos de 4)
+  // e a página não tem rolagem lateral.
   await pagina.setViewportSize({ width: 402, height: 874 });
   await pagina.waitForTimeout(300);
   const nomes = await nomesDosBotoes();
-  confere(nomes.includes('Espessura 100') && nomes.includes('Altura 2600'), `(C1) 402 x 874: os botões com a escolha continuam na barra (${JSON.stringify(nomes)})`);
+  confere(nomes.includes('Espessura 100') && nomes.includes('Altura do nível'), `(C1) 402 x 874: os botões com a escolha continuam na barra (${JSON.stringify(nomes)})`);
   confere(semBotaoDeParede(nomes), '(C1) 402 x 874: nenhum botão "Parede" com número na barra');
   confere(await pagina.getByRole('button', { name: 'Espessura 100', exact: true }).isVisible(), '(C1) 402 x 874: o botão da espessura está visível');
-  confere(await pagina.getByRole('button', { name: 'Altura 2600', exact: true }).isVisible(), '(C1) 402 x 874: o botão da altura está visível');
+  confere(await pagina.getByRole('button', { name: 'Altura do nível', exact: true }).isVisible(), '(C1) 402 x 874: o botão da altura está visível');
+  const alturaDaBarra = await pagina.evaluate(() => Math.round(document.querySelector('.croqui-barra').getBoundingClientRect().height));
+  confere(alturaDaBarra <= 140, `(C1) 402 x 874, com "Salvar alterações": a barra tem até 140 px (${alturaDaBarra} px)`);
   const semRolagemLateral = await pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   confere(semRolagemLateral, '(C1) 402 x 874: sem rolagem lateral');
 });

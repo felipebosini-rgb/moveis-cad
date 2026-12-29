@@ -1140,3 +1140,146 @@ fn com_alvo_vista_luz_nao_muda_o_fundo_nem_refaz_a_vista() {
     assert_eq!(com_luz, so_simbolos);
     assert_eq!(planta.reconstrucoes_da_vista_gerada(), antes);
 }
+
+/// Sessão com a planta gerada do nível `nivel`, na vista de planta.
+fn sessao_na_planta(projeto: Projeto, nivel: Id<Nivel>) -> Sessao {
+    let mut s = Sessao::com_projeto(projeto);
+    s.planta_com(|p, m| {
+        p.definir_tamanho(1000.0, 700.0);
+        p.escolher_vista(m, editor::planta::OpcaoDeVista::Planta, None)
+            .unwrap();
+        p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel))));
+    });
+    s
+}
+
+fn familia_na_tela(
+    s: &mut Sessao,
+    i: InstalacoesNaPlanta,
+) -> Option<(Option<Id<Nivel>>, modelo::FamiliaDoPonto)> {
+    s.planta_com(|p, m| {
+        p.mostrar_instalacoes(m, i);
+        p.nivel_e_familia_dos_eletrodutos(&*m.projeto)
+    })
+}
+
+#[test]
+fn familia_dos_eletrodutos_na_planta_gerada_de_luz_forca_e_dados() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::Luz),
+        Some((Some(nivel), modelo::FamiliaDoPonto::Luz))
+    );
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::Forca),
+        Some((Some(nivel), modelo::FamiliaDoPonto::Forca))
+    );
+    s.definir_dados_e_tv_em_folha_propria(true).unwrap();
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::DadosETv),
+        Some((Some(nivel), modelo::FamiliaDoPonto::Dados))
+    );
+}
+
+#[test]
+fn familia_dos_eletrodutos_e_none_em_so_simbolos_e_hidraulica() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::SoSimbolos),
+        None
+    );
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::Hidraulica),
+        None
+    );
+}
+
+#[test]
+fn familia_dos_eletrodutos_e_none_fora_da_planta_gerada() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    s.planta_com(|p, m| p.mostrar_instalacoes(m, InstalacoesNaPlanta::Luz));
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Desenho));
+    let fora = s.planta_com(|p, m| p.nivel_e_familia_dos_eletrodutos(&*m.projeto));
+    assert_eq!(fora, None, "o desenho livre não é a planta gerada");
+}
+
+fn planta_em(s: &mut Sessao, escopo: QueMostrar) {
+    s.planta_com(|p, _| p.mostrar(escopo));
+}
+
+#[test]
+fn familia_com_nivel_none_cai_no_nivel_mais_baixo() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    planta_em(&mut s, QueMostrar::Planta(Escopo::Nivel(None)));
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::Luz),
+        Some((Some(nivel), modelo::FamiliaDoPonto::Luz))
+    );
+}
+
+#[test]
+fn familia_sem_nivel_nenhum_da_nivel_none() {
+    let mut s = Sessao::com_projeto(Projeto::novo("Casa"));
+    planta_em(&mut s, QueMostrar::Planta(Escopo::Nivel(None)));
+    assert_eq!(
+        familia_na_tela(&mut s, InstalacoesNaPlanta::Luz),
+        Some((None, modelo::FamiliaDoPonto::Luz))
+    );
+}
+
+#[test]
+fn familia_e_none_em_elevacao_e_em_planta_de_forro() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    planta_em(
+        &mut s,
+        QueMostrar::PlantaDeForro(Escopo::Nivel(Some(nivel))),
+    );
+    assert_eq!(familia_na_tela(&mut s, InstalacoesNaPlanta::Luz), None);
+    let parede = s.projeto().paredes().iter().next().map(|(id, _)| id);
+    if let Some(parede) = parede {
+        planta_em(
+            &mut s,
+            QueMostrar::Elevacao {
+                parede,
+                olhando_para: editor::planta::Cardinal::Norte,
+            },
+        );
+        assert_eq!(familia_na_tela(&mut s, InstalacoesNaPlanta::Luz), None);
+    }
+}
+
+#[test]
+fn sugerir_no_nivel_mais_baixo_faz_nascer_o_eletroduto() {
+    let mut o = obra();
+    let _ = ponto(&mut o, TipoDePonto::LuzDeTeto, 1000.0, None, &[]);
+    let _ = ponto(&mut o, TipoDePonto::LuzDeTeto, 3000.0, None, &[]);
+    let mut s = Sessao::com_projeto(o.projeto);
+    planta_em(&mut s, QueMostrar::Planta(Escopo::Nivel(None)));
+    let (nivel, familia) = familia_na_tela(&mut s, InstalacoesNaPlanta::Luz).unwrap();
+    let r = s.sugerir_eletrodutos(nivel, familia).unwrap();
+    assert_eq!(r.sugeridos, 1);
+}
+
+#[test]
+fn dizer_nao_troca_o_pedido_do_comando_ativo() {
+    let o = obra();
+    let nivel = o.nivel;
+    let mut s = sessao_na_planta(o.projeto, nivel);
+    s.planta_com(|p, m| p.linha_enter(m, "L"));
+    assert!(s.planta_com(|p, _| p.comando_ativo().is_some()));
+    let pedido_antes = s.planta_com(|p, _| p.prompt().to_owned());
+    s.planta_com(|p, _| p.dizer("Mensagem de teste."));
+    s.planta_com(|p, _| p.dizer_erro("Erro de teste."));
+    assert!(s.planta_com(|p, _| p.comando_ativo().is_some()));
+    assert_eq!(s.planta_com(|p, _| p.prompt().to_owned()), pedido_antes);
+}

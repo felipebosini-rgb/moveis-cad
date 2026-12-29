@@ -303,8 +303,9 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
     // Resultado na mão: a thread já está saindo, e o `join` espera só esse fim. Soltar a alça nessa hora
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
-    // No tempo esgotado não há `join`: o chamador segue em frente, e a thread solta termina quando o
-    // cancelamento for visto (pode demorar: ver "Cancelamento").
+    // No tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com a thread ainda
+    // trabalhando, e o chamador segue em frente; a thread solta termina quando o cancelamento for visto
+    // (pode demorar: ver "Cancelamento").
     let thread = match thread {
         Ok(thread) => thread,
         Err(e) => {
@@ -320,6 +321,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
             resultado
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            drop(thread);
             cancelar.cancel();
             Err(Erro::TempoEsgotado {
                 limite: opcoes.tempo_maximo,

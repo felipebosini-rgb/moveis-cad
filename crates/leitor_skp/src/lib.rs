@@ -581,8 +581,9 @@ fn ler_com(
     // Resultado na mão: a thread já está saindo, e o `join` espera só esse fim. Soltar a alça nessa hora
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
-    // No cancelamento e no tempo esgotado não há `join`: o chamador segue em frente, e a thread solta
-    // termina quando o cancelamento for visto (pode demorar: ver "Cancelamento").
+    // No cancelamento e no tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com
+    // a thread ainda trabalhando, e o chamador segue em frente; a thread solta termina quando o
+    // cancelamento for visto (pode demorar: ver "Cancelamento").
 
     // A espera é em fatias curtas: o cancelamento de quem chamou é visto em até 25 ms, e o prazo
     // do tempo máximo é conferido a cada fatia. `Duration::MAX` estoura o `Instant`: vira sem prazo.
@@ -594,6 +595,7 @@ fn ler_com(
                 .as_ref()
                 .is_some_and(|c| c.load(Ordering::SeqCst))
         {
+            drop(thread);
             cancelar.store(true, Ordering::SeqCst);
             return Err(Erro::Cancelado);
         }
@@ -601,6 +603,7 @@ fn ler_com(
         let fatia = match prazo {
             Some(prazo) => {
                 if agora >= prazo {
+                    drop(thread);
                     cancelar.store(true, Ordering::SeqCst);
                     return Err(Erro::TempoEsgotado {
                         limite: opcoes.tempo_maximo,

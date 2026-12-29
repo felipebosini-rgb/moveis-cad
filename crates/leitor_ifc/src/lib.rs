@@ -324,8 +324,9 @@ pub(crate) fn executar_protegido<T: Send + 'static>(
     // Resultado na mão: a thread já está saindo, e o `join` espera só esse fim. Soltar a alça nessa hora
     // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
     // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
-    // No tempo esgotado não há `join`: o chamador segue em frente, e a thread solta é cancelada no
-    // próximo ponto de consulta.
+    // No tempo esgotado não há `join`: a alça é solta antes do sinal de cancelar, com a thread ainda
+    // trabalhando, e o chamador segue em frente; a thread solta é cancelada no próximo ponto de
+    // consulta.
     let thread = match thread {
         Ok(thread) => thread,
         Err(e) => {
@@ -341,6 +342,7 @@ pub(crate) fn executar_protegido<T: Send + 'static>(
             resultado
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            drop(thread);
             cancelamento.cancelar();
             Err(Erro::TempoEsgotado {
                 limite: tempo_maximo,

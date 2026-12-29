@@ -569,11 +569,20 @@ fn ler_com(
                 let _ = envio.send(resultado);
             }
         });
-    if let Err(e) = thread {
-        return Err(Erro::FalhaInterna {
-            detalhe: format!("não foi possível criar a thread de leitura: {e}"),
-        });
-    }
+    let thread = match thread {
+        Ok(thread) => thread,
+        Err(e) => {
+            return Err(Erro::FalhaInterna {
+                detalhe: format!("não foi possível criar a thread de leitura: {e}"),
+            });
+        }
+    };
+
+    // Resultado na mão: a thread já está saindo, e o `join` espera só esse fim. Soltar a alça nessa hora
+    // podia derrubar o processo no Linux: o `pthread_detach` da glibc lê a memória da thread depois de
+    // marcá-la solta, e outra thread que termina junto pode já ter devolvido essa memória ao sistema.
+    // No cancelamento e no tempo esgotado não há `join`: o chamador segue em frente, e a thread solta
+    // termina quando o cancelamento for visto (pode demorar: ver "Cancelamento").
 
     // A espera é em fatias curtas: o cancelamento de quem chamou é visto em até 25 ms, e o prazo
     // do tempo máximo é conferido a cada fatia. `Duration::MAX` estoura o `Instant`: vira sem prazo.
@@ -602,9 +611,13 @@ fn ler_com(
             None => Duration::from_millis(25),
         };
         match recebimento.recv_timeout(fatia) {
-            Ok(resultado) => return resultado,
+            Ok(resultado) => {
+                let _ = thread.join();
+                return resultado;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = thread.join();
                 return Err(Erro::FalhaInterna {
                     detalhe: "a thread de leitura terminou sem devolver resultado".into(),
                 });
@@ -1382,6 +1395,25 @@ pub mod interno_para_testes {
             }
             terminou.store(true, Ordering::SeqCst);
             Err(SkpParseError::new("leitor lento terminou"))
+        }))
+    }
+
+    /// Leitor que dá erro na hora, mas cuja thread ainda leva `demora` para sair: um valor `thread_local`
+    /// espera no `Drop` e só então liga `saiu`. Serve para provar que a leitura espera a thread acabar.
+    pub fn leitor_de_saida_lenta(demora: Duration, saiu: Arc<AtomicBool>) -> Leitor {
+        struct NaSaida(Duration, Arc<AtomicBool>);
+        impl Drop for NaSaida {
+            fn drop(&mut self) {
+                std::thread::sleep(self.0);
+                self.1.store(true, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static NA_SAIDA: std::cell::RefCell<Option<NaSaida>> = const { std::cell::RefCell::new(None) };
+        }
+        Leitor(Box::new(move |_, _, _| {
+            NA_SAIDA.with(|v| *v.borrow_mut() = Some(NaSaida(demora, saiu)));
+            Err(SkpParseError::new("leitor de saída lenta"))
         }))
     }
 

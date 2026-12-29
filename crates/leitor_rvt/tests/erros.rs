@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use leitor_rvt::interno_para_testes::{
-    classificar_versao, leitor_com_panic, leitor_com_panic_sem_texto, leitor_lento,
-    ler_bytes_com_leitor,
+    classificar_versao, leitor_com_panic, leitor_com_panic_sem_texto, leitor_de_saida_lenta,
+    leitor_lento, ler_bytes_com_leitor,
 };
 use leitor_rvt::{Confianca, Erro, Opcoes, ler_arquivo, ler_bytes};
 
@@ -430,4 +430,20 @@ fn mensagens_nao_vazam_caminho_nem_termo_interno() {
             assert!(!texto.contains(proibido), "{texto}");
         }
     }
+}
+
+#[test]
+fn a_leitura_espera_a_thread_sair() {
+    let saiu = Arc::new(AtomicBool::new(false));
+    let deu_erro = ler_bytes_com_leitor(
+        amostra("architectural-2024.rvt"),
+        &opcoes_de_teste(),
+        leitor_de_saida_lenta(Duration::from_millis(200), Arc::clone(&saiu)),
+    )
+    .is_err();
+    assert!(deu_erro, "a leitura deveria devolver erro");
+    assert!(
+        saiu.load(Ordering::SeqCst),
+        "a leitura devolveu antes de a thread de leitura sair"
+    );
 }

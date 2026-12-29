@@ -509,7 +509,12 @@ fn cota(
         Some(e) => {
             (!crate::vistas::desenho_da_vista_preparado(documento, e)).then(|| documento.clone())
         }
-        None => ctx.cota_livre.then(|| documento.clone()),
+        // Só copia quando o estilo livre ainda não existe: é o único preparo que o documento sofre.
+        None => (ctx.cota_livre
+            && documento
+                .estilo_cota(crate::vistas::ESTILO_DE_COTA_LIVRE)
+                .is_none())
+        .then(|| documento.clone()),
     };
     let r = cota_no_documento(documento, a, b, linha, rotacao, estilo, ctx);
     if !r.mudou

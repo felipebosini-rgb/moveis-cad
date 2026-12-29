@@ -2,11 +2,17 @@
 //! mesma letra e as mesmas setas das cotas automáticas. Na escala padrão 1:50, 2,5 mm de papel são
 //! 125 mm do modelo.
 
+mod comum_vistas;
+
 use cad2d::GanchosCotas;
-use cad2d::comandos::Contexto;
 use cad2d::comandos::desenho::{PontoDaCota, cota_linear};
-use cad2d::vistas::{ESTILO_DE_COTA, ESTILO_DE_COTA_LIVRE, preparar_desenho_da_vista};
-use modelo::{Cota, Documento2D, Entidade2D, EstiloCota, Forma2D, Ponto2D};
+use cad2d::comandos::{Comando, Contexto, MemoriaDosComandos, aplicar};
+use cad2d::vistas::{
+    ESTILO_DE_COTA, ESTILO_DE_COTA_LIVRE, Escopo, ParametrosVista, gerar_planta,
+    preparar_desenho_da_vista,
+};
+use comum_vistas::{ambiente, sala};
+use modelo::{Cota, Documento2D, Entidade2D, EstiloCota, Forma2D, Ponto2D, Projeto};
 
 fn cotar(
     doc: &mut Documento2D,
@@ -40,9 +46,12 @@ fn ultima_cota(doc: &Documento2D) -> &Cota {
 
 /// A altura do texto do bloco da última cota, em mm do modelo.
 fn altura_do_texto(doc: &Documento2D) -> f64 {
-    let bloco = doc
-        .bloco(&ultima_cota(doc).nome_bloco)
-        .expect("bloco da cota");
+    altura_da_cota(doc, ultima_cota(doc))
+}
+
+/// A altura do texto do bloco da cota `c`, em mm do modelo.
+fn altura_da_cota(doc: &Documento2D, c: &Cota) -> f64 {
+    let bloco = doc.bloco(&c.nome_bloco).expect("bloco da cota");
     bloco
         .entidades
         .iter()
@@ -293,4 +302,106 @@ fn ida_e_volta_em_dxf_preserva_estilo_dimscale_e_altura() {
     let e = lido.estilo_cota(ESTILO_DE_COTA_LIVRE).expect("o estilo");
     assert!((e.numero(40, 1.0) - 50.0).abs() < 1e-9, "DIMSCALE");
     assert!((altura_do_texto(&lido) - 125.0).abs() < 1e-6, "altura");
+}
+
+#[test]
+fn cota_livre_tem_a_letra_e_o_dimscale_da_cota_automatica() {
+    // Cota automática: `gerar_planta` com os parâmetros padrão, numa sala de 4000 x 3000. A cota à mão
+    // no desenho livre tem de ter a mesma altura de texto e o mesmo DIMSCALE.
+    let mut p = Projeto::novo("cota");
+    let amb = ambiente(&mut p, "A", None);
+    sala(&mut p, amb, 4000.0, 3000.0, 150.0);
+    let v = gerar_planta(&p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    let auto = v
+        .documento
+        .modelo
+        .iter()
+        .find_map(|e| match &e.forma {
+            Forma2D::Cota(c) => Some(c),
+            _ => None,
+        })
+        .expect("uma cota automática");
+    assert_eq!(auto.estilo, ESTILO_DE_COTA);
+    let altura_auto = altura_da_cota(&v.documento, auto);
+    let dimscale_auto = v
+        .documento
+        .estilo_cota(ESTILO_DE_COTA)
+        .expect("o estilo da automática")
+        .numero(40, 1.0);
+
+    let g = GanchosCotas::novo();
+    let mut doc = Documento2D::novo();
+    assert!(
+        cotar(
+            &mut doc,
+            &Contexto::novo(&g).no_desenho_livre(),
+            (0.0, 0.0),
+            (4000.0, 0.0),
+            "Standard"
+        )
+        .mudou
+    );
+    let livre = ultima_cota(&doc);
+    assert_eq!(livre.estilo, ESTILO_DE_COTA_LIVRE);
+    let altura_livre = altura_da_cota(&doc, livre);
+    let dimscale_livre = doc
+        .estilo_cota(ESTILO_DE_COTA_LIVRE)
+        .expect("o estilo da livre")
+        .numero(40, 1.0);
+    assert!(
+        (altura_livre - altura_auto).abs() < 1e-9,
+        "altura livre {altura_livre} e automática {altura_auto}"
+    );
+    assert!(
+        (dimscale_livre - dimscale_auto).abs() < 1e-9,
+        "DIMSCALE livre {dimscale_livre} e automática {dimscale_auto}"
+    );
+}
+
+#[test]
+fn copiar_e_explodir_uma_cota_livre_mantem_a_letra_de_125() {
+    // Item 3 da revisão: a cópia sai com o estilo e a letra de 125; a explosão mantém o texto de 125.
+    let g = GanchosCotas::novo();
+    let mut doc = Documento2D::novo();
+    let ctx = Contexto::novo(&g).no_desenho_livre();
+    assert!(cotar(&mut doc, &ctx, (0.0, 0.0), (4000.0, 0.0), "Standard").mudou);
+    let original = doc.modelo.last().expect("a cota").id;
+    let mut memoria = MemoriaDosComandos::default();
+    let copiar = Comando::Copiar {
+        ids: vec![original],
+        base: Ponto2D::novo(0.0, 0.0),
+        destinos: vec![Ponto2D::novo(0.0, 1000.0)],
+    };
+    assert!(aplicar(&copiar, &mut doc, &ctx, &mut memoria).mudou);
+    let copia = doc.modelo.last().expect("a cópia").id;
+    let c = doc
+        .modelo
+        .iter()
+        .rev()
+        .find(|e| e.id == copia)
+        .and_then(|e| match &e.forma {
+            Forma2D::Cota(c) => Some(c.clone()),
+            _ => None,
+        })
+        .expect("a cópia é uma cota");
+    assert_eq!(c.estilo, ESTILO_DE_COTA_LIVRE);
+    assert!(
+        (altura_da_cota(&doc, &c) - 125.0).abs() < 1e-9,
+        "letra da cópia"
+    );
+    let explodir = Comando::Explodir { ids: vec![copia] };
+    assert!(aplicar(&explodir, &mut doc, &ctx, &mut memoria).mudou);
+    let textos: Vec<f64> = doc
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.altura),
+            Forma2D::TextoMultilinha(t) => Some(t.altura),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        textos.iter().any(|a| (a - 125.0).abs() < 1e-9),
+        "texto explodido com 125: {textos:?}"
+    );
 }

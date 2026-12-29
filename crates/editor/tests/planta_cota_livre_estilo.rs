@@ -3,6 +3,8 @@
 
 mod planta_comum;
 
+use modelo::{Desenho2D, Id};
+
 use modelo::{Documento2D, DonoDesenho, Forma2D, OrigemDesenho, Projeto};
 use planta_comum::*;
 
@@ -74,4 +76,71 @@ fn segunda_cota_na_planta_nao_duplica_o_estilo() {
         .filter(|e| e.nome == "AX-COTA-LIVRE")
         .count();
     assert_eq!(n, 1);
+}
+
+/// Uma vista de corte (origem `VistaDeCorte`) na escala `1:denominador`, com o `AX-COTA` dela, escolhida
+/// no seletor da planta.
+fn escolher_corte(b: &mut Banca, denominador: u32) -> Id<Desenho2D> {
+    let mut doc = Documento2D::novo();
+    cad2d::vistas::preparar_desenho_da_vista(&mut doc, denominador);
+    let corte = b
+        .projeto
+        .transacao("corte", |tx| {
+            Ok(tx.inserir(Desenho2D {
+                dono: DonoDesenho::Projeto,
+                nome: "Corte AA".into(),
+                documento: doc,
+                origem: OrigemDesenho::VistaDeCorte,
+            }))
+        })
+        .expect("o corte")
+        .0;
+    b.com(|pl, _m| pl.escolher_desenho(Some(corte)));
+    corte
+}
+
+fn dli(b: &mut Banca) {
+    b.digitar("DLI");
+    b.clicar(p(0.0, 0.0));
+    b.clicar(p(4000.0, 0.0));
+    b.clicar(p(0.0, -600.0));
+}
+
+#[test]
+fn dli_na_vista_de_corte_a_1_25_sai_com_o_ax_cota_da_escala_dela() {
+    // Item 1 da revisão: a vista de corte tem o AX-COTA na escala dela. Letra de 2,5 mm x 25 = 62,5 mm.
+    let mut b = Banca::nova();
+    let corte = escolher_corte(&mut b, 25);
+    dli(&mut b);
+    let d = &b
+        .projeto
+        .desenhos()
+        .obter(corte)
+        .expect("o corte")
+        .documento;
+    let (estilo, altura) = estilo_e_altura(d);
+    assert_eq!(estilo, "AX-COTA");
+    assert!((altura - 62.5).abs() < 1e-9, "altura {altura}");
+    assert!(d.estilo_cota("AX-COTA-LIVRE").is_none());
+    // A escala da vista de corte não muda: unidade em mm e $LTSCALE 25 continuam.
+    assert_eq!(d.unidade, 4);
+    assert!((d.escala_tipos_linha - 25.0).abs() < 1e-9);
+}
+
+#[test]
+fn dli_na_vista_de_corte_a_1_100_sai_com_letra_250() {
+    // Item 1 da revisão: 2,5 mm x 100 = 250 mm.
+    let mut b = Banca::nova();
+    let corte = escolher_corte(&mut b, 100);
+    dli(&mut b);
+    let d = &b
+        .projeto
+        .desenhos()
+        .obter(corte)
+        .expect("o corte")
+        .documento;
+    let (estilo, altura) = estilo_e_altura(d);
+    assert_eq!(estilo, "AX-COTA");
+    assert!((altura - 250.0).abs() < 1e-9, "altura {altura}");
+    assert!(d.estilo_cota("AX-COTA-LIVRE").is_none());
 }

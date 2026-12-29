@@ -1124,6 +1124,7 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Vistas => NomeTabela::Vistas,
             NomeTabela::Pranchas => NomeTabela::Pranchas,
             NomeTabela::ModelosLivres => NomeTabela::ModelosLivres,
+            NomeTabela::Eletrodutos => NomeTabela::Eletrodutos,
         ]
         .into_iter()
         // Tabelas introduzidas após a v5 não constam nos registros de exemplo v5.
@@ -1137,6 +1138,7 @@ fn exemplo_v5_tem_todas_as_variantes() {
                     | NomeTabela::Escadas
                     | NomeTabela::Pontos
                     | NomeTabela::ModelosLivres
+                    | NomeTabela::Eletrodutos
             )
         })
         .map(|t| serde_json::json!({ "tabela": t }))

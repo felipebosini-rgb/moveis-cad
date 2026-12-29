@@ -1,6 +1,7 @@
 //! Reconhecimento de aberturas (portas de giro, portas de correr, janelas e vãos livres)
 //! a partir das paredes e vãos candidatos do D1 (regras ABE-01 a ABE-09).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use modelo::{Fase, LadoPorta, PontoPlanta, SentidoAbertura, TipoAbertura};
@@ -122,6 +123,19 @@ pub fn reconhecer_aberturas(
     }
     fila.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
 
+    // Segmentos que podem entrar em algum vão, na ordem do desenho. Feita uma vez, em vez de
+    // conferir a classe e o comprimento de todos os segmentos para cada vão. A condição é a
+    // negação exata do que `segmentos_paralelos_no_vao` conferia (um comprimento NaN continua
+    // passando).
+    let segs_candidatos: Vec<&SegmentoExtraido> = desenho
+        .segmentos
+        .iter()
+        .filter(|s| {
+            !matches!(s.classe, ClasseCamada::Parede | ClasseCamada::Ignorar)
+                && !matches!(s.comprimento().partial_cmp(&100.0), Some(Ordering::Less))
+        })
+        .collect();
+
     for (_, k, parede_idx) in fila {
         let parede = &paredes_unificadas[parede_idx];
         let abertura = classificar_vao(
@@ -131,6 +145,7 @@ pub fn reconhecer_aberturas(
             &vaos[k],
             perfil,
             &mut arcos_usados,
+            &segs_candidatos,
         );
         aberturas.push(abertura);
     }
@@ -365,6 +380,7 @@ fn classificar_vao(
     vao: &VaoCandidato,
     perfil: &PerfilDeReconhecimento,
     arcos_usados: &mut [bool],
+    segs_candidatos: &[&SegmentoExtraido],
 ) -> AberturaProposta {
     let dx = parede.fim.x - parede.inicio.x;
     let dy = parede.fim.y - parede.inicio.y;
@@ -462,7 +478,7 @@ fn classificar_vao(
     // Se não houve arco de porta de giro, analisa segmentos paralelos dentro do vão (ABE-03 e ABE-04)
     if tipo_geom.is_none() {
         let segs_vao = segmentos_paralelos_no_vao(
-            &desenho.segmentos,
+            segs_candidatos,
             ux,
             uy,
             nx,
@@ -616,7 +632,7 @@ struct SegNoVao {
 
 #[allow(clippy::too_many_arguments)]
 fn segmentos_paralelos_no_vao(
-    segs: &[SegmentoExtraido],
+    segs: &[&SegmentoExtraido],
     ux: f64,
     uy: f64,
     nx: f64,
@@ -630,14 +646,9 @@ fn segmentos_paralelos_no_vao(
     let max_off = espessura * 0.5 + 80.0;
     let mut achados = Vec::new();
 
+    // `segs` já vem sem parede, sem camada ignorada e sem segmento curto (ver `reconhecer_aberturas`).
     for s in segs {
-        if matches!(s.classe, ClasseCamada::Parede | ClasseCamada::Ignorar) {
-            continue;
-        }
         let len = s.comprimento();
-        if len < 100.0 {
-            continue;
-        }
         let sux = (s.fim.x - s.inicio.x) / len;
         let suy = (s.fim.y - s.inicio.y) / len;
         if (sux * ux + suy * uy).abs() < cos_min {

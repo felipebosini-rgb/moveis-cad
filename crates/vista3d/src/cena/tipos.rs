@@ -15,10 +15,6 @@ use crate::matematica::V3;
 
 use super::malha::MalhaMundo;
 
-/// Qual cena importada serve a um objeto de malha: o recurso e a unidade escolhida na
-/// importação ([`ObjetoMalha::mm_por_unidade`]). O mesmo arquivo importado duas vezes com
-/// unidades diferentes dá duas cenas (as medições e a separação de corpos dependem da
-/// unidade, e as partes ocultas apontam para os índices de cada leitura).
 /// Qual versão do recurso de um [`ObjetoMalha`] foi lida na cena: a versão limpa (padrão,
 /// apontada por [`ObjetoMalha::recurso`]) ou o arquivo original preservado
 /// ([`ObjetoMalha::recurso_original`]).
@@ -32,6 +28,10 @@ pub enum VersaoDoRecurso {
     Original,
 }
 
+/// Qual cena importada serve a um objeto de malha: o recurso e a unidade escolhida na
+/// importação ([`ObjetoMalha::mm_por_unidade`]). O mesmo arquivo importado duas vezes com
+/// unidades diferentes dá duas cenas (as medições e a separação de corpos dependem da
+/// unidade, e as partes ocultas apontam para os índices de cada leitura).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChaveCena {
     /// O recurso (conteúdo do modelo) no projeto.
@@ -105,7 +105,8 @@ pub struct MalhaDoModeloLivre {
 }
 
 /// As malhas dos objetos de modelo livre do projeto, por id. Quem não tem modelo livre passa o mapa vazio.
-/// Em [`CenaVista::montar_com_cache`], o `Arc` deixa a sessão reaproveitar a malha entre as montagens da cena.
+/// Em [`CenaVista::montar_com_cache`](super::CenaVista::montar_com_cache), o `Arc` deixa a sessão
+/// reaproveitar a malha entre as montagens da cena.
 pub type MalhasDoModeloLivre = BTreeMap<Id<ObjetoLivre>, Arc<MalhaDoModeloLivre>>;
 
 /// De que objeto do projeto vem um objeto da cena.
@@ -122,8 +123,9 @@ pub enum ReferenciaObjeto {
     /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
     Ferragem { movel: Id<Movel>, no: u32 },
     /// Uma ferragem de móvel desenhada a partir dos furos dela (dobradiça, corrediça, puxador,
-    /// trilho, pistão e as demais; ver [`CenaVista::acrescentar_ferragens_desenhadas`]). É peça
-    /// do móvel como o tubo: clicar seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF
+    /// trilho, pistão e as demais; ver
+    /// [`CenaVista::acrescentar_ferragens_desenhadas`](super::CenaVista::acrescentar_ferragens_desenhadas)).
+    /// É peça do móvel como o tubo: clicar seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF
     /// ou orçamento sai daqui.
     FerragemDesenhada {
         movel: Id<Movel>,
@@ -154,7 +156,8 @@ pub enum ReferenciaObjeto {
     Bancada { movel: Id<Movel> },
 }
 
-/// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
+/// Uma ferragem de móvel para a cena (ver
+/// [`CenaVista::acrescentar_ferragens`](super::CenaVista::acrescentar_ferragens)): uma caixa
 /// orientada como as chapas. `local` leva a caixa (o canto mínimo na origem, eixos X, Y e Z) ao
 /// sistema do **móvel**: a transformação do trecho (o trecho em L ou U sai reto e é girado até o
 /// lugar dele) composta com a translação do canto. O móvel leva o sistema do móvel ao mundo
@@ -174,7 +177,7 @@ pub struct FerragemNaCena {
 /// triângulos no
 /// sistema do **móvel** (mm). Quem monta é o editor, a partir da furação das chapas (ver
 /// `chapas::forma3d::desenhar_ferragens`): a vista só desenha e não conhece as regras de furação.
-/// Ver [`CenaVista::acrescentar_ferragens_desenhadas`].
+/// Ver [`CenaVista::acrescentar_ferragens_desenhadas`](super::CenaVista::acrescentar_ferragens_desenhadas).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FerragemDesenhadaNaCena {
     pub movel: Id<Movel>,
@@ -223,7 +226,8 @@ pub const RUGOSIDADE_PADRAO_DECORACAO: f32 = 0.6;
 /// Ajuste do veio de uma textura: rotação extra e distância entre repetições.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VeioAparencia {
-    /// Rotação do padrão no plano da face, em graus (além da que o [`Veio`] da chapa já dá).
+    /// Rotação do padrão no plano da face, em graus (além da que o [`Veio`](modelo::Veio) da chapa
+    /// já dá).
     pub direcao_graus: f32,
     /// Distância, em milímetros, entre repetições da textura ao longo do veio (0 = a da textura).
     pub escala_mm: f32,
@@ -231,8 +235,9 @@ pub struct VeioAparencia {
 
 /// Aparência de superfície: material **metal-rugosidade** (o modelo PBR do glTF).
 ///
-/// `textura_cor` indexa [`CenaVista::texturas`]; `veio` gira/escala o padrão; `transparencia` > 0
-/// manda o objeto para o passe transparente (vidro); `reflexo` > 0,5 marca um espelho plano.
+/// `textura_cor` indexa [`CenaVista::texturas`](super::CenaVista::texturas); `veio` gira/escala o
+/// padrão; `transparencia` > 0 manda o objeto para o passe transparente (vidro); `reflexo` > 0,5
+/// marca um espelho plano.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aparencia {
     pub nome: String,
@@ -246,8 +251,8 @@ pub struct Aparencia {
     pub emissao: [f32; 3],
     /// Luminância da emissão em cd/m² (nits); 0 = não emite.
     pub intensidade_emissao: f32,
-    /// Índice (a partir de 0) em [`CenaVista::texturas`]. Com textura, a cor vem dela (a
-    /// `cor_base` fica como cor de reserva se a textura não puder ser lida).
+    /// Índice (a partir de 0) em [`CenaVista::texturas`](super::CenaVista::texturas). Com textura, a
+    /// cor vem dela (a `cor_base` fica como cor de reserva se a textura não puder ser lida).
     pub textura_cor: Option<u32>,
     /// Ajuste extra do padrão: gira a textura (`direcao_graus`) e troca a distância, em mm, entre
     /// as repetições ao longo do veio (`escala_mm`). Sem ele, vale o tamanho da textura.

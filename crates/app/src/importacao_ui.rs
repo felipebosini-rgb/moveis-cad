@@ -2295,6 +2295,7 @@ mod testes {
     /// Medida (não prova): 20 mil sugestões, marcar todas e montar a árvore da tela. Em release
     /// tem de ficar abaixo de 100 ms (o teste só afirma isso em release).
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "rodada diária: mede a velocidade")]
     fn marcar_todas_e_redesenhar_a_arvore_em_vinte_mil_pecas_e_rapido_em_release() {
         use std::time::Instant;
         let nomes: Vec<(String, f64, f64, f64)> = (0..20_000)

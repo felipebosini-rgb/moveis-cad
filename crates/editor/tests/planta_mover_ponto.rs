@@ -711,6 +711,8 @@ fn ponto_com_apoio(s: &mut Sessao, tipo: TipoDePonto, apoio: ApoioDoPonto) -> Id
                 apoio: apoio.clone(),
                 altura: None,
                 cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

@@ -235,6 +235,8 @@ fn movel_e_ponto_ficam_no_mesmo_h_de_hoje() {
             },
             altura: Some(300.0),
             cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,

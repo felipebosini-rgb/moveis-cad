@@ -111,6 +111,8 @@ pub struct Plano {
     pub por_material: Vec<ResumoDoMaterial>,
     /// Área de todas as peças dividida pela área útil de todas as chapas, de 0 a 1.
     pub aproveitamento_total: f64,
+    /// Informações para quem exporta, sem pedir ciência. Vazio = nada a dizer.
+    pub informacoes: Vec<String>,
 }
 
 /// Por que o plano não saiu.
@@ -756,6 +758,7 @@ pub fn planejar(
         chapas,
         por_material,
         aproveitamento_total: razao(area_pecas, area_util),
+        informacoes: Vec::new(),
     })
 }
 

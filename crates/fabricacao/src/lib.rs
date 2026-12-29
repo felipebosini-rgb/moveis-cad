@@ -16,6 +16,7 @@
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`conferencia_do_plano`]: confere o plano de corte pronto, sem usar o código que o calculou.
 //! - [`nesting`] (interno): arranjo livre das peças na chapa, com a fresa de contorno e a folga.
 //! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
 //! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
@@ -31,6 +32,7 @@ pub mod arquivo_de_maquina;
 pub mod arquivo_de_perfil;
 pub mod caminho_da_fresa;
 pub(crate) mod code128;
+pub mod conferencia_do_plano;
 pub mod conferidor;
 pub mod dxf;
 pub mod etiquetas;

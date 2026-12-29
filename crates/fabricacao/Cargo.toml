@@ -16,3 +16,4 @@ cavalier_contours.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+arquivo.workspace = true

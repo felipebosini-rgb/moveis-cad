@@ -1336,6 +1336,7 @@ fn resumo_escreve_a_versao_que_o_json_grava_e_o_sha_dele() {
         plano: None,
         chapas: None,
         ferragens_que_furam: &[],
+        informacoes_do_plano: &[],
         arquivos: &arquivos,
     };
     let texto = String::from_utf8(escrever_resumo(&dados)).expect("utf-8");

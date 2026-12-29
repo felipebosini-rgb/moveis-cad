@@ -1992,6 +1992,7 @@ dependencies = [
 name = "fabricacao"
 version = "0.1.0"
 dependencies = [
+ "arquivo",
  "cavalier_contours",
  "chapas",
  "modelo",

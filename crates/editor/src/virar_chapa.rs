@@ -6,24 +6,29 @@
 
 use std::fmt;
 
+use catalogo::CatalogoDaEmpresa;
 use modelo::{
     CODIGO_A_DEFINIR_DESENHO, GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto,
     TipoMaterial, Transformacao, Tx, Veio, material_do_projeto_pelo_nome,
 };
 use modelo_livre::placa::{PecaDoDesenho, PlacaPlana};
 
+use crate::chapa_livre::OrigemDaOpcao;
 use crate::importacao::{
     COMPRIMENTO_DA_CHAPA_PROVISORIA_MM, LARGURA_DA_CHAPA_PROVISORIA_MM, LimitesDeEspessura,
 };
+use crate::materiais_do_acervo::copia_existente;
 
 /// Folga (mm) entre a espessura desenhada e a do material para o material servir: 0,05 mm.
-const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
+pub(crate) const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
 
 /// O material que a chapa vai usar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MaterialDaLinha {
     /// Uma chapa do projeto, de espessura que bate.
     DoProjeto(Id<Material>),
+    /// Uma chapa do catálogo da empresa que o projeto ainda não tem: a cópia entra no projeto só ao virar a chapa.
+    DoCatalogo { codigo: String, nome: String },
     /// Um material provisório, a trocar depois; `origem` é o material pintado, se há (dá a cor, a foto e o veio).
     Provisorio {
         nome: String,
@@ -90,6 +95,8 @@ pub struct ResultadoDaConversao {
     pub movel: Id<modelo::Movel>,
     pub chapas: Vec<Id<modelo::Chapa>>,
     pub desenho_acabou: bool,
+    /// Avisos do acervo ao trazer as cópias do catálogo (vazio quando não há).
+    pub avisos: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,9 +229,15 @@ impl Conversao {
         true
     }
 
-    /// Os materiais do projeto que servem à linha `i`: chapa, que não é "a definir", com a espessura que bate pela
-    /// folga. Por nome, sem diferença de maiúscula; empate pelo id. Linha sem chapa ou índice inválido: vazio.
-    pub fn materiais_que_servem(&self, projeto: &Projeto, i: usize) -> Vec<(Id<Material>, String)> {
+    /// Os materiais que servem à linha `i`: os do projeto e, com `catalogo`, as chapas do catálogo que o projeto ainda
+    /// não tem. Serve pela mesma regra de `serve_na_escolha`. Por nome sem diferença de maiúscula; empate pela origem
+    /// (o projeto antes do catálogo). Linha sem chapa ou índice inválido: vazio.
+    pub fn materiais_que_servem(
+        &self,
+        projeto: &Projeto,
+        catalogo: Option<&CatalogoDaEmpresa>,
+        i: usize,
+    ) -> Vec<(OrigemDaOpcao, String)> {
         let Some(placa) = self
             .linhas
             .get(i)
@@ -233,12 +246,28 @@ impl Conversao {
         else {
             return Vec::new();
         };
-        let mut saida: Vec<(Id<Material>, String)> = projeto
+        let mut saida: Vec<(OrigemDaOpcao, String)> = projeto
             .materiais()
             .iter()
             .filter(|(_, mat)| serve_na_escolha(placa, mat))
-            .map(|(id, mat)| (id, mat.nome.clone()))
+            .map(|(id, mat)| (OrigemDaOpcao::Projeto(id), mat.nome.clone()))
             .collect();
+        if let Some(catalogo) = catalogo {
+            saida.extend(
+                catalogo
+                    .chapas()
+                    .filter(|mat| {
+                        serve_na_escolha(placa, mat)
+                            && copia_existente(projeto.materiais(), mat).is_none()
+                    })
+                    .map(|mat| {
+                        (
+                            OrigemDaOpcao::Catalogo(mat.codigo.clone()),
+                            mat.nome.clone(),
+                        )
+                    }),
+            );
+        }
         saida.sort_by(|a, b| {
             a.1.to_lowercase()
                 .cmp(&b.1.to_lowercase())
@@ -247,54 +276,49 @@ impl Conversao {
         saida
     }
 
-    /// Troca o material da linha `i`. `Some(id)` que serve refaz a chapa com ele, e o giro do veio zera; `None` volta
-    /// à sugestão. Material que não serve, linha sem chapa ou índice inválido: `false`, e nada muda.
+    /// Troca o material da linha `i`. `None` volta à sugestão. `Some(origem)` que serve refaz a chapa com ele, e o giro
+    /// do veio zera. Do catálogo, a cópia que o projeto já tem vira `DoProjeto`; senão a linha guarda o código
+    /// (`DoCatalogo`) e a cópia entra no projeto só ao virar. Material que não serve, catálogo ausente ou sem o código,
+    /// linha sem chapa ou índice inválido: `false`, e nada muda.
     pub fn trocar_material(
         &mut self,
         projeto: &Projeto,
+        catalogo: Option<&CatalogoDaEmpresa>,
         i: usize,
-        material: Option<Id<Material>>,
+        origem: Option<&OrigemDaOpcao>,
     ) -> bool {
         let Some(antiga) = self.linhas.get(i).and_then(|l| l.chapa.clone()) else {
             return false;
         };
         let placa = antiga.placa.clone();
-        let nova = match material {
+        let nova = match origem {
             None => match chapa_da_placa(projeto, &placa) {
                 Ok(chapa) => chapa,
                 Err(_) => return false,
             },
-            Some(id) => {
-                let Some(mat) = projeto.obter(id) else {
+            Some(OrigemDaOpcao::Projeto(id)) => {
+                let Some(mat) = projeto.obter(*id) else {
                     return false;
                 };
-                if !serve_na_escolha(&placa, mat) {
-                    return false;
+                match chapa_com_material(&placa, antiga, mat, MaterialDaLinha::DoProjeto(*id)) {
+                    Some(chapa) => chapa,
+                    None => return false,
                 }
-                let Some(espessura) = mat.espessura() else {
+            }
+            Some(OrigemDaOpcao::Catalogo(codigo)) => {
+                let Some(mat) = catalogo.and_then(|c| c.material(codigo)) else {
                     return false;
                 };
-                // O veio segue o sentido da pintura, se havia; senão, corre no comprimento.
-                let veio = if matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. }) {
-                    sentido_do_veio(
-                        placa.pintura.as_ref().is_none_or(|p| p.veio_no_comprimento),
-                        false,
-                    )
-                } else {
-                    Veio::Indiferente
+                let material = match copia_existente(projeto.materiais(), mat) {
+                    Some(id) => MaterialDaLinha::DoProjeto(id),
+                    None => MaterialDaLinha::DoCatalogo {
+                        codigo: codigo.clone(),
+                        nome: mat.nome.clone(),
+                    },
                 };
-                let Ok(posicao) = posicao_da_placa(&placa, espessura) else {
-                    return false;
-                };
-                ChapaSugerida {
-                    material: MaterialDaLinha::DoProjeto(id),
-                    espessura,
-                    veio,
-                    posicao,
-                    // A escolha não aceita material "a definir": a chapa nunca fica com ele.
-                    a_definir: false,
-                    veio_girado: false,
-                    ..antiga
+                match chapa_com_material(&placa, antiga, mat, material) {
+                    Some(chapa) => chapa,
+                    None => return false,
                 }
             }
         };
@@ -356,6 +380,55 @@ fn serve_na_escolha(placa: &PlacaPlana, mat: &Material) -> bool {
         && mat
             .espessura()
             .is_some_and(|e| (placa.espessura_mm - e.mm()).abs() <= FOLGA_DA_ESPESSURA_MM + 1e-9)
+}
+
+/// A chapa da linha `antiga` com o material `mat` (do projeto ou do catálogo), com a origem `material`: a espessura do
+/// material, o veio pela pintura e a posição. `None` se o material não serve à placa ou a posição não cabe.
+fn chapa_com_material(
+    placa: &PlacaPlana,
+    antiga: ChapaSugerida,
+    mat: &Material,
+    material: MaterialDaLinha,
+) -> Option<ChapaSugerida> {
+    if !serve_na_escolha(placa, mat) {
+        return None;
+    }
+    let espessura = mat.espessura()?;
+    // O veio segue o sentido da pintura, se havia; senão, corre no comprimento.
+    let veio = if matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. }) {
+        sentido_do_veio(
+            placa.pintura.as_ref().is_none_or(|p| p.veio_no_comprimento),
+            false,
+        )
+    } else {
+        Veio::Indiferente
+    };
+    let posicao = posicao_da_placa(placa, espessura).ok()?;
+    Some(ChapaSugerida {
+        material,
+        espessura,
+        veio,
+        posicao,
+        // A escolha não aceita material "a definir": a chapa nunca fica com ele.
+        a_definir: false,
+        veio_girado: false,
+        ..antiga
+    })
+}
+
+/// Se a cópia do catálogo `mat` ainda serve à linha `chapa` na hora de virar: serve à placa, tem a espessura que a
+/// linha guardou, tem (ou não) veio como a linha guardou e tem o nome que a linha guardou. Senão, o catálogo mudou
+/// desde a conferência.
+pub(crate) fn catalogo_ainda_serve(chapa: &ChapaSugerida, mat: &Material) -> bool {
+    let nome_guardado = match &chapa.material {
+        MaterialDaLinha::DoCatalogo { nome, .. } => nome == &mat.nome,
+        _ => false,
+    };
+    nome_guardado
+        && serve_na_escolha(&chapa.placa, mat)
+        && mat.espessura() == Some(chapa.espessura)
+        && matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. })
+            == (chapa.veio != Veio::Indiferente)
 }
 
 /// A conta de uma linha: a chapa sugerida, ou o motivo de a peça não servir. Os `limites` são os da empresa.
@@ -438,6 +511,7 @@ fn chapa_da_placa(projeto: &Projeto, placa: &PlacaPlana) -> Result<ChapaSugerida
 
     let a_definir = match &material {
         MaterialDaLinha::Provisorio { .. } => true,
+        MaterialDaLinha::DoCatalogo { .. } => false,
         MaterialDaLinha::DoProjeto(id) => projeto.obter(*id).is_some_and(|mat| mat.a_definir()),
     };
     // Pintura que some (material apagado do projeto) é perdida: a janela avisa.

@@ -1768,6 +1768,8 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   (paredes de andares diferentes não formam um vão que cômodo nenhum mede). **Limitação:** o desnível no
   mesmo pavimento (níveis de cotas diferentes) sai em cadeias separadas. Pé-direito (**sem ligação**: os pontos são interseções do
   plano com o objeto, não pontos do objeto).
+- **Cota à mão no desenho livre da planta (A5).** O desenho livre da planta usa o estilo `AX-COTA-LIVRE` a 1:50, criado se faltar (com DIMSCALE 50 e DIMDEC 0), sem tocar em `AX-COTA`. A cota antiga fica no `Standard`. Estilo nomeado de propósito é respeitado. A vista 2D do corte usa o `AX-COTA` na escala dela; o estilo livre só vale com a unidade em mm. Ver `preparar_cota_livre` e o teste `cota_livre.rs`.
+
 - **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro
   da classe, em subcamadas: dois trechos que se sobrepõem nunca ficam na mesma linha; os que só se
   encostam (a cadeia) dividem a linha. Teste: nenhuma dupla de cotas colineares se sobrepõe (planta,

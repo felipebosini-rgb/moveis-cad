@@ -15,7 +15,7 @@ use modelo::{
 };
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
-use super::{ParametrosVista, religar_cotas};
+use super::{ParametrosVista, nivel_de_planta_da_parede, religar_cotas};
 use crate::edicao::ponta_ligada_a_objeto;
 use crate::exibicao::mm_por_unidade;
 
@@ -160,9 +160,7 @@ fn aberturas_das(projeto: &Projeto, paredes: &[Id<Parede>]) -> Vec<Id<Abertura>>
 /// As outras paredes do nível de `parede`, em ordem de `Id`, com as aberturas delas. `None` se a
 /// parede não existe.
 fn vizinhas(projeto: &Projeto, parede: Id<Parede>) -> Option<Conjunto> {
-    let nivel = projeto
-        .vista()
-        .nivel_da_parede(projeto.paredes().obter(parede)?);
+    let nivel = nivel_de_planta_da_parede(projeto, projeto.paredes().obter(parede)?);
     Some(vizinhas_do_nivel(projeto, nivel, Some(parede)))
 }
 
@@ -175,7 +173,7 @@ fn vizinhas_do_nivel(
     let mut paredes: Vec<Id<Parede>> = projeto
         .paredes()
         .iter()
-        .filter(|(id, p)| Some(*id) != excluir && projeto.vista().nivel_da_parede(p) == nivel)
+        .filter(|(id, p)| Some(*id) != excluir && nivel_de_planta_da_parede(projeto, p) == nivel)
         .map(|(id, _)| id)
         .collect();
     paredes.sort();

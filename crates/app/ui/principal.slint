@@ -31,6 +31,7 @@ import {
     TelaImprimirPrancha, TelaPenas, TelaImportarCarimbo,
 } from "prancha.slint";
 import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
+import { PainelDaChapaLivre, ChapaLivreUi, LinhaDeFitaUi } from "chapa_livre.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
@@ -61,7 +62,7 @@ export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
-export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi, ChapaLivreUi, LinhaDeFitaUi }
 export { CompletarUi, LinhaCompletarUi }
 export { VirarChapaUi, LinhaVirarUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
@@ -2463,6 +2464,9 @@ export component Janela inherits Window {
                         if CorrerUi.ativo && !GaveteiroUi.ativo: PainelDasPortasDeCorrer { }
 
                         if PecaUi.ativo && !GaveteiroUi.ativo: PainelDaPeca { }
+
+                        // O painel da chapa livre (móvel sem receita) nunca junto com o da peça.
+                        if ChapaLivreUi.ativo && !PecaUi.ativo && !GaveteiroUi.ativo: PainelDaChapaLivre { }
 
                         if MovelUi.ativo && !GaveteiroUi.ativo: PainelDoMovel { }
 

@@ -63,6 +63,7 @@ NENHUM_AFETADO = "Nenhum pacote do Rust foi afetado."
 
 # Medem tempo com limite de até 2 s, ou o tempo da placa de vídeo: com outros programas rodando ao lado, falhariam à toa.
 SOZINHOS = {
+    ("modelo", "sugestao_eletroduto"),
     ("app", "axiordos-arq"),
     ("vista3d", "indireta_vista_gpu"), ("vista3d", "indireta_gpu"),
     ("cad2d", "exibicao_tempo"), ("cad2d", "indice_tempo"), ("cad2d", "revisao_pr18"),

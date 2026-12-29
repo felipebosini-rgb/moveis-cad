@@ -571,7 +571,7 @@ fn montar_veu(pecas: &Pecas, aberto: u32) -> Vec<vista3d::Destaque3d> {
 const AZUL_DA_FACE: [u8; 4] = [40, 100, 230, 70];
 
 /// A cor do azul do realce da conversão em chapas: mais forte que a da face escolhida, para a peça acesa se ver.
-const AZUL_DO_REALCE: [u8; 4] = [40, 100, 230, 170];
+pub(super) const AZUL_DO_REALCE: [u8; 4] = [40, 100, 230, 170];
 
 /// A cor da aresta escolhida e das arestas do realce da conversão.
 const AZUL_DA_ARESTA: [u8; 4] = [30, 100, 255, 255];
@@ -2232,6 +2232,10 @@ impl Sessao {
                 .pecas_do_objeto(objeto)
                 .map(|pecas| montar_realce_da_conversao(&pecas, &faces))
                 .unwrap_or_default();
+            return Arc::new(lista);
+        }
+        // O realce da borda da chapa livre (E2): só aparece quando está posto e vale.
+        if let Some(lista) = self.destaques_da_borda() {
             return Arc::new(lista);
         }
         let puxar = self.face_do_puxar_destacada();

@@ -117,7 +117,15 @@ pub struct CenaDaVista {
 impl CenaDaVista {
     /// Monta a cena leve (chapas e obra, sem decorações importadas) do projeto.
     pub fn montar(projeto: &Projeto) -> CenaDaVista {
-        let mut cena = CenaVista::montar(projeto, &CenasImportadas::new());
+        // Esconde o que será demolido: a vizinha escondida não conta na junção.
+        let mut cena = CenaVista::montar_da_obra(
+            projeto,
+            &CenasImportadas::new(),
+            &vista3d::cena::ImagensDoCatalogo::new(),
+            &vista3d::cena::MalhasDoModeloLivre::new(),
+            &mut vista3d::cena::ChavesDasTexturas::new(),
+            vista3d::cena::ParedesADemolir::NaoContam,
+        );
         // I7: o que será demolido não aparece no 3D por padrão (o iPad ainda não tem o item de menu).
         vista3d::reforma::aplicar_fase_da_reforma(&mut cena, projeto, false);
         let caixa = cena.caixa();

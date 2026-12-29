@@ -44,6 +44,23 @@ pub(super) fn barra_de_abas(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// A lista dos projetos abertos do celular: a mesma faixa, em coluna e sem o botão "Projetos" (que é o
+/// próprio botão de voltar da barra). Cada item é o de `item_da_faixa`.
+pub(super) fn lista_de_abertos(ctx: Ctx) -> impl IntoView {
+    move || {
+        let abas_abertas = ctx.faixa.get();
+        let frente = ctx.frente.get();
+        view! {
+            <nav class="projetos-abertos" aria-label="Projetos abertos">
+                {abas_abertas
+                    .into_iter()
+                    .map(|aba| item_da_faixa(ctx, aba, frente))
+                    .collect_view()}
+            </nav>
+        }
+    }
+}
+
 /// Rola a faixa na horizontal o mínimo para a aba atual (`.projeto-aberto.atual`) ficar inteira dentro dela.
 /// Sem aba atual (a lista) ou sem faixa na tela, não faz nada.
 #[cfg(target_arch = "wasm32")]

@@ -428,6 +428,11 @@ const DIVISORIA = [
 ];
 
 async function ajustar(pagina) {
+  // No celular, o "Ajustar" está no painel "Mais" da barra de baixo: abre o "Mais" antes (como no croqui.mjs).
+  if ((await pagina.locator('.barra-de-baixo').count()) > 0) {
+    await pagina.getByRole('button', { name: 'Mais', exact: true }).click();
+    await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+  }
   await pagina.getByRole('button', { name: 'Ajustar', exact: true }).click();
 }
 
@@ -7357,6 +7362,11 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
     confere(erroAntes.includes('passa do tamanho da chapa'), `47h. ${rotulo}: o erro diz "passa do tamanho da chapa" (${erroAntes})`);
   }
 
+  // No celular, o "×" da aba fica na lista dos abertos: a lista abre pelo nome do projeto no cabeçalho.
+  if ((await pagina.locator('header.barra-celular').count()) > 0) {
+    await pagina.locator('button.nome-do-projeto').click();
+    await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+  }
   await pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }).click();
   await pagina.waitForTimeout(300);
   confere((await pagina.locator('.confirmar-fechar').count()) === 1, `47h. ${rotulo}: o "×" da aba abre a pergunta de fechar`);

@@ -133,6 +133,9 @@ pub struct CroquiSinais {
     pub passagem: RwSignal<Option<super::passagem::Passagem>>,
     /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
     pub camera_da_vista: RwSignal<Option<Camera>>,
+    /// Há uma medida digitada no painel da folha (um campo de cota ou de abertura mexido). Segura o "Salvar", o
+    /// "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`). Quem a mantém é a folha (`folha.rs`).
+    pub medida_digitada: RwSignal<bool>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -617,6 +620,7 @@ fn descartar_aba(aba: Aberta) {
         previa_guardada,
         passagem,
         camera_da_vista,
+        medida_digitada,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -640,6 +644,7 @@ fn descartar_aba(aba: Aberta) {
         previa_guardada.dispose();
         passagem.dispose();
         camera_da_vista.dispose();
+        medida_digitada.dispose();
     });
 }
 
@@ -692,6 +697,7 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             previa_guardada: RwSignal::new(None),
             passagem: RwSignal::new(None),
             camera_da_vista: RwSignal::new(None),
+            medida_digitada: RwSignal::new(false),
         },
     };
     ctx.abertos.update_value(|abertas| {
@@ -1063,9 +1069,12 @@ pub fn salvar_e_fechar(ctx: Ctx, id: u64) {
 
 /// Renomeia o projeto da aba `id`: uma transação do `modelo`, registrada no diário. Só vai para o
 /// `.axarq` com [`salvar_id`]. O rascunho do nome (`nome`) acompanha, e a cena 3D guardada sai (o
-/// projeto mudou).
-pub fn renomear(ctx: Ctx, id: u64, novo: String) {
+/// projeto mudou). Devolve `true` se renomeou. A falha, e o nome que não ficou protegido, vão para a faixa
+/// da folha (`avisar_falha`), como o salvar.
+pub fn renomear_e_dizer(ctx: Ctx, id: u64, novo: String) -> bool {
     let novo = novo.trim().to_owned();
+    let mut renomeou = false;
+    let mut falha: Option<String> = None;
     ctx.abertos.update_value(|abertas| {
         let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) else {
             return;
@@ -1086,16 +1095,16 @@ pub fn renomear(ctx: Ctx, id: u64, novo: String) {
                     sessao.alteracoes_pendentes = true;
                     sessao.avisos.clear();
                     if let Err(erro) = sessao.doc.registrar(&registro) {
-                        sessao
-                            .avisos
-                            .push(format!("Nome alterado, mas ainda não protegido: {erro}."));
+                        let texto = format!("Nome alterado, mas ainda não protegido: {erro}.");
+                        sessao.avisos.push(texto.clone());
+                        falha = Some(texto);
                     }
                     true
                 }
                 Err(erro) => {
-                    sessao
-                        .avisos
-                        .push(format!("Não foi possível renomear: {erro}."));
+                    let texto = format!("Não foi possível renomear: {erro}.");
+                    sessao.avisos.push(texto.clone());
+                    falha = Some(texto);
                     false
                 }
             }
@@ -1107,12 +1116,22 @@ pub fn renomear(ctx: Ctx, id: u64, novo: String) {
         if renomeado {
             aba.nome.set(novo.clone());
             soltar_cena(aba.cena3d);
+            renomeou = true;
         }
     });
     atualizar_faixa(ctx);
     if ctx.frente.get_untracked() == Some(id) {
         renderizar_frente(ctx);
     }
+    if let Some(texto) = falha {
+        avisar_falha(ctx, id, texto);
+    }
+    renomeou
+}
+
+/// Renomeia e não diz se deu certo: a aba Planta (`tela.rs`) não usa o resultado. Ver `renomear_e_dizer`.
+pub fn renomear(ctx: Ctx, id: u64, novo: String) {
+    renomear_e_dizer(ctx, id, novo);
 }
 
 /// Exporta o projeto da aba `id` (com as alterações feitas, salvas ou não).

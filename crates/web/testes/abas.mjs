@@ -23,6 +23,9 @@
 //   salvar que falha e "Salvar e fechar" (não fecha, e exporta); a aba de trás com o botão de exportar;
 //   a órbita 3D e o rascunho do nome sobrevivem a trocar de aba; importar homônimo de aberto;
 //   a outra janela escreve, renomeia, salva e reabre;
+//   celular (402 x 874 e 874 x 402; 375 x 667 na lista): cabeçalho grava e protege (Desfazer e Refazer só no croqui,
+//     renomear pelo Mais com botão e Enter, falha ao gravar o nome); só leitura na segunda janela; recuperação e
+//     gravação parada com o Mais aberto; lista dos abertos e pergunta de fechar por cima do Mais (quatro projetos);
 //   sem erro no console.
 //
 // Uso (depois de `trunk build --release` em crates/web):
@@ -131,8 +134,8 @@ function ligarErros(pagina, erros) {
   });
 }
 
-async function novoContexto(navegador, largura = 1180) {
-  const contexto = await navegador.newContext({ ...OPCOES_IPAD, viewport: { width: largura, height: 820 } });
+async function novoContexto(navegador, largura = 1180, altura = 820) {
+  const contexto = await navegador.newContext({ ...OPCOES_IPAD, viewport: { width: largura, height: altura } });
   await contexto.addInitScript(GANCHO);
   return contexto;
 }
@@ -184,8 +187,21 @@ async function resumoDaTela(pagina) {
   return Object.fromEntries(linhas);
 }
 
+// No celular a lista dos abertos só existe com ela aberta (o botão do nome a abre). As funções que leem a faixa
+// abrem a lista antes. Sem `header.barra-celular` (1180 px) não fazem nada.
+async function abrirListaDeAbertos(pagina) {
+  if (await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false)) return;
+  await pagina.locator('button.nome-do-projeto').click();
+  await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+}
+
+async function abrirListaSeCelular(pagina) {
+  if ((await pagina.locator('header.barra-celular').count()) > 0) await abrirListaDeAbertos(pagina);
+}
+
 // As abas da faixa, na ordem: o nome-base, se há alteração não salva, e se é a da frente.
 async function abasDaFaixa(pagina) {
+  await abrirListaSeCelular(pagina);
   return pagina.$$eval('.projeto-aberto', (els) =>
     els.map((el) => {
       const nome = el.querySelector('.projeto-aberto-nome');
@@ -220,7 +236,8 @@ async function fecharAba(pagina, base) {
 }
 
 async function irParaLista(pagina) {
-  const voltar = pagina.locator('nav.projetos-abertos button.projetos-lista');
+  // No celular o botão "Projetos" fica no cabeçalho, fora da lista dos abertos.
+  const voltar = pagina.locator('nav.projetos-abertos button.projetos-lista, header.barra-celular button.projetos-lista');
   if (await voltar.isVisible().catch(() => false)) await voltar.click();
   await esperarLista(pagina);
 }
@@ -235,6 +252,7 @@ async function linhaDe(pagina, base) {
 
 // Espera a aba atual ser a do projeto `base` (a faixa marca a atual com a classe "atual" e aria-current).
 async function esperarAbaAtual(pagina, base) {
+  await abrirListaSeCelular(pagina);
   await pagina.waitForFunction(
     (b) => {
       const aba = document.querySelector('.projeto-aberto.atual .projeto-aberto-nome');
@@ -360,8 +378,8 @@ const navegador = await chromium.launch({ headless: true, args: ARGS_WEBGPU });
 const errosGerais = [];
 
 // Um bloco por contexto: cada um começa com o OPFS vazio.
-async function bloco(nome, corpo, { largura = 1180 } = {}) {
-  const contexto = await novoContexto(navegador, largura);
+async function bloco(nome, corpo, { largura = 1180, altura = 820 } = {}) {
+  const contexto = await novoContexto(navegador, largura, altura);
   const erros = [];
   try {
     await corpo(contexto, erros);
@@ -955,6 +973,7 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
 // Medidas da faixa na tela (em px da janela): a caixa da faixa e a do "×" da aba atual, se o toque no centro
 // do "×" acha o próprio botão, as linhas em que os itens da faixa estão, e a rolagem da página.
 async function medidasDaBarra(pagina) {
+  await abrirListaSeCelular(pagina);
   return pagina.evaluate(() => {
     const caixa = (el) => {
       if (!el) return null;
@@ -972,8 +991,33 @@ async function medidasDaBarra(pagina) {
     // Numa linha = todos os itens se cruzam na vertical (itens de alturas diferentes não têm o mesmo topo).
     const caixas = faixa ? [...faixa.children].map((el) => el.getBoundingClientRect()) : [];
     const numaLinha = caixas.length > 0 && Math.max(...caixas.map((b) => b.top)) < Math.min(...caixas.map((b) => b.bottom));
+    // Só no celular (cabeçalho de 52 px e lista em coluna): os botões do cabeçalho, cada item e cada "×" da lista.
+    const botoesDoCabecalho = [...document.querySelectorAll('header.barra button')]
+      .map((el) => ({ el, b: el.getBoundingClientRect() }))
+      .filter(({ b }) => b.width > 0 && b.height > 0)
+      .map(({ el, b }) => ({
+        rotulo: el.getAttribute('aria-label') ?? el.textContent.trim(),
+        esq: b.left,
+        dir: b.right,
+        topo: b.top,
+        base: b.bottom,
+        larg: b.width,
+        alt: b.height,
+      }));
+    const itens = faixa ? [...faixa.querySelectorAll('.projeto-aberto')].map((el) => caixa(el)) : [];
+    const xs = faixa
+      ? [...faixa.querySelectorAll('button.projeto-aberto-fechar')].map((el) => {
+          const b = el.getBoundingClientRect();
+          const alvo = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return { rotulo: el.getAttribute('aria-label') ?? '', esq: b.left, dir: b.right, tocoNoProprio: !!alvo && el.contains(alvo) };
+        })
+      : [];
     return {
       tela: document.documentElement.clientWidth,
+      botoesDoCabecalho,
+      itens,
+      xs,
+      navRolagem: faixa ? faixa.scrollWidth - faixa.clientWidth : 0,
       faixa: caixa(faixa),
       fechar: caixa(fechar),
       atual: caixa(document.querySelector('.projeto-aberto.atual')),
@@ -1002,9 +1046,33 @@ function confereBarra(m, rotulo) {
   confere(m.rolagemHorizontal <= 0 && m.rolagemDaJanela === 0, `${rotulo}: a página não rola na horizontal (rolagem ${m.rolagemHorizontal}, janela ${m.rolagemDaJanela})`);
 }
 
+// No celular: os botões do cabeçalho com 44 x 44 ou mais e nenhum cobrindo outro; a altura do cabeçalho (52 px);
+// um projeto por linha, sem um cobrir o outro; o "×" de todos os projetos inteiro na tela, com o toque no centro
+// achando o próprio botão; a lista sem rolagem lateral.
+function confereCelular(m, rotulo) {
+  const alturaCab = m.cabecalho?.altura ?? 0;
+  confere(Math.abs(alturaCab - 52) <= 0.5, `${rotulo}: o cabeçalho tem 52 px (${arred(alturaCab)} px)`);
+  const botoes = m.botoesDoCabecalho;
+  const pequenos = botoes.filter((b) => b.larg < 44 - 0.01 || b.alt < 44 - 0.01).map((b) => `${b.rotulo} ${arred(b.larg)} x ${arred(b.alt)}`);
+  confere(botoes.length > 0 && pequenos.length === 0, `${rotulo}: os botões do cabeçalho têm 44 x 44 ou mais (${pequenos.length ? 'pequenos: ' + pequenos.join(', ') : botoes.length + ' botões'})`);
+  const cobertos = botoes.some((a, i) =>
+    botoes.some((b, j) => j > i && a.esq < b.dir - 0.5 && b.esq < a.dir - 0.5 && a.topo < b.base - 0.5 && b.topo < a.base - 0.5),
+  );
+  confere(!cobertos, `${rotulo}: nenhum botão do cabeçalho cobre outro`);
+  const itens = m.itens;
+  const empilhados = itens.length > 0 && itens.every((it, i) => i === 0 || it.topo >= itens[i - 1].base - 0.5);
+  confere(empilhados, `${rotulo}: um projeto por linha, sem um cobrir o outro (${itens.length} na lista)`);
+  const foraDaTela = m.xs.filter((x) => !(x.esq >= -0.5 && x.dir <= m.tela + 0.5)).map((x) => x.rotulo);
+  confere(m.xs.length > 0 && foraDaTela.length === 0, `${rotulo}: o "×" de todos os projetos inteiro na tela (${m.xs.length} "×"${foraDaTela.length ? ', fora: ' + foraDaTela.join(', ') : ''})`);
+  const semToque = m.xs.filter((x) => !x.tocoNoProprio).map((x) => x.rotulo);
+  confere(m.xs.length > 0 && semToque.length === 0, `${rotulo}: o toque no centro de cada "×" acha o próprio botão${semToque.length ? ' (não acha: ' + semToque.join(', ') + ')' : ''}`);
+  confere(m.navRolagem <= 0, `${rotulo}: a lista dos abertos não rola na horizontal (${arred(m.navRolagem)} px)`);
+}
+
 // Pelo clique do DOM (não pelo toque do Playwright): o Playwright rola a faixa até o alvo antes de tocar, o que
 // esconderia a falta de rolagem da própria faixa. Trocar de aba é o que o teste quer medir.
 async function trocarPorClique(pagina, base) {
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, base, await temPendente(pagina, base)).evaluate((b) => b.click());
   await resumoDaTela(pagina);
   await pagina.waitForTimeout(400); // a rolagem da faixa (se houver) acontece depois do desenho
@@ -1012,6 +1080,7 @@ async function trocarPorClique(pagina, base) {
 
 // O "×" da aba `base` pelo toque de verdade (o Playwright toca no centro, como o dedo).
 async function tocarFechar(pagina, base) {
+  await abrirListaSeCelular(pagina);
   try {
     await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).tap({ timeout: 5_000 });
     return true;
@@ -1023,9 +1092,11 @@ async function tocarFechar(pagina, base) {
 
 const NOME_LONGO = 'cozinha-com-ilha-e-despensa-de-granito-importado';
 
-// 14. Barra no celular (defeito visto no aparelho): com 375, 393 e 430 px, o "×" da aba atual aparece inteiro
-//     (a faixa tem linha própria, abaixo de "Abrir…"). Um projeto; um nome longo (com reticências); três projetos
-//     com a troca para o último e a volta ao primeiro. Sem projeto aberto, a barra não ganha linha vazia.
+// 14. Barra no celular: com 375, 393 e 430 px, o cabeçalho tem 52 px numa linha só (voltar, nome do projeto, desfazer,
+//     refazer e Salvar). A lista dos abertos (aberta pelo nome) mostra um projeto por linha, com o "×" de cada um
+//     inteiro na tela e com o toque achando o botão. Um projeto; um nome longo (com reticências na lista e no nome do
+//     cabeçalho); três projetos com a troca para o último e a volta ao primeiro. Sem projeto aberto, a barra não ganha
+//     linha vazia.
 for (const largura of [375, 393, 430]) {
   await bloco(`barra no celular ${largura}`, async (contexto, erros) => {
     const pagina = await paginaNova(contexto, erros);
@@ -1050,7 +1121,7 @@ for (const largura of [375, 393, 430]) {
     const um = await medidasDaBarra(pagina);
     console.log(`  medida ${largura}: um projeto, barra ${arred(um.cabecalho.altura)} px, "×" de ${arred(um.fechar?.esq)} a ${arred(um.fechar?.dir)}`);
     confereBarra(um, `${largura} px, um projeto`);
-    confere(um.itensNumaLinha === true, `${largura} px, um projeto: os itens da faixa estão numa linha`);
+    confereCelular(um, `${largura} px, um projeto`);
     await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-um.png`) });
     await capturar(pagina, `barra-${largura}-um-pagina.png`);
 
@@ -1062,15 +1133,26 @@ for (const largura of [375, 393, 430]) {
     const longo = await medidasDaBarra(pagina);
     const nomeLongo = await pagina.locator('.projeto-aberto.atual .projeto-aberto-nome').evaluate((el) => ({
       largura: el.getBoundingClientRect().width,
-      tamanho: parseFloat(getComputedStyle(el).fontSize),
+      dir: el.getBoundingClientRect().right,
       // As reticências são do texto do nome (o "•" fica fora dele, num <span> que não encolhe).
       reticencias: getComputedStyle(el.querySelector('.projeto-aberto-nome-texto')).textOverflow === 'ellipsis',
       cortado: el.querySelector('.projeto-aberto-nome-texto').scrollWidth > el.querySelector('.projeto-aberto-nome-texto').clientWidth,
     }));
     console.log(`  medida ${largura}: nome longo, "×" de ${arred(longo.fechar?.esq)} a ${arred(longo.fechar?.dir)}, nome ${arred(nomeLongo.largura)} px`);
     confereBarra(longo, `${largura} px, nome longo`);
-    confere(nomeLongo.largura <= 9 * nomeLongo.tamanho + 0.5, `${largura} px, nome longo: o nome tem no máximo 9em (${arred(nomeLongo.largura)} px)`);
+    confereCelular(longo, `${largura} px, nome longo`);
+    confere(nomeLongo.dir <= longo.fechar?.esq + 0.5, `${largura} px, nome longo: o nome não passa da borda esquerda do "×" (nome até ${arred(nomeLongo.dir)} px, "×" em ${arred(longo.fechar?.esq)} px)`);
     confere(nomeLongo.reticencias && nomeLongo.cortado, `${largura} px, nome longo: corta com reticências`);
+    const nomeNoCabecalho = await pagina.locator('header.barra button.nome-do-projeto').evaluate((el) => {
+      const texto = el.querySelector('.projeto-aberto-nome-texto');
+      return {
+        rotulo: el.getAttribute('aria-label'),
+        reticencias: getComputedStyle(texto).textOverflow === 'ellipsis',
+        cortado: texto.scrollWidth > texto.clientWidth,
+      };
+    });
+    confere(nomeNoCabecalho.rotulo === `Projetos abertos: ${NOME_LONGO}`, `${largura} px, nome longo: o botão do nome tem o rótulo "Projetos abertos: nome"`);
+    confere(nomeNoCabecalho.reticencias && nomeNoCabecalho.cortado, `${largura} px, nome longo: o nome do cabeçalho corta com reticências`);
     await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-nome-longo.png`) });
 
     // Três projetos: a troca para o último e a volta ao primeiro (a faixa rola para mostrar a aba atual).
@@ -1082,15 +1164,18 @@ for (const largura of [375, 393, 430]) {
     const primeiro = await medidasDaBarra(pagina);
     console.log(`  medida ${largura}: três, volta ao primeiro, faixa rolada ${arred(await pagina.locator('nav.projetos-abertos').evaluate((el) => el.scrollLeft))} px`);
     confereBarra(primeiro, `${largura} px, três projetos, aba do nome longo na frente`);
+    confereCelular(primeiro, `${largura} px, três projetos, aba do nome longo na frente`);
     await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-tres.png`) });
     await trocarPorClique(pagina, 'quarto');
     const ultimo = await medidasDaBarra(pagina);
     confereBarra(ultimo, `${largura} px, três projetos, troca para o último (quarto)`);
+    confereCelular(ultimo, `${largura} px, três projetos, troca para o último (quarto)`);
     await trocarPorClique(pagina, 'sala');
     confereBarra(await medidasDaBarra(pagina), `${largura} px, três projetos, aba sala na frente`);
     await trocarPorClique(pagina, NOME_LONGO);
     const volta = await medidasDaBarra(pagina);
     confereBarra(volta, `${largura} px, três projetos, volta ao primeiro`);
+    confereCelular(volta, `${largura} px, três projetos, volta ao primeiro`);
 
     // O toque no "×" da aba atual fecha a aba (ela não estava pendente).
     const tocou = await tocarFechar(pagina, NOME_LONGO);
@@ -1121,8 +1206,8 @@ await bloco('barra em 1180', async (contexto, erros) => {
   await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, 'barra-1180-tres.png') });
 }, { largura: 1180 });
 
-// 16. Renomear sem salvar com a aba curta na frente, por último (375 px): o nome novo alarga a aba e põe o "•";
-//     a faixa tem de rolar de novo para o "×" continuar inteiro à vista (não só quando a aba da frente muda).
+// 16. Renomear sem salvar com a aba curta na frente, por último (375 px): o "•" aparece no botão do nome do cabeçalho
+//     e na lista, e o "×" da aba da frente continua inteiro (na lista em coluna, o nome não empurra o "×" para fora).
 await bloco('barra: renomear sem salvar com a aba da frente (375)', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [
@@ -1147,17 +1232,48 @@ await bloco('barra: renomear sem salvar com a aba da frente (375)', async (conte
   );
   await pagina.waitForTimeout(400);
   const depois = await medidasDaBarra(pagina);
-  const alargou = depois.atual.dir - depois.atual.esq > antes.atual.dir - antes.atual.esq + 5;
-  console.log(`  medida 375: renomeada sem salvar, aba ${arred(antes.atual.dir - antes.atual.esq)} -> ${arred(depois.atual.dir - depois.atual.esq)} px, "×" de ${arred(depois.fechar?.esq)} a ${arred(depois.fechar?.dir)}, faixa de ${arred(depois.faixa?.esq)} a ${arred(depois.faixa?.dir)}`);
-  confere(alargou, '375 px: renomear sem salvar alarga a aba da frente (o cenário do defeito)');
-  confere((await abasDaFaixa(pagina)).some((aba) => aba.atual && aba.pendente), '375 px: a aba da frente mostra o "•" (alteração não salva)');
+  console.log(`  medida 375: renomeada sem salvar, "×" de ${arred(depois.fechar?.esq)} a ${arred(depois.fechar?.dir)}, faixa de ${arred(depois.faixa?.esq)} a ${arred(depois.faixa?.dir)}`);
+  const noCabecalho = await pagina.locator('header.barra button.nome-do-projeto').evaluate((el) => ({ texto: el.textContent, rotulo: el.getAttribute('aria-label') }));
+  confere(noCabecalho.texto.includes('•') && noCabecalho.rotulo.endsWith(', alterações não salvas'), '375 px: renomear sem salvar põe o "•" no botão do nome do cabeçalho');
+  confere((await abasDaFaixa(pagina)).some((aba) => aba.atual && aba.pendente), '375 px: a aba da frente mostra o "•" na lista (alteração não salva)');
   confereBarra(depois, '375 px, renomeada sem salvar, "×" da aba atual');
+  confereCelular(depois, '375 px, renomeada sem salvar');
   await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, 'barra-375-renomeada-pendente.png') });
 }, { largura: 375 });
 
-// 17. Nome longo com alteração pendente: o "•" inteiro dentro do botão da aba (não some nas reticências), a 375 e
-//     a 1180 px. O texto do botão ("nome •") e o rótulo de acessibilidade ("nome, alterações não salvas") são os de
-//     sempre. Também confere a regra da faixa no @media (375 px) escrita com :has(), para o Safari antigo cair na barra de antes.
+// O "•" do nome pendente dentro do botão `seletor`: a caixa do "•" e a do botão, o texto e o rótulo do botão.
+async function bolinhaDo(pagina, seletor) {
+  return pagina.locator(seletor).evaluate((el) => {
+    const caminhar = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let no = caminhar.nextNode();
+    while (no && !no.textContent.includes('•')) no = caminhar.nextNode();
+    if (!no) return null;
+    const r = document.createRange();
+    r.selectNodeContents(no);
+    const q = r.getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    const nomeCortado = el.querySelector('span') ?? el;
+    return {
+      esq: q.left,
+      dir: q.right,
+      topo: q.top,
+      base: q.bottom,
+      largura: q.width,
+      botaoEsq: b.left,
+      botaoDir: b.right,
+      botaoTopo: b.top,
+      botaoBase: b.bottom,
+      texto: el.textContent,
+      rotulo: el.getAttribute('aria-label'),
+      reticencias: getComputedStyle(nomeCortado).textOverflow === 'ellipsis',
+    };
+  });
+}
+
+// 17. Nome longo com alteração pendente: o "•" inteiro dentro do botão da aba na lista e, a 375 px, dentro do botão do
+//     nome do cabeçalho (não some nas reticências), a 375 e a 1180 px. O texto do botão ("nome •") e o rótulo de
+//     acessibilidade ("nome, alterações não salvas") são os de sempre; o do cabeçalho é "Projetos abertos: nome, …".
+//     Também confere a regra da faixa no @media (375 px) escrita com :has(), para o Safari antigo cair na barra de antes.
 // O nome da faixa é o salvo: renomear sem salvar só acrescenta o "•".
 for (const largura of [375, 1180]) {
   await bloco(`nome longo pendente ${largura}`, async (contexto, erros) => {
@@ -1174,32 +1290,7 @@ for (const largura of [375, 1180]) {
     );
     await pagina.waitForTimeout(400);
 
-    const botao = pagina.locator('.projeto-aberto.atual .projeto-aberto-nome');
-    const bolinha = await botao.evaluate((el) => {
-      const caminhar = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let no = caminhar.nextNode();
-      while (no && !no.textContent.includes('•')) no = caminhar.nextNode();
-      if (!no) return null;
-      const r = document.createRange();
-      r.selectNodeContents(no);
-      const q = r.getBoundingClientRect();
-      const b = el.getBoundingClientRect();
-      const nomeCortado = el.querySelector('span') ?? el;
-      return {
-        esq: q.left,
-        dir: q.right,
-        topo: q.top,
-        base: q.bottom,
-        largura: q.width,
-        botaoEsq: b.left,
-        botaoDir: b.right,
-        botaoTopo: b.top,
-        botaoBase: b.bottom,
-        texto: el.textContent,
-        rotulo: el.getAttribute('aria-label'),
-        reticencias: getComputedStyle(nomeCortado).textOverflow === 'ellipsis',
-      };
-    });
+    const bolinha = await bolinhaDo(pagina, '.projeto-aberto.atual .projeto-aberto-nome');
     console.log(`  medida ${largura}: "•" de ${arred(bolinha?.esq)} a ${arred(bolinha?.dir)}, botão de ${arred(bolinha?.botaoEsq)} a ${arred(bolinha?.botaoDir)}`);
     confere(bolinha !== null && bolinha.largura > 0, `${largura} px, nome longo pendente: o "•" está no botão da aba`);
     confere(
@@ -1213,11 +1304,27 @@ for (const largura of [375, 1180]) {
     confere(bolinha?.texto === `${NOME_LONGO} •`, `${largura} px, nome longo pendente: o texto do botão é "nome •" (${JSON.stringify(bolinha?.texto)})`);
     confere(bolinha?.rotulo === `${NOME_LONGO}, alterações não salvas`, `${largura} px, nome longo pendente: o rótulo de acessibilidade não mudou`);
     confere(bolinha?.reticencias === true, `${largura} px, nome longo pendente: o nome corta com reticências`);
+    if (largura === 375) {
+      const noCabecalho = await bolinhaDo(pagina, 'header.barra button.nome-do-projeto');
+      confere(noCabecalho !== null && noCabecalho.largura > 0, '375 px, nome longo pendente, no cabeçalho: o "•" está no botão do nome');
+      confere(
+        noCabecalho !== null &&
+          noCabecalho.esq >= noCabecalho.botaoEsq - 0.5 &&
+          noCabecalho.dir <= noCabecalho.botaoDir + 0.5 &&
+          noCabecalho.topo >= noCabecalho.botaoTopo - 0.5 &&
+          noCabecalho.base <= noCabecalho.botaoBase + 0.5,
+        '375 px, nome longo pendente, no cabeçalho: o retângulo do "•" inteiro dentro do botão do nome',
+      );
+      confere(noCabecalho?.texto === `${NOME_LONGO} •`, `375 px, nome longo pendente, no cabeçalho: o texto do botão é "nome •" (${JSON.stringify(noCabecalho?.texto)})`);
+      confere(noCabecalho?.rotulo === `Projetos abertos: ${NOME_LONGO}, alterações não salvas`, '375 px, nome longo pendente, no cabeçalho: o rótulo é "Projetos abertos: nome, alterações não salvas"');
+      confere(noCabecalho?.reticencias === true, '375 px, nome longo pendente, no cabeçalho: o nome corta com reticências');
+    }
     await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-longo-pendente.png`) });
 
     const medidas = await medidasDaBarra(pagina);
     console.log(`  medida ${largura}: barra ${arred(medidas.cabecalho.altura)} px`);
     confereBarra(medidas, `${largura} px, nome longo pendente`);
+    if (largura === 375) confereCelular(medidas, '375 px, nome longo pendente');
     if (largura === 1180) {
       confere(medidas.cabecalho.altura <= 72.5, `1180 px, nome longo pendente: a barra segue com 72 px (${arred(medidas.cabecalho.altura)} px)`);
     }
@@ -1245,6 +1352,327 @@ for (const largura of [375, 1180]) {
       );
     }
   }, { largura });
+}
+
+// --- Celular (contrato 2h, bloco B). Ajudantes dos toques no celular: o "Mais", a lista dos abertos e o renomear.
+// Um projeto aberto cai na aba Planta: a barra de baixo e o "Mais" só existem no Croqui (`irParaCroqui`). O renomear
+// pelo "Mais" fecha o painel: para renomear de novo, abre-se o "Mais" outra vez.
+
+// Fecha a lista dos abertos pelo toque no nome do projeto (que a alterna), se ela está aberta.
+async function fecharListaDeAbertos(pagina) {
+  if (await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false)) {
+    await pagina.locator('button.nome-do-projeto').tap();
+    await pagina.waitForSelector('section.lista-de-abertos', { state: 'hidden', timeout: 20_000 });
+  }
+}
+
+// Abre a lista dos abertos pelo toque no nome do projeto, se ela está fechada.
+async function abrirListaPeloToque(pagina) {
+  if (!(await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false))) {
+    await pagina.locator('button.nome-do-projeto').tap();
+  }
+  await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+}
+
+// Toca na aba Croqui (se não é a da frente) e espera a barra de baixo e o Desfazer do cabeçalho.
+async function irParaCroqui(pagina) {
+  const croqui = pagina.getByRole('tab', { name: 'Croqui', exact: true });
+  if ((await croqui.getAttribute('aria-selected')) !== 'true') await croqui.tap();
+  await pagina.waitForSelector('header.barra-celular button[aria-label^="Desfazer"]', { state: 'attached', timeout: 30_000 });
+}
+
+// Abre o painel "Mais" pelo toque: fecha a lista dos abertos, vai ao Croqui e toca "Mais".
+async function abrirMais(pagina) {
+  await fecharListaDeAbertos(pagina);
+  await irParaCroqui(pagina);
+  await pagina.getByRole('button', { name: 'Mais', exact: true }).tap();
+  await pagina.waitForSelector('.painel-mais', { state: 'visible', timeout: 20_000 });
+}
+
+// Fecha o "Mais" pelo botão "Fechar" dele. Se ele já fechou (o renomear fecha), não faz nada.
+async function fecharMais(pagina) {
+  if (!(await pagina.locator('.painel-mais').isVisible().catch(() => false))) return;
+  await pagina.locator('.painel-acoes').getByRole('button', { name: 'Fechar', exact: true }).tap();
+  await pagina.waitForSelector('.painel-mais', { state: 'hidden', timeout: 20_000 });
+}
+
+// Renomeia pelo campo do "Mais" (com o painel aberto): pelo botão "Renomear" tocado, ou pelo Enter (`enter: true`).
+async function renomearPeloMais(pagina, nome, { enter = false } = {}) {
+  const campo = pagina.locator('.renomear-do-mais input.campo');
+  await campo.fill(nome);
+  if (enter) await campo.press('Enter');
+  else await pagina.locator('.renomear-do-mais').getByRole('button', { name: 'Renomear', exact: true }).tap();
+}
+
+// O campo do nome no "Mais" tem o foco? (Sem o campo, não tem.)
+async function campoDoMaisComFoco(pagina) {
+  return pagina.evaluate(() => {
+    const campo = document.querySelector('.renomear-do-mais input.campo');
+    return !!campo && campo === document.activeElement;
+  });
+}
+
+// Espera um texto em alguma faixa da folha (aviso ou falha).
+async function esperarFaixa(pagina, texto, limiteMs = 20_000) {
+  await pagina.waitForFunction(
+    (t) => [...document.querySelectorAll('.faixa-folha')].some((e) => e.textContent.includes(t)),
+    texto,
+    { timeout: limiteMs },
+  );
+}
+
+// O botão do nome no cabeçalho com (ou sem) a alteração pendente.
+async function esperarPendencia(pagina, pendente) {
+  await pagina.waitForFunction(
+    (p) => {
+      const rotulo = document.querySelector('header.barra-celular button.nome-do-projeto')?.getAttribute('aria-label') ?? '';
+      return rotulo.includes('alterações não salvas') === p;
+    },
+    pendente,
+    { timeout: 30_000 },
+  );
+}
+
+// O elemento está inteiro na janela, e o toque no centro dele acha ele (ou um filho dele). Não toca.
+async function alvoTocavel(localizador) {
+  return localizador.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const alvo = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return {
+      texto: (el.textContent ?? '').trim(),
+      dentro: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5,
+      toca: !!alvo && (el === alvo || el.contains(alvo)),
+    };
+  });
+}
+
+// C1. Celular, 402 x 874: o "Salvar" do cabeçalho grava de verdade (e reabrir não pede recuperação); Desfazer e
+//     Refazer só no croqui; o renomear pelo "Mais" (botão e Enter) diz o nome e não mexe no desenho; a falha ao
+//     gravar o nome aparece na faixa do croqui.
+await bloco('celular: cabeçalho grava e protege', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(pagina, ['sala']);
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  await fecharListaDeAbertos(pagina);
+
+  // O projeto abre na Planta: o Croqui primeiro, para ver o cabeçalho do croqui.
+  await irParaCroqui(pagina);
+  const passos = () =>
+    pagina.locator('header.barra-celular button[aria-label^="Desfazer"], header.barra-celular button[aria-label^="Refazer"]').count();
+  const salvar = () => pagina.locator('header.barra-celular button.botao-salvar').count();
+  confere((await passos()) === 2 && (await salvar()) === 1, 'celular, croqui: Desfazer, Refazer e Salvar no cabeçalho');
+  await pagina.getByRole('tab', { name: 'Planta', exact: true }).tap();
+  await resumoDaTela(pagina);
+  confere((await passos()) === 0 && (await salvar()) === 1, 'celular, planta: sem Desfazer e Refazer, com Salvar');
+  await pagina.getByRole('tab', { name: '3D', exact: true }).tap();
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar', { state: 'visible', timeout: 30_000 });
+  confere((await passos()) === 0 && (await salvar()) === 1, 'celular, 3D: sem Desfazer e Refazer, com Salvar');
+  await irParaCroqui(pagina);
+  confere((await passos()) === 2, 'de volta ao croqui: Desfazer e Refazer voltam');
+
+  // Renomear pelo "Mais": pelo botão, depois pelo Enter. O renomear fecha o "Mais": abre-se de novo para o Enter.
+  await abrirMais(pagina);
+  const paredes = (await resumoDaTela(pagina))['Paredes'];
+  await renomearPeloMais(pagina, 'Sala Toque');
+  await esperarFaixa(pagina, 'Projeto renomeado para “Sala Toque”.');
+  confere(true, 'renomear pelo botão do Mais: aparece "Projeto renomeado para “Sala Toque”."');
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, 'Sala Enter', { enter: true });
+  await esperarFaixa(pagina, 'Projeto renomeado para “Sala Enter”.');
+  confere(true, 'renomear pelo Enter do Mais: aparece "Projeto renomeado para “Sala Enter”."');
+  confere(!(await campoDoMaisComFoco(pagina)), 'Enter no campo do Mais: o campo perde o foco');
+  await abrirMais(pagina);
+  const depois = await resumoDaTela(pagina);
+  confere(
+    depois['Paredes'] === paredes && depois['Projeto'] === 'Sala Enter',
+    `renomear pelo Mais não mexe no desenho (paredes ${paredes} -> ${depois['Paredes']}; nome ${depois['Projeto']})`,
+  );
+
+  // Salvar do cabeçalho grava de verdade: recarregar e reabrir traz o nome novo, sem recuperação.
+  await fecharMais(pagina);
+  await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).tap();
+  await esperarPendencia(pagina, false);
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirDaLista(pagina, 'sala');
+  const reaberta = await resumoDaTela(pagina);
+  confere(reaberta['Projeto'] === 'Sala Enter', `Salvar do cabeçalho: depois de recarregar, o nome novo está lá (${reaberta['Projeto']})`);
+  confere((await pagina.locator('section.recuperacao').count()) === 0, 'Salvar do cabeçalho: recarregar e reabrir não pede a recuperação');
+
+  // Falha ao gravar o nome: a gravação para na próxima escrita. A falha tem de aparecer na faixa do croqui.
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, 'Sala Falha');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  await fecharMais(pagina);
+  const falha = pagina.locator('.faixa-falha').first();
+  await falha.waitFor({ state: 'visible', timeout: 20_000 });
+  const textoDaFalha = await falha.innerText();
+  confere(textoDaFalha.trim().length > 0, `falha ao gravar o nome aparece na faixa do croqui (${textoDaFalha.trim()})`);
+
+  // Gravação já parada (etapa 2i): o segundo renomear fica só na memória, e a faixa diz que o nome mudou mas não está
+  // protegido. A primeira falha chega depois, pelo aparelho; esta é a que o próprio renomear devolve.
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, 'Sala Segunda Falha');
+  const naFalha = pagina.locator('.faixa-falha', { hasText: 'Nome alterado, mas ainda não protegido' }).first();
+  const mostrouNaoProtegido = await naFalha.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false);
+  confere(mostrouNaoProtegido, 'gravação parada: renomear de novo põe "Nome alterado, mas ainda não protegido" na faixa do croqui');
+  await fecharMais(pagina);
+}, { largura: 402, altura: 874 });
+
+// Celular, nome vazio pelo "Mais" (botão e Enter): a faixa diz "Dê um nome ao projeto.", o cabeçalho segue com o nome de
+// antes, e o "Mais" fica aberto (etapa 2i).
+await bloco('celular: nome vazio pelo Mais', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(pagina, ['sala']);
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  await fecharListaDeAbertos(pagina);
+  await irParaCroqui(pagina);
+  const nomeDoCabecalho = () => pagina.locator('header.barra-celular .nome-do-projeto .projeto-aberto-nome-texto').innerText();
+  const nomeAntes = (await nomeDoCabecalho()).trim();
+  const maisAberto = async () => pagina.locator('.painel-mais').isVisible().catch(() => false);
+  const avisoDoNome = () =>
+    pagina.locator('.faixa-folha', { hasText: 'Dê um nome ao projeto.' }).first().waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
+
+  // Pelo botão "Renomear", com espaços só: nada muda no cabeçalho, e o "Mais" continua aberto.
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, '   ');
+  confere(await avisoDoNome(), 'nome vazio pelo botão: a faixa diz "Dê um nome ao projeto."');
+  confere((await nomeDoCabecalho()).trim() === nomeAntes, `nome vazio pelo botão: o cabeçalho segue com "${nomeAntes}"`);
+  confere(await maisAberto(), 'nome vazio pelo botão: o "Mais" fica aberto');
+
+  // Pelo Enter, com o "Mais" ainda aberto (se ele fechou, abre de novo).
+  if (!(await maisAberto())) await abrirMais(pagina);
+  await renomearPeloMais(pagina, '', { enter: true });
+  confere(await avisoDoNome(), 'nome vazio pelo Enter: a faixa diz "Dê um nome ao projeto."');
+  confere((await nomeDoCabecalho()).trim() === nomeAntes, `nome vazio pelo Enter: o cabeçalho segue com "${nomeAntes}"`);
+  confere(await maisAberto(), 'nome vazio pelo Enter: o "Mais" fica aberto');
+}, { largura: 402, altura: 874 });
+
+// C2. Só leitura na segunda janela, em 402 x 874 e em 874 x 402: sem Salvar, sem campo Renomear no "Mais", com
+//     "Exportar" funcionando e o aviso de só leitura visível.
+for (const [largura, altura] of [[402, 874], [874, 402]]) {
+  await bloco(`celular: só leitura ${largura} x ${altura}`, async (contexto, erros) => {
+    const a = await paginaNova(contexto, erros);
+    await a.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+    await esperarListaCom(a, ['sala']);
+    await abrirDaLista(a, 'sala');
+    await resumoDaTela(a);
+
+    const b = await paginaNova(contexto, erros);
+    await abrirDaLista(b, 'sala');
+    await b.waitForSelector('.aviso:has-text("só leitura")', { state: 'visible', timeout: 30_000 });
+    confere(true, `${largura} x ${altura}: o aviso de só leitura aparece na segunda janela`);
+    confere((await b.locator('header.barra-celular button.botao-salvar').count()) === 0, `${largura} x ${altura}: só leitura, sem Salvar no cabeçalho`);
+
+    await abrirMais(b);
+    confere((await b.locator('.renomear-do-mais').count()) === 0 && (await b.locator('.painel-mais input.campo').count()) === 0, `${largura} x ${altura}: só leitura, sem campo Renomear no "Mais"`);
+    const [download] = await Promise.all([
+      b.waitForEvent('download', { timeout: 30_000 }),
+      b.locator('.painel-mais').getByRole('button', { name: 'Exportar', exact: true }).tap(),
+    ]);
+    confere(download.suggestedFilename() === 'sala.axarq', `${largura} x ${altura}: só leitura, "Exportar" entrega o sala.axarq (${download.suggestedFilename()})`);
+  }, { largura, altura });
+}
+
+// C3. Recuperação e gravação parada no celular, 402 x 874: a recuperação mostra o título e os botões tocáveis, com o
+//     cabeçalho na tela; com a gravação parada, o aviso forte e "Exportar agora" tocáveis, também com o "Mais" aberto.
+await bloco('celular: recuperação e gravação parada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
+  await esperarListaCom(pagina, ['sala']);
+  await abrirDaLista(pagina, 'sala');
+  await resumoDaTela(pagina);
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, 'Sala Recuperar');
+  await esperarPendencia(pagina, true);
+  await fecharMais(pagina);
+
+  // Fechar sem salvar pelo "×" (a pergunta de fechar) e reabrir: a recuperação aparece.
+  await fecharListaDeAbertos(pagina);
+  await abrirListaPeloToque(pagina);
+  await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).tap();
+  await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar sem salvar', exact: true }).tap();
+  await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar sala"]'), null, { timeout: 30_000 });
+  await abrirDaLista(pagina, 'sala');
+  await pagina.waitForSelector('section.recuperacao', { state: 'visible', timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 1 alteração não salva/.test(titulo), `celular: a recuperação mostra o título (${titulo})`);
+  confere(await pagina.locator('header.barra-celular').isVisible(), 'celular: a recuperação com o cabeçalho novo na tela');
+  for (const nome of ['Recuperar', 'Descartar', 'Voltar à lista']) {
+    const alvo = await alvoTocavel(pagina.locator('section.recuperacao').getByRole('button', { name: nome, exact: true }));
+    confere(alvo.dentro && alvo.toca, `celular, recuperação: "${nome}" inteiro na janela e tocável (${JSON.stringify(alvo)})`);
+  }
+  await pagina.locator('section.recuperacao').getByRole('button', { name: 'Recuperar', exact: true }).tap();
+  await pagina.waitForFunction(() => !document.querySelector('section.recuperacao'), null, { timeout: 30_000 });
+  const recuperada = await resumoDaTela(pagina);
+  confere(recuperada['Projeto'] === 'Sala Recuperar', `"Recuperar" pelo toque traz o nome das alterações (${recuperada['Projeto']})`);
+
+  // Gravação parada: o renomear falha na escrita. Depois, com o "Mais" aberto de novo, "Exportar agora" tocável.
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await abrirMais(pagina);
+  await renomearPeloMais(pagina, 'Sala Parada');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  await abrirMais(pagina);
+  const exportar = pagina.locator('.erro-forte button', { hasText: 'Exportar agora' }).first();
+  const alvo = await alvoTocavel(exportar);
+  confere(alvo.dentro && alvo.toca, `celular, gravação parada com o "Mais" aberto: "Exportar agora" inteiro e tocável (${JSON.stringify(alvo)})`);
+  const [download] = await Promise.all([pagina.waitForEvent('download', { timeout: 30_000 }), exportar.tap()]);
+  confere(download.suggestedFilename() === 'sala.axarq', `celular, gravação parada: "Exportar agora" entrega o sala.axarq (${download.suggestedFilename()})`);
+}, { largura: 402, altura: 874 });
+
+// C4. Lista dos abertos e pergunta de fechar por cima do "Mais", em 375 x 667 e 874 x 402. Quatro projetos: três
+//     abertos (quarto alterado) e um fechado, para o "Abrir". Cada projeto, cada "×" e o "Abrir" da lista tocáveis;
+//     o "×" do projeto alterado mostra a pergunta com os três botões inteiros e tocáveis.
+//     (A conferência 47h completa, com "Iphone-fechar", fica em `parede.mjs`; esta cobre o mesmo na aba de abas.)
+for (const [largura, altura] of [[375, 667], [874, 402]]) {
+  await bloco(`celular 47h: lista e pergunta por cima do Mais ${largura} x ${altura}`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    const nomes = ['sala', 'quarto', 'extra'];
+    await pagina.setInputFiles('input[type=file]', nomes.map((n) => arquivo(`${n}.axarq`, EXEMPLO_BYTES)));
+    await esperarListaCom(pagina, nomes);
+    await abrirDaLista(pagina, 'sala');
+    await resumoDaTela(pagina);
+    await abrirDaLista(pagina, 'quarto');
+    await resumoDaTela(pagina);
+    await abrirMais(pagina);
+    await renomearPeloMais(pagina, 'Quarto Alterado');
+    await esperarPendencia(pagina, true);
+    await fecharMais(pagina);
+    await abrirDaLista(pagina, 'extra');
+    await resumoDaTela(pagina);
+    await abrirMais(pagina);
+    confere((await pagina.locator('.painel-mais').count()) === 1, `${largura} x ${altura}: o "Mais" está aberto`);
+
+    // Toque no nome abre a lista; cada projeto, cada "×" e o "Abrir" da lista tocáveis (sem tocar nos "×").
+    await abrirListaPeloToque(pagina);
+    for (const nome of nomes) {
+      const aba = await alvoTocavel(botaoDaAba(pagina, nome, nome === 'quarto'));
+      confere(aba.dentro && aba.toca, `${largura} x ${altura}: "${nome}" na lista inteiro e tocável (${JSON.stringify(aba)})`);
+      const cruz = await alvoTocavel(pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }));
+      confere(cruz.dentro && cruz.toca, `${largura} x ${altura}: o "×" de "${nome}" inteiro e tocável (${JSON.stringify(cruz)})`);
+    }
+
+    // O "×" do projeto alterado: a pergunta de fechar por cima do painel, com os três botões tocáveis.
+    await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).tap();
+    await pagina.locator('.confirmar-fechar').waitFor({ state: 'visible', timeout: 20_000 });
+    for (const nome of ['Salvar e fechar', 'Fechar sem salvar', 'Cancelar']) {
+      const alvo = await alvoTocavel(pagina.locator('.confirmar-fechar').getByRole('button', { name: nome, exact: true }));
+      confere(alvo.dentro && alvo.toca, `${largura} x ${altura}: a pergunta de fechar tem "${nome}" inteiro e tocável (${JSON.stringify(alvo)})`);
+    }
+    await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Cancelar', exact: true }).tap();
+    await pagina.waitForFunction(() => !document.querySelector('.confirmar-fechar'), null, { timeout: 20_000 });
+    confere(true, `${largura} x ${altura}: "Cancelar" da pergunta a tira`);
+
+    // O "Abrir…" da lista (o seletor de arquivo) inteiro e tocável. Só se confere o alvo: o toque abriria o seletor.
+    await abrirListaPeloToque(pagina);
+    const abrirArquivo = await alvoTocavel(pagina.locator('section.lista-de-abertos').getByText(/^Abrir/).first());
+    confere(abrirArquivo.dentro && abrirArquivo.toca, `${largura} x ${altura}: o "Abrir…" da lista inteiro e tocável (${JSON.stringify(abrirArquivo)})`);
+  }, { largura, altura });
 }
 
 await navegador.close();

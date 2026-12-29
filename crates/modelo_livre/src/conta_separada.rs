@@ -13,6 +13,8 @@ use std::time::Duration;
 use manifold_rust::cancel::CancelToken;
 use sketchcraft::deadline;
 
+use crate::seguro::mensagem_do_panico;
+
 #[cfg(all(panic = "abort", not(target_family = "wasm")))]
 compile_error!(
     "Juntar precisa de panic = \"unwind\": a proteção contra panic da conta nova usa catch_unwind"
@@ -53,24 +55,15 @@ impl Drop for Vivas {
 }
 
 /// Quantas threads da conta nova foram criadas no processo (só os testes).
+#[cfg(feature = "casos")]
 pub fn threads_criadas_da_nova() -> usize {
     CRIADAS.load(Ordering::SeqCst)
 }
 
 /// Quantas threads da conta nova ainda estão vivas (só os testes).
+#[cfg(feature = "casos")]
 pub fn threads_vivas_da_nova() -> usize {
     VIVAS.load(Ordering::SeqCst)
-}
-
-/// O texto do pânico, se ele é `&str` ou `String`; senão "sem texto".
-fn texto_do_panico(pano: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = pano.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = pano.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "sem texto".to_string()
-    }
 }
 
 /// Roda `f` numa thread própria, com o prazo `resta` (`None`: sem prazo). Devolve o que `f` der, ou `Falha`.
@@ -107,7 +100,7 @@ pub(crate) fn em_separado<T: Send + 'static>(
             if deadline::is_exceeded(&*pano) {
                 Err(Falha::Prazo)
             } else {
-                Err(Falha::Quebrou(texto_do_panico(&*pano)))
+                Err(Falha::Quebrou(mensagem_do_panico(&*pano)))
             }
         }
         Err(RecvTimeoutError::Timeout) => {

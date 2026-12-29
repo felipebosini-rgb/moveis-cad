@@ -5,8 +5,9 @@
 //! união num clone, a conferência do resultado, as sumidas e, só no fim, a troca do modelo.
 //!
 //! Limites: uma face que se toca num canto (o contorno passa duas vezes pelo mesmo vértice) não é peça fechada, e a
-//! união é recusada com `SemPecaFechada`. Com curvas de mais de 120 lados, a união do núcleo costuma sair com defeito
-//! e também é recusada.
+//! união é recusada com `SemPecaFechada`. A conta de hoje costuma falhar em curva com mais de 120 lados, em curvas que
+//! se cruzam e em chapas com muitos furos; aí tenta a conta nova (`uniao_exata`), fora do wasm. Se as duas recusam,
+//! vale o erro da de hoje, salvo prazo estourado.
 //!
 //! Limite: a coordenada de textura por canto (`uv`, `tex`, `vcol`) não sobrevive à união. Nenhuma ferramenta nossa cria essas coordenadas.
 
@@ -151,7 +152,7 @@ impl fmt::Display for ErroJuntar {
             ),
             ErroJuntar::SemPecaFechada => write!(
                 f,
-                "A união não fecharia. Mova uma das peças um pouco; em curva com mais de 120 lados, desenhe com menos."
+                "Não consegui juntar estas peças sem risco de estragar a forma. Mova uma das peças um pouco e tente de novo."
             ),
             ErroJuntar::DetalheDemais => write!(
                 f,
@@ -181,7 +182,9 @@ pub(crate) struct Escolhida {
     pub(crate) viradas: BTreeSet<Id>,
 }
 
-/// Une as peças escolhidas por `alvos` (só faces contam). Modelo como estava se algo recusar.
+/// Une as peças escolhidas por `alvos` (só faces contam). No programa, a conta de hoje; se ela recusa por não conseguir
+/// unir (`chama_a_nova`), a conta nova (`uniao_exata`, fora do wasm). O prazo vale para as duas, e se a nova também
+/// recusa vale o erro da de hoje, salvo prazo estourado. Modelo como estava se algo recusar.
 pub fn juntar(
     m: &mut ModeloLivre,
     alvos: &[AlvoRef],

@@ -1,13 +1,12 @@
-//! O caminho do Juntar: qual conta une as peças, a de hoje ou a nova (`uniao_exata`). No programa vale a de hoje
-//! (`CAMINHO_PADRAO`); os testes trocam pela variável `AXIORDOS_JUNTAR_CAMINHO` ou por `com_caminho`. Só a escolha, sem
-//! tela. Movido de `juntar.rs` (contrato 3a2).
+//! O caminho do Juntar: qual conta une as peças, a de hoje ou a nova (`uniao_exata`). No programa vale a de hoje e, se
+//! ela recusa por não conseguir unir, a nova (`CAMINHO_PADRAO`); os testes trocam pela variável
+//! `AXIORDOS_JUNTAR_CAMINHO` ou por `com_caminho`. Só a escolha, sem tela. Movido de `juntar.rs` (contrato 3a2).
 
 use crate::juntar::ErroJuntar;
 use crate::seguro::ErroLivre;
 
 /// Qual conta une as peças.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 pub(crate) enum Conta {
     Hoje,
     #[cfg(not(target_arch = "wasm32"))]
@@ -16,16 +15,17 @@ pub(crate) enum Conta {
 
 /// O caminho do Juntar. No programa vale o `CAMINHO_PADRAO`; os testes trocam por `com_caminho`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 pub enum Caminho {
+    /// Só a conta de hoje. Só os testes a escolhem (no programa vale `HojeDepoisNova`).
     SoHoje,
+    /// Só a conta nova. Só os testes a escolhem (no programa vale `HojeDepoisNova`).
     SoNova,
     HojeDepoisNova,
 }
 
-/// Caminho do programa: a conta de hoje, até a conta nova ser ligada (entrega 5).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-const CAMINHO_PADRAO: Caminho = Caminho::SoHoje;
+/// Caminho do programa: no programa vale a de hoje e, se ela recusa por não conseguir unir, a nova (entrega 5).
+#[cfg(not(target_arch = "wasm32"))]
+const CAMINHO_PADRAO: Caminho = Caminho::HojeDepoisNova;
 
 /// O caminho que vale nesta chamada: no wasm, só o de hoje; com a feature `casos`, o posto por `com_caminho`, senão a
 /// variável `AXIORDOS_JUNTAR_CAMINHO` (`hoje`, `nova`, `hoje-e-nova`), senão o padrão.
@@ -207,11 +207,14 @@ pub(crate) fn chama_a_nova(erro: &ErroJuntar) -> bool {
 
 /// Os ganchos desta thread, levados à thread da conta nova (que não os enxerga sozinha).
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "casos"), allow(dead_code))]
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Ganchos {
+    // Só os testes põem ganchos; no programa o struct não tem campo.
+    #[cfg(feature = "casos")]
     falha_na_cor: bool,
+    #[cfg(feature = "casos")]
     panico: bool,
+    #[cfg(feature = "casos")]
     demora: Option<std::time::Duration>,
 }
 
@@ -268,11 +271,7 @@ pub(crate) fn ganchos_da_nova() -> Ganchos {
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
 pub(crate) fn ganchos_da_nova() -> Ganchos {
-    Ganchos {
-        falha_na_cor: false,
-        panico: false,
-        demora: None,
-    }
+    Ganchos {}
 }
 
 /// Põe os ganchos na thread da conta nova; antes da conta, dorme a demora e entra em pânico se for o caso (só os testes).

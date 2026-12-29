@@ -732,7 +732,7 @@ fn erro_display_tem_as_frases_da_tabela_2e4() {
         ),
         (
             ErroJuntar::SemPecaFechada,
-            "A união não fecharia. Mova uma das peças um pouco; em curva com mais de 120 lados, desenhe com menos.",
+            "Não consegui juntar estas peças sem risco de estragar a forma. Mova uma das peças um pouco e tente de novo.",
         ),
         (
             ErroJuntar::DetalheDemais,

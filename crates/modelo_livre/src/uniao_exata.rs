@@ -1,8 +1,8 @@
 //! União exata do Juntar, pela biblioteca manifold-rust (contrato 3a da entrega 3). Une as peças por contato de plano,
 //! confere cada passo com as travas 1 a 6 e devolve o grupo com o que é preciso para conferir a solda depois da limpeza.
 //!
-//! Metros, m² e m³. Cada trava recusa com um erro que diz o número da trava e os valores. A conta é a do caminho
-//! novo: o programa ainda não a usa (ver `juntar::Caminho`).
+//! Metros, m² e m³. Cada trava recusa com um erro que diz o número da trava e os valores. O programa a usa quando a
+//! conta de hoje recusa (ver `juntar::Caminho`).
 //!
 //! Contato de plano: primeiro se procura o contato de normais opostas (uma peça encosta na outra). Se não há, procura o de
 //! planos do mesmo lado (as duas peças têm a mesma face no mesmo plano, como um pé que atravessa um tampo rente). Nos dois

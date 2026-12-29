@@ -102,11 +102,13 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             ("Planta de piso - Superior", 15, a2),
             ("Forro - Térreo", 16, a2),
             ("Forro - Superior", 17, a2),
-            ("Pontos - Térreo", 18, a2),
-            ("Pontos - Superior", 19, a2),
-            ("Elevações dos molhados 1/2", 20, a2),
-            ("Elevações dos molhados 2/2", 21, a2),
-            ("Quadros", 22, a2),
+            ("Luz - Térreo", 18, a2),
+            ("Força - Térreo", 19, a2),
+            ("Hidráulica - Térreo", 20, a2),
+            ("Força - Superior", 21, a2),
+            ("Elevações dos molhados 1/2", 22, a2),
+            ("Elevações dos molhados 2/2", 23, a2),
+            ("Quadros", 24, a2),
         ]
     );
 
@@ -147,8 +149,12 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Planta de piso - Superior", 50, 30),
         ("Forro - Térreo", 50, 0),
         ("Forro - Superior", 50, 0),
-        ("Pontos - Térreo", 50, 34),
-        ("Pontos - Superior", 50, 30),
+        // E3: as folhas de instalação do Térreo (luz, força e hidráulica) e a de força do Superior
+        // (a TUE e os dados, com a opção desligada). Cotas da planta do nível, como a de pontos.
+        ("Luz - Térreo", 50, 34),
+        ("Força - Térreo", 50, 34),
+        ("Hidráulica - Térreo", 50, 34),
+        ("Força - Superior", 50, 30),
         ("Elevação - Banheiro Térreo - parede 1", 50, 7),
         ("Elevação - Banheiro Térreo - parede 2", 50, 7),
         ("Elevação - Banheiro Térreo - parede 3", 50, 2),
@@ -224,6 +230,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "planta",
             "forro",
             "forro",
+            "planta",
+            "planta",
             "planta",
             "planta",
             "elevacao",

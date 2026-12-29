@@ -431,7 +431,7 @@ fn s3_parede_do_comodo_sem_lado_que_cabe_vira_aviso() {
 }
 
 // ---------------------------------------------------------------------------------------
-// S4 (MENOR): a pendência de ponto apoiado no piso cita a prancha real ("Pontos - <nível>" quando
+// S4 (MENOR): a pendência de ponto apoiado no piso cita a prancha real ("Força - <nível>" (a tomada baixa do teste) quando
 // existe; senão a planta do nível), inclusive a pendência de altura do ponto.
 // ---------------------------------------------------------------------------------------
 
@@ -471,7 +471,8 @@ fn casa_com_ponto_no_piso() -> (Projeto, Id<Ponto>, String) {
     (p, ponto, nome)
 }
 
-/// A pendência de altura do ponto no piso cita "Pontos - <nível>", a prancha em que o ponto aparece.
+/// A pendência de altura do ponto no piso cita "Força - <nível>" (a tomada baixa, na folha de força do
+/// nível), a prancha em que o ponto aparece (E3: antes era "Pontos - <nível>").
 /// Antes, o piso não tinha braço no `match` do nível, e a pendência citava "Planta Baixa", que a casa
 /// com níveis não tem.
 #[test]
@@ -484,7 +485,7 @@ fn s4_pendencia_de_altura_do_ponto_no_piso_cita_os_pontos_do_nivel() {
         .filter(|pd| pd.campo == "altura" && pd.objeto == Some(IdQualquer::de(ponto)))
         .collect();
     assert_eq!(altura.len(), 1, "uma pendência de altura: {altura:?}");
-    assert_eq!(altura[0].prancha, format!("Pontos - {nivel}"), "{altura:?}");
+    assert_eq!(altura[0].prancha, format!("Força - {nivel}"), "{altura:?}");
 }
 
 /// Toda prancha citada nas pendências do ponto no piso é uma prancha que o plano tem.

@@ -745,6 +745,43 @@ pub fn envolver_lista(entidades: &[Entidade2D]) -> Option<Caixa> {
     caixa
 }
 
+/// Caixa `[xmin, ymin, xmax, ymax]` do trecho varrido de um arco, em mm. Os ângulos são graus, no
+/// sentido anti-horário, do início ao fim; fim menor que o início passa por 360. Mede as duas pontas e
+/// os quadrantes (0, 90, 180 e 270 graus) que caem no trecho. Só os eletrodutos (`AX-ELETRODUTO`)
+/// usam esta medida; os outros arcos seguem medidos como o círculo inteiro.
+pub fn caixa_do_arco(a: &Arco) -> [f64; 4] {
+    let inicio = a.angulo_inicio;
+    let fim = if a.angulo_fim < inicio {
+        a.angulo_fim + 360.0
+    } else {
+        a.angulo_fim
+    };
+    let varrido = fim - inicio;
+    let mut angulos = vec![inicio, fim];
+    for quadrante in [0.0, 90.0, 180.0, 270.0] {
+        if (quadrante - inicio).rem_euclid(360.0) <= varrido {
+            angulos.push(quadrante);
+        }
+    }
+    let mut caixa = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for graus in angulos {
+        let (sen, cos) = graus.to_radians().sin_cos();
+        let (x, y) = (a.centro.x + a.raio * cos, a.centro.y + a.raio * sen);
+        caixa = [
+            caixa[0].min(x),
+            caixa[1].min(y),
+            caixa[2].max(x),
+            caixa[3].max(y),
+        ];
+    }
+    caixa
+}
+
 /// Retângulo envolvente (aproximado) de uma entidade, sem os blocos que ela insere. A
 /// inserção só dá a posição; o documento mede o bloco em [`limites`].
 pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
@@ -765,6 +802,11 @@ pub fn envolver_entidade(entidade: &Entidade2D) -> Option<Caixa> {
                 c,
                 Vetor3D::novo(o.centro.x + o.raio, o.centro.y + o.raio, o.centro.z),
             );
+        }
+        Forma2D::Arco(o) if entidade.comuns.camada == crate::vistas::camadas::ELETRODUTO => {
+            let [x0, y0, x1, y1] = caixa_do_arco(o);
+            somar(c, Vetor3D::novo(x0, y0, o.centro.z));
+            somar(c, Vetor3D::novo(x1, y1, o.centro.z));
         }
         Forma2D::Arco(o) => {
             somar(
@@ -1117,5 +1159,64 @@ mod testes {
         assert_eq!(fator_de_escala_linear(&doc, &cota), 0.5);
         cota.ajustar(144, "0");
         assert_eq!(fator_de_escala_linear(&doc, &cota), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod testes_do_arco_nos_limites {
+    use crate::vistas::camadas;
+    use modelo::{Arco, Documento2D, Entidade2D, Forma2D, Id, Propriedades, Uuid, Vetor3D};
+
+    use super::limites;
+
+    /// Um documento com um arco de 0 a 90 graus, raio 1000, centro na origem, na camada dada.
+    fn com_arco(camada: &str) -> Documento2D {
+        let mut doc = Documento2D::novo();
+        doc.modelo.push(Entidade2D {
+            id: Id::de_uuid(Uuid::from_u128(1)),
+            comuns: Propriedades {
+                camada: camada.to_owned(),
+                ..Propriedades::default()
+            },
+            forma: Forma2D::Arco(Arco {
+                centro: Vetor3D::novo(0.0, 0.0, 0.0),
+                raio: 1000.0,
+                angulo_inicio: 0.0,
+                angulo_fim: 90.0,
+            }),
+        });
+        doc
+    }
+
+    /// O arco do eletroduto mede só o quarto de círculo (0 a 1000 nos dois eixos); o do giro de porta
+    /// mede o círculo inteiro, como antes (centro menos e mais o raio).
+    #[test]
+    fn arco_do_eletroduto_mede_o_trecho_e_o_do_giro_o_circulo() {
+        let e = limites(&com_arco(camadas::ELETRODUTO)).expect("caixa do eletroduto");
+        assert!(
+            e.min.x.abs() < 1e-6 && e.min.y.abs() < 1e-6,
+            "mínimo do eletroduto: {} {}",
+            e.min.x,
+            e.min.y
+        );
+        assert!(
+            (e.max.x - 1000.0).abs() < 1e-6 && (e.max.y - 1000.0).abs() < 1e-6,
+            "máximo do eletroduto: {} {}",
+            e.max.x,
+            e.max.y
+        );
+        let g = limites(&com_arco(camadas::GIRO)).expect("caixa do giro");
+        assert!(
+            (g.min.x + 1000.0).abs() < 1e-6 && (g.min.y + 1000.0).abs() < 1e-6,
+            "mínimo do giro: {} {}",
+            g.min.x,
+            g.min.y
+        );
+        assert!(
+            (g.max.x - 1000.0).abs() < 1e-6 && (g.max.y - 1000.0).abs() < 1e-6,
+            "máximo do giro: {} {}",
+            g.max.x,
+            g.max.y
+        );
     }
 }

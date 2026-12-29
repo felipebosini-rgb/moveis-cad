@@ -220,6 +220,7 @@ mod importar;
 mod modelo_livre;
 pub(crate) mod modulos;
 mod movel;
+mod nascer_no_canto;
 mod obra;
 mod obra_objetos;
 mod peca;

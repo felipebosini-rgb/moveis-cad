@@ -165,7 +165,7 @@
 2460	crates/vista3d/src/simplificacao.rs
 2593	crates/web/src/croqui_tela.rs
 2189	crates/web/src/tela/abas.rs
-2438	crates/web/src/tela/folha.rs
-685	crates/web/src/tela/folha.rs::Folha
+2281	crates/web/src/tela/folha.rs
+603	crates/web/src/tela/folha.rs::Folha
 3856	crates/web/src/tela/parede.rs
 1188	crates/web/src/tela/parede.rs::VistaDaParede

@@ -327,6 +327,33 @@ async function camera(pagina) {
   });
 }
 
+// Espera a folha parar: o tamanho dela e a câmera iguais por 6 quadros seguidos. Ao voltar de outra aba a folha é
+// montada de novo e a câmera enquadra mais de uma vez; medir no meio disso dava posição velha.
+async function esperarFolhaParada(pagina) {
+  await pagina.evaluate(() => new Promise((ok, falha) => {
+    const inicio = performance.now();
+    let anterior = null;
+    let iguais = 0;
+    const quadro = () => {
+      const svg = document.querySelector('svg.folha');
+      if (!svg) {
+        anterior = null;
+        iguais = 0;
+      } else {
+        const r = svg.getBoundingClientRect();
+        const camera = svg.querySelector('g.camera');
+        const estado = [camera ? camera.getAttribute('transform') : '', r.left, r.top, r.width, r.height].join('|');
+        iguais = estado === anterior ? iguais + 1 : 1;
+        anterior = estado;
+        if (iguais >= 6) return ok();
+      }
+      if (performance.now() - inicio > 5000) return falha(new Error('a folha não parou em 5 s'));
+      requestAnimationFrame(quadro);
+    };
+    requestAnimationFrame(quadro);
+  }));
+}
+
 function naTela(cam, x, y) {
   return [cam.esquerda + cam.a * x + cam.e, cam.topo + cam.d * -y + cam.f];
 }
@@ -439,6 +466,7 @@ async function exportarProjeto(pagina) {
   const caminho = join(PASTA_TEMP, `exp-${Date.now()}-${Math.random().toString(36).slice(2)}.axarq`);
   await download.saveAs(caminho);
   if (atual) await clicarAba(pagina, atual);
+  if (atual === 'Croqui') await esperarFolhaParada(pagina);
   return JSON.parse(lerZip(await readFile(caminho))['projeto.json'].toString('utf8'));
 }
 

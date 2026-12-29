@@ -450,9 +450,12 @@ fn direcao_do_nome_antigo(olhar: modelo::DirecaoCardeal) -> &'static str {
     }
 }
 
-/// O aviso das folhas do caderno que a regeneração preserva (editadas à mão) e que ainda usam o nome
-/// antigo de fachada: o nome da folha ou o da vista é "Fachada X", com X igual ao olhar. Um aviso por folha.
-/// A folha não muda de nome; a pessoa confere.
+/// O aviso do nome antigo de fachada: no máximo um por folha do caderno (contrato A7b).
+/// 1. Folha preservada com nome antigo ("Fachada X", X = olhar de uma fachada dela) e sem fachada com o nome
+///    novo do próprio olhar: a frase da folha.
+/// 2. Senão, folha preservada com uma vista de nome antigo: a frase da vista.
+/// 3. Folha que sai e nasce outra de mesmo nome, mostrando uma fachada com o olhar antigo e com edição do
+///    carimbo que vai para a folha nova: a frase do carimbo mantido.
 fn avisos_do_nome_antigo_da_fachada(
     projeto: &Projeto,
     tipo: TipoDeCaderno,
@@ -460,33 +463,70 @@ fn avisos_do_nome_antigo_da_fachada(
 ) -> Vec<String> {
     let vista = projeto.vista();
     let vistas_por_prancha = vistas_das_pranchas(vista);
+    let velho =
+        |olhar: modelo::DirecaoCardeal| format!("Fachada {}", direcao_do_nome_antigo(olhar));
+    let novo = |olhar: modelo::DirecaoCardeal| {
+        format!("Fachada {}", crate::vistas::nome_da_fachada(olhar))
+    };
+    let lado = |olhar: modelo::DirecaoCardeal| crate::vistas::nome_da_fachada(olhar).to_lowercase();
     let mut avisos = Vec::new();
     for (id, _num, automatica, mudou) in classificar_pranchas(vista, tipo) {
         let Some(p) = projeto.pranchas().obter(id) else {
             continue;
         };
-        if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano, tipo)
-            || caderno_da_prancha(&p.carimbo) != Some(tipo)
-        {
+        if caderno_da_prancha(&p.carimbo) != Some(tipo) {
             continue;
         }
-        let olhar_antigo = vistas_por_prancha
+        // As fachadas da folha: (nome da vista, olhar).
+        let fachadas: Vec<(String, modelo::DirecaoCardeal)> = vistas_por_prancha
             .get(&id)
             .into_iter()
             .flatten()
-            .find_map(|v| {
+            .filter_map(|v| {
                 let def = projeto.vistas().obter(*v)?;
-                let modelo::TipoDaVista::Fachada { olhando_para } = def.tipo else {
-                    return None;
-                };
-                let velho = format!("Fachada {}", direcao_do_nome_antigo(olhando_para));
-                (p.nome == velho || def.nome == velho).then_some(olhando_para)
-            });
-        if let Some(olhar) = olhar_antigo {
+                match &def.tipo {
+                    modelo::TipoDaVista::Fachada { olhando_para } => {
+                        Some((def.nome.clone(), *olhando_para))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano, tipo) {
+            let leva_edicao = !edicoes_a_mao(&p.carimbo, tipo).nenhuma();
+            let mostra_antigo = fachadas.iter().any(|(_, o)| p.nome == velho(*o));
+            if leva_edicao && mostra_antigo {
+                let lado_novo = p
+                    .nome
+                    .strip_prefix("Fachada ")
+                    .unwrap_or(&p.nome)
+                    .to_lowercase();
+                avisos.push(format!(
+                    "A folha «{}» agora mostra o lado {}, e o que você escreveu no carimbo dela foi mantido. Confira.",
+                    p.nome, lado_novo,
+                ));
+            }
+            continue;
+        }
+        let olhar_antigo = fachadas
+            .iter()
+            .find(|(_, o)| p.nome == velho(*o))
+            .map(|(_, o)| *o);
+        let nome_novo_certo = fachadas.iter().any(|(n, o)| *n == novo(*o));
+        if let Some(olhar) = olhar_antigo
+            && !nome_novo_certo
+        {
             avisos.push(format!(
                 "A folha «{}», editada à mão, usa o nome antigo: ela mostra o lado {}. Confira o nome dela.",
                 p.nome,
-                crate::vistas::nome_da_fachada(olhar).to_lowercase(),
+                lado(olhar),
+            ));
+        } else if let Some((nome_vista, olhar)) = fachadas.iter().find(|(n, o)| *n == velho(*o)) {
+            avisos.push(format!(
+                "A vista «{}» da folha «{}», editada à mão, usa o nome antigo: ela mostra o lado {}. Confira o nome da vista.",
+                nome_vista,
+                p.nome,
+                lado(*olhar),
             ));
         }
     }

@@ -94,9 +94,34 @@ pub struct EstadoDaChapaLivre {
     /// Os materiais do catálogo que o painel mostrou por último: uma edição do catálogo muda a
     /// lista e monta o painel de novo.
     catalogo_visto: Option<Vec<Material>>,
+    /// A linha da fita (0 a 3, na ordem da tela) com o mouse em cima, ou `None`. Quando o projeto
+    /// muda, o realce da borda cai; `reacender_a_borda` acende de novo esta.
+    linha_sob_o_mouse: Option<usize>,
 }
 
 impl EstadoDaChapaLivre {
+    /// Compara o catálogo com o último visto: troca, inclusão ou remoção sobe a geração e monta o
+    /// painel de novo. Igual não mexe em nada.
+    fn conferir_catalogo(&mut self, materiais: &[Material]) {
+        if self.catalogo_visto.as_deref() != Some(materiais) {
+            self.catalogo_visto = Some(materiais.to_vec());
+            self.geracao += 1;
+        }
+    }
+
+    /// Acende de novo a borda sob o mouse, porque o projeto mudou e o realce caiu. Sem painel, a
+    /// linha some e zera; com a 3D fora da tela, nada acende.
+    fn reacender_a_borda(&mut self, sessao: &mut Sessao, catalogo: &CatalogoDaEmpresa) {
+        if sessao.chapa_livre_do_painel(Some(catalogo)).is_none() {
+            self.linha_sob_o_mouse = None;
+        }
+        let borda = self
+            .linha_sob_o_mouse
+            .and_then(|i| Borda::TODAS.get(i).copied())
+            .filter(|_| vista_3d_a_mostra(sessao));
+        sessao.realcar_borda_da_chapa(borda);
+    }
+
     /// Se a versão do projeto mudou sem ser pela ação do painel, o erro e o aviso somem (como o
     /// `conferir_versao` do painel da peça).
     fn conferir_versao(&mut self, versao: u64) {
@@ -381,20 +406,16 @@ fn vista_3d_a_mostra(sessao: &Sessao) -> bool {
 
 /// Copia o painel da chapa livre para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
-    // O realce da face só existe com a 3D à mostra: sem ela, a borda realçada some.
-    if !vista_3d_a_mostra(&e.projeto.sessao) {
-        e.projeto.sessao.realcar_borda_da_chapa(None);
-    }
     let selecao: Vec<Item> = e.projeto.sessao.selecao().itens().collect();
     e.chapa_livre.selecionar(selecao.clone());
     e.chapa_livre
         .conferir_versao(e.projeto.sessao.versao_do_projeto());
     // Uma edição do catálogo (um material trocado, por exemplo) monta o painel de novo.
-    let materiais_do_catalogo = e.catalogo.catalogo().materiais.as_slice();
-    if e.chapa_livre.catalogo_visto.as_deref() != Some(materiais_do_catalogo) {
-        e.chapa_livre.catalogo_visto = Some(materiais_do_catalogo.to_vec());
-        e.chapa_livre.geracao += 1;
-    }
+    e.chapa_livre
+        .conferir_catalogo(e.catalogo.catalogo().materiais.as_slice());
+    // O projeto mudou e o realce da face caiu: a borda sob o mouse, se houver, acende de novo.
+    e.chapa_livre
+        .reacender_a_borda(&mut e.projeto.sessao, e.catalogo.catalogo());
     let chave = (
         e.projeto.sessao.versao_do_projeto(),
         selecao,
@@ -520,6 +541,7 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_realcar_borda(move |linha| {
             ctx.com_estado_e_janela(|app, e| {
+                e.chapa_livre.linha_sob_o_mouse = usize::try_from(linha).ok();
                 realcar_da_linha(&mut e.projeto.sessao, linha);
                 crate::redesenhar(app, e);
             });
@@ -534,8 +556,163 @@ mod testes {
         abrir_no_modo, chapa, desenho_com, projeto_com, sessao_do_desenho,
     };
     use editor::ModoSelecao;
+    use fabricacao::perfil::DescontoFita;
     use fabricacao::{pecas_do_projeto, perfis_de_fabrica, verificar};
     use modelo::{Chapa, Medida, Movel, TipoMaterial};
+
+    /// Milímetros como `Medida` (valores de teste, sempre válidos).
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).expect("medida")
+    }
+
+    /// A fita de 1 mm: com o perfil que desconta a partir de 1 mm, a fita desconta 1 mm.
+    fn fita_de_um_mm(nome: &str, codigo: &str) -> Material {
+        let mut m = fita(nome, codigo);
+        if let TipoMaterial::Fita { espessura, .. } = &mut m.tipo {
+            *espessura = mm(1.0);
+        }
+        m
+    }
+
+    /// O perfil de fábrica com a fita descontando a partir de 1 mm.
+    fn perfil_que_desconta_a_fita() -> fabricacao::perfil::Perfil {
+        let mut perfil = perfis_de_fabrica().remove(0);
+        perfil.medidas.desconto_fita = DescontoFita::DescontaAPartirDe(mm(1.0));
+        perfil
+    }
+
+    #[test]
+    fn fita_em_c1_desconta_na_largura_e_a_peca_leva_o_codigo_da_fita() {
+        let (mut s, _, id_chapa, ids) = chapa_livre(
+            vec![
+                chapa("Branco 18", "BR18", 18.0, false),
+                fita_de_um_mm("Fita 1 mm", "F1MM"),
+            ],
+            true,
+        );
+        fita_anda(&mut s, None, 0, 1).expect("› põe a fita em C1");
+        let perfil = perfil_que_desconta_a_fita();
+        let pecas = pecas_do_projeto(s.projeto(), &perfil);
+        let peca = pecas
+            .iter()
+            .find(|p| p.chapa == id_chapa)
+            .expect("a peça da chapa");
+        assert_eq!(
+            peca.fitas.c1.map(|f| f.material),
+            Some(ids[1]),
+            "C1 leva a fita"
+        );
+        assert!(
+            peca.fitas.c2.is_none() && peca.fitas.l1.is_none() && peca.fitas.l2.is_none(),
+            "só C1 tem fita"
+        );
+        assert_eq!(peca.comprimento_final, mm(600.0));
+        assert_eq!(peca.largura_final, mm(400.0));
+        assert_eq!(peca.largura_corte, mm(399.0), "C1 desconta 1 mm na largura");
+        assert_eq!(
+            peca.comprimento_corte,
+            mm(600.0),
+            "C1 não desconta no comprimento"
+        );
+        let codigo = s
+            .projeto()
+            .materiais()
+            .obter(ids[1])
+            .map(|m| m.codigo.clone());
+        assert_eq!(
+            codigo.as_deref(),
+            Some("F1MM"),
+            "a fita tem o código do material"
+        );
+    }
+
+    #[test]
+    fn fita_em_l1_desconta_no_comprimento_e_nao_na_largura() {
+        let (mut s, _, id_chapa, ids) = chapa_livre(
+            vec![
+                chapa("Branco 18", "BR18", 18.0, false),
+                fita_de_um_mm("Fita 1 mm", "F1MM"),
+            ],
+            true,
+        );
+        fita_anda(&mut s, None, 2, 1).expect("› põe a fita em L1");
+        let perfil = perfil_que_desconta_a_fita();
+        let pecas = pecas_do_projeto(s.projeto(), &perfil);
+        let peca = pecas
+            .iter()
+            .find(|p| p.chapa == id_chapa)
+            .expect("a peça da chapa");
+        assert_eq!(
+            peca.fitas.l1.map(|f| f.material),
+            Some(ids[1]),
+            "L1 leva a fita"
+        );
+        assert!(
+            peca.fitas.c1.is_none() && peca.fitas.c2.is_none() && peca.fitas.l2.is_none(),
+            "só L1 tem fita"
+        );
+        assert_eq!(
+            peca.comprimento_corte,
+            mm(599.0),
+            "L1 desconta 1 mm no comprimento"
+        );
+        assert_eq!(peca.largura_corte, mm(400.0), "L1 não desconta na largura");
+    }
+
+    #[test]
+    fn o_catalogo_igual_nao_sobe_a_geracao_e_trocado_incluido_ou_removido_sobe() {
+        let branco = chapa("Branco 18", "BR18", 18.0, false);
+        let mut estado = EstadoDaChapaLivre::default();
+        estado.conferir_catalogo(std::slice::from_ref(&branco));
+        let base = estado.geracao;
+        estado.conferir_catalogo(std::slice::from_ref(&branco));
+        assert_eq!(estado.geracao, base, "igual: não sobe");
+        let mut trocado = branco.clone();
+        trocado.nome = "Branco 18 novo".into();
+        estado.conferir_catalogo(&[trocado.clone()]);
+        assert_eq!(estado.geracao, base + 1, "trocado sobe");
+        let preto = chapa("Preto 25", "PT25", 25.0, false);
+        estado.conferir_catalogo(&[trocado.clone(), preto]);
+        assert_eq!(estado.geracao, base + 2, "incluído sobe");
+        estado.conferir_catalogo(&[]);
+        assert_eq!(estado.geracao, base + 3, "removido sobe");
+    }
+
+    #[test]
+    fn a_borda_sob_o_mouse_acende_de_novo_com_o_painel_e_some_sem_ele_ou_sem_a_3d() {
+        let (mut s, _, _, _) = chapa_livre(vec![chapa("Branco 18", "BR18", 18.0, false)], true);
+        let catalogo = catalogo_com(Vec::new());
+        let mut estado = EstadoDaChapaLivre {
+            linha_sob_o_mouse: Some(0),
+            ..EstadoDaChapaLivre::default()
+        };
+        // O projeto mudou por fora: o realce da borda cai.
+        s.realcar_borda_da_chapa(None);
+        assert!(s.destaques_livres().is_empty());
+        estado.reacender_a_borda(&mut s, &catalogo);
+        assert!(
+            !s.destaques_livres().is_empty(),
+            "C1 acende de novo com o painel"
+        );
+        s.abas_mut().selecionar(editor::Aba::Planta);
+        estado.reacender_a_borda(&mut s, &catalogo);
+        assert!(
+            s.destaques_livres().is_empty(),
+            "com a Planta grande, a 3D não mostra o realce"
+        );
+        assert_eq!(
+            estado.linha_sob_o_mouse,
+            Some(0),
+            "a linha fica com o mouse"
+        );
+        // Sem chapa livre (o desenho ainda não foi virado), a linha some e o realce apaga.
+        let (p, _) = projeto_com(Vec::new());
+        let m = desenho_com(&[0.0], None);
+        let (mut sem_painel, _, _) = sessao_do_desenho(p, &m, false);
+        estado.reacender_a_borda(&mut sem_painel, &catalogo);
+        assert_eq!(estado.linha_sob_o_mouse, None, "sem painel, a linha zera");
+        assert!(sem_painel.destaques_livres().is_empty());
+    }
 
     /// Uma caixa de 600 × 400 × 18 mm virada em chapa, num móvel sem receita, com a chapa
     /// selecionada. Com `pintada`, a chapa sai com o primeiro material do projeto; sem ela, com o

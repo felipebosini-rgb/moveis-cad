@@ -19,7 +19,7 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 ## Medidas e veio
 
 - Comprimento é o lado maior e largura o menor, em milímetros, até três casas (por exemplo, "18,06"). Se a peça é quadrada, o comprimento é o eixo mais em pé.
-- Espessura: a do material, se ele é chapa do projeto e difere da peça em até 0,05 mm. Senão, a desenhada.
+- Espessura: a do material, se ele é chapa do projeto ou do catálogo e difere da peça em até 0,05 mm. Senão, a desenhada.
 - A espessura gravada tem de estar entre os limites de chapa da empresa (no padrão, de 3 a 40 mm). Fora deles, a peça fica no desenho com a frase "tem X mm de espessura; chapa vai de A a B mm".
 - Veio: se o material tem veio, ele corre no comprimento ou na largura, conforme a pintura. Sem pintura, a sugestão não tem veio. Um material com veio, escolhido sem pintura, começa no comprimento.
 - "Girar veio" troca o sentido. Trocar o material devolve o sentido da pintura.
@@ -28,7 +28,7 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 
 - Sugestão: o material do projeto que pintou a peça, se é chapa e a espessura bate, mesmo que esteja "a definir" (nesse caso, a janela avisa). Senão, provisório: "Desenho · <material> · <espessura> mm (a definir)", ou "Desenho · Sem material · <espessura> mm (a definir)" quando não há pintura ou o material pintado não existe mais no projeto.
 - Trocar: as setas andam entre "Sugestão", os materiais do projeto que servem (chapa, sem "a definir", espessura dentro da folga) e as chapas do catálogo da empresa que servem e que o projeto ainda não tem. Por nome, sem diferença de maiúscula; empate pelo projeto antes do catálogo. A do catálogo mostra "do catálogo" ao lado do nome (ex.: "Cinza 18 · do catálogo"). A sugestão inicial não muda.
-- Chapa do catálogo: a cópia só entra no projeto ao virar a chapa, no mesmo passo. Se o código sumiu do catálogo, ou a espessura ou o veio mudaram desde a janela, a virada recusa com "Mudou" e nada grava.
+- Chapa do catálogo: a cópia só entra no projeto ao virar a chapa, no mesmo passo. Se o código sumiu do catálogo, ou a espessura ou o veio mudaram desde a janela, a virada recusa com a frase "O desenho ou o catálogo mudou desde a conferência. Abra a janela de novo. Nada foi alterado." e nada grava.
 - Sem opção: se a peça está provisória e nem o projeto nem o catálogo têm chapa da espessura dela, a linha do material avisa "Nenhuma chapa de <espessura> mm no projeto nem no catálogo".
 - Chapa com material "a definir" trava o pedido de corte com FB026 até o material ser escolhido. A janela avisa.
 - Ao virar, cada material provisório vira material novo do projeto, com a cor, a textura e a aparência do material pintado. Um provisório igual já existente é reaproveitado.
@@ -77,4 +77,7 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 - `crates/editor/src/virar_chapa.rs`: linhas, material, limites e troca de material.
 - `crates/editor/src/sessao/virar_chapa.rs`: preparo, gravação e desfazer.
 - `crates/app/src/virar_chapa_ui.rs` e `crates/app/ui/virar_chapa.slint`: janela e comando.
-- Testes: `crates/editor/tests/virar_chapa.rs`, `virar_chapa_gravar.rs` e `virar_chapa_realce.rs`.
+- `crates/editor/src/chapa_livre.rs` e `crates/editor/src/sessao/chapa_livre.rs`: painel da chapa livre (material, veio, fita).
+- `crates/editor/src/sessao/realce_da_borda.rs`: a face da borda acesa na 3D.
+- `crates/app/src/chapa_livre_ui.rs` e `crates/app/ui/chapa_livre.slint`: painel da chapa livre na tela.
+- Testes: `crates/editor/tests/virar_chapa.rs`, `virar_chapa_gravar.rs` e `virar_chapa_realce.rs`; `crates/editor/tests/chapa_livre.rs`.

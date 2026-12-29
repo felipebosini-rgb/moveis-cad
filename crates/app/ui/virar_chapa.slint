@@ -222,6 +222,14 @@ export component TelaVirarChapa inherits Rectangle {
                     max-height: 240px;
                     if VirarChapaUi.tem-linha: VerticalLayout {
                         spacing: 8px;
+                        // Acima das setas: o aviso some ao escolher o material, e embaixo ele tiraria a seta do lugar.
+                        if VirarChapaUi.avisos != "": Text {
+                            text: VirarChapaUi.avisos;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.ambar-texto;
+                            wrap: word-wrap;
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             height: 32px;
@@ -241,7 +249,7 @@ export component TelaVirarChapa inherits Rectangle {
                             Text {
                                 horizontal-stretch: 1;
                                 text: VirarChapaUi.material;
-                                font-family: Paleta.mono;
+                                font-family: Paleta.sans;
                                 font-size: 13px;
                                 color: Paleta.texto;
                                 vertical-alignment: center;
@@ -259,13 +267,6 @@ export component TelaVirarChapa inherits Rectangle {
                                 habilitado: VirarChapaUi.pode-girar;
                                 clicado => { VirarChapaUi.girar(); }
                             }
-                        }
-                        if VirarChapaUi.avisos != "": Text {
-                            text: VirarChapaUi.avisos;
-                            font-family: Paleta.sans;
-                            font-size: 13px;
-                            color: Paleta.ambar-texto;
-                            wrap: word-wrap;
                         }
                     }
                     if !VirarChapaUi.tem-linha && VirarChapaUi.motivo != "": VerticalLayout {

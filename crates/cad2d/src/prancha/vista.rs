@@ -1,9 +1,11 @@
 //! A vista nomeada do projeto virando documentos: o gerado do modelo atual e o desenho livre
 //! do usuário (com as cotas ligadas a objetos religadas ao modelo).
 
+use std::collections::BTreeMap;
+
 use modelo::{
-    DefinicaoDeVista, DirecaoCardeal, Documento2D, EscalaDaVista, EscopoDaVista, Forma2D, Id,
-    LadoDoOlhar, Parede, PontoPlanta, Projeto, TipoDaVista,
+    DefinicaoDeVista, DirecaoCardeal, Documento2D, Entidade2D, EscalaDaVista, EscopoDaVista,
+    Forma2D, Id, LadoDoOlhar, Parede, PontoPlanta, Projeto, TipoDaVista, Uuid,
 };
 
 use crate::exibicao::{Exibicao, OpcoesExibicao};
@@ -56,6 +58,9 @@ pub struct DocumentosDaVista {
     /// levadas para onde os objetos estão **agora**. `None` se a vista não tem desenho livre ou
     /// está indisponível (sem a vista as anotações ficariam soltas no ar).
     pub livre: Option<Documento2D>,
+    /// De qual objeto do modelo veio cada entidade da vista gerada (`Vista::origens`). Vazio quando
+    /// a vista está indisponível.
+    pub origens: BTreeMap<Id<Entidade2D>, Uuid>,
 }
 
 impl VistaDaPrancha {
@@ -424,6 +429,7 @@ fn construir(
             DocumentosDaVista {
                 gerada: Documento2D::novo(),
                 livre: None,
+                origens: BTreeMap::new(),
             },
         );
     };
@@ -504,6 +510,7 @@ fn construir(
         DocumentosDaVista {
             gerada: vista.documento,
             livre,
+            origens: vista.origens,
         },
     )
 }

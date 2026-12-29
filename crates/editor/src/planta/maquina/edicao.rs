@@ -86,7 +86,12 @@ impl Maquina {
                 self.ids = ids;
                 self.janela = janela;
             }
-            (T::Ponto, Evento::Ponto { ponto, entidade }) => {
+            (
+                T::Ponto,
+                Evento::Ponto {
+                    ponto, entidade, ..
+                },
+            ) => {
                 self.pts.push(ponto);
                 self.ents.push(entidade);
             }

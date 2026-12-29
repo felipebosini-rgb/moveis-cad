@@ -7,8 +7,13 @@
 //! só enquanto ela continua convexa. Os pontos de corte saem sempre da mesma função de
 //! arredondamento, para as faixas vizinhas usarem o mesmo ponto.
 
+use std::collections::BTreeSet;
+
 /// Parte convexa anti-horária, em µm.
 type Parte = Vec<[i64; 2]>;
+
+/// Um trecho de reta do contorno, pelas duas pontas.
+type Trecho = ([i64; 2], [i64; 2]);
 
 /// Aresta que não é horizontal: `a` é o ponto de baixo, `b` o de cima. `contorno` é o índice do
 /// contorno dono; `id` é único entre todas as arestas e desempata a ordem.
@@ -317,6 +322,147 @@ pub fn partes_da_regiao(
         .collect();
     com_ordem.sort_by_key(|(y, x, _)| (*y, *x));
     com_ordem.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// Todas as arestas dos polígonos (horizontais também), pelas pontas na ordem do contorno.
+fn arestas_de(poligonos: &[Vec<[i64; 2]>]) -> Vec<Trecho> {
+    let mut v = Vec::new();
+    for p in poligonos {
+        let n = p.len();
+        for i in 0..n {
+            if p[i] != p[(i + 1) % n] {
+                v.push((p[i], p[(i + 1) % n]));
+            }
+        }
+    }
+    v
+}
+
+/// Se `p` está dentro do polígono `c` (regra par-ímpar em f64). O ponto nunca cai sobre uma aresta
+/// aqui, porque a chamada o desloca 1 µm do trecho.
+fn dentro_do_poligono(c: &[[i64; 2]], p: (f64, f64)) -> bool {
+    let n = c.len();
+    let mut dentro = false;
+    for i in 0..n {
+        let (a, b) = (c[i], c[(i + 1) % n]);
+        let (ax, ay) = (a[0] as f64, a[1] as f64);
+        let (bx, by) = (b[0] as f64, b[1] as f64);
+        if (ay > p.1) != (by > p.1) && p.0 < ax + (p.1 - ay) * (bx - ax) / (by - ay) {
+            dentro = !dentro;
+        }
+    }
+    dentro
+}
+
+/// Se `dentro` vale do lado `lado` (1.0 ou -1.0) do meio do trecho `p`-`q`, a 1 µm na perpendicular.
+fn dentro_do_lado<F: Fn(&[bool]) -> bool>(
+    poligonos: &[Vec<[i64; 2]>],
+    dentro: &F,
+    p: [i64; 2],
+    q: [i64; 2],
+    lado: f64,
+) -> bool {
+    let (dx, dy) = ((q[0] - p[0]) as f64, (q[1] - p[1]) as f64);
+    let comprimento = (dx * dx + dy * dy).sqrt();
+    let meio = ((p[0] + q[0]) as f64 / 2.0, (p[1] + q[1]) as f64 / 2.0);
+    let ponto = (
+        meio.0 - lado * dy / comprimento,
+        meio.1 + lado * dx / comprimento,
+    );
+    let flags: Vec<bool> = poligonos
+        .iter()
+        .map(|c| dentro_do_poligono(c, ponto))
+        .collect();
+    dentro(&flags)
+}
+
+/// O cruzamento de `a`-`b` com `c`-`d` por dentro das duas, arredondado ao µm; `None` se não se
+/// cruzam por dentro ou se são paralelas.
+fn cruzamento_proprio(a: [i64; 2], b: [i64; 2], c: [i64; 2], d: [i64; 2]) -> Option<[i64; 2]> {
+    let (pa, pb) = (ponto128(a), ponto128(b));
+    let (pc, pd) = (ponto128(c), ponto128(d));
+    let r = (pb.0 - pa.0, pb.1 - pa.1);
+    let s = (pd.0 - pc.0, pd.1 - pc.1);
+    let qp = (pc.0 - pa.0, pc.1 - pa.1);
+    let mut den = cruz2(r, s);
+    if den == 0 {
+        return None;
+    }
+    let (mut tn, mut un) = (cruz2(qp, s), cruz2(qp, r));
+    if den < 0 {
+        den = -den;
+        tn = -tn;
+        un = -un;
+    }
+    if 0 < tn && tn < den && 0 < un && un < den {
+        let x = arredonda(pa.0 * den + tn * r.0, den) as i64;
+        let y = arredonda(pa.1 * den + tn * r.1, den) as i64;
+        Some([x, y])
+    } else {
+        None
+    }
+}
+
+/// Os pontos em que `a`-`b` é cortada: os vértices de qualquer contorno que caem sobre ela e os
+/// cruzamentos por dentro com as outras arestas.
+fn cortes_da_aresta(
+    a: [i64; 2],
+    b: [i64; 2],
+    vertices: &[[i64; 2]],
+    arestas: &[Trecho],
+) -> Vec<[i64; 2]> {
+    let sobre = vertices
+        .iter()
+        .copied()
+        .filter(|&v| v != a && v != b && cruz(a, b, v) == 0 && na_caixa(a, b, v));
+    let cruzando = arestas
+        .iter()
+        .filter_map(|&(c, d)| cruzamento_proprio(a, b, c, d));
+    sobre.chain(cruzando).collect()
+}
+
+/// A posição de `p` ao longo de `a`-`b`: cresce de `a` até `b`.
+fn progressao(a: [i64; 2], b: [i64; 2], p: [i64; 2]) -> i128 {
+    let (a, b, p) = (ponto128(a), ponto128(b), ponto128(p));
+    (p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1)
+}
+
+/// Os trechos da borda da região: as partes das arestas dos contornos em que `dentro` muda de um
+/// lado para o outro. `contornos[k]` é um polígono simples, e `dentro` recebe, para cada contorno,
+/// se o ponto está dentro dele (como em [`partes_da_regiao`]).
+///
+/// Cada aresta, inclusive a horizontal, é cortada nos vértices de qualquer contorno que caem sobre
+/// ela e nos cruzamentos com as outras arestas (arredondados ao µm). Um trecho sai se `dentro` dá
+/// valor diferente dos dois lados dele, testados a 1 µm do meio, na perpendicular. Trecho repetido
+/// (duas arestas iguais) sai uma vez. Cada trecho sai com as pontas em ordem crescente, e a lista
+/// sai ordenada.
+pub fn linhas_da_regiao(
+    contornos: &[Vec<[i64; 2]>],
+    dentro: impl Fn(&[bool]) -> bool,
+) -> Vec<([i64; 2], [i64; 2])> {
+    let poligonos: Vec<Vec<[i64; 2]>> = contornos
+        .iter()
+        .map(|c| sem_repetidos_seguidos(c))
+        .collect();
+    let vertices: Vec<[i64; 2]> = poligonos.iter().flatten().copied().collect();
+    let arestas = arestas_de(&poligonos);
+    let mut linhas = BTreeSet::new();
+    for &(a, b) in &arestas {
+        let mut pontos = cortes_da_aresta(a, b, &vertices, &arestas);
+        pontos.push(a);
+        pontos.push(b);
+        pontos.sort_by_key(|&p| progressao(a, b, p));
+        pontos.dedup();
+        for par in pontos.windows(2) {
+            let (p, q) = (par[0], par[1]);
+            if dentro_do_lado(&poligonos, &dentro, p, q, 1.0)
+                != dentro_do_lado(&poligonos, &dentro, p, q, -1.0)
+            {
+                linhas.insert(if p <= q { (p, q) } else { (q, p) });
+            }
+        }
+    }
+    linhas.into_iter().collect()
 }
 
 /// `[x mínimo, x máximo, y mínimo, y máximo]` de um conjunto de pontos.

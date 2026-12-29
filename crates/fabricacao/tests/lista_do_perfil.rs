@@ -1776,3 +1776,141 @@ fn fb007_diz_onde_cadastrar_o_codigo_e_que_fazer_com_o_item_fora_do_catalogo() {
     );
     assert!(!avisos[0].mensagem.contains("marcenaria_app"));
 }
+
+/// O roupeiro do arremate com o nicho de canto diagonal, e a frente (a peça da observação) ganha um
+/// recorte interno de 100 mm: a frente leva observação e recorte.
+fn projeto_com_frente_recortada() -> Projeto {
+    let mut proj = projeto_com_observacao_e_borda();
+    let (_, frente) = peca_com_borda_e_frente(&pecas_do_projeto(&proj, &perfil_de_teste()));
+    let id_frente = pecas_do_projeto(&proj, &perfil_de_teste())
+        .into_iter()
+        .find(|p| p.numero == frente)
+        .expect("a frente")
+        .chapa;
+    proj.transacao("recorte interno na frente", |tx| {
+        tx.alterar(id_frente, |c: &mut Chapa| {
+            c.usinagens.push(Usinagem::Recorte {
+                contorno: vec![
+                    Ponto2::novo(mm(100.0), mm(100.0)),
+                    Ponto2::novo(mm(200.0), mm(100.0)),
+                    Ponto2::novo(mm(200.0), mm(200.0)),
+                    Ponto2::novo(mm(100.0), mm(200.0)),
+                ],
+                origem: OrigemUsinagem::Manual,
+                fita: None,
+            });
+        })?;
+        Ok(())
+    })
+    .expect("recorte na frente");
+    proj
+}
+
+#[test]
+fn tem_recorte_so_com_recorte_de_tres_pontos_ou_mais() {
+    let mut proj = projeto_com(
+        true,
+        2750.0,
+        &[
+            Peca::simples(700.0, 300.0, Veio::Indiferente),
+            Peca {
+                canto_diagonal: true,
+                ..Peca::simples(700.0, 300.0, Veio::Indiferente)
+            },
+        ],
+    );
+    let pecas = pecas_do_projeto(&proj, &perfil_de_teste());
+    assert_eq!(pecas.len(), 2);
+    // Só o canto diagonal tem recorte (um triângulo, 3 pontos); a peça retangular não tem.
+    assert_eq!(pecas.iter().filter(|p| p.tem_recorte()).count(), 1);
+    // Um "recorte" de 2 pontos não é recorte: a peça retangular ganha um, e continua sem.
+    let retangular = pecas
+        .iter()
+        .find(|p| !p.tem_recorte())
+        .expect("peça retangular")
+        .chapa;
+    proj.transacao("recorte de dois pontos", |tx| {
+        tx.alterar(retangular, |c: &mut Chapa| {
+            c.usinagens.push(Usinagem::Recorte {
+                contorno: vec![
+                    Ponto2::novo(mm(0.0), mm(0.0)),
+                    Ponto2::novo(mm(100.0), mm(0.0)),
+                ],
+                origem: OrigemUsinagem::Manual,
+                fita: None,
+            });
+        })?;
+        Ok(())
+    })
+    .expect("recorte de dois pontos");
+    let depois = pecas_do_projeto(&proj, &perfil_de_teste());
+    assert_eq!(depois.iter().filter(|p| p.tem_recorte()).count(), 1);
+}
+
+#[test]
+fn observacao_da_frente_com_recorte_leva_o_arremate_antes_e_o_recorte_depois() {
+    let proj = projeto_com_frente_recortada();
+    let mut perfil = perfil_de_teste();
+    perfil.lista.colunas = vec![
+        col(CampoColuna::Comprimento, "Comprimento"),
+        col(CampoColuna::Observacao, "Observação"),
+    ];
+    let texto = texto_da_lista(&proj, &perfil);
+    // A frente: a sobra do arremate, depois "; " e o recorte.
+    let frente = texto
+        .lines()
+        .find(|l| l.contains("inclui "))
+        .expect("linha da frente com o arremate");
+    assert!(frente.contains("; com recorte: ver desenho"), "{frente}");
+    assert!(
+        frente.find("inclui ") < frente.find("com recorte"),
+        "{frente}"
+    );
+    // O nicho de canto diagonal: só o recorte, sem o arremate.
+    let nicho = texto
+        .lines()
+        .find(|l| l.contains("com recorte: ver desenho") && !l.contains("inclui "))
+        .expect("linha do canto com recorte");
+    assert!(!nicho.contains("inclui "), "{nicho}");
+}
+
+#[test]
+fn fb025_avisa_o_recorte_sem_coluna_de_observacao_e_nao_repete_a_peca_com_borda() {
+    let proj = projeto_com_frente_recortada();
+    let mut perfil = perfil_de_teste();
+    perfil.lista.colunas = vec![col(CampoColuna::Comprimento, "Comprimento")];
+    let (canto, frente) = peca_com_borda_e_frente(&pecas_do_projeto(&proj, &perfil));
+    let avisos = achados(&proj, &perfil, "FB025");
+    let recorte: Vec<&Verificacao> = avisos
+        .iter()
+        .filter(|v| v.mensagem.contains("o aviso de recorte"))
+        .collect();
+    assert_eq!(recorte.len(), 1, "{avisos:?}");
+    // Só a frente: o canto já é avisado pela borda inclinada, e não entra de novo.
+    assert_eq!(numeros_do_aviso(&recorte[0].mensagem), vec![frente.clone()]);
+    assert!(!numeros_do_aviso(&recorte[0].mensagem).contains(&canto));
+    // Com a coluna BordaInclinada, o canto continua de fora (a lista já o leva).
+    perfil
+        .lista
+        .colunas
+        .push(col(CampoColuna::BordaInclinada, "Borda inclinada"));
+    let com_borda = achados(&proj, &perfil, "FB025");
+    let recorte_com_borda: Vec<&Verificacao> = com_borda
+        .iter()
+        .filter(|v| v.mensagem.contains("o aviso de recorte"))
+        .collect();
+    assert_eq!(
+        numeros_do_aviso(&recorte_com_borda[0].mensagem),
+        vec![frente.clone()]
+    );
+    // Com a coluna de observação, o aviso de recorte some.
+    perfil
+        .lista
+        .colunas
+        .push(col(CampoColuna::Observacao, "Observação"));
+    assert!(
+        achados(&proj, &perfil, "FB025")
+            .iter()
+            .all(|v| !v.mensagem.contains("o aviso de recorte"))
+    );
+}

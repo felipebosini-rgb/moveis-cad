@@ -550,28 +550,33 @@ pub(crate) fn observacao_do_arremate(p: &PecaFabricacao) -> Option<(LadoDoArrema
     Some((lado, usize::from(chave.trecho)))
 }
 
-/// A observação da peça da frente de um arremate: a sobra para recorte em obra (N da receita do
-/// móvel, no formato da lista) e que a borda do lado da parede/teto vai sem fita. Sem a receita a
-/// seu alcance, a frase sai sem o número.
+/// A observação da peça: a da frente de um arremate (a sobra para recorte em obra, N da receita do
+/// móvel, no formato da lista, e que a borda do lado da parede/teto vai sem fita; sem a receita a
+/// seu alcance, a frase sai sem o número), e o aviso de recorte (`com recorte: ver desenho`) quando
+/// a peça tem recorte. As duas, com "; " entre elas, a do arremate primeiro.
 fn observacao_da_peca(projeto: &Projeto, p: &PecaFabricacao, estilo: &Estilo<'_>) -> String {
-    let Some((lado, trecho)) = observacao_do_arremate(p) else {
-        return String::new();
-    };
-    let sobra = projeto
-        .moveis()
-        .obter(p.movel)
-        .and_then(|m| m.receita.as_ref())
-        .and_then(|r| r.trecho(trecho))
-        .and_then(|t| t.acabamentos.arremate_do_lado(lado))
-        .map(|a| a.sobra.unwrap_or(SOBRA_PADRAO_DO_ARREMATE));
-    let frase = "a borda do lado da parede/teto vai sem fita";
-    match sobra {
-        Some(s) => format!(
-            "inclui {} mm de sobra para recorte em obra; {frase}",
-            formatar_medida(s, estilo.formato)
-        ),
-        None => format!("inclui sobra para recorte em obra; {frase}"),
+    let mut frases: Vec<String> = Vec::new();
+    if let Some((lado, trecho)) = observacao_do_arremate(p) {
+        let sobra = projeto
+            .moveis()
+            .obter(p.movel)
+            .and_then(|m| m.receita.as_ref())
+            .and_then(|r| r.trecho(trecho))
+            .and_then(|t| t.acabamentos.arremate_do_lado(lado))
+            .map(|a| a.sobra.unwrap_or(SOBRA_PADRAO_DO_ARREMATE));
+        let frase = "a borda do lado da parede/teto vai sem fita";
+        frases.push(match sobra {
+            Some(s) => format!(
+                "inclui {} mm de sobra para recorte em obra; {frase}",
+                formatar_medida(s, estilo.formato)
+            ),
+            None => format!("inclui sobra para recorte em obra; {frase}"),
+        });
     }
+    if p.tem_recorte() {
+        frases.push("com recorte: ver desenho".to_string());
+    }
+    frases.join("; ")
 }
 
 fn celula_de_ferragem(coluna: &Coluna, f: &FerragemAgregada, estilo: &Estilo<'_>) -> String {

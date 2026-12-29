@@ -28,7 +28,8 @@ pub struct MalhaMundo {
     /// Coordenadas de textura de cada canto de cada triângulo (`[u, v]`, com `u` ao longo do veio),
     /// no sistema local da peça. Nas chapas são **em mm**. Nas decorações importadas com textura são
     /// **normalizadas** (1 = uma imagem), e a textura delas cobre 1 mm (`tamanho_mm` = `[1, 1]`), então
-    /// o desenho divide pelo mesmo número nos dois casos (veja [`CenaVista::montar_com_imagens`]).
+    /// o desenho divide pelo mesmo número nos dois casos (veja
+    /// [`CenaVista::montar_com_imagens`](super::CenaVista::montar_com_imagens)).
     /// Pode ficar **vazio**: o Realista usa então a projeção por caixa ([`projecao_por_caixa`]).
     pub uvs: Vec<[[f32; 2]; 3]>,
     /// Arestas de contorno e de quina, por índice de vértice.

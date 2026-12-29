@@ -1640,7 +1640,7 @@ fn r10_mover_parede_avisa_que_comodos_e_moveis_nao_acompanham() {
     assert!(
         ultimas(&s)
             .iter()
-            .any(|l| l.contains("cômodos e móveis não acompanham")),
+            .any(|l| l.contains("cômodos não acompanham")),
         "{:?}",
         ultimas(&s)
     );

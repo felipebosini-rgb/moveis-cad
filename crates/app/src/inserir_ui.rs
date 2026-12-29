@@ -848,8 +848,8 @@ fn confirmar(
             insercao.dividindo = Some(PerguntaDeInsercao::nova(oferta, pedido, medidas, agora));
             None
         }
-        // A inserção de hoje: um móvel só.
-        Ok(None) => match sessao.inserir_movel_com_medidas(&pedido, catalogo, medidas) {
+        // Um móvel só: o primeiro do cômodo nasce encostado no canto mais perto.
+        Ok(None) => match sessao.inserir_primeiro_no_canto(&pedido, catalogo, medidas) {
             Ok((movel, resultado)) => {
                 insercao.fechar();
                 let pendencias = resultado
@@ -1274,6 +1274,52 @@ mod testes {
             ],
             ..CatalogoDaEmpresa::default()
         }
+    }
+
+    /// Uma sala de 4000 × 3000 (eixos no centro das paredes de 150), vazia, com um ambiente.
+    fn sala_vazia_4000() -> Sessao {
+        let mut p = Projeto::novo("Inserir");
+        p.transacao("Sala", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 1,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let cantos = [(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)];
+            for i in 0..4 {
+                tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: modelo::PontoPlanta::novo(cantos[i].0, cantos[i].1),
+                    fim: modelo::PontoPlanta::novo(cantos[(i + 1) % 4].0, cantos[(i + 1) % 4].1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: modelo::LadoReferencia::Centro,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        Sessao::com_projeto(p)
+    }
+
+    /// O caminho da janela, com um balcão de 800 mm numa sala vazia: o móvel nasce encostado numa parede.
+    #[test]
+    fn a_insercao_da_janela_numa_sala_vazia_encosta_o_movel_no_canto() {
+        let c = catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let mut s = sala_vazia_4000();
+        let (m, _) = confirmar_com(&mut e, &mut s, &c, "800", Instant::now())
+            .expect("o balcão de 800 entra sem pergunta");
+        assert!(s.projeto().obter(m).unwrap().encostado_em.is_some());
     }
 
     #[test]

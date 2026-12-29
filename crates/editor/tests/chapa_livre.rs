@@ -3,6 +3,7 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::Sessao;
+use editor::chapa_livre::OrigemDaOpcao;
 use editor::peca::Comum;
 use editor::selecao::ModoSelecao;
 use editor::{ComoEntra, Importacao, PedidoDeInsercao, PontoDePartida};
@@ -153,7 +154,9 @@ fn painel_de_uma_chapa_sem_receita_mostra_nome_medidas_e_material() {
         vec![chapa_mat("Branco 18", "BR18", 18, false)],
         vec![peca("Lateral esquerda", 0, 18, Veio::Indiferente)],
     );
-    let painel = s.chapa_livre_do_painel().expect("painel da chapa livre");
+    let painel = s
+        .chapa_livre_do_painel(None)
+        .expect("painel da chapa livre");
     assert_eq!(painel.movel, movel);
     assert_eq!(painel.titulo, "Lateral esquerda");
     assert_eq!(painel.medidas, "600 × 400 × 18 mm");
@@ -173,7 +176,7 @@ fn duas_chapas_com_medidas_diferentes_tem_titulo_de_contagem_e_sem_medidas() {
             peca("B", 0, 18, Veio::Indiferente),
         ],
     );
-    let painel = s.chapa_livre_do_painel().expect("painel");
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
     assert_eq!(painel.titulo, "2 chapas");
     // Medidas iguais: aparecem.
     assert_eq!(painel.medidas, "600 × 400 × 18 mm");
@@ -189,7 +192,7 @@ fn materiais_da_mesma_espessura_vem_primeiro_e_o_provisorio_nao_entra() {
         ],
         vec![peca("Lateral", 2, 18, Veio::Indiferente)],
     );
-    let painel = s.chapa_livre_do_painel().expect("painel");
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
     let nomes: Vec<(&str, bool)> = painel
         .materiais
         .iter()
@@ -274,7 +277,10 @@ fn material_que_nao_e_chapa_ou_e_a_definir_recusa_sem_passo() {
     );
     assert!(s.trocar_material_da_chapa_livre(mats[1]).is_err());
     assert!(s.trocar_material_da_chapa_livre(mats[2]).is_err());
-    assert!(s.mensagem().starts_with("Não foi possível mudar a chapa"));
+    assert_eq!(
+        s.mensagem(),
+        "«A definir» é um material a definir: escolha um material de verdade"
+    );
     assert!(!s.pode_desfazer());
 }
 
@@ -351,7 +357,7 @@ fn girar_veio_troca_comprimento_e_largura_e_veios_diferentes_viram_comprimento()
     );
     // Uma chapa com veio: Comprimento vira Largura.
     selecionar(&mut s, movel, &[chapas[0]]);
-    assert!(s.chapa_livre_do_painel().expect("painel").pode_girar);
+    assert!(s.chapa_livre_do_painel(None).expect("painel").pode_girar);
     s.girar_veio_da_chapa_livre().expect("gira A");
     assert_eq!(s.projeto().obter(chapas[0]).expect("A").veio, Veio::Largura);
     // Veios diferentes: viram Comprimento.
@@ -367,7 +373,7 @@ fn girar_veio_troca_comprimento_e_largura_e_veios_diferentes_viram_comprimento()
     );
     // Sem material com veio: recusa e não há passo a mais.
     selecionar(&mut s, movel, &[chapas[2]]);
-    assert!(!s.chapa_livre_do_painel().expect("painel").pode_girar);
+    assert!(!s.chapa_livre_do_painel(None).expect("painel").pode_girar);
     assert!(s.girar_veio_da_chapa_livre().is_err());
 }
 
@@ -619,7 +625,7 @@ fn peca_de_receita_nao_abre_o_painel_da_chapa_livre() {
         .map(|(id, _)| id)
         .expect("uma chapa do balcão");
     s.selecionar_chapas(m, &[id], ModoSelecao::Substituir);
-    assert!(s.chapa_livre_do_painel().is_none());
+    assert!(s.chapa_livre_do_painel(None).is_none());
     assert!(s.pecas_do_painel().is_some());
 }
 
@@ -635,7 +641,9 @@ fn chapa_importada_como_livre_abre_o_painel_com_titulo_e_medidas() {
         .expect("importa como chapas livres");
     let movel = r.movel.expect("móvel livre");
     s.selecionar_chapas(movel, &r.chapas, ModoSelecao::Substituir);
-    let painel = s.chapa_livre_do_painel().expect("painel da chapa livre");
+    let painel = s
+        .chapa_livre_do_painel(None)
+        .expect("painel da chapa livre");
     assert_eq!(painel.titulo, "Lateral");
     assert_eq!(painel.medidas, "600 × 400 × 18 mm");
 }
@@ -670,7 +678,7 @@ fn opcoes_de_fita_vem_primeiro_as_que_combinam_com_a_chapa_e_depois_por_nome() {
         ],
         vec![peca("Lateral", 0, 18, Veio::Indiferente)],
     );
-    let painel = s.chapa_livre_do_painel().expect("painel");
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
     let nomes: Vec<&str> = painel
         .opcoes_de_fita
         .iter()
@@ -680,7 +688,7 @@ fn opcoes_de_fita_vem_primeiro_as_que_combinam_com_a_chapa_e_depois_por_nome() {
         nomes,
         vec!["Fita branca", "Fita cinza", "Fita preta", "Fita sem par"]
     );
-    assert_eq!(painel.opcoes_de_fita[0].0, mats[3]);
+    assert_eq!(painel.opcoes_de_fita[0].0, OrigemDaOpcao::Projeto(mats[3]));
 }
 
 #[test]
@@ -701,7 +709,7 @@ fn pone_fita_em_c1_de_uma_chapa_e_o_painel_mostra() {
     assert_eq!(c.fitas.c2, None);
     assert_eq!(c.fitas.l1, None);
     assert_eq!(c.fitas.l2, None);
-    let painel = s.chapa_livre_do_painel().expect("painel");
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
     assert!(matches!(painel.fitas[0], Comum::Igual(Some(f)) if f == mats[1]));
     assert!(matches!(painel.fitas[1], Comum::Igual(None)));
 }
@@ -762,7 +770,7 @@ fn fita_que_nao_e_fita_recusa_sem_passo() {
         s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[0]))
             .is_err()
     );
-    assert!(s.mensagem().starts_with("Não foi possível mudar a chapa"));
+    assert_eq!(s.mensagem(), "«Branco 18» não é fita");
     assert!(!s.pode_desfazer());
 }
 
@@ -804,7 +812,7 @@ fn fita_diferente_nas_chapas_da_comum_diverge() {
     s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[1]))
         .expect("fita");
     selecionar(&mut s, movel, &chapas);
-    let painel = s.chapa_livre_do_painel().expect("painel");
+    let painel = s.chapa_livre_do_painel(None).expect("painel");
     assert!(matches!(painel.fitas[0], Comum::Diverge));
     assert!(matches!(painel.fitas[1], Comum::Igual(None)));
 }
@@ -937,4 +945,180 @@ fn realce_da_borda_some_ao_mudar_o_projeto_e_volta_com_novo_realce() {
     assert!(!s.destaques_livres().is_empty());
     s.realcar_borda_da_chapa(None);
     assert!(s.destaques_livres().is_empty());
+}
+
+// ---------------------------------------------------------------- catálogo, folga e recorte (E1, rodada 1)
+
+fn codigo_do_material_da_chapa(s: &Sessao, chapa: Id<Chapa>) -> String {
+    let material = s.projeto().obter(chapa).expect("chapa").material;
+    s.projeto()
+        .obter(material)
+        .expect("material")
+        .codigo
+        .clone()
+}
+
+#[test]
+fn catalogo_sem_copia_entra_na_lista_e_escolher_traz_e_troca_num_passo() {
+    let cat = catalogo();
+    let origem = OrigemDaOpcao::Catalogo("MDF-B18".into());
+    let (mut s, _, chapas, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    let painel = s.chapa_livre_do_painel(Some(&cat)).expect("painel");
+    assert!(painel.materiais.iter().any(|m| m.origem == origem));
+    let sem_catalogo = s.chapa_livre_do_painel(None).expect("painel");
+    assert!(sem_catalogo.materiais.iter().all(|m| m.origem != origem));
+    s.escolher_material_da_chapa_livre(&origem, Some(&cat))
+        .expect("escolhe o do catálogo");
+    assert_eq!(codigo_do_material_da_chapa(&s, chapas[0]), "MDF-B18");
+    assert_eq!(s.projeto().materiais().iter().count(), 2);
+    let _ = s.desfazer();
+    assert_eq!(
+        s.projeto().materiais().iter().count(),
+        1,
+        "desfazer tira a cópia e a troca juntas"
+    );
+    assert_eq!(codigo_do_material_da_chapa(&s, chapas[0]), "BR18");
+}
+
+#[test]
+fn copia_que_o_projeto_ja_tem_nao_entra_de_novo_na_lista() {
+    let cat = catalogo();
+    let (s, _, _, _) = cenario(
+        vec![cat.materiais[0].clone()],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    let painel = s.chapa_livre_do_painel(Some(&cat)).expect("painel");
+    assert!(
+        painel
+            .materiais
+            .iter()
+            .all(|m| m.origem != OrigemDaOpcao::Catalogo("MDF-B18".into()))
+    );
+}
+
+#[test]
+fn escolher_do_catalogo_recusado_por_usinagem_nao_deixa_a_copia() {
+    let cat = catalogo();
+    let furo = Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(50),
+        y: mm(50),
+        diametro: mm(8),
+        profundidade: mm(10),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let (mut s, _, chapas, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![Peca {
+            usinagens: vec![furo],
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    let origem = OrigemDaOpcao::Catalogo("MDF-B06".into());
+    assert!(
+        s.escolher_material_da_chapa_livre(&origem, Some(&cat))
+            .is_err()
+    );
+    assert_eq!(
+        s.projeto().materiais().iter().count(),
+        1,
+        "a cópia não fica"
+    );
+    assert_eq!(codigo_do_material_da_chapa(&s, chapas[0]), "BR18");
+    assert!(!s.pode_desfazer());
+    assert_eq!(
+        s.mensagem(),
+        "A peça «Lateral» tem usinagem: troque por um material da mesma espessura."
+    );
+}
+
+#[test]
+fn espessura_dentro_da_folga_e_a_mesma_grava_a_do_material_sem_aviso_e_aceita_furo() {
+    let mut branco = chapa_mat("Branco 18", "BR18", 18, false);
+    if let TipoMaterial::Chapa { espessura, .. } = &mut branco.tipo {
+        *espessura = Medida::de_um(18040);
+    }
+    let furo = Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(50),
+        y: mm(50),
+        diametro: mm(8),
+        profundidade: mm(10),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let (mut s, _, chapas, mats) = cenario(
+        vec![chapa_mat("Cinza 18", "CZ18", 18, false), branco],
+        vec![Peca {
+            usinagens: vec![furo],
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    let r = s
+        .trocar_material_da_chapa_livre(mats[1])
+        .expect("18,04 com 18 é a mesma espessura");
+    assert!(r.avisos.is_empty());
+    assert_eq!(
+        s.projeto().obter(chapas[0]).expect("chapa").espessura,
+        Medida::de_um(18040)
+    );
+}
+
+#[test]
+fn recorte_que_atravessa_nao_impede_a_troca_de_espessura() {
+    let recorte = Usinagem::Recorte {
+        contorno: Vec::new(),
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    };
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Cinza 18", "CZ18", 18, false),
+            chapa_mat("Preto 25", "PT25", 25, false),
+        ],
+        vec![Peca {
+            usinagens: vec![recorte],
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    let r = s
+        .trocar_material_da_chapa_livre(mats[1])
+        .expect("recorte que atravessa não recusa");
+    assert_eq!(r.avisos.len(), 1);
+    assert_eq!(
+        s.projeto().obter(chapas[0]).expect("chapa").espessura,
+        mm(25)
+    );
+}
+
+#[test]
+fn fita_do_catalogo_entra_no_mesmo_passo_e_desfazer_tira() {
+    let cat = catalogo();
+    let (mut s, _, chapas, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    s.escolher_fita_da_chapa_livre(
+        &[Borda::C1],
+        Some(&OrigemDaOpcao::Catalogo("FITA-B".into())),
+        Some(&cat),
+    )
+    .expect("põe a fita do catálogo");
+    let id_fita = s
+        .projeto()
+        .obter(chapas[0])
+        .expect("chapa")
+        .fitas
+        .obter(Borda::C1)
+        .expect("fita em C1");
+    assert_eq!(s.projeto().obter(id_fita).expect("fita").codigo, "FITA-B");
+    assert_eq!(s.projeto().materiais().iter().count(), 2);
+    let _ = s.desfazer();
+    assert_eq!(s.projeto().materiais().iter().count(), 1);
 }

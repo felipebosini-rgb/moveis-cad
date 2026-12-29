@@ -26,13 +26,22 @@ pub struct PainelDaChapaLivre {
     /// A fita de cada borda, na ordem C1, C2, L1, L2. `Diverge` quando as chapas têm fitas diferentes.
     pub fitas: [Comum<Option<Id<Material>>>; 4],
     /// Os materiais de fita: primeiro os que combinam com as chapas, depois os outros, por nome.
-    pub opcoes_de_fita: Vec<(Id<Material>, String)>,
+    pub opcoes_de_fita: Vec<(OrigemDaOpcao, String)>,
     pub chapas: Vec<Id<Chapa>>,
+}
+
+/// De onde vem uma opção da lista: um material que o projeto já tem, ou uma cópia do catálogo (que
+/// só entra no projeto quando a opção é escolhida). A ordem é a de desempate: o projeto antes do
+/// catálogo, depois o id ou o código.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OrigemDaOpcao {
+    Projeto(Id<Material>),
+    Catalogo(String),
 }
 
 /// Um material da lista de troca.
 pub struct MaterialDaChapaLivre {
-    pub id: Id<Material>,
+    pub origem: OrigemDaOpcao,
     pub nome: String,
     pub espessura: Medida,
     /// A troca muda a espessura das chapas (o material não é da mesma espessura de todas).
@@ -86,18 +95,10 @@ pub fn veio_girado(veio: Veio) -> Veio {
     }
 }
 
-/// O nome da chapa na tela: o nome dado, senão o texto do papel (como a lista de peças).
-pub fn nome_da_chapa(chapa: &Chapa) -> String {
-    chapa
-        .nome
-        .clone()
-        .unwrap_or_else(|| chapa.papel.descricao().to_owned())
-}
-
 /// O título do painel: o nome da chapa, ou "N chapas".
 pub fn titulo(chapas: &[&Chapa]) -> String {
     match chapas {
-        [unica] => nome_da_chapa(unica),
+        [unica] => unica.nome_exibido().to_owned(),
         _ => format!("{} chapas", chapas.len()),
     }
 }

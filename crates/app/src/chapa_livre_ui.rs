@@ -6,7 +6,7 @@
 //!
 //! As funções puras e o estado têm testes sem janela; a ligação com o Slint fica no fim do arquivo.
 
-use editor::chapa_livre::{PainelDaChapaLivre, ResultadoDaChapaLivre};
+use editor::chapa_livre::{OrigemDaOpcao, PainelDaChapaLivre, ResultadoDaChapaLivre};
 use editor::{Comum, Item, Sessao};
 use modelo::{Id, Material, Projeto, Veio};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -46,7 +46,7 @@ pub struct EstadoDaChapaLivre {
     /// A seleção que o painel mostrou por último.
     selecao: Vec<Item>,
     /// Os materiais na ordem da lista da tela: o índice de um clique é a posição aqui.
-    materiais: Vec<Id<Material>>,
+    materiais: Vec<OrigemDaOpcao>,
     erro: String,
     aviso: String,
 }
@@ -113,7 +113,7 @@ pub fn textos(painel: &PainelDaChapaLivre, projeto: &Projeto) -> TextosDaChapaLi
             } else {
                 String::new()
             },
-            ativo: matches!(painel.material, Comum::Igual(atual) if atual == m.id),
+            ativo: matches!(painel.material, Comum::Igual(atual) if m.origem == OrigemDaOpcao::Projeto(atual)),
         })
         .collect();
     TextosDaChapaLivre {
@@ -141,14 +141,14 @@ pub fn textos(painel: &PainelDaChapaLivre, projeto: &Projeto) -> TextosDaChapaLi
 /// da última montagem do painel).
 pub fn trocar_pelo_indice(
     sessao: &mut Sessao,
-    ids: &[Id<Material>],
+    ids: &[OrigemDaOpcao],
     indice: usize,
 ) -> Result<ResultadoDaChapaLivre, String> {
-    let id = *ids
+    let origem = ids
         .get(indice)
         .ok_or("Esse material não vale mais; tente de novo.")?;
     sessao
-        .trocar_material_da_chapa_livre(id)
+        .escolher_material_da_chapa_livre(origem, None)
         .map_err(|e| e.to_string())
 }
 
@@ -177,13 +177,13 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     }
     e.chapa_livre.chave = Some(chave);
     let ui = app.global::<ChapaLivreUi>();
-    let Some(painel) = e.projeto.sessao.chapa_livre_do_painel() else {
+    let Some(painel) = e.projeto.sessao.chapa_livre_do_painel(None) else {
         e.chapa_livre.materiais.clear();
         ui.set_ativo(false);
         return;
     };
     let t = textos(&painel, e.projeto.sessao.projeto());
-    e.chapa_livre.materiais = painel.materiais.iter().map(|m| m.id).collect();
+    e.chapa_livre.materiais = painel.materiais.iter().map(|m| m.origem.clone()).collect();
     ui.set_ativo(true);
     ui.set_titulo(t.titulo.as_str().into());
     ui.set_medidas(t.medidas.as_str().into());
@@ -280,7 +280,9 @@ mod testes {
     #[test]
     fn painel_mostra_medidas_e_o_aviso_do_provisorio_e_nao_lista_o_provisorio() {
         let (mut s, _, _, _) = chapa_livre(vec![chapa("Branco 18", "BR18", 18.0, false)], false);
-        let painel = s.chapa_livre_do_painel().expect("painel da chapa livre");
+        let painel = s
+            .chapa_livre_do_painel(None)
+            .expect("painel da chapa livre");
         let t = textos(&painel, s.projeto());
         assert_eq!(t.medidas, "600 × 400 × 18 mm");
         assert_eq!(t.aviso_a_definir, AVISO_A_DEFINIR);
@@ -302,13 +304,13 @@ mod testes {
             ],
             true,
         );
-        let painel = s.chapa_livre_do_painel().expect("painel");
+        let painel = s.chapa_livre_do_painel(None).expect("painel");
         let t = textos(&painel, s.projeto());
         assert_eq!(t.indice_outras, 1, "o Preto 25 é de outra espessura");
         assert_eq!(t.materiais[0].texto, "Branco 18");
         assert!(t.materiais[0].ativo, "a chapa já está com o Branco 18");
         assert_eq!(t.materiais[1].detalhe, "25 mm");
-        let ids: Vec<Id<Material>> = painel.materiais.iter().map(|m| m.id).collect();
+        let ids: Vec<OrigemDaOpcao> = painel.materiais.iter().map(|m| m.origem.clone()).collect();
         trocar_pelo_indice(&mut s, &ids, 1).expect("troca pelo Preto 25");
         let espessura = s.projeto().obter(id_chapa).expect("chapa").espessura;
         assert_eq!(espessura, Medida::de_mm(25.0).expect("medida"));
@@ -327,8 +329,8 @@ mod testes {
             achados.iter().any(|v| v.codigo == "FB026"),
             "provisório: FB026"
         );
-        let painel = s.chapa_livre_do_painel().expect("painel");
-        let ids: Vec<Id<Material>> = painel.materiais.iter().map(|m| m.id).collect();
+        let painel = s.chapa_livre_do_painel(None).expect("painel");
+        let ids: Vec<OrigemDaOpcao> = painel.materiais.iter().map(|m| m.origem.clone()).collect();
         trocar_pelo_indice(&mut s, &ids, 0).expect("troca pelo Branco 18");
         let pecas = pecas_do_projeto(s.projeto(), &perfil);
         let achados = verificar(s.projeto(), &perfil, &pecas);
@@ -341,10 +343,10 @@ mod testes {
     #[test]
     fn girar_o_veio_muda_o_texto_do_veio() {
         let (mut s, _, _, _) = chapa_livre(vec![chapa("Carvalho 18", "CV18", 18.0, true)], true);
-        let antes = textos(&s.chapa_livre_do_painel().expect("painel"), s.projeto()).veio;
+        let antes = textos(&s.chapa_livre_do_painel(None).expect("painel"), s.projeto()).veio;
         assert!(!antes.is_empty(), "o material com veio mostra o veio");
         girar(&mut s).expect("gira o veio");
-        let depois = textos(&s.chapa_livre_do_painel().expect("painel"), s.projeto()).veio;
+        let depois = textos(&s.chapa_livre_do_painel(None).expect("painel"), s.projeto()).veio;
         assert_ne!(antes, depois);
     }
 

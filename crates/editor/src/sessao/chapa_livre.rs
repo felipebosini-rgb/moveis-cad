@@ -1,16 +1,19 @@
-//! O painel da chapa livre na sessão (E1): material e veio. Cada ação é **um passo de desfazer**.
-//! Os dados e as contas puras estão em [`crate::chapa_livre`].
+//! O painel da chapa livre na sessão (E1): material, veio e fita. Cada ação é **um passo de
+//! desfazer**. Os dados e as contas puras estão em [`crate::chapa_livre`].
 //!
 //! Chapa livre é a de um móvel **sem receita**. O painel da peça (com receita) não passa por aqui.
 
-use modelo::{Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Id, Material, Movel, Transformacao, Veio};
+use catalogo::CatalogoDaEmpresa;
+use modelo::{
+    Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Id, Material, Movel, Transformacao, Usinagem, Veio,
+};
 
 use super::Sessao;
 use crate::chapa_livre::{
-    MaterialDaChapaLivre, PainelDaChapaLivre, ResultadoDaChapaLivre, fita_combina,
-    material_tem_veio, medidas, mesma_espessura, nome_da_chapa, titulo, veio_ao_trocar,
-    veio_girado,
+    MaterialDaChapaLivre, OrigemDaOpcao, PainelDaChapaLivre, ResultadoDaChapaLivre, fita_combina,
+    material_tem_veio, medidas, mesma_espessura, titulo, veio_ao_trocar, veio_girado,
 };
+use crate::materiais_do_acervo::copia_existente;
 use crate::movel::ErroEdicao;
 use crate::peca::Comum;
 use crate::selecao::{Contexto, Item};
@@ -58,33 +61,50 @@ impl Sessao {
     }
 
     /// O que o painel "Chapa livre" mostra (`None` se a seleção não é de chapa de móvel sem receita).
-    pub fn chapa_livre_do_painel(&self) -> Option<PainelDaChapaLivre> {
+    /// Entram os materiais do projeto e, com `catalogo`, as chapas e fitas do catálogo que o projeto
+    /// ainda não tem (a mesma regra de [`copia_existente`]).
+    pub fn chapa_livre_do_painel(
+        &self,
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> Option<PainelDaChapaLivre> {
         let (movel, ids) = self.chapas_livres_selecionadas()?;
         let chapas: Vec<&Chapa> = ids
             .iter()
             .filter_map(|id| self.projeto.obter(*id))
             .collect();
-        // Os da mesma espessura de todas as chapas vêm antes; dentro de cada grupo, por nome.
-        let mut materiais: Vec<(bool, MaterialDaChapaLivre)> = self
-            .projeto
-            .materiais()
-            .iter()
-            .filter(|(_, m)| m.e_chapa() && !m.a_definir())
-            .filter_map(|(id, m)| {
-                let espessura = m.espessura()?;
-                let mesma = chapas
-                    .iter()
-                    .all(|c| mesma_espessura(espessura, c.espessura));
-                let linha = MaterialDaChapaLivre {
-                    id,
-                    nome: m.nome.clone(),
-                    espessura,
-                    muda_espessura: !mesma,
-                };
-                Some((!mesma, linha))
-            })
-            .collect();
-        materiais.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.nome.cmp(&b.1.nome)));
+        let mut materiais: Vec<(String, OrigemDaOpcao, MaterialDaChapaLivre)> = Vec::new();
+        let mut acolher = |origem: OrigemDaOpcao, m: &Material| {
+            let Some(espessura) = m.espessura() else {
+                return;
+            };
+            let muda = !chapas
+                .iter()
+                .all(|c| mesma_espessura(espessura, c.espessura));
+            let linha = MaterialDaChapaLivre {
+                origem: origem.clone(),
+                nome: m.nome.clone(),
+                espessura,
+                muda_espessura: muda,
+            };
+            materiais.push((m.nome.to_lowercase(), origem, linha));
+        };
+        for (id, m) in self.projeto.materiais().iter() {
+            if m.e_chapa() && !m.a_definir() {
+                acolher(OrigemDaOpcao::Projeto(id), m);
+            }
+        }
+        if let Some(catalogo) = catalogo {
+            for m in catalogo.chapas() {
+                if !m.a_definir() && copia_existente(self.projeto.materiais(), m).is_none() {
+                    acolher(OrigemDaOpcao::Catalogo(m.codigo.clone()), m);
+                }
+            }
+        }
+        // Os da mesma espessura de todas as chapas vêm antes; dentro de cada grupo, por nome sem
+        // caixa, e por último o projeto antes do catálogo (pelo id ou pelo código).
+        materiais.sort_by(|a, b| {
+            (a.2.muda_espessura, &a.0, &a.1).cmp(&(b.2.muda_espessura, &b.0, &b.1))
+        });
         Some(PainelDaChapaLivre {
             movel,
             titulo: titulo(&chapas),
@@ -99,7 +119,7 @@ impl Sessao {
                         .is_some_and(|m| m.a_definir())
                 })
                 .count(),
-            materiais: materiais.into_iter().map(|(_, m)| m).collect(),
+            materiais: materiais.into_iter().map(|(_, _, m)| m).collect(),
             veio: Comum::de(chapas.iter().map(|c| Some(c.veio))),
             pode_girar: chapas.iter().any(|c| {
                 self.projeto
@@ -107,8 +127,70 @@ impl Sessao {
                     .is_some_and(material_tem_veio)
             }),
             fitas: Borda::TODAS.map(|b| Comum::de(chapas.iter().map(|c| Some(c.fitas.obter(b))))),
-            opcoes_de_fita: self.opcoes_de_fita(&chapas),
+            opcoes_de_fita: self.opcoes_de_fita(&chapas, catalogo),
             chapas: ids,
+        })
+    }
+
+    /// Escolhe um material da lista (do projeto ou do catálogo) para as chapas selecionadas. Do
+    /// catálogo, a cópia entra no projeto no mesmo passo da troca; se a troca recusa, nada fica.
+    pub fn escolher_material_da_chapa_livre(
+        &mut self,
+        origem: &OrigemDaOpcao,
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> Result<ResultadoDaChapaLivre, ErroEdicao> {
+        match origem {
+            OrigemDaOpcao::Projeto(id) => self.trocar_material_da_chapa_livre(*id),
+            OrigemDaOpcao::Catalogo(codigo) => self.trazer_e_depois(codigo, catalogo, |s, id| {
+                s.trocar_material_da_chapa_livre(id)
+            }),
+        }
+    }
+
+    /// Põe a fita escolhida nas bordas dadas (`None` tira). A fita do catálogo entra no projeto no
+    /// mesmo passo; se recusa, nada fica.
+    pub fn escolher_fita_da_chapa_livre(
+        &mut self,
+        bordas: &[Borda],
+        origem: Option<&OrigemDaOpcao>,
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> Result<ResultadoDaChapaLivre, ErroEdicao> {
+        match origem {
+            None => self.definir_fita_da_chapa_livre(bordas, None),
+            Some(OrigemDaOpcao::Projeto(id)) => self.definir_fita_da_chapa_livre(bordas, Some(*id)),
+            Some(OrigemDaOpcao::Catalogo(codigo)) => {
+                self.trazer_e_depois(codigo, catalogo, |s, id| {
+                    s.definir_fita_da_chapa_livre(bordas, Some(id))
+                })
+            }
+        }
+    }
+
+    /// Traz a cópia do catálogo e faz `depois` com ela, num passo só de desfazer. Se `depois` recusa,
+    /// a cópia que esta ação trouxe sai também.
+    fn trazer_e_depois(
+        &mut self,
+        codigo: &str,
+        catalogo: Option<&CatalogoDaEmpresa>,
+        depois: impl FnOnce(&mut Self, Id<Material>) -> Result<ResultadoDaChapaLivre, ErroEdicao>,
+    ) -> Result<ResultadoDaChapaLivre, ErroEdicao> {
+        let Some(catalogo) = catalogo else {
+            return self.recusar_chapa(recusa(format!("o código {codigo:?} não está no catálogo")));
+        };
+        let acervo = self.acervo();
+        self.desfazendo_copias_se_falhar(|s| {
+            s.passo_unico(|s| {
+                let (id, avisos) =
+                    match s.trazer_material_do_catalogo(catalogo, codigo, acervo.as_deref()) {
+                        Ok(trazido) => trazido,
+                        Err(erro) => return s.recusar_chapa(erro),
+                    };
+                let mut resultado = depois(s, id)?;
+                let mut todos = avisos;
+                todos.append(&mut resultado.avisos);
+                resultado.avisos = todos;
+                Ok(resultado)
+            })
         })
     }
 
@@ -121,7 +203,15 @@ impl Sessao {
         let plano = match self.planejar_troca(material) {
             Ok(Some(plano)) => plano,
             Ok(None) => {
-                self.mensagem = "As chapas já estão com esse material; nada foi mudado.".to_owned();
+                let uma = self
+                    .chapas_livres_selecionadas()
+                    .map_or(0, |(_, ids)| ids.len())
+                    == 1;
+                self.mensagem = if uma {
+                    "A chapa já está com esse material.".to_owned()
+                } else {
+                    "As chapas já estão com esse material; nada foi mudado.".to_owned()
+                };
                 return Ok(ResultadoDaChapaLivre::default());
             }
             Err(erro) => return self.recusar_chapa(erro),
@@ -228,26 +318,48 @@ impl Sessao {
         Ok(novas)
     }
 
-    /// Os materiais de fita para as chapas: primeiro os que combinam com o material delas, por nome.
-    fn opcoes_de_fita(&self, chapas: &[&Chapa]) -> Vec<(Id<Material>, String)> {
+    /// Os materiais de fita para as chapas: primeiro os que combinam com o material delas, depois os
+    /// outros, por nome sem caixa; do projeto antes do catálogo (ver `chapa_livre_do_painel`).
+    fn opcoes_de_fita(
+        &self,
+        chapas: &[&Chapa],
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> Vec<(OrigemDaOpcao, String)> {
         let codigos: Vec<&str> = chapas
             .iter()
             .filter_map(|c| self.projeto.obter(c.material).map(|m| m.codigo.as_str()))
             .collect();
-        let mut opcoes: Vec<(bool, Id<Material>, String)> = self
-            .projeto
-            .materiais()
-            .iter()
-            .filter(|(_, m)| m.e_fita())
-            .map(|(id, m)| (!fita_combina(m, &codigos), id, m.nome.clone()))
-            .collect();
-        opcoes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-        opcoes.into_iter().map(|(_, id, nome)| (id, nome)).collect()
+        let mut opcoes: Vec<(bool, String, OrigemDaOpcao, String)> = Vec::new();
+        for (id, m) in self.projeto.materiais().iter().filter(|(_, m)| m.e_fita()) {
+            opcoes.push((
+                !fita_combina(m, &codigos),
+                m.nome.to_lowercase(),
+                OrigemDaOpcao::Projeto(id),
+                m.nome.clone(),
+            ));
+        }
+        if let Some(catalogo) = catalogo {
+            for m in catalogo.fitas() {
+                if copia_existente(self.projeto.materiais(), m).is_none() {
+                    opcoes.push((
+                        !fita_combina(m, &codigos),
+                        m.nome.to_lowercase(),
+                        OrigemDaOpcao::Catalogo(m.codigo.clone()),
+                        m.nome.clone(),
+                    ));
+                }
+            }
+        }
+        opcoes.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+        opcoes
+            .into_iter()
+            .map(|(_, _, origem, nome)| (origem, nome))
+            .collect()
     }
 
-    /// Recusa uma ação do painel: a frase vai para a mensagem e o erro volta. Nada muda.
+    /// Recusa uma ação do painel: a frase do motivo vai para a mensagem e o erro volta. Nada muda.
     fn recusar_chapa<T>(&mut self, erro: ErroEdicao) -> Result<T, ErroEdicao> {
-        self.mensagem = format!("Não foi possível mudar a chapa: {erro}");
+        self.mensagem = erro.to_string();
         Err(erro)
     }
 
@@ -284,10 +396,17 @@ impl Sessao {
             };
             let mut nova = c.clone();
             if c.espessura != espessura {
-                if !c.usinagens.is_empty() {
+                // Dentro da folga é a mesma espessura: não avisa e não pede usinagem de outra espessura.
+                let mesma = mesma_espessura(c.espessura, espessura);
+                // Só o recorte atravessa a peça inteira, então ele não depende da espessura.
+                let so_recortes = c
+                    .usinagens
+                    .iter()
+                    .all(|u| matches!(u, Usinagem::Recorte { .. }));
+                if !mesma && !so_recortes {
                     return Err(recusa(format!(
                         "A peça «{}» tem usinagem: troque por um material da mesma espessura.",
-                        nome_da_chapa(c)
+                        c.nome_exibido()
                     )));
                 }
                 // A face principal fica em z = espessura: a posição leva a diferença para o eixo
@@ -297,7 +416,9 @@ impl Sessao {
                     .posicao
                     .compor(&Transformacao::translacao(0.0, 0.0, diferenca_mm));
                 nova.espessura = espessura;
-                espessuras_antigas.push(c.espessura);
+                if !mesma {
+                    espessuras_antigas.push(c.espessura);
+                }
             }
             nova.material = material;
             nova.veio = veio_ao_trocar(c.veio, com_veio);
@@ -400,7 +521,7 @@ impl Sessao {
             })
             .map_err(|erro| recusa(erro.to_string()))?;
         self.registrar_passo(registro);
-        self.invalidar_cena();
+        self.depois_de_mudar_moveis();
         Ok(())
     }
 }

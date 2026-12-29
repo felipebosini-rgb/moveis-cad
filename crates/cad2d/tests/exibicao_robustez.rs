@@ -354,7 +354,7 @@ proptest! {
 }
 
 // Aninhamento muito profundo com pilha pequena: a montagem não depende da pilha da thread
-// principal (o CI roda também com `RUST_MIN_STACK=524288`).
+// principal (o CI roda com `RUST_MIN_STACK=524288`).
 #[test]
 fn profundidade_maxima_cabe_na_pilha_pequena() {
     let h = std::thread::Builder::new()

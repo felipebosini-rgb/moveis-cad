@@ -1040,15 +1040,19 @@ pub(crate) fn cotas_da_elevacao(
         olhar,
     };
     let base = g.id.uuid();
+    // As pontas e as origens das pilhas ficam nas bordas da face vista (com as junções); o eixo
+    // (face 2) só serve aos vãos, que não mudam com a face.
+    let face = super::vertical::face_vista(olhar);
+    let (x0, x1) = super::vertical::bordas_da_elevacao(g, olhar);
     let ponta = |av: &mut Avaliador<'_>, fim: bool, topo: bool| {
-        extremo(av, &proj, lig_parede(g.id, fim, 2, topo))
+        extremo(av, &proj, lig_parede(g.id, fim, face, topo))
     };
     // A ponta da parede que cai à esquerda do desenho.
     let fim_na_esquerda = olhar == Olhar::ParaDireita;
 
     // Em cima: a cadeia de vãos e o comprimento.
     let em_cima = Referencia {
-        origem: (0.0, g.altura),
+        origem: (x0, g.altura),
         dir: (1.0, 0.0),
         normal: (0.0, 1.0),
     };
@@ -1058,15 +1062,27 @@ pub(crate) fn cotas_da_elevacao(
         ponta(&mut av, !fim_na_esquerda, true),
     ) {
         if !vaos.is_empty() {
-            let mut nos: Vec<Extremo> = vec![esq];
+            // A borda da face que cai estritamente dentro de um vão não entra na cadeia: o vão já
+            // a corta (a porta junto do canto dá 3025 e 900, não 3025, 825 e 75).
+            let mut nos: Vec<Extremo> = Vec::new();
+            let mut intervalos: Vec<(f64, f64)> = Vec::new();
             for v in vaos {
-                for fim in [false, true] {
-                    if let Some(e) = extremo(&mut av, &proj, lig_abertura(v.id, fim, 2, true)) {
-                        nos.push(e);
-                    }
+                let ext: Vec<Extremo> = [false, true]
+                    .into_iter()
+                    .filter_map(|fim| extremo(&mut av, &proj, lig_abertura(v.id, fim, 2, true)))
+                    .collect();
+                if let [a, b] = ext.as_slice() {
+                    intervalos.push((a.p.0.min(b.p.0), a.p.0.max(b.p.0)));
+                }
+                nos.extend(ext);
+            }
+            let dentro_de_vao =
+                |x: f64| intervalos.iter().any(|&(a, b)| x > a + TOL && x < b - TOL);
+            for borda in [esq, dir] {
+                if !dentro_de_vao(borda.p.0) {
+                    nos.push(borda);
                 }
             }
-            nos.push(dir);
             nos.sort_by(|a, b| a.p.0.total_cmp(&b.p.0));
             for (k, par) in nos.windows(2).enumerate() {
                 candidatas.push(candidata(
@@ -1092,7 +1108,7 @@ pub(crate) fn cotas_da_elevacao(
 
     // À esquerda: soleira, altura e verga de cada vão, e a altura da parede.
     let a_esquerda = Referencia {
-        origem: (0.0, 0.0),
+        origem: (x0, 0.0),
         dir: (0.0, 1.0),
         normal: (-1.0, 0.0),
     };
@@ -1155,12 +1171,12 @@ pub(crate) fn cotas_da_elevacao(
 
     // Os móveis: largura embaixo, altura à direita.
     let embaixo = Referencia {
-        origem: (0.0, 0.0),
+        origem: (x0, 0.0),
         dir: (1.0, 0.0),
         normal: (0.0, -1.0),
     };
     let a_direita = Referencia {
-        origem: (g.comprimento, 0.0),
+        origem: (x1, 0.0),
         dir: (0.0, 1.0),
         normal: (1.0, 0.0),
     };

@@ -7,7 +7,8 @@
 //! - **Elevação de parede**: a parede de frente (contorno fino, sem hachura: não é cortada),
 //!   as aberturas (porta com o triângulo de giro, janela com a moldura) e os móveis encostados
 //!   nela (`Movel::encostado_em`), com as frentes (porta e frente de gaveta) quando o observador
-//!   está do lado da frente.
+//!   está do lado da frente. A origem de `h` fica no eixo; as bordas da parede são as da face
+//!   vista (`bordas_da_elevacao`), que as junções movem (D9).
 //! - **Corte simples**: o plano vertical que passa pelos dois pontos dados na planta. Só aparece
 //!   o que o plano **corta**: paredes (contorno grosso e hachura, com a soleira e a verga onde
 //!   o plano passa por uma abertura), móveis (contorno, sem hachura), o piso e a laje (o
@@ -107,6 +108,30 @@ pub(super) fn retangulo(x0: f64, z0: f64, x1: f64, z1: f64) -> [P; 4] {
     [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
 }
 
+/// A face da parede que o observador vê: a 0 para `ParaEsquerda` (ele está do lado `-n`) e a 1 para
+/// `ParaDireita` (do lado `+n`). É a face usada nas bordas e nas cotas da elevação.
+pub(crate) fn face_vista(olhar: Olhar) -> u8 {
+    match olhar {
+        Olhar::ParaEsquerda => 0,
+        Olhar::ParaDireita => 1,
+    }
+}
+
+/// As bordas `(x0, x1)`, em `h`, da face vista da parede na elevação. A origem de `h` fica no eixo,
+/// então só as bordas andam com as junções (D9). Se a face some (as vizinhas a engolem), volta ao
+/// eixo inteiro, `0` a `comprimento`.
+pub(crate) fn bordas_da_elevacao(g: &ParedeGeo, olhar: Olhar) -> (f64, f64) {
+    let k = usize::from(face_vista(olhar));
+    let a = olhar.h(g.s_ini[k], g.comprimento);
+    let b = olhar.h(g.s_fim[k], g.comprimento);
+    let (x0, x1) = (a.min(b), a.max(b));
+    if x1 - x0 <= TOL {
+        (0.0, g.comprimento)
+    } else {
+        (x0, x1)
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Elevação de parede
 // ---------------------------------------------------------------------------------------
@@ -129,7 +154,7 @@ pub fn gerar_elevacao(
         return vista_vazia(c);
     };
     let nivel = nivel_de_planta_da_parede(projeto, p);
-    // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
+    // A origem de `h` fica no eixo; as junções só movem as bordas da face vista (D9).
     let paredes = paredes_do_nivel(
         projeto,
         nivel,
@@ -154,6 +179,8 @@ pub fn gerar_elevacao(
     };
     let l = g.comprimento;
     let h = |s: f64| olhar.h(s, l);
+    // As bordas da face vista (com as junções); sem junção, `0` a `l`.
+    let (x0, x1) = bordas_da_elevacao(g, olhar);
     let base = parede.uuid();
     let ref_ = vec![g];
     let vaos = vaos_por_parede(projeto, &ref_, &mut c.avisos);
@@ -161,15 +188,15 @@ pub fn gerar_elevacao(
 
     // Parede: contorno fino (é a face, não o corte).
     let id = c.id(base, "face", 0);
-    c.polilinha(id, camadas::PAREDE, &retangulo(0.0, 0.0, l, g.altura), true);
+    c.polilinha(id, camadas::PAREDE, &retangulo(x0, 0.0, x1, g.altura), true);
     // Piso e laje.
     let pe = projeto.obter(p.ambiente).map_or(g.altura, |a| a.pe_direito);
     let folga = 6.0 * parametros.escala_valida();
     let id = c.id(base, "piso", 0);
-    c.linha(id, camadas::PISO, (-folga, 0.0), (l + folga, 0.0));
+    c.linha(id, camadas::PISO, (x0 - folga, 0.0), (x1 + folga, 0.0));
     if pe.is_finite() && pe > TOL {
         let id = c.id(base, "laje", 0);
-        c.linha(id, camadas::LAJE, (-folga, pe), (l + folga, pe));
+        c.linha(id, camadas::LAJE, (x0 - folga, pe), (x1 + folga, pe));
     }
     // Aberturas.
     for v in &lista {
@@ -259,7 +286,7 @@ pub fn gerar_elevacao(
     texto_do_titulo(
         &mut c,
         base,
-        l / 2.0,
+        (x0 + x1) / 2.0,
         -24.0 * parametros.escala_valida(),
         "ELEVAÇÃO",
     );

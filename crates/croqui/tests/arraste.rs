@@ -384,32 +384,28 @@ fn abertura_maior_que_o_trecho_recusa_sem_mudar() {
     assert_eq!(c.projeto, antes);
 }
 
-/// Sobre uma porta existente (de 1000 a 1800), a janela de 1200 que o traço pede não pode sobrepor: ou vai para a
-/// folga ao lado (a partir de 1800) ou recusa, sem mudar o projeto.
+/// Sobre uma porta existente (de 1000 a 1800), a janela de 1200 que o traço pede vai para a folga ao lado: começa
+/// em 1800, a folga livre mais perto do centro do traço (1605).
 #[test]
-fn sobre_porta_existente_vai_para_a_folga_ou_recusa_sem_sobrepor() {
+fn sobre_porta_existente_vai_para_a_folga_ao_lado() {
     let (mut c, id_parede) = muro(LadoReferencia::Centro);
     abertura(&mut c, id_parede, TipoAbertura::Porta, 1000.0, 800.0);
-    let antes = c.projeto.clone();
-    let r = inserir_pelo_arraste(
+    let (id, _) = inserir_pelo_arraste(
         &mut c.projeto,
         c.nivel,
         &[pt(1000.0, 0.0), pt(2210.0, 30.0)],
         RAIO,
         &ModeloDeAbertura::janela(),
         Fase::Existente,
+    )
+    .expect("janela na folga");
+    let nova = abertura_de(&c, id);
+    assert_eq!(nova.largura, 1200.0);
+    assert!(
+        (nova.posicao - 1800.0).abs() <= 1.0,
+        "posição {}",
+        nova.posicao
     );
-    match r {
-        Ok((id, _)) => {
-            let nova = abertura_de(&c, id);
-            let (ini, fim) = (nova.posicao, nova.posicao + nova.largura);
-            assert!(
-                ini >= 1800.0 || fim <= 1000.0,
-                "sobrepõe a porta: {ini} a {fim}"
-            );
-        }
-        Err(_) => assert_eq!(c.projeto, antes),
-    }
 }
 
 /// Desfazer a porta do arraste devolve o projeto igual ao de antes.
@@ -450,4 +446,367 @@ fn vao_funciona() {
     assert_eq!(a.tipo, TipoAbertura::Vao);
     assert_eq!(a.largura, 1200.0);
     assert_eq!(a.sentido, None);
+}
+
+/// Parede A, de (0, 0) a (4000, 0), e B, de (4000, 0) a (4000, 3000), as duas no lado Centro. Devolve os ids (A, B).
+fn canto() -> (Cena, Id<Parede>, Id<Parede>) {
+    let mut c = cena();
+    let a = parede(
+        &mut c,
+        pt(0.0, 0.0),
+        pt(4000.0, 0.0),
+        LadoReferencia::Centro,
+    );
+    let b = parede(
+        &mut c,
+        pt(4000.0, 0.0),
+        pt(4000.0, 3000.0),
+        LadoReferencia::Centro,
+    );
+    (c, a, b)
+}
+
+/// O ponto do eixo da parede a `s` mm do início, no mundo.
+fn ponto_no_eixo(w: &Parede, s: f64) -> PontoPlanta {
+    let (dx, dy) = (w.fim.x - w.inicio.x, w.fim.y - w.inicio.y);
+    let c = dx.hypot(dy);
+    pt(w.inicio.x + dx / c * s, w.inicio.y + dy / c * s)
+}
+
+/// A parede da abertura gravada.
+fn parede_da(c: &Cena, id: Id<Abertura>) -> &Parede {
+    let a = abertura_de(c, id);
+    c.projeto
+        .paredes()
+        .obter(a.parede)
+        .expect("parede da abertura")
+}
+
+/// O centro da abertura, no mundo (mm).
+fn centro_no_mundo(c: &Cena, id: Id<Abertura>) -> PontoPlanta {
+    let a = abertura_de(c, id);
+    ponto_no_eixo(parede_da(c, id), a.posicao + a.largura / 2.0)
+}
+
+/// A dobradiça da porta, no mundo (mm): a ponta da folha do lado da dobradiça (ver `sentido_da_porta`).
+fn dobradica_no_mundo(c: &Cena, id: Id<Abertura>) -> PontoPlanta {
+    let a = abertura_de(c, id);
+    let w = parede_da(c, id);
+    let sentido = a.sentido.expect("porta tem sentido");
+    let ref_positiva = w.lado_referencia != LadoReferencia::Direito;
+    let no_fim = (sentido.dobradica == LadoPorta::Esquerda) == ref_positiva;
+    let s = if no_fim {
+        a.posicao + a.largura
+    } else {
+        a.posicao
+    };
+    ponto_no_eixo(w, s)
+}
+
+fn perto(p: PontoPlanta, q: PontoPlanta, tolerancia: f64) -> bool {
+    (p.x - q.x).hypot(p.y - q.y) <= tolerancia
+}
+
+/// Símbolo de porta com a dobradiça no canto: a folha de (3850, 0) a (3850, 850) e um arco de (3850, 850) até
+/// (3050, 0), com o raio caindo de 850 a 800.
+fn simbolo_no_canto() -> Vec<PontoPlanta> {
+    let mut pontos = vec![pt(3850.0, 0.0), pt(3850.0, 850.0)];
+    let passos = 60;
+    for i in 1..=passos {
+        let t = std::f64::consts::FRAC_PI_2 * (1.0 + i as f64 / passos as f64);
+        let r = 850.0 - 50.0 * i as f64 / passos as f64;
+        pontos.push(pt(3850.0 + r * t.cos(), r * t.sin()));
+    }
+    pontos
+}
+
+/// Quarto de círculo de (`cx`, 900) até (`cx` + 900, 0), com centro em (`cx`, 0).
+fn quarto_de_circulo(cx: f64) -> Vec<PontoPlanta> {
+    (0..=60)
+        .map(|i| {
+            let t = std::f64::consts::FRAC_PI_2 * (1.0 - i as f64 / 60.0);
+            pt(cx + 900.0 * t.cos(), 900.0 * t.sin())
+        })
+        .collect()
+}
+
+/// Retângulo fechado de `de` a `ate` em x, com `meia` de altura para cada lado de y = 0.
+fn retangulo_fechado(de: f64, ate: f64, meia: f64) -> Vec<PontoPlanta> {
+    vec![
+        pt(de, -meia),
+        pt(ate, -meia),
+        pt(ate, meia),
+        pt(de, meia),
+        pt(de, -meia),
+    ]
+}
+
+/// Ponto de um traço feito na parede normal (de (0, 0) a (4000, 0)), girado para a parede de `angulo` graus.
+fn girado(p: PontoPlanta, angulo: f64) -> PontoPlanta {
+    let (sen, cos) = angulo.to_radians().sin_cos();
+    pt(p.x * cos - p.y * sen, p.x * sen + p.y * cos)
+}
+
+/// (F) Meia elipse de (3000, 0) a (3800, 0), altura 1080: a porta é de 800 na A, no meio do arco (centro 3400).
+#[test]
+fn meia_elipse_longa_de_800_na_parede_de_800() {
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &arco(3000.0, 3800.0, 1080.0, 60),
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 800.0);
+    assert!((ab.posicao - 3000.0).abs() <= 1.0, "posição {}", ab.posicao);
+}
+
+/// (F) Símbolo com a dobradiça no canto: a porta é da A, e a dobradiça fica na ponta de (3850, 0). O traço na
+/// ordem inversa dá a mesma dobradiça.
+#[test]
+fn simbolo_com_dobradica_no_canto_nos_dois_sentidos() {
+    let ida = simbolo_no_canto();
+    let volta: Vec<PontoPlanta> = ida.iter().rev().copied().collect();
+    for pontos in [ida, volta] {
+        let (mut c, a, _) = canto();
+        let (id, _) = inserir_pelo_arraste(
+            &mut c.projeto,
+            c.nivel,
+            &pontos,
+            RAIO,
+            &ModeloDeAbertura::porta(),
+            Fase::Existente,
+        )
+        .expect("porta do símbolo");
+        assert_eq!(abertura_de(&c, id).parede, a, "{pontos:?}");
+        assert_eq!(abertura_de(&c, id).largura, 800.0);
+        let dobradica = dobradica_no_mundo(&c, id);
+        assert!(
+            perto(dobradica, pt(3850.0, 0.0), 1.0),
+            "dobradiça em {dobradica:?}"
+        );
+    }
+}
+
+/// (F) Traço de (3700, -200) a (3700, 200): é a parede A, e a largura é a do modelo (800 para a porta).
+#[test]
+fn traco_curto_perpendicular_usa_a_largura_do_modelo() {
+    let (mut c, _) = muro(LadoReferencia::Centro);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(3700.0, -200.0), pt(3700.0, 200.0)],
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta");
+    assert_eq!(abertura_de(&c, id).largura, 800.0);
+}
+
+/// (F) Quarto de círculo de (1000, 900) até (1900, 0), centro (1000, 0): porta de 900 na posição 1000, dobradiça
+/// do lado de 1000. E o mesmo junto do canto, de (2900, 900) até (3800, 0): na A, posição 2900.
+#[test]
+fn quarto_de_circulo_com_dobradica_e_junto_do_canto() {
+    let (mut c, _) = muro(LadoReferencia::Centro);
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &quarto_de_circulo(1000.0),
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do quarto de círculo");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.largura, 900.0);
+    assert!((ab.posicao - 1000.0).abs() <= 1.0, "posição {}", ab.posicao);
+    assert!(perto(dobradica_no_mundo(&c, id), pt(1000.0, 0.0), 1.0));
+
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &quarto_de_circulo(2900.0),
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta junto do canto");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 900.0);
+    assert!((ab.posicao - 2900.0).abs() <= 1.0, "posição {}", ab.posicao);
+}
+
+/// (F) Duas perpendiculares com eixos a 1050 (x = 1000 e x = 2050): entre as faces sobram 900 mm. A janela de eixo
+/// a eixo, de (1000, 0) a (2050, 0), é na A, com 900 de largura e começa na face da esquerda (1075).
+#[test]
+fn parede_com_900_livres_entre_perpendiculares_cabe_a_janela() {
+    let (mut c, a) = muro(LadoReferencia::Centro);
+    parede(
+        &mut c,
+        pt(1000.0, 0.0),
+        pt(1000.0, 2000.0),
+        LadoReferencia::Centro,
+    );
+    parede(
+        &mut c,
+        pt(2050.0, 0.0),
+        pt(2050.0, 2000.0),
+        LadoReferencia::Centro,
+    );
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(1000.0, 0.0), pt(2050.0, 0.0)],
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    )
+    .expect("janela entre as perpendiculares");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 900.0);
+    assert!((ab.posicao - 1075.0).abs() <= 1.0, "posição {}", ab.posicao);
+}
+
+/// (F) Divisória em T em s = 2000 na A; a janela pedida de 1000 a 2600 fica do lado da divisória. O recorte vai de
+/// 1000 à face da divisória (1925). A regra 3 arredonda o recorte de 925 mm para 950 (925 / 50 = 18,5, para cima),
+/// e a janela centrada no recorte encosta na face: começa em 975 e termina em 1925. O contrato dizia "posição 1000",
+/// que só sai com largura de 925 (fora do passo de 50 mm): conferido o que a regra escrita dá.
+#[test]
+fn divisoria_em_t_corta_a_janela_na_face() {
+    let (mut c, a) = muro(LadoReferencia::Centro);
+    parede(
+        &mut c,
+        pt(2000.0, 0.0),
+        pt(2000.0, 1500.0),
+        LadoReferencia::Centro,
+    );
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &[pt(1000.0, 0.0), pt(2600.0, 0.0)],
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    )
+    .expect("janela até a divisória");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 950.0);
+    assert!((ab.posicao - 975.0).abs() <= 1.0, "posição {}", ab.posicao);
+    assert!(
+        (ab.posicao + ab.largura - 1925.0).abs() <= 1.0,
+        "fim {}",
+        ab.posicao + ab.largura
+    );
+}
+
+/// Reta de (3000, 10) a (4200, -15), que passa da ponta da parede: a folha abre para o lado de referência, nos três
+/// lados de referência.
+#[test]
+fn reta_que_passa_da_ponta_abre_para_o_lado_de_referencia() {
+    for lado in LADOS {
+        let (mut c, _) = muro(lado);
+        let (id, _) = inserir_pelo_arraste(
+            &mut c.projeto,
+            c.nivel,
+            &[pt(3000.0, 10.0), pt(4200.0, -15.0)],
+            RAIO,
+            &ModeloDeAbertura::porta(),
+            Fase::Existente,
+        )
+        .expect("porta");
+        let sentido = abertura_de(&c, id).sentido.expect("porta tem sentido");
+        assert!(sentido.abre_para_referencia, "{lado:?}");
+    }
+}
+
+/// (F) Retângulo fechado de 900 x 980 centrado na A, junto do canto (x de 2800 a 3700): janela de 900 na A.
+#[test]
+fn retangulo_fechado_junto_do_canto_vai_para_a_parede_que_ele_atravessa() {
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &retangulo_fechado(2800.0, 3700.0, 490.0),
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    )
+    .expect("janela do retângulo");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 900.0);
+}
+
+/// (F) A parede invertida (fim e início trocados) e a parede a 30 graus dão a mesma abertura no mundo que a parede
+/// normal, girada junto: o mesmo centro, a mesma largura e, na porta, a mesma dobradiça.
+#[test]
+fn parede_invertida_e_a_30_graus_dao_a_mesma_abertura_no_mundo() {
+    let traco_janela = [pt(1000.0, 0.0), pt(2210.0, 0.0)];
+    let arco_porta = arco(1000.0, 2000.0, 1080.0, 60);
+    // Abre a parede de (`ini`, `fim`) e grava o traço (girado por `rotacao` graus) como janela ou porta.
+    let no_mundo = |pontos: &[PontoPlanta],
+                    ini: PontoPlanta,
+                    fim: PontoPlanta,
+                    modelo: ModeloDeAbertura,
+                    rotacao: f64| {
+        let mut c = cena();
+        parede(&mut c, ini, fim, LadoReferencia::Centro);
+        let traco: Vec<PontoPlanta> = pontos.iter().map(|p| girado(*p, rotacao)).collect();
+        let (id, _) = inserir_pelo_arraste(
+            &mut c.projeto,
+            c.nivel,
+            &traco,
+            RAIO,
+            &modelo,
+            Fase::Existente,
+        )
+        .expect("abertura");
+        let dobradica = (modelo.tipo == TipoAbertura::Porta).then(|| dobradica_no_mundo(&c, id));
+        (
+            centro_no_mundo(&c, id),
+            abertura_de(&c, id).largura,
+            dobradica,
+        )
+    };
+    let referencia = |pontos: &[PontoPlanta], modelo: ModeloDeAbertura| {
+        no_mundo(pontos, pt(0.0, 0.0), pt(4000.0, 0.0), modelo, 0.0)
+    };
+    let (centro0, largura0, _) = referencia(&traco_janela, ModeloDeAbertura::janela());
+    let (_, _, dobradica0) = referencia(&arco_porta, ModeloDeAbertura::porta());
+    let dobradica0 = dobradica0.expect("porta");
+    let casos = [
+        ("invertida", (pt(4000.0, 0.0), pt(0.0, 0.0)), 0.0),
+        (
+            "30 graus",
+            (pt(0.0, 0.0), girado(pt(4000.0, 0.0), 30.0)),
+            30.0,
+        ),
+    ];
+    for (rotulo, (ini, fim), rotacao) in casos {
+        let (centro, largura, _) =
+            no_mundo(&traco_janela, ini, fim, ModeloDeAbertura::janela(), rotacao);
+        assert_eq!(largura, largura0, "{rotulo}");
+        let esperado = girado(centro0, rotacao);
+        assert!(
+            perto(centro, esperado, 1.0),
+            "{rotulo}: centro {centro:?} contra {esperado:?}"
+        );
+        let (_, _, dobradica) = no_mundo(&arco_porta, ini, fim, ModeloDeAbertura::porta(), rotacao);
+        let dobradica = dobradica.expect("porta");
+        let esperada = girado(dobradica0, rotacao);
+        assert!(
+            perto(dobradica, esperada, 1.0),
+            "{rotulo}: dobradiça {dobradica:?} contra {esperada:?}"
+        );
+    }
 }

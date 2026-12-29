@@ -1042,8 +1042,17 @@ fn arrastar_abertura(t: &Trabalho, ferramenta: Ferramenta, mundo: Vec<PontoPlant
     let Some(modelo) = ferramenta.modelo_de_abertura() else {
         return;
     };
+    if mundo.is_empty() {
+        return;
+    }
+    let px_por_mm = t.s.camera.get_untracked().px_por_mm;
+    // Segurar o dedo parado (um traço de menos de 8 px na tela) é toque: o toque da ferramenta, no centro do traço.
+    if ct::traco_e_toque(&mundo, px_por_mm) {
+        tocar(t, centro_do_traco_na_tela(t, &mundo));
+        return;
+    }
     let nivel = nivel_da_folha(t);
-    let raio = ct::raio_do_toque_mm(t.s.camera.get_untracked().px_por_mm);
+    let raio = ct::raio_do_toque_mm(px_por_mm);
     let feito = abas::editar(t.ctx, t.id, |p, _| {
         croqui::gestos::inserir_pelo_arraste(p, nivel, &mundo, raio, &modelo, Fase::Existente)
     });

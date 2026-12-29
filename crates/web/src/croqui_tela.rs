@@ -1896,14 +1896,10 @@ pub fn raio_do_toque_mm(px_por_mm: f64) -> f64 {
     (RAIO_DO_TOQUE_PX / limitar_escala(px_por_mm)).clamp(20.0, 400.0)
 }
 
-/// A frase de um traço recusado na ferramenta Parede. Um "Traço curto demais" cuja caixa tem diagonal de 48 px
-/// ou mais (em `px_por_mm`) é um desenho que não virou parede: a frase manda ligar o botão e arrastar sobre a
-/// parede. Qualquer outro motivo, e lista vazia, ficam como estão.
-pub fn frase_do_traco_recusado(motivo: String, pontos: &[PontoPlanta], px_por_mm: f64) -> String {
-    const CURTO: &str = "Traço curto demais";
-    const DIAGONAL_MINIMA_PX: f64 = 48.0;
-    if !motivo.starts_with(CURTO) || pontos.is_empty() {
-        return motivo;
+/// A diagonal da caixa dos pontos do traço, em px (`px_por_mm` é o zoom). Sem ponto, 0.
+pub fn diagonal_do_traco_px(pontos: &[PontoPlanta], px_por_mm: f64) -> f64 {
+    if pontos.is_empty() {
+        return 0.0;
     }
     let (x0, x1, y0, y1) = pontos.iter().fold(
         (
@@ -1914,8 +1910,24 @@ pub fn frase_do_traco_recusado(motivo: String, pontos: &[PontoPlanta], px_por_mm
         ),
         |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
     );
-    let diagonal_px = (x1 - x0).hypot(y1 - y0) * px_por_mm;
-    if diagonal_px >= DIAGONAL_MINIMA_PX {
+    (x1 - x0).hypot(y1 - y0) * px_por_mm
+}
+
+/// Um traço que cabe em menos de 8 px na tela é toque: é o dedo parado (ou um ponto), não um desenho.
+pub fn traco_e_toque(pontos: &[PontoPlanta], px_por_mm: f64) -> bool {
+    diagonal_do_traco_px(pontos, px_por_mm) < 8.0
+}
+
+/// A frase de um traço recusado na ferramenta Parede. Um "Traço curto demais" cuja caixa tem diagonal de 48 px
+/// ou mais (em `px_por_mm`) é um desenho que não virou parede: a frase manda ligar o botão e arrastar sobre a
+/// parede. Qualquer outro motivo, e lista vazia, ficam como estão.
+pub fn frase_do_traco_recusado(motivo: String, pontos: &[PontoPlanta], px_por_mm: f64) -> String {
+    const CURTO: &str = "Traço curto demais";
+    const DIAGONAL_MINIMA_PX: f64 = 48.0;
+    if !motivo.starts_with(CURTO) {
+        return motivo;
+    }
+    if diagonal_do_traco_px(pontos, px_por_mm) >= DIAGONAL_MINIMA_PX {
         "Não entendi esse desenho. Para porta ou janela, ligue o botão e arraste sobre a parede."
             .to_owned()
     } else {
@@ -3850,6 +3862,28 @@ mod testes_de_medida {
             frase_do_traco_recusado(curto.clone(), &reta(94.0), 0.5),
             curto
         );
+    }
+
+    #[test]
+    fn diagonal_e_toque_de_79_a_8_px() {
+        let reta = |comprimento: f64| {
+            vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(comprimento, 0.0),
+            ]
+        };
+        assert_eq!(diagonal_do_traco_px(&reta(7.9), 1.0), 7.9);
+        assert!(traco_e_toque(&reta(7.9), 1.0));
+        assert_eq!(diagonal_do_traco_px(&reta(8.0), 1.0), 8.0);
+        assert!(!traco_e_toque(&reta(8.0), 1.0));
+        // Sem ponto, a diagonal é 0; um ponto só também é toque.
+        assert_eq!(diagonal_do_traco_px(&[], 1.0), 0.0);
+        assert!(traco_e_toque(&[], 1.0));
+        assert_eq!(
+            diagonal_do_traco_px(&[PontoPlanta::novo(5.0, 5.0)], 1.0),
+            0.0
+        );
+        assert!(traco_e_toque(&[PontoPlanta::novo(5.0, 5.0)], 1.0));
     }
 
     #[test]

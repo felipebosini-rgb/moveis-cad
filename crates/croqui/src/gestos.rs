@@ -48,7 +48,8 @@ const JANELA_AO_LONGO: (f64, f64) = (300.0, 4000.0);
 /// máximo a espessura mais duas folgas.
 const FOLGA_DA_JANELA_MM: f64 = 150.0;
 /// Janela: a folga nunca passa disto (mm), mesmo com encaixe grande. Sem isto, um cômodo de 700 mm de
-/// lado centrado na parede (com encaixe de 300) cabia como janela.
+/// lado centrado na parede (com encaixe de 300) cabia como janela. Com tolerância de 40 ou mais, o cômodo de 700 mm
+/// centrado vira janela (ver `comodo_centrado_de_perto_e_parede_e_de_longe_e_janela` em `tests/gestos.rs`).
 const FOLGA_MAXIMA_DA_JANELA_MM: f64 = 200.0;
 /// Janela: a transversal pode chegar a esta quantidade de tolerâncias (até [`ALTURA_MAXIMA_DA_JANELA_MM`]).
 /// Em tolerância 56,8 (o dedo no iPhone), 24 tolerâncias são cerca de 1.360 mm: o limite é o teto de 1.200 mm.
@@ -1031,7 +1032,7 @@ fn amostras_do_arraste(pontos: &[PontoPlanta], raio: f64) -> Vec<PontoPlanta> {
             .map(|p| (dist(p[0], p[1]) / passo).ceil().max(1.0))
             .sum::<f64>()
     };
-    let mut passo = raio / 2.0;
+    let mut passo = (raio / 2.0).max(1.0);
     while total(passo) > MAX_AMOSTRAS_DO_ARRASTE as f64 {
         passo *= 2.0;
     }
@@ -1049,25 +1050,34 @@ fn amostras_do_arraste(pontos: &[PontoPlanta], raio: f64) -> Vec<PontoPlanta> {
     amostras
 }
 
-/// Uma parede que o arraste encosta: a extensão (s do menor ao maior das amostras perto, limitado ao
-/// comprimento), a distância média ao corpo e a primeira amostra perto na ordem do traço.
+/// Uma parede que o arraste encosta (alguma amostra a até `raio`). `ext_perto` e `media` (a extensão e a distância
+/// média das amostras perto) só desempatam. `pontas` é a soma das distâncias das duas pontas do traço ao corpo, e
+/// `atravessa` diz se as amostras perto passam dos dois lados do corpo. `smin` e `smax` são o traço inteiro
+/// projetado na parede, limitado a [0, comprimento].
 struct CandidataDoArraste<'a> {
     w: &'a ParedeDaRede,
+    ext_perto: f64,
+    media: f64,
+    pontas: f64,
+    atravessa: bool,
     smin: f64,
     smax: f64,
-    media: f64,
-    inicio: PontoPlanta,
 }
 
-/// Entre duas candidatas, a de maior extensão; empate (até 1e-6): a de menor distância média ao corpo; depois a
-/// de menor `Id`.
+/// Entre duas candidatas. Traço fechado: a parede que o traço atravessa ganha. Traço aberto: a menor soma das
+/// distâncias das pontas ao corpo ganha. Empate (até 1e-6): a de maior extensão perto, a de menor distância média,
+/// e depois a de menor `Id`.
 fn melhor_candidata_do_arraste<'a>(
     a: CandidataDoArraste<'a>,
     b: CandidataDoArraste<'a>,
+    fechado: bool,
 ) -> CandidataDoArraste<'a> {
-    let (ea, eb) = (a.smax - a.smin, b.smax - b.smin);
-    let vence_b = if (ea - eb).abs() > 1e-6 {
-        eb > ea
+    let vence_b = if fechado && a.atravessa != b.atravessa {
+        b.atravessa
+    } else if !fechado && (a.pontas - b.pontas).abs() > 1e-6 {
+        b.pontas < a.pontas
+    } else if (a.ext_perto - b.ext_perto).abs() > 1e-6 {
+        b.ext_perto > a.ext_perto
     } else if (a.media - b.media).abs() > 1e-6 {
         b.media < a.media
     } else {
@@ -1076,14 +1086,146 @@ fn melhor_candidata_do_arraste<'a>(
     if vence_b { b } else { a }
 }
 
+/// O traço é fechado se as duas pontas estão a até `raio` uma da outra e ele tem pelo menos 4 × `raio` de
+/// comprimento. Senão é aberto.
+fn traco_fechado(pontos: &[PontoPlanta], raio: f64) -> bool {
+    let comprimento: f64 = pontos.windows(2).map(|p| dist(p[0], p[1])).sum();
+    dist(pontos[0], pontos[pontos.len() - 1]) <= raio && comprimento >= 4.0 * raio
+}
+
+/// As paredes que o traço encosta, com o que `melhor_candidata_do_arraste` precisa.
+fn candidatas_do_arraste<'a>(
+    rede: &'a Rede,
+    amostras: &[PontoPlanta],
+    pontos: &[PontoPlanta],
+    raio: f64,
+) -> Vec<CandidataDoArraste<'a>> {
+    let (primeira, ultima) = (pontos[0], pontos[pontos.len() - 1]);
+    let mut saida = Vec::new();
+    for w in rede.paredes() {
+        let (lo, hi) = w.faixa_do_corpo();
+        let (mut ext_min, mut ext_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut smin, mut smax) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut soma, mut n) = (0.0_f64, 0usize);
+        let (mut abaixo, mut acima) = (false, false);
+        for p in amostras {
+            let (s, d) = no_eixo(w, *p);
+            let s = s.clamp(0.0, w.comprimento);
+            smin = smin.min(s);
+            smax = smax.max(s);
+            let perto = ate_o_corpo(w, *p);
+            if perto > raio {
+                continue;
+            }
+            ext_min = ext_min.min(s);
+            ext_max = ext_max.max(s);
+            soma += perto;
+            n += 1;
+            abaixo |= d < lo;
+            acima |= d > hi;
+        }
+        if n == 0 {
+            continue;
+        }
+        saida.push(CandidataDoArraste {
+            w,
+            ext_perto: ext_max - ext_min,
+            media: soma / n as f64,
+            pontas: ate_o_corpo(w, primeira) + ate_o_corpo(w, ultima),
+            atravessa: abaixo && acima,
+            smin,
+            smax,
+        });
+    }
+    saida
+}
+
+/// A largura e o centro (mm ao longo da parede). O recorte é o trecho da parede que mais cobre `[smin, smax]` (empate:
+/// o primeiro), limitado ao espaço livre dele. Sem sobreposição positiva, o centro é `(smin + smax) / 2` e a largura
+/// é a do modelo. Recortado de menos de 300 mm: a largura é a do modelo, no centro do recortado. Senão, a largura é
+/// o recortado arredondado, e, se passa do espaço livre do trecho, o maior múltiplo de 50 mm que cabe.
+fn largura_e_centro(
+    rede: &Rede,
+    w: &ParedeDaRede,
+    smin: f64,
+    smax: f64,
+    largura_do_modelo: f64,
+) -> (f64, f64) {
+    let mut melhor: Option<(f64, f64, f64)> = None;
+    for t in rede.trechos().iter().filter(|t| t.parede == w.id) {
+        let e = itens::espaco_do_trecho(rede, *t);
+        let sobre = smax.min(e.b) - smin.max(e.a);
+        let trocar = match melhor {
+            None => true,
+            Some((s, _, _)) => sobre > s,
+        };
+        if trocar {
+            melhor = Some((sobre, e.a, e.b));
+        }
+    }
+    match melhor {
+        Some((sobre, a, b)) if sobre > 0.0 => {
+            let (ra, rb) = (smin.max(a), smax.min(b));
+            let centro = (ra + rb) / 2.0;
+            let recortado = rb - ra;
+            if recortado < EXTENSAO_MINIMA_DO_ARRASTE_MM {
+                (largura_do_modelo, centro)
+            } else {
+                let mut largura = arredondar(recortado);
+                if largura > b - a {
+                    largura = ((b - a) / PASSO_DO_TAMANHO_MM).floor() * PASSO_DO_TAMANHO_MM;
+                }
+                (largura, centro)
+            }
+        }
+        _ => (largura_do_modelo, (smin + smax) / 2.0),
+    }
+}
+
+/// A dobradiça e o lado em que a folha abre (porta). A dobradiça fica do lado em que o traço começou (o s da
+/// primeira amostra, limitado). No traço aberto, se a amostra mais longe da face passa de `raio` e o s dela está
+/// no primeiro ou no último quarto de [smin, smax], a dobradiça é essa ponta (a ponta da folha desenhada). A
+/// folha abre para o lado dessa amostra se ela sai da face por mais de `raio / 2`; senão, para o lado de referência.
+fn sentido_do_arraste(
+    w: &ParedeDaRede,
+    amostras: &[PontoPlanta],
+    raio: f64,
+    fechado: bool,
+    (smin, smax): (f64, f64),
+    s_centro: f64,
+) -> SentidoAbertura {
+    let (lo, hi) = w.faixa_do_corpo();
+    let meio = (lo + hi) / 2.0;
+    let lateral = |p: PontoPlanta| (no_eixo(w, p).1 - meio).abs() - w.espessura / 2.0;
+    let s_de = |p: PontoPlanta| no_eixo(w, p).0.clamp(0.0, w.comprimento);
+    let mais_longe = amostras
+        .iter()
+        .copied()
+        .max_by(|p, q| lateral(*p).total_cmp(&lateral(*q)));
+    let quarto = (smax - smin) / 4.0;
+    let mut s_dobradica = s_de(amostras[0]);
+    if let Some(p) = mais_longe.filter(|p| !fechado && lateral(*p) > raio) {
+        let s = s_de(p);
+        if s <= smin + quarto || s >= smax - quarto {
+            s_dobradica = s;
+        }
+    }
+    let abre_para_mais = match mais_longe {
+        Some(p) if lateral(p) > raio / 2.0 => no_eixo(w, p).1 > meio,
+        _ => w.lado != LadoReferencia::Direito,
+    };
+    sentido_da_porta(w, s_centro, s_dobradica, abre_para_mais)
+}
+
 /// Porta, janela ou vão pelo arraste do dedo: o traço (reta, arco ou retângulo) junto da parede vira a abertura,
-/// com a largura igual à extensão que ele cobre ao longo da parede. O botão já disse o que é; a forma do traço
-/// não importa. `pontos` são o traço em mm, `raio` é a distância (mm) para o traço estar junto da parede.
+/// com a largura do recorte do traço no espaço livre da parede (ver [`largura_e_centro`]). O botão já disse o que
+/// é; a forma do traço não importa. `pontos` são o traço em mm, `raio` é a distância (mm) para o traço estar junto
+/// da parede. A parede é escolhida pelo traço inteiro: se é fechado (ver [`traco_fechado`]), a parede que ele
+/// atravessa; se é aberto, a de menor soma das distâncias das duas pontas ao corpo.
 ///
 /// Recusa com "Toque sobre uma parede." sem mudar o projeto se o traço é inválido (menos de 2 pontos, mais de
 /// [`MAX_PONTOS_DE_ENTRADA`], ponto não finito, `raio` não finito ou ≤ 0) ou se nenhuma amostra fica junto de
-/// parede nenhuma. Na porta, a dobradiça fica do lado em que o traço começou; a folha abre para o lado da
-/// amostra mais longe do meio do corpo (se ela sai por mais de `raio / 2`), senão para o lado de referência.
+/// parede nenhuma. Na porta, a dobradiça e o lado de abrir seguem [`sentido_do_arraste`].
 pub fn inserir_pelo_arraste(
     projeto: &mut Projeto,
     nivel: Id<Nivel>,
@@ -1101,68 +1243,29 @@ pub fn inserir_pelo_arraste(
         return Err("Toque sobre uma parede.".to_owned());
     }
     let amostras = amostras_do_arraste(pontos, raio);
+    let fechado = traco_fechado(pontos, raio);
     let rede = Rede::do_nivel_com_mais_baixo(
         projeto,
         nivel,
         projeto.vista().nivel_mais_baixo().or(Some(nivel)),
     );
-    let mut candidatas: Vec<CandidataDoArraste<'_>> = Vec::new();
-    for w in rede.paredes() {
-        let (mut smin, mut smax) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut soma, mut n) = (0.0_f64, 0usize);
-        let mut inicio: Option<PontoPlanta> = None;
-        for p in &amostras {
-            let d = ate_o_corpo(w, *p);
-            if d > raio {
-                continue;
-            }
-            let s = no_eixo(w, *p).0.clamp(0.0, w.comprimento);
-            smin = smin.min(s);
-            smax = smax.max(s);
-            soma += d;
-            n += 1;
-            if inicio.is_none() {
-                inicio = Some(*p);
-            }
-        }
-        if let Some(inicio) = inicio {
-            candidatas.push(CandidataDoArraste {
-                w,
-                smin,
-                smax,
-                media: soma / n as f64,
-                inicio,
-            });
-        }
-    }
-    let Some(escolhida) = candidatas.into_iter().reduce(melhor_candidata_do_arraste) else {
-        return Err("Toque sobre uma parede.".to_owned());
-    };
+    let escolhida = candidatas_do_arraste(&rede, &amostras, pontos, raio)
+        .into_iter()
+        .reduce(|a, b| melhor_candidata_do_arraste(a, b, fechado))
+        .ok_or_else(|| "Toque sobre uma parede.".to_owned())?;
     let w = escolhida.w;
-    let extensao = escolhida.smax - escolhida.smin;
-    let largura = if extensao < EXTENSAO_MINIMA_DO_ARRASTE_MM {
-        modelo.largura
-    } else {
-        arredondar(extensao)
-    };
+    let (largura, s_centro) =
+        largura_e_centro(&rede, w, escolhida.smin, escolhida.smax, modelo.largura);
     let modelo = ModeloDeAbertura { largura, ..*modelo };
-    let s_centro = (escolhida.smin + escolhida.smax) / 2.0;
-    let sentido = if modelo.tipo == TipoAbertura::Porta {
-        let (lo, hi) = w.faixa_do_corpo();
-        let meio = (lo + hi) / 2.0;
-        let mais_longe = amostras.iter().copied().max_by(|p, q| {
-            (no_eixo(w, *p).1 - meio)
-                .abs()
-                .total_cmp(&(no_eixo(w, *q).1 - meio).abs())
-        });
-        let abre_para_mais = match mais_longe {
-            Some(p) if ate_o_corpo(w, p) > raio / 2.0 => no_eixo(w, p).1 > meio,
-            _ => w.lado != LadoReferencia::Direito,
-        };
-        let s_dobradica = no_eixo(w, escolhida.inicio).0.clamp(0.0, w.comprimento);
-        Some(sentido_da_porta(w, s_centro, s_dobradica, abre_para_mais))
-    } else {
-        None
-    };
+    let sentido = (modelo.tipo == TipoAbertura::Porta).then(|| {
+        sentido_do_arraste(
+            w,
+            &amostras,
+            raio,
+            fechado,
+            (escolhida.smin, escolhida.smax),
+            s_centro,
+        )
+    });
     itens::inserir_abertura_na_parede(projeto, nivel, w.id, s_centro, &modelo, sentido, fase)
 }

@@ -3051,6 +3051,35 @@ await bloco('C3 porta e janela com o dedo no iPhone', async (contexto, erros) =>
   confere((await quantas()) === 1, `(C3) Desfazer tira só a porta (${await quantas()} aberturas restam)`);
   await desfazer(pagina);
   confere((await quantas()) === 0, `(C3) Desfazer tira a última janela (${await quantas()} aberturas restam)`);
+
+  // Segurar o dedo 500 ms parado sobre a parede (y = 1500) é toque: com a Porta ligada, a porta de largura padrão
+  // (800) e a ferramenta volta a Parede. A contagem já zerou a ferramenta, então ela é escolhida de novo.
+  await ferramenta(pagina, 'Porta').click();
+  const camaraDoToque = await camera(pagina);
+  const [xToque, yToque] = naTela(camaraDoToque, -1000, 1500);
+  await enviar(pagina, [{ t: 'pointerdown', id: 6, tipo: 'touch', x: xToque, y: yToque }]);
+  await pagina.waitForTimeout(500);
+  await enviar(pagina, [{ t: 'pointerup', id: 6, tipo: 'touch', x: xToque, y: yToque }]);
+  await pagina.waitForSelector('section[aria-label="Porta na parede"]', { timeout: 5_000 }).catch(() => {});
+  confere((await pagina.locator('section[aria-label="Porta na parede"]').count()) === 1, '(C3) segurar o dedo parado sobre a parede abre o painel da porta');
+  confere((await ferramenta(pagina, 'Parede').getAttribute('aria-checked')) === 'true', '(C3) o toque demorado devolve a ferramenta a Parede');
+  let demorado = Object.values((await exportarProjeto(pagina)).aberturas);
+  confere(demorado.length === 1 && demorado[0].tipo === 'porta' && demorado[0].largura === 800, `(C3) o toque demorado cria a porta de largura padrão 800 (${JSON.stringify(demorado.map((a) => [a.tipo, a.largura]))})`);
+  await fecharPainelDaAbertura(pagina);
+  await desfazer(pagina);
+  confere((await quantas()) === 0, '(C3) Desfazer tira a porta do toque demorado');
+
+  // Arco junto do canto (a parede da direita, x = 2000, com o arco a 125 mm da parede de baixo): a porta nasce na
+  // parede que foi desenhada, a da direita, e não na de baixo.
+  await ferramenta(pagina, 'Porta').click();
+  await tracar(pagina, arcoEntre([2000, -1300], [2000, -900], 270, true), { tipo: 'touch', id: 7 });
+  await pagina.waitForSelector('section[aria-label="Porta na parede"]', { timeout: 5_000 }).catch(() => {});
+  await fecharPainelDaAbertura(pagina);
+  const noCanto = await exportarProjeto(pagina);
+  const portaDoCanto = Object.values(noCanto.aberturas).find((a) => a.tipo === 'porta');
+  confere(Boolean(portaDoCanto), '(C3) o arco junto do canto cria uma porta');
+  const paredeDaPorta = portaDoCanto ? noCanto.paredes[portaDoCanto.parede] : null;
+  confere(Boolean(paredeDaPorta) && Math.abs(paredeDaPorta.inicio.x - 2000) < 50 && Math.abs(paredeDaPorta.fim.x - 2000) < 50, `(C3) a porta do canto nasce na parede da direita, não na de baixo (${JSON.stringify(paredeDaPorta && [paredeDaPorta.inicio, paredeDaPorta.fim])})`);
 }, { width: 402, height: 874 });
 
 await bloco('PR6b obra do desktop sem nível: arco vira porta sem criar nível', async (contexto, erros) => {

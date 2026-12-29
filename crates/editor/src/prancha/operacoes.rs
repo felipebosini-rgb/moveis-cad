@@ -710,7 +710,9 @@ pub fn nome_padrao_da_vista(projeto: &Projeto, tipo: &TipoDaVista) -> String {
             || "Detalhe de móvel".to_owned(),
             |m| format!("Detalhe de {}", m.nome),
         ),
-        TipoDaVista::Fachada { olhando_para } => format!("Fachada {:?}", olhando_para),
+        TipoDaVista::Fachada { olhando_para } => {
+            format!("Fachada {}", cad2d::vistas::nome_da_fachada(*olhando_para))
+        }
         TipoDaVista::Cobertura => "Planta de cobertura".to_owned(),
         TipoDaVista::Situacao => "Planta de situação".to_owned(),
         TipoDaVista::DetalheDeMarcenaria { movel, conteudo } => {

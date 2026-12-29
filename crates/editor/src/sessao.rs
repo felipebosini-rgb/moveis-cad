@@ -211,6 +211,7 @@ pub use pintar_livre::{Balde, MaterialParaPintar};
 mod eletro;
 pub mod eletrodutos;
 pub(crate) use eletro::apagar_eletro_no_tx;
+pub(crate) mod caixa_do_movel;
 mod elevacao;
 mod encostar;
 mod fusivel;

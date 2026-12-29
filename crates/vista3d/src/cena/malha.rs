@@ -555,8 +555,8 @@ impl MalhaMundo {
         }
     }
 
-    /// Malha de uma chapa **com chanfro** (canto diagonal), por partes poligonais `poligonos` (convexas
-    /// e anti-horárias, em µm no sistema local da chapa, como
+    /// Malha de uma chapa **com contorno qualquer** (canto diagonal, L, furo, disco), por partes
+    /// poligonais `poligonos` (convexas e anti-horárias, em µm no sistema local da chapa, como
     /// [`modelo::Chapa::partes_poligonais`]). Cada parte dá a face de cima e a de baixo (leque sobre
     /// a parte, que é convexa). As faces laterais são os trechos do contorno do conjunto, com a
     /// normal para fora da matéria.
@@ -565,7 +565,8 @@ impl MalhaMundo {
     /// isso cada aresta é cortada nos vértices das outras partes que caem sobre ela
     /// ([`com_vertices_das_outras`]), e um trecho só é contorno se não tem outra parte do outro lado.
     /// Assim a junção não tem face interna. Devolve a malha e os lados do contorno, para a aparência
-    /// das bordas e da fita.
+    /// das bordas e da fita. `contorno_livre` escolhe a regra das quinas (ver `quinas_do_contorno`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn caixa_de_poligonos_veio(
         t: &Transformacao,
         c: f64,
@@ -574,6 +575,7 @@ impl MalhaMundo {
         poligonos: &[Vec<[i64; 2]>],
         cor: [u8; 4],
         veio: EixoLocal,
+        contorno_livre: bool,
     ) -> (Self, Vec<LadoPoligonal>) {
         let (c_um, l_um) = (um_de_mm(c), um_de_mm(l));
         let refinadas: Vec<Vec<[i64; 2]>> = (0..poligonos.len())
@@ -661,7 +663,7 @@ impl MalhaMundo {
             arestas.push([pontos[0], pontos[1]]);
             arestas.push([pontos[2], pontos[3]]);
         }
-        for q in quinas_do_contorno(&contorno) {
+        for q in quinas_do_contorno(&contorno, contorno_livre) {
             arestas.push([
                 vertice(&mut indice, &mut posicoes, t, sobre_plano(q, 0.0)),
                 vertice(&mut indice, &mut posicoes, t, sobre_plano(q, e)),

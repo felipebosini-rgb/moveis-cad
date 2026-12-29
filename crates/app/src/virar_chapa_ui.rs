@@ -65,6 +65,8 @@ pub struct Detalhe {
     pub avisos: Vec<String>,
     /// O motivo de a peça ficar no desenho, inteiro; vazio nas outras. A tela o mostra quando a linha é travada.
     pub motivo: String,
+    /// "Arredondar curvas" da linha escolhida: `None` sem caixa (peça sem arco), senão marcada ou não.
+    pub arredondar: Option<bool>,
 }
 
 impl EstadoDeVirarChapa {
@@ -236,6 +238,25 @@ impl EstadoDeVirarChapa {
         };
         let pode_trocar = self.opcoes(projeto, catalogo).len() >= 2;
         let mut avisos = Vec::new();
+        if !chapa.usinagens.is_empty() {
+            let n = chapa.usinagens.len();
+            let recortes = if n == 1 {
+                "1 recorte".to_string()
+            } else {
+                format!("{n} recortes")
+            };
+            avisos.push(format!(
+                "Sai de um retângulo de {} × {} mm com {recortes}.",
+                texto_da_medida(chapa.comprimento),
+                texto_da_medida(chapa.largura)
+            ));
+        }
+        // Com a caixa desmarcada, só o aviso dela: os lados do desenho já valem para todas as curvas.
+        if linha.arredondar == Some(false) {
+            avisos.push("As curvas saem com os lados do desenho.".to_string());
+        } else if chapa.curva_em_lados_retos {
+            avisos.push("Parte da curva sai com os lados do desenho.".to_string());
+        }
         if chapa.a_definir {
             avisos.push(
                 "Material a definir: o pedido de corte fica travado até você escolher.".to_string(),
@@ -262,6 +283,7 @@ impl EstadoDeVirarChapa {
             pode_girar: !matches!(chapa.veio, Veio::Indiferente),
             avisos,
             motivo: String::new(),
+            arredondar: linha.arredondar,
         }
     }
 
@@ -288,6 +310,21 @@ impl EstadoDeVirarChapa {
         self.erro.clear();
         if let Some(conversao) = self.conversao.as_mut() {
             conversao.girar_veio(self.selecionada);
+        }
+    }
+
+    /// Marca ou desmarca "Arredondar curvas" da linha escolhida. Sem caixa (peça sem arco), não faz nada. Limpa o erro.
+    pub fn alternar_arredondar(&mut self) {
+        self.erro.clear();
+        let Some(conversao) = self.conversao.as_mut() else {
+            return;
+        };
+        let atual = conversao
+            .linhas()
+            .get(self.selecionada)
+            .and_then(|l| l.arredondar);
+        if let Some(atual) = atual {
+            conversao.arredondar(self.selecionada, !atual);
         }
     }
 
@@ -604,6 +641,8 @@ pub fn espelhar(app: &Janela, e: &Estado) {
     ui.set_material(det.material.into());
     ui.set_pode_trocar(det.pode_trocar);
     ui.set_pode_girar(det.pode_girar);
+    ui.set_tem_arredondar(det.arredondar.is_some());
+    ui.set_arredondar(det.arredondar == Some(true));
     ui.set_motivo(det.motivo.as_str().into());
     ui.set_avisos(det.avisos.join("\n").into());
     ui.set_vai_para(
@@ -675,6 +714,10 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_girar(move || mudar(&ctx, |e| e.virar_chapa.girar_veio()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_alternar_arredondar(move || mudar(&ctx, |e| e.virar_chapa.alternar_arredondar()));
     }
     {
         let ctx = ctx.clone();
@@ -1688,6 +1731,342 @@ pub(crate) mod testes {
                 .iter()
                 .all(|(_, mat)| mat.codigo != "CZ18"),
             "nenhuma cópia entrou"
+        );
+    }
+
+    use modelo::ObjetoLivre;
+
+    /// Um disco de `raio_mm` com `lados` lados no plano z = 0, centro na origem, puxado 18 mm para cima.
+    fn disco_de_lados(raio_mm: f64, lados: usize) -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let d = desenho::desenhar_circulo(
+            &mut m,
+            None,
+            pm(0.0, 0.0, 0.0),
+            DVec3::Z,
+            DVec3::X,
+            raio_mm / 1000.0,
+            lados,
+            None,
+        )
+        .expect("círculo");
+        puxa_18_para_cima(&mut m, d.faces[0]);
+        m
+    }
+
+    /// Puxa a face `f` 18 mm no sentido de Z positivo (para cima).
+    fn puxa_18_para_cima(m: &mut ModeloLivre, f: u32) {
+        let s = if m.modelo().normal(f).z > 0.0 {
+            0.018
+        } else {
+            -0.018
+        };
+        puxar::puxar(m, f, s, None).expect("puxa");
+    }
+
+    /// A elipse de 48 lados, 800 × 500 mm, puxada 18 mm (a de `modelo_livre/tests/placa.rs`).
+    fn elipse_de_48_lados() -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let pts: Vec<(f64, f64)> = (0..48)
+            .map(|k| {
+                let a = (360.0 * k as f64 / 48.0).to_radians();
+                (400.0 + 400.0 * a.cos(), 250.0 + 250.0 * a.sin())
+            })
+            .collect();
+        for (i, &(ax, ay)) in pts.iter().enumerate() {
+            let (bx, by) = pts[(i + 1) % pts.len()];
+            desenho::desenhar_linha(&mut m, None, pm(ax, ay, 0.0), pm(bx, by, 0.0), None)
+                .expect("linha do contorno");
+        }
+        let f = m
+            .modelo()
+            .faces
+            .keys()
+            .copied()
+            .max_by(|a, b| m.modelo().normal(*a).z.total_cmp(&m.modelo().normal(*b).z))
+            .expect("uma face");
+        puxa_18_para_cima(&mut m, f);
+        m
+    }
+
+    /// A chapa da linha 0 da conversão aberta.
+    fn chapa_da_linha_0(e: &EstadoDeVirarChapa) -> editor::virar_chapa::ChapaSugerida {
+        e.conversao.as_ref().expect("conversão").linhas()[0]
+            .chapa
+            .clone()
+            .expect("a linha tem chapa")
+    }
+
+    #[test]
+    fn disco_mostra_a_caixa_marcada_e_o_retangulo_nao_mostra() {
+        let (e, s) = janela_com(&disco_de_lados(400.0, 24));
+        assert_eq!(e.detalhe(s.projeto(), None).arredondar, Some(true));
+        let (e, s) = janela_com(&peca_retangular());
+        assert_eq!(e.detalhe(s.projeto(), None).arredondar, None);
+    }
+
+    #[test]
+    fn desmarcar_vira_a_facetada_com_o_aviso_e_marcar_volta_igual() {
+        let (mut e, s) = janela_com(&disco_de_lados(400.0, 24));
+        let inicial = chapa_da_linha_0(&e);
+        assert_eq!(e.linhas(s.projeto())[0].medida, "800 × 800 × 18 mm");
+        e.alternar_arredondar();
+        let det = e.detalhe(s.projeto(), None);
+        assert_eq!(det.arredondar, Some(false));
+        assert!(
+            det.avisos
+                .iter()
+                .any(|a| a == "As curvas saem com os lados do desenho.")
+        );
+        // A facetada também mede 800 × 800: a diferença está nos recortes, não na medida.
+        assert_eq!(e.linhas(s.projeto())[0].medida, "800 × 800 × 18 mm");
+        assert_ne!(chapa_da_linha_0(&e).usinagens, inicial.usinagens);
+        assert_eq!(e.selecionada, 0, "a linha escolhida fica");
+        e.alternar_arredondar();
+        let det = e.detalhe(s.projeto(), None);
+        assert_eq!(det.arredondar, Some(true));
+        assert!(!det.avisos.iter().any(|a| a.starts_with("As curvas saem")));
+        assert_eq!(chapa_da_linha_0(&e), inicial, "marcar de novo volta igual");
+    }
+
+    #[test]
+    fn elipse_mostra_o_aviso_de_curva_em_lados_retos_e_sem_caixa() {
+        let (mut e, s) = janela_com(&elipse_de_48_lados());
+        let det = e.detalhe(s.projeto(), None);
+        assert_eq!(det.arredondar, None, "sem versão arredondada, sem caixa");
+        assert!(
+            det.avisos
+                .iter()
+                .any(|a| a == "Parte da curva sai com os lados do desenho.")
+        );
+        let antes = chapa_da_linha_0(&e);
+        e.alternar_arredondar();
+        assert_eq!(chapa_da_linha_0(&e), antes, "sem caixa, nada muda");
+    }
+
+    /// Peça com arco e elipse: a metade de cima é um círculo de raio 400 mm (24 lados) e a de baixo é uma elipse de
+    /// 400 × 250 mm (48 lados), as duas centradas em (0, 0). Tem versão arredondada (o arco) e curva em lados retos.
+    fn arco_e_elipse() -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let mut pts: Vec<(f64, f64)> = (0..=12)
+            .map(|k| {
+                let a = (15.0 * k as f64).to_radians();
+                (400.0 * a.cos(), 400.0 * a.sin())
+            })
+            .collect();
+        pts.extend((1..24).map(|k| {
+            let a = (180.0 + 7.5 * k as f64).to_radians();
+            (400.0 * a.cos(), 250.0 * a.sin())
+        }));
+        for (i, &(ax, ay)) in pts.iter().enumerate() {
+            let (bx, by) = pts[(i + 1) % pts.len()];
+            desenho::desenhar_linha(&mut m, None, pm(ax, ay, 0.0), pm(bx, by, 0.0), None)
+                .expect("linha do contorno");
+        }
+        let f = m
+            .modelo()
+            .faces
+            .keys()
+            .copied()
+            .max_by(|a, b| m.modelo().normal(*a).z.total_cmp(&m.modelo().normal(*b).z))
+            .expect("uma face");
+        puxa_18_para_cima(&mut m, f);
+        m
+    }
+
+    #[test]
+    fn arco_e_elipse_marcada_mostra_o_aviso_e_desmarcada_so_o_da_caixa() {
+        let (mut e, s) = janela_com(&arco_e_elipse());
+        let det = e.detalhe(s.projeto(), None);
+        assert_eq!(det.arredondar, Some(true), "o arco tem versão arredondada");
+        assert!(
+            det.avisos
+                .iter()
+                .any(|a| a == "Parte da curva sai com os lados do desenho."),
+            "marcada, com a elipse: {:?}",
+            det.avisos
+        );
+        e.alternar_arredondar();
+        let det = e.detalhe(s.projeto(), None);
+        assert_eq!(det.arredondar, Some(false));
+        assert!(
+            det.avisos
+                .iter()
+                .any(|a| a == "As curvas saem com os lados do desenho."),
+            "desmarcada: o aviso da caixa: {:?}",
+            det.avisos
+        );
+        assert!(
+            !det.avisos.iter().any(|a| a.starts_with("Parte da curva")),
+            "desmarcada, só o aviso da caixa: {:?}",
+            det.avisos
+        );
+    }
+
+    #[test]
+    fn converter_com_a_caixa_desmarcada_grava_24_lados() {
+        let (mut e, mut s) = janela_com(&disco_de_lados(400.0, 24));
+        e.alternar_arredondar();
+        let conv = e.conversao.as_ref().expect("conversão");
+        let r = s
+            .virar_chapa(conv, DestinoDaConversao::MovelNovo, None)
+            .expect("converte");
+        let gravada = s
+            .projeto()
+            .chapas()
+            .obter(r.chapas[0])
+            .expect("chapa gravada");
+        assert_eq!(gravada.usinagens.len(), 4, "um recorte por canto");
+        for u in &gravada.usinagens {
+            match u {
+                // O canto mais 7 vértices do lado de cada arco de 90 graus: 24 lados no disco inteiro.
+                modelo::Usinagem::Recorte { contorno, .. } => {
+                    assert_eq!(contorno.len(), 8, "canto mais 7 vértices");
+                }
+                outra => panic!("só recorte: {outra:?}"),
+            }
+        }
+    }
+
+    /// A peça retangular de 600 × 400 × 18, sem recorte (o contraponto de `peca_em_l_com_furo`).
+    fn peca_retangular() -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let cantos = [
+            pm(0.0, 0.0, 0.0),
+            pm(600.0, 0.0, 0.0),
+            pm(600.0, 400.0, 0.0),
+            pm(0.0, 400.0, 0.0),
+        ];
+        let base = desenho::desenhar_retangulo(&mut m, None, cantos, None)
+            .expect("retângulo")
+            .faces[0];
+        puxar::puxar(&mut m, base, 0.018, None).expect("puxa");
+        m
+    }
+
+    /// Um modelo livre em L (600 × 400 × 18, entalhe de 200 × 150 no canto), com um furo de 100 × 100 se `furo`.
+    fn peca_em_l_com_furo(furo: bool) -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let pontos = [
+            (0.0, 0.0),
+            (600.0, 0.0),
+            (600.0, 250.0),
+            (400.0, 250.0),
+            (400.0, 400.0),
+            (0.0, 400.0),
+        ];
+        for (i, &(ax, ay)) in pontos.iter().enumerate() {
+            let (bx, by) = pontos[(i + 1) % pontos.len()];
+            desenho::desenhar_linha(&mut m, None, pm(ax, ay, 0.0), pm(bx, by, 0.0), None)
+                .expect("linha do contorno");
+        }
+        let base = {
+            let md = m.modelo();
+            md.faces
+                .keys()
+                .copied()
+                .max_by(|a, b| md.normal(*a).z.total_cmp(&md.normal(*b).z))
+                .expect("uma face")
+        };
+        puxar::puxar(&mut m, base, 0.018, None).expect("puxa");
+        if furo {
+            let cantos = [
+                pm(50.0, 50.0, 18.0),
+                pm(150.0, 50.0, 18.0),
+                pm(150.0, 150.0, 18.0),
+                pm(50.0, 150.0, 18.0),
+            ];
+            let f = desenho::desenhar_retangulo(&mut m, None, cantos, None)
+                .expect("furo")
+                .faces[0];
+            puxar::puxar(&mut m, f, -0.018, None).expect("furo para dentro");
+        }
+        m
+    }
+
+    /// A janela com a conversão da peça `m` e a linha 0 escolhida. O teste não passa pelo modo de seleção
+    /// (a seleção de modelo livre não tem entrada pública fora da janela), por isso monta a conversão direto.
+    fn janela_com(m: &ModeloLivre) -> (EstadoDeVirarChapa, Sessao) {
+        let mut p = Projeto::novo("Teste");
+        let geometria = para_geometria(m).expect("geometria");
+        let (id, _) = p
+            .transacao("objeto", |tx| {
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                Ok(tx.inserir(ObjetoLivre {
+                    ambiente,
+                    nome: "Peça".into(),
+                    posicao: Transformacao::identidade(),
+                    geometria: geometria.clone(),
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .expect("objeto");
+        let s = Sessao::com_projeto(p);
+        let conversao = s.preparar_virar_chapa(id, None).expect("prepara");
+        let e = EstadoDeVirarChapa {
+            aberta: true,
+            conversao: Some(conversao),
+            ..Default::default()
+        };
+        (e, s)
+    }
+
+    fn tem_aviso_de_recorte(avisos: &[String], fim: &str) -> bool {
+        avisos
+            .iter()
+            .any(|a| a.starts_with("Sai de um retângulo de ") && a.ends_with(fim))
+    }
+
+    #[test]
+    fn l_com_um_recorte_mostra_o_aviso_no_singular() {
+        let (e, s) = janela_com(&peca_em_l_com_furo(false));
+        let det = e.detalhe(s.projeto(), None);
+        assert!(
+            tem_aviso_de_recorte(&det.avisos, "com 1 recorte."),
+            "avisos: {:?}",
+            det.avisos
+        );
+    }
+
+    #[test]
+    fn l_com_furo_mostra_o_aviso_no_plural_com_2_recortes() {
+        let (e, s) = janela_com(&peca_em_l_com_furo(true));
+        let det = e.detalhe(s.projeto(), None);
+        assert!(
+            tem_aviso_de_recorte(&det.avisos, "com 2 recortes."),
+            "avisos: {:?}",
+            det.avisos
+        );
+    }
+
+    #[test]
+    fn peca_retangular_nao_mostra_aviso_de_recorte() {
+        let (e, s) = janela_com(&peca_retangular());
+        let det = e.detalhe(s.projeto(), None);
+        assert!(
+            !det.avisos.iter().any(|a| a.starts_with("Sai de um")),
+            "avisos: {:?}",
+            det.avisos
+        );
+    }
+
+    #[test]
+    fn cubo_selecionado_nao_mostra_aviso_de_recorte() {
+        let (s, _id) = sessao_com_cubo(true);
+        let mut e = EstadoDeVirarChapa::default();
+        e.abrir(&s).expect("abre");
+        let det = e.detalhe(s.projeto(), None);
+        assert!(
+            !det.avisos.iter().any(|a| a.starts_with("Sai de um")),
+            "avisos: {:?}",
+            det.avisos
         );
     }
 }

@@ -13,8 +13,10 @@ use sketchcraft::geom;
 use sketchcraft::model::{Id, Model};
 
 use crate::alvos::AlvoRef;
+use crate::contorno_da_placa::{PontoUm, recortes_da_placa};
 use crate::juntar::{Escolhida, absorver_vazios, pecas_escolhidas};
 use crate::peca_fechada;
+use crate::placa_curva;
 use crate::seguro::ModeloLivre;
 use crate::transformar::pecas_de;
 use crate::veio;
@@ -67,7 +69,7 @@ impl fmt::Display for MotivoDeFicar {
             Self::BordaInclinada => {
                 "tem borda que não está a 90 graus (curva, chanfrada ou roliça)"
             }
-            Self::Recortada => "o contorno não é um retângulo",
+            Self::Recortada => "o contorno se toca ou se cruza em algum ponto",
         };
         f.write_str(texto)
     }
@@ -99,6 +101,15 @@ pub struct PlacaPlana {
     pub pinturas_diferentes: bool,
     /// Alguma face da peça tem uma pintura que a chapa não vai mostrar.
     pub perde_pintura: bool,
+    /// Os recortes da chapa, em µm, no plano da chapa: x ao longo do comprimento e y ao longo da largura, a partir do
+    /// canto. Cada um é um polígono anti-horário (sobra ou furo). Vazio na peça retangular.
+    pub recortes_um: Vec<Vec<[i64; 2]>>,
+    /// A mesma peça com as curvas arredondadas (arcos refinados, em mm e no plano da chapa). `None` se a peça não tem
+    /// arco, ou se a versão arredondada não passa em `recortes_da_placa` (aí `curva_em_lados_retos` é `true`). Dentro
+    /// dela, sempre `None`.
+    pub arredondada: Option<Box<PlacaPlana>>,
+    /// Há curva que não é arco de círculo (elipse), ou a versão arredondada não coube na chapa: a janela avisa.
+    pub curva_em_lados_retos: bool,
 }
 
 /// Uma peça do desenho: as faces dela (em ordem de id), ou a instância de componente.
@@ -275,35 +286,32 @@ fn conta(
         }
     }
 
-    // Contorno: os lados que aparecem uma vez só entre as faces da principal (o comum a duas divide a face).
-    let contorno = lados_de_contorno(&da_principal);
-    let mut maior: Option<(f64, DVec3)> = None;
-    for (a, b) in &contorno {
-        let lado = *b - *a;
-        let comprimento = lado.length();
-        if maior.is_none_or(|(c, _)| comprimento > c + EMPATE_LADO_M) {
-            maior = Some((comprimento, lado));
-        }
-    }
-    let (_, lado_maior) = maior.ok_or(MotivoDeFicar::Recortada)?;
-    let u = (lado_maior - normal * lado_maior.dot(normal)).normalize_or_zero();
-    if u == DVec3::ZERO {
-        return Err(MotivoDeFicar::Recortada);
-    }
+    // Contorno: os laços dos lados que aparecem uma vez só entre as faces da principal (o comum a duas divide a face).
+    // O de maior área é o de fora; os outros são furos. Que eles caibam é conferido em `recortes_da_peca`.
+    let laços = laços_do_contorno(&da_principal)?;
+    let (fora_cru, furos) = separar_fora(laços, normal);
+    // Arco ou curva no contorno (ou num furo): o eixo sai da peça com curva; sem isso, vale o de sempre.
+    let curva = placa_curva::tem_arco_ou_curva(&fora_cru, &furos, normal);
+    let fora = sem_retas(fora_cru.clone());
+    let segmentos = arestas_de(&fora);
+    let u = if curva {
+        let veio = dir_da_maior_pintada(&da_principal, &da_verso, dirs);
+        placa_curva::eixo_da_curva(&fora_cru, normal, veio)
+    } else {
+        eixo_pelo_lado_mais_comprido(&segmentos, normal)?
+    };
     let v = normal.cross(u);
     let pontos: Vec<DVec3> = da_principal.iter().flat_map(|f| f.pontos()).collect();
     let (u0, u1) = extensao(&pontos, u);
     let (v0, v1) = extensao(&pontos, v);
-    // Retângulo: cada lado tem as duas pontas sobre a mesma linha do retângulo que o envolve.
+    // Retângulo: sem furo, e cada lado tem as duas pontas sobre a mesma linha do retângulo que o envolve.
     let linhas = [(u, u0), (u, u1), (v, v0), (v, v1)];
-    let retangulo = contorno.iter().all(|(a, b)| {
-        linhas.iter().any(|(eixo, valor)| {
-            (a.dot(*eixo) - valor).abs() <= FOLGA_M && (b.dot(*eixo) - valor).abs() <= FOLGA_M
-        })
-    });
-    if !retangulo {
-        return Err(MotivoDeFicar::Recortada);
-    }
+    let retangulo = furos.is_empty()
+        && segmentos.iter().all(|(a, b)| {
+            linhas.iter().any(|(eixo, valor)| {
+                (a.dot(*eixo) - valor).abs() <= FOLGA_M && (b.dot(*eixo) - valor).abs() <= FOLGA_M
+            })
+        });
 
     // Comprimento é o lado maior; se a peça é quadrada, o mais em pé.
     let lu = u1 - u0;
@@ -320,18 +328,37 @@ fn conta(
     let comprimento = lu.max(lv);
     let largura = lu.min(lv);
 
-    // O canto: o ponto da principal com menor comprimento e menor largura.
+    // O canto: na peça retangular, o ponto da principal com menor comprimento e menor largura; na outra, o canto do
+    // retângulo que a envolve (pode estar fora da peça).
     let (c0, _) = extensao(&pontos, eixo_comprimento);
     let (w0, _) = extensao(&pontos, eixo_largura);
-    let canto = pontos
-        .iter()
-        .copied()
-        .min_by(|a, b| {
-            let da = (a.dot(eixo_comprimento) - c0).powi(2) + (a.dot(eixo_largura) - w0).powi(2);
-            let db = (b.dot(eixo_comprimento) - c0).powi(2) + (b.dot(eixo_largura) - w0).powi(2);
-            da.total_cmp(&db)
-        })
-        .ok_or(MotivoDeFicar::Recortada)?;
+    let canto = if retangulo {
+        pontos
+            .iter()
+            .copied()
+            .min_by(|a, b| {
+                let da =
+                    (a.dot(eixo_comprimento) - c0).powi(2) + (a.dot(eixo_largura) - w0).powi(2);
+                let db =
+                    (b.dot(eixo_comprimento) - c0).powi(2) + (b.dot(eixo_largura) - w0).powi(2);
+                da.total_cmp(&db)
+            })
+            .ok_or(MotivoDeFicar::Recortada)?
+    } else {
+        let altura = pontos.first().map_or(0.0, |p| p.dot(normal));
+        eixo_comprimento * c0 + eixo_largura * w0 + normal * altura
+    };
+    let recortes_um = if retangulo {
+        Vec::new()
+    } else {
+        recortes_da_peca(
+            &fora,
+            &furos,
+            canto,
+            (eixo_comprimento, eixo_largura),
+            (comprimento, largura),
+        )?
+    };
 
     // Pintura: o material de maior área somada nas duas faces grandes (empate: o de maior área na principal).
     let escolha = material_da_chapa(&da_principal, &da_verso);
@@ -359,7 +386,7 @@ fn conta(
         Some(nome) => pintura.as_ref().is_none_or(|p| p.material != nome),
     });
 
-    Ok(PlacaPlana {
+    let mut placa = PlacaPlana {
         eixo_comprimento,
         eixo_largura,
         normal,
@@ -370,7 +397,57 @@ fn conta(
         pintura,
         pinturas_diferentes,
         perde_pintura,
-    })
+        recortes_um,
+        arredondada: None,
+        curva_em_lados_retos: false,
+    };
+    if curva {
+        placa_curva::aplicar_curva(&mut placa, &fora_cru, &furos);
+    }
+    Ok(placa)
+}
+
+/// O eixo `u` pelo lado reto mais comprido do contorno (a peça sem curva), no plano da peça. `Recortada` se não há lado,
+/// ou se o lado sai paralelo à normal.
+fn eixo_pelo_lado_mais_comprido(
+    segmentos: &[(DVec3, DVec3)],
+    normal: DVec3,
+) -> Result<DVec3, MotivoDeFicar> {
+    let mut maior: Option<(f64, DVec3)> = None;
+    for (a, b) in segmentos {
+        let lado = *b - *a;
+        let comprimento = lado.length();
+        if maior.is_none_or(|(c, _)| comprimento > c + EMPATE_LADO_M) {
+            maior = Some((comprimento, lado));
+        }
+    }
+    let (_, lado_maior) = maior.ok_or(MotivoDeFicar::Recortada)?;
+    let u = (lado_maior - normal * lado_maior.dot(normal)).normalize_or_zero();
+    if u == DVec3::ZERO {
+        return Err(MotivoDeFicar::Recortada);
+    }
+    Ok(u)
+}
+
+/// A direção do veio da maior face grande pintada (da principal ou do verso), se alguma tem veio.
+fn dir_da_maior_pintada(
+    principal: &[&FaceDaPeca],
+    verso: &[&FaceDaPeca],
+    dirs: &BTreeMap<Id, DVec3>,
+) -> Option<DVec3> {
+    principal
+        .iter()
+        .chain(verso.iter())
+        .filter(|f| f.material.is_some())
+        .filter_map(|f| dirs.get(&f.id).map(|d| (f.area, *d)))
+        .fold(
+            None,
+            |melhor: Option<(f64, DVec3)>, (area, d)| match melhor {
+                Some((a, _)) if area <= a => melhor,
+                _ => Some((area, d)),
+            },
+        )
+        .map(|(_, d)| d)
 }
 
 fn faces_da_peca(m: &Model, ids: &BTreeSet<Id>, viradas: &BTreeSet<Id>) -> Vec<FaceDaPeca> {
@@ -501,27 +578,139 @@ fn lado_da_frente(n0: DVec3, cima: DVec3, centro_peca: DVec3, centro_modelo: DVe
     -veio::com_sentido(n0)
 }
 
-/// Os lados do contorno da principal: os que aparecem uma vez só entre as faces dela, na ordem dos pares de ids.
-fn lados_de_contorno(principal: &[&FaceDaPeca]) -> Vec<(DVec3, DVec3)> {
-    let mut contagem: BTreeMap<(Id, Id), (usize, DVec3, DVec3)> = BTreeMap::new();
+/// Um vértice do contorno: o id e o ponto (m).
+type VerticeDoLaco = (Id, DVec3);
+/// Um laço fechado do contorno, na ordem dos vértices.
+type Laco = Vec<VerticeDoLaco>;
+
+/// Os laços do contorno da principal: os lados que aparecem uma vez só entre as faces dela, encadeados pelos vértices.
+/// Todo vértice tem de ter exatamente dois lados; senão o contorno se toca ou se cruza (`Recortada`).
+fn laços_do_contorno(principal: &[&FaceDaPeca]) -> Result<Vec<Vec<(Id, DVec3)>>, MotivoDeFicar> {
+    let mut contagem: BTreeMap<(Id, Id), (usize, VerticeDoLaco, VerticeDoLaco)> = BTreeMap::new();
     for f in principal {
         for laco in &f.lacos {
             let n = laco.len();
-            for (i, &(ia, pa)) in laco.iter().enumerate() {
-                let (ib, pb) = laco[(i + 1) % n];
-                let chave = (ia.min(ib), ia.max(ib));
+            for (i, &a) in laco.iter().enumerate() {
+                let b = laco[(i + 1) % n];
                 contagem
-                    .entry(chave)
+                    .entry((a.0.min(b.0), a.0.max(b.0)))
                     .and_modify(|e| e.0 += 1)
-                    .or_insert((1, pa, pb));
+                    .or_insert((1, a, b));
             }
         }
     }
-    contagem
-        .into_values()
-        .filter(|(c, _, _)| *c == 1)
-        .map(|(_, a, b)| (a, b))
+    let mut pontos: BTreeMap<Id, DVec3> = BTreeMap::new();
+    let mut vizinhos: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    for (_, a, b) in contagem.into_values().filter(|(c, _, _)| *c == 1) {
+        pontos.insert(a.0, a.1);
+        pontos.insert(b.0, b.1);
+        vizinhos.entry(a.0).or_default().push(b.0);
+        vizinhos.entry(b.0).or_default().push(a.0);
+    }
+    if vizinhos.is_empty() || vizinhos.values().any(|v| v.len() != 2) {
+        return Err(MotivoDeFicar::Recortada);
+    }
+    let mut visitados: BTreeSet<Id> = BTreeSet::new();
+    let mut laços = Vec::new();
+    for &inicio in vizinhos.keys() {
+        if visitados.contains(&inicio) {
+            continue;
+        }
+        let mut laco = Vec::new();
+        let (mut atual, mut anterior) = (inicio, None);
+        loop {
+            visitados.insert(atual);
+            laco.push((atual, pontos[&atual]));
+            let prox = vizinhos[&atual]
+                .iter()
+                .copied()
+                .find(|v| Some(*v) != anterior)
+                .ok_or(MotivoDeFicar::Recortada)?;
+            if prox == inicio {
+                break;
+            }
+            if visitados.contains(&prox) {
+                return Err(MotivoDeFicar::Recortada);
+            }
+            anterior = Some(atual);
+            atual = prox;
+        }
+        laços.push(laco);
+    }
+    Ok(laços)
+}
+
+/// O laço de maior área (no plano da face) é o de fora; os outros são furos.
+fn separar_fora(laços: Vec<Vec<(Id, DVec3)>>, normal: DVec3) -> (Laco, Vec<Laco>) {
+    let areas: Vec<f64> = laços.iter().map(|l| area_do_laco(l, normal)).collect();
+    let melhor = areas
+        .iter()
+        .enumerate()
+        .fold(0, |m, (i, a)| if *a > areas[m] { i } else { m });
+    let mut laços = laços;
+    let fora = laços.swap_remove(melhor);
+    (fora, laços)
+}
+
+/// Área (m²) de um laço, em valor absoluto (soma dos produtos vetoriais, na normal da face).
+fn area_do_laco(laco: &[(Id, DVec3)], normal: DVec3) -> f64 {
+    let soma = laco
+        .iter()
+        .zip(laco.iter().cycle().skip(1))
+        .fold(DVec3::ZERO, |acc, ((_, a), (_, b))| acc + a.cross(*b));
+    (soma.dot(normal) * 0.5).abs()
+}
+
+/// Tira os vértices que estão na reta dos vizinhos (a divisão da face parte um lado em dois): o lado maior passa a ser o
+/// lado inteiro.
+fn sem_retas(laco: Vec<(Id, DVec3)>) -> Vec<(Id, DVec3)> {
+    let mut v = laco;
+    while v.len() > 3 {
+        let n = v.len();
+        let Some(i) = (0..n).find(|&i| {
+            let (a, b, c) = (v[(i + n - 1) % n].1, v[i].1, v[(i + 1) % n].1);
+            (b - a).dot(c - b) > 0.0 && (b - a).cross(c - a).length() <= FOLGA_M * (c - a).length()
+        }) else {
+            break;
+        };
+        v.remove(i);
+    }
+    v
+}
+
+/// Os lados de um laço, do primeiro vértice ao último e de volta ao primeiro.
+fn arestas_de(laco: &[(Id, DVec3)]) -> Vec<(DVec3, DVec3)> {
+    laco.iter()
+        .zip(laco.iter().cycle().skip(1))
+        .map(|(a, b)| (a.1, b.1))
         .collect()
+}
+
+/// Os recortes da chapa (µm, no plano, a partir do canto) da peça que não é retângulo. `Recortada` se a conta não fecha.
+fn recortes_da_peca(
+    fora: &[(Id, DVec3)],
+    furos: &[Vec<(Id, DVec3)>],
+    canto: DVec3,
+    eixos: (DVec3, DVec3),
+    tamanho: (f64, f64),
+) -> Result<Vec<Vec<PontoUm>>, MotivoDeFicar> {
+    let (eixo_c, eixo_w) = eixos;
+    let no_plano = |p: &(Id, DVec3)| -> PontoUm {
+        let d = p.1 - canto;
+        [
+            (d.dot(eixo_c) * 1e6).round() as i64,
+            (d.dot(eixo_w) * 1e6).round() as i64,
+        ]
+    };
+    let fora_um: Vec<PontoUm> = fora.iter().map(no_plano).collect();
+    let furos_um: Vec<Vec<PontoUm>> = furos
+        .iter()
+        .map(|f| f.iter().map(no_plano).collect())
+        .collect();
+    let comprimento_um = (tamanho.0 * 1e6).round() as i64;
+    let largura_um = (tamanho.1 * 1e6).round() as i64;
+    recortes_da_placa(comprimento_um, largura_um, &fora_um, &furos_um)
+        .ok_or(MotivoDeFicar::Recortada)
 }
 
 /// Menor e maior valor dos pontos sobre o eixo.

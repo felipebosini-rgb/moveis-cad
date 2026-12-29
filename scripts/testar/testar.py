@@ -68,6 +68,7 @@ SOZINHOS = {
     ("vista3d", "indireta_vista_gpu"), ("vista3d", "indireta_gpu"),
     ("cad2d", "exibicao_tempo"), ("cad2d", "indice_tempo"), ("cad2d", "revisao_pr18"),
     ("cad2d", "revisao_pr34_tempo"), ("cad2d", "vistas_capacidade_aberturas"),
+    ("cad2d", "cad2d"),  # biblioteca: tem o tempo de juntar_na_mesma_reta (cinco_mil_segmentos...)
     ("chapas", "revisao_motor"),
     ("croqui", "croqui"),
     ("editor", "ferragens_3d_geometria"), ("editor", "importacao"), ("editor", "leitura_de_modelo"),

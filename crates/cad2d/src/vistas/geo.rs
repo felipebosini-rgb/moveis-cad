@@ -231,7 +231,12 @@ pub(crate) fn contorno_da_uniao(
     let mut cortes: Vec<f64> = Vec::new();
     for (i, pol) in polis.iter().enumerate() {
         grade.candidatos(&pol.caixa, TOL, &mut vizinhos);
-        vizinhos.retain(|&j| j as usize != i);
+        // Vizinho cuja caixa não toca a deste polígono não corta nenhuma aresta e não cobre nenhum
+        // meio de pedaço: os dois laços abaixo já o pulam com este mesmo teste. Tirá-lo aqui antes da
+        // conta do custo deixa o resultado igual e o gasto só cai.
+        vizinhos.retain(|&j| {
+            j as usize != i && caixas_se_tocam(&pol.caixa, &polis[j as usize].caixa, TOL)
+        });
         let custo = (vizinhos
             .iter()
             .map(|&j| polis[j as usize].pts.len() as u64)
@@ -454,6 +459,123 @@ pub(crate) fn area_dos_lacos_de_fora(pedacos: &[Pedaco]) -> (f64, usize) {
         }
     }
     (total, abertos)
+}
+
+/// Folga, em mm, para juntar segmentos da mesma reta: os quatro pontos ficam a até essa distância
+/// da reta do resultado, e o vão entre eles, ao longo da reta, é de até essa distância.
+const FOLGA_DA_EMENDA: f64 = 0.002;
+
+/// Abaixo disso (mm), o segmento some depois de juntar.
+const MENOR_SEGMENTO: f64 = 0.003;
+
+fn caixa_do_segmento((a, b): (P, P)) -> [f64; 4] {
+    caixa_dos_pontos(&[a, b])
+}
+
+/// Tamanho da célula da grade: a mediana da maior dimensão das caixas, para uma peça de muitos
+/// lados curtos não cair toda numa célula só.
+fn celula_da_emenda(caixas: &[[f64; 4]]) -> f64 {
+    let mut dimensoes: Vec<f64> = caixas
+        .iter()
+        .map(|c| (c[2] - c[0]).max(c[3] - c[1]))
+        .collect();
+    dimensoes.sort_by(f64::total_cmp);
+    dimensoes.get(dimensoes.len() / 2).copied().unwrap_or(1.0)
+}
+
+/// Junta os segmentos de uma mesma peça que estão na mesma reta e se tocam ou se sobrepõem, em
+/// qualquer sentido. O arredondamento do µm parte uma reta em pedaços nas junções; aqui eles viram
+/// um. Dois lados vizinhos de um polígono (giro de poucos graus) nunca juntam: o ponto do vizinho
+/// fica longe da reta do outro. O resultado fica na posição do primeiro segmento do grupo, no
+/// sentido dele. Repete até não mudar; depois some o que tem menos de [`MENOR_SEGMENTO`].
+pub(crate) fn juntar_na_mesma_reta(segmentos: Vec<(P, P)>) -> Vec<(P, P)> {
+    let mut vivos: Vec<Option<(P, P)>> = segmentos.into_iter().map(Some).collect();
+    loop {
+        let idx: Vec<usize> = (0..vivos.len()).filter(|&i| vivos[i].is_some()).collect();
+        let caixas: Vec<[f64; 4]> = idx
+            .iter()
+            .filter_map(|&i| vivos[i].map(caixa_do_segmento))
+            .collect();
+        let grade = Grade::nova(&caixas, celula_da_emenda(&caixas));
+        let mut cand = Vec::new();
+        let mut mudou = false;
+        for &i in &idx {
+            let Some(a) = vivos[i] else { continue };
+            grade.candidatos(&caixa_do_segmento(a), FOLGA_DA_EMENDA, &mut cand);
+            for &k in &cand {
+                let j = idx[k as usize];
+                if j == i {
+                    continue;
+                }
+                // O primeiro do grupo (menor posição) fica; o outro sai da lista.
+                let (r, o) = if j < i { (j, i) } else { (i, j) };
+                let (Some(rep), Some(outro)) = (vivos[r], vivos[o]) else {
+                    continue;
+                };
+                if let Some(junto) = fundir(rep, outro) {
+                    vivos[r] = Some(junto);
+                    vivos[o] = None;
+                    mudou = true;
+                    if o == i {
+                        break;
+                    }
+                }
+            }
+        }
+        if !mudou {
+            break;
+        }
+    }
+    vivos
+        .into_iter()
+        .flatten()
+        .filter(|&s| dist(s.0, s.1) >= MENOR_SEGMENTO)
+        .collect()
+}
+
+/// O segmento que junta `rep` e `outro`, se os dois estão na mesma reta dentro da folga (ver
+/// [`juntar_na_mesma_reta`]). O sentido vem do `rep` (do `outro`, se o `rep` tem comprimento zero).
+fn fundir(rep: (P, P), outro: (P, P)) -> Option<(P, P)> {
+    let d = sub(rep.1, rep.0);
+    let d = if norma(d) > 0.0 {
+        d
+    } else {
+        sub(outro.1, outro.0)
+    };
+    let l = norma(d);
+    if !l.is_finite() || l <= 0.0 {
+        return None;
+    }
+    let u = mul(d, 1.0 / l);
+    let ao_longo = |p: P| dot(sub(p, rep.0), u);
+    let pontos = [rep.0, rep.1, outro.0, outro.1];
+    let ini = *pontos
+        .iter()
+        .min_by(|p, q| ao_longo(**p).total_cmp(&ao_longo(**q)))?;
+    let fim = *pontos
+        .iter()
+        .max_by(|p, q| ao_longo(**p).total_cmp(&ao_longo(**q)))?;
+    let v = sub(fim, ini);
+    let lf = norma(v);
+    if !lf.is_finite() || lf <= 0.0 {
+        return None;
+    }
+    let normal = (-v.1 / lf, v.0 / lf);
+    if pontos
+        .iter()
+        .any(|&p| dot(sub(p, ini), normal).abs() > FOLGA_DA_EMENDA)
+    {
+        return None;
+    }
+    let faixa = |s: (P, P)| {
+        (
+            ao_longo(s.0).min(ao_longo(s.1)),
+            ao_longo(s.0).max(ao_longo(s.1)),
+        )
+    };
+    let ((a0, a1), (b0, b1)) = (faixa(rep), faixa(outro));
+    let vao = (b0 - a1).max(a0 - b1).max(0.0);
+    (vao <= FOLGA_DA_EMENDA).then_some((ini, fim))
 }
 
 #[cfg(test)]
@@ -709,5 +831,126 @@ mod testes_do_contorno_externo {
     fn laco_aberto_nao_entra() {
         let pecas = vec![peca((0.0, 0.0), (5.0, 0.0)), peca((5.0, 0.0), (5.0, 5.0))];
         assert_eq!(area_dos_lacos_de_fora(&pecas), (0.0, 1));
+    }
+}
+
+#[cfg(test)]
+mod emenda_testes {
+    use super::*;
+
+    /// Ponto `k` de um círculo de raio `r` com `n` lados (ângulo k * 360 / n).
+    fn ponto_do_circulo(r: f64, k: usize, n: usize) -> P {
+        let t = (k as f64) * std::f64::consts::TAU / (n as f64);
+        (r * t.cos(), r * t.sin())
+    }
+
+    /// Os segmentos com as pontas em ordem (menor primeiro) e ordenados: compara conjuntos.
+    fn ordenados(mut v: Vec<(P, P)>) -> Vec<(P, P)> {
+        for s in &mut v {
+            if (s.0.0, s.0.1) > (s.1.0, s.1.1) {
+                *s = (s.1, s.0);
+            }
+        }
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    }
+
+    #[test]
+    fn desvio_de_um_micrometro_vira_um_segmento() {
+        let juntados = juntar_na_mesma_reta(vec![
+            ((0.0, 0.0), (5.0, 0.0)),
+            ((5.0, 0.001), (10.0, 0.001)),
+        ]);
+        assert_eq!(ordenados(juntados), vec![((0.0, 0.0), (10.0, 0.001))]);
+    }
+
+    #[test]
+    fn vao_de_centesimo_de_mm_nao_junta() {
+        let juntados =
+            juntar_na_mesma_reta(vec![((0.0, 0.0), (5.0, 0.0)), ((5.01, 0.0), (10.0, 0.0))]);
+        assert_eq!(juntados.len(), 2, "{juntados:?}");
+    }
+
+    #[test]
+    fn lados_vizinhos_do_disco_nao_juntam() {
+        // Dois lados de um círculo de 216 lados (raio 400 mm): giram 1,67 grau entre si.
+        let (p0, p1, p2) = (
+            ponto_do_circulo(400.0, 0, 216),
+            ponto_do_circulo(400.0, 1, 216),
+            ponto_do_circulo(400.0, 2, 216),
+        );
+        let juntados = juntar_na_mesma_reta(vec![(p0, p1), (p1, p2)]);
+        assert_eq!(juntados.len(), 2, "{juntados:?}");
+    }
+
+    #[test]
+    fn anel_de_216_lados_fica_com_216() {
+        let lados: Vec<(P, P)> = (0..216)
+            .map(|k| {
+                (
+                    ponto_do_circulo(400.0, k, 216),
+                    ponto_do_circulo(400.0, (k + 1) % 216, 216),
+                )
+            })
+            .collect();
+        assert_eq!(juntar_na_mesma_reta(lados).len(), 216);
+    }
+
+    #[test]
+    fn ordem_trocada_da_o_mesmo_conjunto() {
+        let a = ((0.0, 0.0), (3.0, 0.0));
+        let b = ((3.0, 0.0), (6.0, 0.0));
+        let c = ((7.0, 0.0), (9.0, 0.0));
+        let ida = ordenados(juntar_na_mesma_reta(vec![a, b, c]));
+        let volta = ordenados(juntar_na_mesma_reta(vec![c, b, a]));
+        assert_eq!(ida, volta);
+        assert_eq!(
+            ida,
+            vec![((0.0, 0.0), (6.0, 0.0)), ((7.0, 0.0), (9.0, 0.0))]
+        );
+    }
+
+    #[test]
+    fn sobreposicao_junta_no_tamanho_do_todo() {
+        let juntados =
+            juntar_na_mesma_reta(vec![((0.0, 0.0), (6.0, 0.0)), ((4.0, 0.0), (10.0, 0.0))]);
+        assert_eq!(juntados, vec![((0.0, 0.0), (10.0, 0.0))]);
+    }
+
+    #[test]
+    fn sentido_oposto_junta_e_segue_o_primeiro() {
+        let a = juntar_na_mesma_reta(vec![((0.0, 0.0), (5.0, 0.0)), ((10.0, 0.0), (5.0, 0.0))]);
+        assert_eq!(a, vec![((0.0, 0.0), (10.0, 0.0))]);
+        let b = juntar_na_mesma_reta(vec![((5.0, 0.0), (0.0, 0.0)), ((5.0, 0.0), (10.0, 0.0))]);
+        assert_eq!(b, vec![((10.0, 0.0), (0.0, 0.0))]);
+    }
+
+    #[test]
+    fn pedaco_de_menos_de_3_micrometros_some() {
+        assert!(juntar_na_mesma_reta(vec![((0.0, 0.0), (0.002, 0.0))]).is_empty());
+        assert_eq!(
+            juntar_na_mesma_reta(vec![((0.0, 0.0), (0.004, 0.0))]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn cinco_mil_segmentos_em_menos_de_um_segundo() {
+        // 5.000 pedaços encostados numa reta viram um; 5.000 com vão de 0,1 mm não juntam.
+        let encostados: Vec<(P, P)> = (0..5000_u32)
+            .map(|k| ((f64::from(k), 0.0), (f64::from(k + 1), 0.0)))
+            .collect();
+        let inicio = std::time::Instant::now();
+        let juntados = juntar_na_mesma_reta(encostados);
+        assert!(inicio.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(juntados, vec![((0.0, 0.0), (5000.0, 0.0))]);
+
+        let com_vao: Vec<(P, P)> = (0..5000_u32)
+            .map(|k| ((f64::from(k), 0.0), (f64::from(k) + 0.9, 0.0)))
+            .collect();
+        let inicio = std::time::Instant::now();
+        let separados = juntar_na_mesma_reta(com_vao);
+        assert!(inicio.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(separados.len(), 5000);
     }
 }

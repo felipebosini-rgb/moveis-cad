@@ -287,7 +287,9 @@ fn cortes_do_gcode(texto: &str) -> Vec<(f64, f64, f64)> {
 
 /// Prova 1: a fresa de 6 mm, no fundo do contorno da peça A, passa a 403 mm do centro (raio 400
 /// mais os 3 mm da fresa), com tolerância de 0,06 mm. A aproximação e a saída do contorno ficam
-/// fora dessa conta: são os pontos antes do primeiro e depois do último ponto a 403 mm.
+/// fora dessa conta: são os pontos antes do primeiro e depois do último ponto a 403 mm. O furo de
+/// 100 mm tem o centro da fresa a 47 mm (raio 50 menos os 3 mm), com a mesma tolerância e pelo
+/// menos 72 pontos no fundo (o furo tem 72 lados).
 #[test]
 fn trajetorias_do_projeto_da_peca_a_passam_a_403_mm() {
     let t = trajetoria(&peca_a());
@@ -304,6 +306,16 @@ fn trajetorias_do_projeto_da_peca_a_passam_a_403_mm() {
         "um contorno: os recortes de canto são parte da linha"
     );
     conferir_raio(&pontos_no_fundo(contornos[0]), c, 403.0, 0.06);
+    let furos: Vec<&Operacao> = operacoes(&t)
+        .into_iter()
+        .filter(|o| o.tipo == TipoDeOperacao::Recorte)
+        .collect();
+    assert_eq!(furos.len(), 1, "um recorte interno: o furo de 100 mm");
+    let (no_raio, _, _) = conferir_raio(&pontos_no_fundo(furos[0]), c, 47.0, 0.06);
+    assert!(
+        no_raio >= 72,
+        "o furo tem 72 lados: {no_raio} pontos a 47 mm no fundo"
+    );
 }
 
 /// Prova 2: o simulador da peça A, com todas as operações da chapa e a fresa do cadastro de cada

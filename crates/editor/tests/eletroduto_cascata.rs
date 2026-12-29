@@ -151,7 +151,8 @@ fn painel(
     altura: Option<f64>,
     circuito: &str,
 ) -> PropriedadesDoPonto {
-    let posicao = match s.projeto().pontos().obter(id).unwrap().apoio {
+    let gravado = s.projeto().pontos().obter(id).unwrap();
+    let posicao = match gravado.apoio {
         ApoioDoPonto::Parede { posicao, .. } => posicao,
         _ => panic!("o ponto devia estar na parede"),
     };
@@ -161,6 +162,8 @@ fn painel(
         altura,
         circuito: circuito.to_owned(),
         observacao: String::new(),
+        potencia_w: gravado.potencia_w,
+        comandos: gravado.comandos.clone(),
     }
 }
 

@@ -287,6 +287,8 @@ impl Planta {
         };
         uuids
             .iter()
+            // O eletroduto e outros objetos sem `ObjetoDoModelo` não são selecionáveis: não entram.
+            .filter(|u| item_do_modelo(mundo.projeto, **u).is_some())
             .filter_map(|u| v.objetos.entidades.get(u))
             .flat_map(|es| es.iter().copied())
             .collect()

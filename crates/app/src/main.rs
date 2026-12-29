@@ -76,6 +76,8 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+#[cfg(test)]
+mod instalacoes_ui_teste;
 #[cfg(feature = "rvt")]
 mod leitura_rvt;
 mod maquina_ui;
@@ -2450,6 +2452,22 @@ fn main() {
         }
         e.planta
             .escolher_tipo_do_ponto(&mut e.projeto.sessao, indice);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_escolher_instalacao, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta.escolher_instalacao(&mut e.projeto.sessao, indice);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_escolher_tecla_comanda, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta
+            .escolher_tecla_da_comanda(&mut e.projeto.sessao, indice);
+        planta_ui::regravar_tecla_da_comanda(&app, &e.projeto.sessao);
         depois_da_planta(&app, e);
     });
     ligar!(on_planta_ponto_editar_altura, |app, e, texto| {

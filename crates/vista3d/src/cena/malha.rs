@@ -555,8 +555,8 @@ impl MalhaMundo {
         }
     }
 
-    /// Malha de uma chapa **com chanfro** (canto diagonal), por partes poligonais `poligonos` (convexas
-    /// e anti-horárias, em µm no sistema local da chapa, como
+    /// Malha de uma chapa **com contorno qualquer** (canto diagonal, L, furo, disco), por partes
+    /// poligonais `poligonos` (convexas e anti-horárias, em µm no sistema local da chapa, como
     /// [`modelo::Chapa::partes_poligonais`]). Cada parte dá a face de cima e a de baixo (leque sobre
     /// a parte, que é convexa). As faces laterais são os trechos do contorno do conjunto, com a
     /// normal para fora da matéria.

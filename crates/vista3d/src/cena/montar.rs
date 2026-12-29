@@ -136,16 +136,17 @@ impl CenaVista {
             let com_recortes = !partes_medidas.is_empty() && partes_medidas != [inteira];
             let partes: Vec<[f64; 4]> = partes_medidas.iter().map(|p| p.map(|m| m.mm())).collect();
             let eixo_do_veio = EixoLocal::do_veio(chapa.veio);
-            // Com chanfro (canto diagonal), as partes poligonais: a chapa sai com a forma real, e a
-            // fita das faces laterais vem dos lados do contorno. Sem chanfro, o caminho de sempre.
+            // Com contorno que não é retângulo (canto diagonal, L, furo, disco), as partes poligonais:
+            // a chapa sai com a forma real, e a fita das faces laterais vem dos lados do contorno. Se
+            // todas as partes são retângulos, o caminho de sempre.
             let poligonos = if tem_recorte {
                 chapa.partes_poligonais()
             } else {
                 Vec::new()
             };
-            let com_chanfro =
+            let com_contorno =
                 !poligonos.is_empty() && poligonos != retangulos_como_poligonos(&partes_medidas);
-            let (malha, lados_do_chanfro) = if com_chanfro {
+            let (malha, lados_do_contorno) = if com_contorno {
                 let poligonos_um: Vec<Vec<[i64; 2]>> = poligonos
                     .iter()
                     .map(|p| {
@@ -167,11 +168,11 @@ impl CenaVista {
                 )
             };
             let mut malha = malha.com_aparencia(aparencia);
-            if com_chanfro {
+            if com_contorno {
                 // Cada lado do contorno: a fita da borda da chapa, se está sobre uma borda; senão, a
                 // fita do recorte (a aresta de recorte com fita que contém o lado).
                 let arestas_do_recorte = chapa.arestas_de_recorte();
-                for lado in &lados_do_chanfro {
+                for lado in &lados_do_contorno {
                     let fita = match lado.borda {
                         Some(borda) => chapa.fitas.obter(borda),
                         None => arestas_do_recorte

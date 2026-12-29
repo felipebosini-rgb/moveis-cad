@@ -419,7 +419,9 @@ fn cruz_um(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 {
         - (i128::from(b[1]) - ay) * (i128::from(c[0]) - ax)
 }
 
-/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato).
+/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato). Só os testes usam: a junção de partes
+/// usa [`sobre_o_trecho_com_folga`].
+#[cfg(test)]
 pub(super) fn sobre_o_trecho(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
     if cruz_um(a, b, v) != 0 {
         return false;
@@ -456,8 +458,9 @@ pub(super) fn sobre_o_trecho_com_folga(v: [i64; 2], a: [i64; 2], b: [i64; 2]) ->
     (t as f64) >= -folga && (t as f64) <= quadrado as f64 + folga
 }
 
-/// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas,
-/// inseridos na ordem da aresta: a junção fica com os mesmos vértices dos dois lados.
+/// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas
+/// (com a folga de 2 µm de [`sobre_o_trecho_com_folga`]), inseridos na ordem da aresta: a junção
+/// fica com os mesmos vértices dos dois lados. Entra o próprio ponto da vizinha, não a projeção.
 pub(super) fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> Vec<[i64; 2]> {
     let p = &poligonos[i];
     let n = p.len();
@@ -470,7 +473,7 @@ pub(super) fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> 
             .enumerate()
             .filter(|(j, _)| *j != i)
             .flat_map(|(_, q)| q.iter().copied())
-            .filter(|v| *v != a && *v != b && sobre_o_trecho(*v, a, b))
+            .filter(|v| *v != a && *v != b && sobre_o_trecho_com_folga(*v, a, b))
             .collect();
         // Na ordem de a para b (produto escalar com `b - a`).
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -522,17 +525,40 @@ pub(super) fn borda_do_trecho(
     None
 }
 
-/// As pontas de cada trecho do contorno onde o contorno vira: os vértices que não ficam no meio de
-/// um trecho reto (dois trechos colineares opostos). Ordenados.
+/// Giro mínimo, em graus, para um vértice do contorno ser quina (ganhar linha vertical). Abaixo
+/// disso o vértice é só um ponto de uma curva: cada vértice de um disco de 216 lados gira 1,67 grau.
+const GIRO_MINIMO_DA_QUINA_GRAUS: f64 = 10.0;
+
+/// O giro, em radianos (de 0 a π), do contorno no vértice `p` entre os vizinhos `a` e `b`: o ângulo
+/// entre a direção de chegada e a de saída, por `atan2(|cruz|, escalar)`. Não depende da ordem de
+/// `a` e `b`.
+fn giro_no_vertice(a: [i64; 2], p: [i64; 2], b: [i64; 2]) -> f64 {
+    let (ux, uy) = (
+        i128::from(p[0]) - i128::from(a[0]),
+        i128::from(p[1]) - i128::from(a[1]),
+    );
+    let (vx, vy) = (
+        i128::from(b[0]) - i128::from(p[0]),
+        i128::from(b[1]) - i128::from(p[1]),
+    );
+    let cruz = ux * vy - uy * vx;
+    let escalar = ux * vx + uy * vy;
+    (cruz.unsigned_abs() as f64).atan2(escalar as f64)
+}
+
+/// As pontas de cada trecho do contorno onde o contorno vira: os vértices em que o giro é de
+/// [`GIRO_MINIMO_DA_QUINA_GRAUS`] ou mais. Um vértice com mais de dois vizinhos sempre é quina.
+/// Ordenados.
 pub(super) fn quinas_do_contorno(contorno: &[([i64; 2], [i64; 2], [f64; 2])]) -> Vec<[i64; 2]> {
     let mut vizinhos: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
     for (a, b, _) in contorno {
         vizinhos.entry(*a).or_default().push(*b);
         vizinhos.entry(*b).or_default().push(*a);
     }
+    let limite = GIRO_MINIMO_DA_QUINA_GRAUS.to_radians();
     let mut quinas: Vec<[i64; 2]> = vizinhos
         .into_iter()
-        .filter(|(p, v)| !(v.len() == 2 && cruz_um(*p, v[0], v[1]) == 0))
+        .filter(|(p, v)| v.len() != 2 || giro_no_vertice(v[0], *p, v[1]) >= limite)
         .map(|(p, _)| p)
         .collect();
     quinas.sort_unstable();

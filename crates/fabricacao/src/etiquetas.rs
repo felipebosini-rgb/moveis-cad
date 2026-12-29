@@ -65,7 +65,7 @@
 
 use std::collections::HashMap;
 
-use modelo::{Borda, Face, Usinagem, Veio};
+use modelo::{Borda, Face, Usinagem, Veio, linhas_da_regiao};
 
 use crate::code128;
 use crate::dxf::dxf_da_peca;
@@ -454,6 +454,26 @@ fn texto_da_bancada(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Option<String>
     (!partes.is_empty()).then(|| format!("Bancada: {}", partes.join(", ")))
 }
 
+/// As linhas de bancada: "Bancada: ..." se a peça tem operação de bancada (essencial). O recorte
+/// não entra na bancada (o `planejar` manda todo recorte ao DXF), então a linha "Com recorte: ver
+/// desenho" é a de `linha_do_recorte`, opcional.
+fn linhas_de_bancada_e_recorte(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Vec<LinhaDeTexto> {
+    let mut linhas = Vec::new();
+    if let Some(bancada) = texto_da_bancada(peca, ctx) {
+        linhas.push(LinhaDeTexto::essencial(bancada, Fonte::Normal, 1.0));
+    }
+    if peca.tem_recorte() {
+        // Importância 4: acima do nome da peça (3) e das demais opcionais, então é a última a sair.
+        linhas.push(LinhaDeTexto::opcional(
+            "Com recorte: ver desenho".to_owned(),
+            Fonte::Normal,
+            1.0,
+            4,
+        ));
+    }
+    linhas
+}
+
 /// As usinagens que o perfil manda para a bancada (a mesma decisão do DXF e do `FB006`).
 fn usinagens_de_bancada<'a>(ctx: &Contexto<'_>, peca: &'a PecaFabricacao) -> Vec<&'a Usinagem> {
     planejar(ctx.perfil, peca)
@@ -660,9 +680,7 @@ fn desenhar_etiqueta(
             1.0,
         ));
     }
-    if let Some(bancada) = texto_da_bancada(peca, ctx) {
-        linhas.push(LinhaDeTexto::essencial(bancada, Fonte::Normal, 1.0));
-    }
+    linhas.extend(linhas_de_bancada_e_recorte(peca, ctx));
     let tem_furo = furos(peca).next().is_some();
     let furo_de_bancada = usinagens_de_bancada(ctx, peca)
         .iter()
@@ -765,22 +783,11 @@ fn desenhar_croqui(t: &mut Tela<'_>, area: &Area, peca: &PecaFabricacao, ctx: &C
     // esquerda) para a etiqueta (y para baixo).
     let ponto = |x: f64, y: f64| (rx + x * escala, ry + rh - y * escala);
 
-    t.pagina.largura_do_traco(0.4);
-    t.retangulo(rx, ry, rw, rh);
-
-    // Fita: traço grosso na borda.
-    t.pagina.largura_do_traco(2.0);
-    for (borda, a, b) in [
-        (Borda::C1, (0.0, 0.0), (comp, 0.0)),
-        (Borda::C2, (0.0, larg), (comp, larg)),
-        (Borda::L1, (0.0, 0.0), (0.0, larg)),
-        (Borda::L2, (comp, 0.0), (comp, larg)),
-    ] {
-        if peca.fitas.obter(borda).is_some() {
-            t.linha(ponto(a.0, a.1), ponto(b.0, b.1));
-        }
+    if peca.tem_recorte() {
+        desenhar_contorno_com_recorte(t, peca, (rx, ry, rw, rh, escala));
+    } else {
+        desenhar_chapa_inteira(t, peca, (rx, ry, rw, rh), &ponto);
     }
-    t.pagina.largura_do_traco(0.4);
 
     // Veio: seta de duas pontas no meio da peça.
     let (cx, cy) = (comp / 2.0, larg / 2.0);
@@ -831,6 +838,104 @@ fn desenhar_croqui(t: &mut Tela<'_>, area: &Area, peca: &PecaFabricacao, ctx: &C
             }
         }
     }
+}
+
+/// O croqui de peça sem recorte: o retângulo da chapa de corte, com a fita grossa em cada borda que
+/// leva fita. `quadro` é (x, y, largura, altura) do retângulo no desenho, em mm.
+fn desenhar_chapa_inteira(
+    t: &mut Tela<'_>,
+    peca: &PecaFabricacao,
+    quadro: (f64, f64, f64, f64),
+    ponto: &dyn Fn(f64, f64) -> (f64, f64),
+) {
+    let (comp, larg) = (peca.comprimento_corte.mm(), peca.largura_corte.mm());
+    let (rx, ry, rw, rh) = quadro;
+    t.pagina.largura_do_traco(0.4);
+    t.retangulo(rx, ry, rw, rh);
+
+    // Fita: traço grosso na borda.
+    t.pagina.largura_do_traco(2.0);
+    for (borda, a, b) in [
+        (Borda::C1, (0.0, 0.0), (comp, 0.0)),
+        (Borda::C2, (0.0, larg), (comp, larg)),
+        (Borda::L1, (0.0, 0.0), (0.0, larg)),
+        (Borda::L2, (comp, 0.0), (comp, larg)),
+    ] {
+        if peca.fitas.obter(borda).is_some() {
+            t.linha(ponto(a.0, a.1), ponto(b.0, b.1));
+        }
+    }
+    t.pagina.largura_do_traco(0.4);
+}
+
+/// O croqui de peça com recorte: por trás, a chapa de corte em traço fino (0,15); por cima, o
+/// contorno da peça, que é a chapa menos os recortes (`linhas_da_regiao`), em traço 0,4. A fita
+/// grossa sai só no trecho da borda que continua na peça, não na borda inteira. `quadro` é
+/// (x, y, largura, altura, escala) do retângulo da chapa no desenho.
+fn desenhar_contorno_com_recorte(
+    t: &mut Tela<'_>,
+    peca: &PecaFabricacao,
+    quadro: (f64, f64, f64, f64, f64),
+) {
+    let (rx, ry, rw, rh, escala) = quadro;
+    // Os recortes e a chapa vêm em µm inteiros; o desenho em mm, com y para baixo.
+    let (cw, ch) = (
+        i64::from(peca.comprimento_corte.um()),
+        i64::from(peca.largura_corte.um()),
+    );
+    let ponto = |x: f64, y: f64| (rx + x * escala, ry + rh - y * escala);
+    t.pagina.largura_do_traco(0.15);
+    t.retangulo(rx, ry, rw, rh);
+
+    let mut contornos: Vec<Vec<[i64; 2]>> = vec![vec![[0, 0], [cw, 0], [cw, ch], [0, ch]]];
+    for u in &peca.usinagens {
+        let Usinagem::Recorte { contorno, .. } = u else {
+            continue;
+        };
+        if contorno.len() >= 3 {
+            contornos.push(
+                contorno
+                    .iter()
+                    .map(|p| [i64::from(p.x.um()), i64::from(p.y.um())])
+                    .collect(),
+            );
+        }
+    }
+    let dentro = |d: &[bool]| d[0] && !d[1..].iter().any(|&x| x);
+    let um_em_mm = |v: i64| v as f64 / 1000.0;
+    t.pagina.largura_do_traco(0.4);
+    for (a, b) in linhas_da_regiao(&contornos, dentro) {
+        let com_fita =
+            borda_do_trecho(a, b, cw, ch).is_some_and(|borda| peca.fitas.obter(borda).is_some());
+        t.pagina.largura_do_traco(if com_fita { 2.0 } else { 0.4 });
+        t.linha(
+            ponto(um_em_mm(a[0]), um_em_mm(a[1])),
+            ponto(um_em_mm(b[0]), um_em_mm(b[1])),
+        );
+    }
+    t.pagina.largura_do_traco(0.4);
+}
+
+/// A borda da chapa de corte em que um trecho (µm) fica sobre a aresta, se ficar: a da base (`C1`,
+/// y = 0), a do topo (`C2`), a da esquerda (`L1`, x = 0) e a da direita (`L2`).
+fn borda_do_trecho(a: [i64; 2], b: [i64; 2], cw: i64, ch: i64) -> Option<Borda> {
+    if a[0] == b[0] {
+        if a[0] == 0 {
+            return Some(Borda::L1);
+        }
+        if a[0] == cw {
+            return Some(Borda::L2);
+        }
+    }
+    if a[1] == b[1] {
+        if a[1] == 0 {
+            return Some(Borda::C1);
+        }
+        if a[1] == ch {
+            return Some(Borda::C2);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

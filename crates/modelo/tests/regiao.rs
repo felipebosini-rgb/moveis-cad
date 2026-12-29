@@ -3,7 +3,7 @@
 //!
 //! As áreas são conferidas em dobro (fórmula de Gauss em `i128`), para dar exato sem decimal.
 
-use modelo::{contorno_simples, partes_da_regiao, tem_area_comum};
+use modelo::{contorno_simples, linhas_da_regiao, partes_da_regiao, tem_area_comum};
 use std::f64::consts::PI;
 
 type Pt = [i64; 2];
@@ -462,4 +462,134 @@ fn contorno_simples_aceita_triangulo_e_l_e_recusa_gravata_pico_e_reta() {
     ]));
     // Menos de três pontos distintos.
     assert!(!contorno_simples(&[[0, 0], [0, 0], [1000, 0]]));
+}
+
+/// A chapa de 800 mm e os quatro recortes de canto (quarto de círculo de 400 mm, 54 lados cada).
+/// Contorno 0 é a chapa; 1 a 4 são os recortes. A peça é a chapa menos os recortes.
+fn chapa_com_quatro_cantos() -> Vec<Vec<Pt>> {
+    let r = 400_000.0;
+    let canto = |cx: f64, cy: f64, ini: f64, fim: f64| {
+        let mut p = vec![[cx as i64, cy as i64]];
+        p.extend(arco(cx, cy, r, ini, fim, 54));
+        p
+    };
+    vec![
+        quadrado(0, 0, 800_000, 800_000),
+        canto(0.0, 0.0, 0.0, 90.0),
+        canto(800_000.0, 0.0, 180.0, 90.0),
+        canto(800_000.0, 800_000.0, 270.0, 180.0),
+        canto(0.0, 800_000.0, 0.0, -90.0),
+    ]
+}
+
+/// A peça é dentro da chapa e fora de todos os recortes (contorno 0 é a chapa).
+fn dentro_sem_recortes(d: &[bool]) -> bool {
+    d[0] && !d[1..].iter().any(|&x| x)
+}
+
+#[test]
+fn linhas_quadrado_sem_recorte_sao_4() {
+    let linhas = linhas_da_regiao(&[quadrado(0, 0, 800_000, 800_000)], |d| d[0]);
+    assert_eq!(linhas.len(), 4);
+}
+
+#[test]
+fn linhas_disco_de_216_lados_pelos_quatro_cantos_sao_216() {
+    let linhas = linhas_da_regiao(&chapa_com_quatro_cantos(), dentro_sem_recortes);
+    assert_eq!(linhas.len(), 216);
+    // Todo trecho é corda de um dos quatro arcos de 400 mm: o meio dele fica a ~400 mm de um canto.
+    let cantos = [
+        (0.0, 0.0),
+        (800_000.0, 0.0),
+        (800_000.0, 800_000.0),
+        (0.0, 800_000.0),
+    ];
+    assert!(linhas.iter().all(|&(p, q)| {
+        let m = ((p[0] + q[0]) as f64 / 2.0, (p[1] + q[1]) as f64 / 2.0);
+        cantos.iter().any(|c| {
+            let d = ((m.0 - c.0).powi(2) + (m.1 - c.1).powi(2)).sqrt();
+            (399_000.0..=401_000.0).contains(&d)
+        })
+    }));
+}
+
+#[test]
+fn linhas_disco_com_furo_de_72_lados_sao_288() {
+    let mut contornos = chapa_com_quatro_cantos();
+    // Furo de 100 mm no centro (o contorno fecha no próprio ponto de partida).
+    contornos.push(arco(400_000.0, 400_000.0, 100_000.0, 0.0, 360.0, 72));
+    let linhas = linhas_da_regiao(&contornos, dentro_sem_recortes);
+    assert_eq!(linhas.len(), 288);
+}
+
+#[test]
+fn linhas_l_por_retangulo_no_canto_sao_6() {
+    let contornos = [
+        quadrado(0, 0, 800_000, 800_000),
+        quadrado(0, 0, 400_000, 400_000),
+    ];
+    let linhas = linhas_da_regiao(&contornos, |d| d[0] && !d[1]);
+    assert_eq!(linhas.len(), 6);
+    // O canto de dentro do L: a aresta vertical de x = 400 mm, de y = 0 a 400 mm.
+    assert!(linhas.contains(&([400_000, 0], [400_000, 400_000])));
+}
+
+#[test]
+fn linhas_losango_dentro_da_chapa_sao_8() {
+    let losango = vec![
+        [400_000, 100_000],
+        [700_000, 400_000],
+        [400_000, 700_000],
+        [100_000, 400_000],
+    ];
+    let contornos = [quadrado(0, 0, 800_000, 800_000), losango];
+    let linhas = linhas_da_regiao(&contornos, |d| d[0] && !d[1]);
+    assert_eq!(linhas.len(), 8);
+}
+
+#[test]
+fn linhas_recorte_que_passa_da_chapa_so_conta_o_que_fica_dentro() {
+    // O recorte de 600 a 1000 mm sai da chapa de 800 mm: as arestas fora dela não contam.
+    let contornos = [
+        quadrado(0, 0, 800_000, 800_000),
+        quadrado(600_000, 600_000, 1_000_000, 1_000_000),
+    ];
+    let linhas = linhas_da_regiao(&contornos, |d| d[0] && !d[1]);
+    // Chapa: 4 trechos (base, esquerda, direita abaixo de y = 600, topo à esquerda de x = 600).
+    // Recorte: 2 trechos dentro da chapa (a aresta de y = 600 de x = 600 a 800, e a de x = 600 de y = 600 a 800).
+    assert_eq!(linhas.len(), 6);
+    assert!(
+        linhas.iter().all(|&(p, q)| p[0] <= 800_000
+            && q[0] <= 800_000
+            && p[1] <= 800_000
+            && q[1] <= 800_000)
+    );
+}
+
+#[test]
+fn linhas_dois_recortes_que_se_encostam_perdem_a_aresta_comum() {
+    // A e B dividem a aresta x = 400 mm, de y = 100 a 400 mm: ela some; sobram 4 + 3 + 3.
+    let contornos = [
+        quadrado(0, 0, 800_000, 800_000),
+        quadrado(100_000, 100_000, 400_000, 400_000),
+        quadrado(400_000, 100_000, 700_000, 400_000),
+    ];
+    let linhas = linhas_da_regiao(&contornos, |d| d[0] && !d[1] && !d[2]);
+    assert_eq!(linhas.len(), 10);
+    assert!(!linhas.contains(&([400_000, 100_000], [400_000, 400_000])));
+}
+
+#[test]
+fn linhas_trecho_repetido_sai_uma_vez() {
+    // O mesmo recorte duas vezes: as quatro arestas dele saem uma vez cada, não duas.
+    let a = quadrado(100_000, 100_000, 400_000, 400_000);
+    let contornos = [quadrado(0, 0, 800_000, 800_000), a.clone(), a];
+    let linhas = linhas_da_regiao(&contornos, |d| d[0] && !d[1] && !d[2]);
+    assert_eq!(linhas.len(), 8);
+}
+
+#[test]
+fn linhas_sem_nada_dentro_ou_sem_contorno_sao_vazias() {
+    assert!(linhas_da_regiao(&[quadrado(0, 0, 800_000, 800_000)], |_| false).is_empty());
+    assert!(linhas_da_regiao(&[], |_| true).is_empty());
 }

@@ -5,9 +5,12 @@
 //! A conta é em 3D no sistema local da chapa, em micrômetros inteiros:
 //!
 //! - **Rasgo**: caixa (retângulo do rasgo na face × profundidade).
-//! - **Rebaixo e recorte**: caixa envolvente do contorno × profundidade (o recorte atravessa a
-//!   peça). Num contorno côncavo (em "L") a caixa envolvente é maior que o rebaixo: pode
-//!   acusar um furo que cai no canto vazio do "L". É o único falso alarme conhecido.
+//! - **Recorte de contorno simples**: prisma, o próprio contorno × a espessura toda (o recorte
+//!   atravessa a peça). Exato. Recorte retangular alinhado aos eixos segue como caixa, e recorte
+//!   de contorno que não é simples também fica com a caixa envolvente, como antes.
+//! - **Rebaixo**: caixa envolvente do contorno × profundidade. Num contorno côncavo (em "L") a
+//!   caixa envolvente é maior que o rebaixo: pode acusar um furo que cai no canto vazio do "L".
+//!   É o único falso alarme conhecido.
 //! - **Furo**: cilindro de eixo na direção do furo, da face até a profundidade (ou a peça
 //!   inteira, se passante), cortado pela peça.
 //!
@@ -16,13 +19,29 @@
 //! eixo: exato. Dois cilindros de eixos perpendiculares (furo de face contra furo de borda):
 //! exato, pela conta de [`cilindros_ortogonais`].
 //!
+//! Prisma (recorte de contorno simples) contra caixa, cilindro ou outro prisma: exato. No plano
+//! do contorno a conta é [`modelo::tem_area_comum`], e em z o intervalo comum precisa ser
+//! positivo. Antes de qualquer conta, o teste rápido das caixas envolventes.
+//!
 //! **Encostar não é sobrepor**: volume comum zero não é achado.
+//!
+//! Dois limites aceitos (decisão do gerente, 29/12/2026):
+//!
+//! - [`modelo::tem_area_comum`] conta como nenhuma a sobreposição de 2 µm ou menos, em largura
+//!   ou em altura, nos contornos. Sobreposição menor que isso não vira achado.
+//! - Furo de borda (eixo x ou y): o prisma atravessa a espessura toda, então basta a sombra do
+//!   cilindro no plano do contorno, o retângulo [de, até] × [centro ± raio]. Isso supõe o
+//!   centro do furo dentro da espessura. Furo com o centro fora dela não é furo da peça: é o
+//!   CH002.
 //!
 //! **Usinagens da mesma ferragem não contam entre si** (a haste do minifix, pela borda,
 //! encontra o tambor, de propósito). Usinagens de ferragens diferentes, ou de uma ferragem e
 //! da receita ou do usuário, contam.
 
-use modelo::{Chapa, Dimensoes, Face, Id, OrigemUsinagem, RefObjeto, Usinagem};
+use modelo::{
+    Chapa, Dimensoes, Face, Id, OrigemUsinagem, RefObjeto, Usinagem, contorno_simples,
+    tem_area_comum,
+};
 
 use super::achado::Codigo;
 use super::formas::{medida, metade_para_baixo, metade_para_cima, profundidade_efetiva, retangulo};
@@ -31,7 +50,7 @@ use super::texto::{descrever_usinagem, rotulo};
 use super::vista::{Conferencia, Vista, chapa_com_medidas_validas, objetos_da_usinagem};
 
 /// Um sólido no sistema local da chapa, em micrômetros.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Solido {
     Caixa {
         min: [i64; 3],
@@ -42,6 +61,12 @@ enum Solido {
         /// Centro no plano perpendicular ao eixo (a coordenada do eixo não é usada).
         centro: [i64; 3],
         diametro: i64,
+        de: i64,
+        ate: i64,
+    },
+    /// Recorte de contorno simples: o polígono no plano `x`, `y` da chapa, de `de` a `ate` em z.
+    Prisma {
+        contorno: Vec<[i64; 2]>,
         de: i64,
         ate: i64,
     },
@@ -156,19 +181,97 @@ fn solido(u: &Usinagem, d: Dimensoes) -> Option<Solido> {
                 *min.get_mut(i)? = va.min(vb);
                 *max.get_mut(i)? = va.max(vb);
             }
+            if let Usinagem::Recorte { contorno, .. } = u {
+                // O recorte fica na face principal: `x` e `y` são os da chapa, e a espessura toda
+                // é o intervalo em z (`min[2]` a `max[2]`).
+                let pontos: Vec<[i64; 2]> = contorno
+                    .iter()
+                    .map(|p| [i64::from(p.x.um()), i64::from(p.y.um())])
+                    .collect();
+                if contorno_simples(&pontos) && !retangulo_alinhado(&pontos) {
+                    return Some(Solido::Prisma {
+                        contorno: pontos,
+                        de: min[2],
+                        ate: max[2],
+                    });
+                }
+            }
             Some(Solido::Caixa { min, max })
         }
     }
 }
 
+/// Se o contorno é um retângulo alinhado aos eixos: quatro pontos distintos, cada um num canto
+/// da caixa envolvente. Esse caso segue como caixa, como antes.
+fn retangulo_alinhado(p: &[[i64; 2]]) -> bool {
+    let mut distintos = p.to_vec();
+    distintos.sort_unstable();
+    distintos.dedup();
+    if distintos.len() != 4 {
+        return false;
+    }
+    let (lo, hi) = caixa_do_contorno(p);
+    distintos
+        .iter()
+        .all(|q| (q[0] == lo[0] || q[0] == hi[0]) && (q[1] == lo[1] || q[1] == hi[1]))
+}
+
 /// A caixa (em micrômetros, no sistema local da chapa) de um rasgo, rebaixo ou recorte; `None`
-/// para furo ou contorno vazio.
+/// para furo ou contorno vazio. Para o prisma, é a caixa envolvente do contorno com a espessura.
 pub(super) fn caixa_local(u: &Usinagem, d: Dimensoes) -> Option<([i64; 3], [i64; 3])> {
     match (u, solido(u, d)?) {
-        (Usinagem::Furo { .. }, _) => None,
-        (_, Solido::Caixa { min, max }) => Some((min, max)),
-        (_, Solido::Cilindro { .. }) => None,
+        (Usinagem::Furo { .. }, _) | (_, Solido::Cilindro { .. }) => None,
+        (_, s) => Some(envolvente(&s)),
     }
+}
+
+/// Caixa envolvente do sólido, em micrômetros. O cilindro usa o raio arredondado para cima: a
+/// caixa nunca fica menor que o sólido, então serve de teste rápido.
+fn envolvente(s: &Solido) -> ([i64; 3], [i64; 3]) {
+    match s {
+        Solido::Caixa { min, max } => (*min, *max),
+        Solido::Prisma { contorno, de, ate } => {
+            let (lo, hi) = caixa_do_contorno(contorno);
+            ([lo[0], lo[1], *de], [hi[0], hi[1], *ate])
+        }
+        Solido::Cilindro {
+            eixo,
+            centro,
+            diametro,
+            de,
+            ate,
+        } => {
+            let raio = diametro.saturating_add(1) / 2;
+            let lo: [i64; 3] = std::array::from_fn(|i| {
+                if i == *eixo {
+                    *de
+                } else {
+                    centro[i].saturating_sub(raio)
+                }
+            });
+            let hi: [i64; 3] = std::array::from_fn(|i| {
+                if i == *eixo {
+                    *ate
+                } else {
+                    centro[i].saturating_add(raio)
+                }
+            });
+            (lo, hi)
+        }
+    }
+}
+
+/// Canto mínimo e máximo de um contorno, no plano (`x`, `y`).
+fn caixa_do_contorno(p: &[[i64; 2]]) -> ([i64; 2], [i64; 2]) {
+    let lo = [
+        p.iter().map(|q| q[0]).min().unwrap_or(0),
+        p.iter().map(|q| q[1]).min().unwrap_or(0),
+    ];
+    let hi = [
+        p.iter().map(|q| q[0]).max().unwrap_or(0),
+        p.iter().map(|q| q[1]).max().unwrap_or(0),
+    ];
+    (lo, hi)
 }
 
 /// O eixo local (0 = x, 1 = y, 2 = z) e o sentido (+1 ou −1) em que a usinagem entra na peça.
@@ -186,7 +289,14 @@ fn intervalo_comum(a0: i64, a1: i64, b0: i64, b1: i64) -> i64 {
     a1.min(b1).saturating_sub(a0.max(b0))
 }
 
+/// Se dois sólidos têm volume comum. Antes da conta exata, o teste rápido das caixas envolventes:
+/// se elas não se cruzam, os sólidos também não.
 fn se_sobrepoem(a: &Solido, b: &Solido) -> bool {
+    let (ea, eb) = (envolvente(a), envolvente(b));
+    caixas(&ea.0, &ea.1, &eb.0, &eb.1) && se_sobrepoem_exato(a, b)
+}
+
+fn se_sobrepoem_exato(a: &Solido, b: &Solido) -> bool {
     match (a, b) {
         (Solido::Caixa { min: a0, max: a1 }, Solido::Caixa { min: b0, max: b1 }) => {
             caixas(a0, a1, b0, b1)
@@ -236,6 +346,186 @@ fn se_sobrepoem(a: &Solido, b: &Solido) -> bool {
                 )
             }
         }
+        (
+            Solido::Prisma {
+                contorno: pa,
+                de: da,
+                ate: aa,
+            },
+            Solido::Prisma {
+                contorno: pb,
+                de: db,
+                ate: ab,
+            },
+        ) => intervalo_comum(*da, *aa, *db, *ab) > 0 && tem_area_comum(pa, pb),
+        (Solido::Prisma { contorno, de, ate }, Solido::Caixa { min, max })
+        | (Solido::Caixa { min, max }, Solido::Prisma { contorno, de, ate }) => {
+            prisma_e_caixa(contorno, (*de, *ate), min, max)
+        }
+        (
+            Solido::Prisma { contorno, de, ate },
+            Solido::Cilindro {
+                eixo,
+                centro,
+                diametro,
+                de: cde,
+                ate: cate,
+            },
+        )
+        | (
+            Solido::Cilindro {
+                eixo,
+                centro,
+                diametro,
+                de: cde,
+                ate: cate,
+            },
+            Solido::Prisma { contorno, de, ate },
+        ) => prisma_e_cilindro(
+            contorno,
+            (*de, *ate),
+            *eixo,
+            centro,
+            *diametro,
+            (*cde, *cate),
+        ),
+    }
+}
+
+/// Prisma contra caixa: o retângulo da caixa no plano do contorno, e o intervalo comum em z.
+fn prisma_e_caixa(
+    contorno: &[[i64; 2]],
+    (de, ate): (i64, i64),
+    min: &[i64; 3],
+    max: &[i64; 3],
+) -> bool {
+    if intervalo_comum(de, ate, min[2], max[2]) <= 0 {
+        return false;
+    }
+    tem_area_comum(
+        contorno,
+        &retangulo_no_plano([min[0], min[1]], [max[0], max[1]]),
+    )
+}
+
+/// Prisma contra cilindro.
+///
+/// - Eixo z (furo de face): o intervalo em z tem que ser positivo e o círculo tem que invadir o
+///   polígono ([`circulo_invade_poligono`]).
+/// - Eixo x ou y (furo de borda): o prisma atravessa a espessura toda, então basta a sombra do
+///   cilindro no plano do contorno, o retângulo [de, até] × [centro ± raio], ter área comum com o
+///   polígono; e o intervalo em z do cilindro (centro ± raio) tem que ser positivo. Isso supõe o
+///   centro do furo dentro da espessura (furo fora dela é CH002). O raio é meio micrômetro: tudo
+///   em dobro dos dois lados, para ficar em inteiros.
+fn prisma_e_cilindro(
+    contorno: &[[i64; 2]],
+    (de, ate): (i64, i64),
+    eixo: usize,
+    centro: &[i64; 3],
+    diametro: i64,
+    (cde, cate): (i64, i64),
+) -> bool {
+    if eixo == 2 {
+        return intervalo_comum(de, ate, cde, cate) > 0
+            && circulo_invade_poligono([centro[0], centro[1]], diametro, contorno);
+    }
+    let (zc0, zc1) = (2 * centro[2] - diametro, 2 * centro[2] + diametro);
+    if intervalo_comum(2 * de, 2 * ate, zc0, zc1) <= 0 {
+        return false;
+    }
+    let dobro: Vec<[i64; 2]> = contorno.iter().map(|q| [2 * q[0], 2 * q[1]]).collect();
+    let lo: [i64; 2] = std::array::from_fn(|i| {
+        if i == eixo {
+            2 * cde
+        } else {
+            2 * centro[i] - diametro
+        }
+    });
+    let hi: [i64; 2] = std::array::from_fn(|i| {
+        if i == eixo {
+            2 * cate
+        } else {
+            2 * centro[i] + diametro
+        }
+    });
+    tem_area_comum(&dobro, &retangulo_no_plano(lo, hi))
+}
+
+fn retangulo_no_plano(lo: [i64; 2], hi: [i64; 2]) -> [[i64; 2]; 4] {
+    [
+        [lo[0], lo[1]],
+        [hi[0], lo[1]],
+        [hi[0], hi[1]],
+        [lo[0], hi[1]],
+    ]
+}
+
+/// O círculo (centro `c`, diâmetro `diametro`) tem área comum com o polígono simples `p`: o
+/// centro está dentro dele, ou alguma aresta chega a menos de um raio do centro.
+fn circulo_invade_poligono(c: [i64; 2], diametro: i64, p: &[[i64; 2]]) -> bool {
+    if ponto_dentro(c, p) {
+        return true;
+    }
+    let n = p.len();
+    (0..n).any(|i| aresta_entra_no_raio(c, p[i], p[(i + 1) % n], diametro))
+}
+
+/// Se o ponto está dentro do polígono (regra do cruzamento, em inteiros: sem dividir, o sinal do
+/// produto vetorial diz de que lado da aresta o ponto fica). Vale para qualquer orientação.
+fn ponto_dentro(c: [i64; 2], p: &[[i64; 2]]) -> bool {
+    let mut dentro = false;
+    for (a, b) in p.iter().zip(p.iter().cycle().skip(1)) {
+        let (a, b) = (*a, *b);
+        if (a[1] > c[1]) != (b[1] > c[1]) {
+            let s = produto_vetorial(a, b, c);
+            if s != 0 && ((b[1] > a[1]) == (s > 0)) {
+                dentro = !dentro;
+            }
+        }
+    }
+    dentro
+}
+
+/// `(b − a) × (c − a)`: positivo se `c` fica à esquerda de `a` para `b`.
+fn produto_vetorial(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 {
+    let (ax, ay) = (i128::from(a[0]), i128::from(a[1]));
+    let (ux, uy) = (i128::from(b[0]) - ax, i128::from(b[1]) - ay);
+    let (vx, vy) = (i128::from(c[0]) - ax, i128::from(c[1]) - ay);
+    ux * vy - uy * vx
+}
+
+/// Se a aresta `a`–`b` chega a menos de um raio (`diametro / 2`) do centro `c`, em `4·dist² <
+/// d²`, sem dividir: a distância ao segmento sai do produto escalar (extremos) ou do vetorial
+/// sobre o comprimento (meio da aresta).
+fn aresta_entra_no_raio(c: [i64; 2], a: [i64; 2], b: [i64; 2], diametro: i64) -> bool {
+    let d2 = i128::from(diametro) * i128::from(diametro);
+    let ab = (
+        i128::from(b[0]) - i128::from(a[0]),
+        i128::from(b[1]) - i128::from(a[1]),
+    );
+    let ac = (
+        i128::from(c[0]) - i128::from(a[0]),
+        i128::from(c[1]) - i128::from(a[1]),
+    );
+    let comp2 = ab.0 * ab.0 + ab.1 * ab.1;
+    let produto = ab.0 * ac.0 + ab.1 * ac.1;
+    if produto <= 0 {
+        return 4 * (ac.0 * ac.0 + ac.1 * ac.1) < d2;
+    }
+    if produto >= comp2 {
+        let bc = (ac.0 - ab.0, ac.1 - ab.1);
+        return 4 * (bc.0 * bc.0 + bc.1 * bc.1) < d2;
+    }
+    let cr = ab.0 * ac.1 - ab.1 * ac.0;
+    // Com coordenadas no limite da `Medida`, `cr²` e `d²·comp²` passam de i128. Nesse caso
+    // absurdo a resposta é "sobrepõe" (as caixas envolventes já se cruzam): sem pânico e sem
+    // deixar passar uma sobreposição.
+    match (
+        cr.checked_mul(cr).and_then(|q| q.checked_mul(4)),
+        d2.checked_mul(comp2),
+    ) {
+        (Some(esq), Some(dir)) => esq < dir,
+        _ => true,
     }
 }
 

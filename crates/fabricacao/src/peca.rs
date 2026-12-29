@@ -172,6 +172,14 @@ impl PecaFabricacao {
             .iter()
             .reduce(|a, b| if b.comprimento > a.comprimento { b } else { a })
     }
+
+    /// Se a peça tem recorte com 3 pontos ou mais: peça que não é um retângulo (L, canto diagonal,
+    /// peça redonda) e também o furo que atravessa, que é um recorte interno.
+    pub fn tem_recorte(&self) -> bool {
+        self.usinagens
+            .iter()
+            .any(|u| matches!(u, Usinagem::Recorte { contorno, .. } if contorno.len() >= 3))
+    }
 }
 
 /// Limite de espessura a partir do qual a fita desconta, para um móvel. `None` = nunca desconta.

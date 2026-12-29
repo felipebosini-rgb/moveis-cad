@@ -12,9 +12,10 @@ mod comum;
 use comum::leitor_dxf::ler;
 use comum::simulador::Grade;
 use comum::{mm, projeto_de_uma_peca};
+use fabricacao::lista::escrever_lista;
 use fabricacao::maquina::{ConfigGcode, EixoDaMesa, ModoDosArcos, ZeroZ};
 use fabricacao::para_testes::dxf_da_peca;
-use fabricacao::perfil::{Canto, ConfigNesting};
+use fabricacao::perfil::{CampoColuna, Canto, Coluna, ConfigNesting};
 use fabricacao::trajetoria::{
     Movimento, Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto,
 };
@@ -527,4 +528,80 @@ fn peca_b_em_l_tem_contorno_sem_erro() {
     let ops = operacoes(&t);
     assert_eq!(ops.len(), 1, "um contorno: o recorte é parte da linha");
     assert_eq!(ops[0].tipo, TipoDeOperacao::Contorno);
+}
+
+/// Peça B (L de 600 × 400 × 18, com o recorte de 200 × 150): o DXF de corte tem o contorno da chapa e os
+/// quatro vértices do recorte, no canto (400, 250)-(600, 400).
+#[test]
+fn dxf_de_corte_da_peca_b_tem_o_contorno_e_o_recorte_no_canto() {
+    let perfil = perfil();
+    let pecas = pecas_do_projeto(&peca_b(), &perfil);
+    assert_eq!(pecas.len(), 1);
+    let dxf = ler(&dxf_da_peca(&perfil, &pecas[0]).expect("dxf").principal);
+    assert_eq!(dxf.caixa("CONTORNO"), (0.0, 0.0, 600.0, 400.0));
+    let cantos = [
+        (400.0, 250.0),
+        (600.0, 250.0),
+        (600.0, 400.0),
+        (400.0, 400.0),
+    ];
+    let mut vistos = 0usize;
+    for e in dxf.da_camada("RECORTE") {
+        for &(x, y) in &e.vertices {
+            assert!(
+                cantos
+                    .iter()
+                    .any(|&(cx, cy)| (x - cx).abs() <= 0.0025 && (y - cy).abs() <= 0.0025),
+                "vértice do recorte fora do canto: ({x}, {y})"
+            );
+            vistos += 1;
+        }
+    }
+    assert!(vistos >= 4, "os 4 vértices do recorte no DXF: {vistos}");
+}
+
+/// O G-code da peça B sai sem nenhum erro e com um arquivo, como o da peça A.
+#[test]
+fn gcode_da_peca_b_sai_sem_erro() {
+    let s = gcode_do_projeto(&peca_b(), &perfil_do_gcode());
+    assert!(
+        s.verificacoes.iter().all(|v| v.nivel != Nivel::Erro),
+        "{:?}",
+        s.verificacoes
+    );
+    assert_eq!(s.arquivos.len(), 1, "{:?}", s.verificacoes);
+}
+
+/// A verificação completa da peça B (da peça, da chapa e da trajetória) não tem CH003 nem FB de erro.
+#[test]
+fn verificacao_completa_da_peca_b_nao_tem_fb_de_erro_nem_ch003() {
+    let projeto = peca_b();
+    let perfil = perfil();
+    let pecas = pecas_do_projeto(&projeto, &perfil);
+    let t = trajetoria(&projeto);
+    let achados: Vec<String> = verificar(&projeto, &perfil, &pecas)
+        .iter()
+        .chain(verificar_chapas(&projeto).iter())
+        .chain(t.verificacoes.iter())
+        .filter(|v| v.codigo == "CH003" || (v.codigo.starts_with("FB") && v.nivel == Nivel::Erro))
+        .map(|v| format!("{} {:?}: {}", v.codigo, v.nivel, v.mensagem))
+        .collect();
+    assert!(achados.is_empty(), "{}", achados.join("\n"));
+}
+
+/// A lista da peça B, com a coluna Observação, leva "com recorte: ver desenho".
+#[test]
+fn lista_da_peca_b_leva_com_recorte_ver_desenho_na_observacao() {
+    let projeto = peca_b();
+    let mut perfil = perfil();
+    perfil.lista.colunas = vec![Coluna {
+        campo: CampoColuna::Observacao,
+        titulo: "Observação".to_owned(),
+        texto: None,
+    }];
+    let pecas = pecas_do_projeto(&projeto, &perfil);
+    let ferragens = fabricacao::ferragens_do_projeto(&projeto, &perfil);
+    let texto =
+        String::from_utf8(escrever_lista(&projeto, &perfil, &pecas, &ferragens)).expect("utf-8");
+    assert!(texto.contains("com recorte: ver desenho"), "{texto}");
 }

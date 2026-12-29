@@ -1842,12 +1842,18 @@ impl Sessao {
     /// (`mostrar_a_demolir` diz se o que será demolido fica).
     fn montar_cena_da_obra(&mut self, mostrar_a_demolir: bool) -> CenaVista {
         let malhas_livres = self.malhas_livres_para_cena();
-        let mut cena = CenaVista::montar_com_cache(
+        let a_demolir = if mostrar_a_demolir {
+            vista3d::cena::ParedesADemolir::Contam
+        } else {
+            vista3d::cena::ParedesADemolir::NaoContam
+        };
+        let mut cena = CenaVista::montar_da_obra(
             &self.projeto,
             &self.importadas,
             &self.imagens,
             &malhas_livres,
             self.chaves_das_texturas.get_mut(),
+            a_demolir,
         );
         // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
         if self.configuracao.modo_de_trabalho() == crate::configuracao::ModoDeTrabalho::Arquitetura

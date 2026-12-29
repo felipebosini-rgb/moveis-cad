@@ -382,7 +382,7 @@ fn texto_qualquer() -> impl Strategy<Value = String> {
 }
 
 /// Cada alternativa vai numa caixa (`boxed`): sem isso a árvore de valores da união é um tipo
-/// enorme e o `new_tree` estoura a pilha de 512 KiB dos testes em debug (CI de pilha reduzida).
+/// enorme e o `new_tree` estoura a pilha de 512 KiB dos testes em debug (passo "Testes" do CI, com pilha reduzida).
 fn entidade() -> impl Strategy<Value = Entidade2D> {
     use cad2d::documento::{Arco, Circulo, Linha, Polilinha, Texto};
     prop_oneof![

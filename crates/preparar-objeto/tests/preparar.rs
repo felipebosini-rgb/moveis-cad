@@ -616,14 +616,31 @@ fn malhas_pequenas_entram_no_orcamento_quando_so_elas_passam_do_teto() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: 70 s em debug")]
 fn desvio_de_cada_malha_nao_passa_de_2_por_cento_da_propria_diagonal() {
+    confere_desvio_por_malha(30, 45, 2_500);
+}
+
+#[test]
+fn desvio_de_cada_malha_em_escala_pequena() {
+    let medido_mm = confere_desvio_por_malha(20, 30, 1_100);
+    // Sem esta conferência, uma redução que não desvia nada também passaria.
+    assert!(
+        medido_mm > 1.0,
+        "o desvio medido ({medido_mm} mm) tinha de passar de 1 mm"
+    );
+}
+
+/// A peça de 60 mm com `lados_da_peca` células e a grade de 1 m com `lados_da_grade` células, com o teto de
+/// `teto` triângulos do objeto. O desvio de cada malha não passa de 2% da própria diagonal. Devolve o desvio medido, em mm.
+fn confere_desvio_por_malha(lados_da_peca: usize, lados_da_grade: usize, teto: usize) -> f64 {
     // Uma grade plana grande e uma peça de 60 mm com ondulação de 2 mm. A diagonal da peça é ~85 mm, então o
     // limite dela é 2% disso (~1,7 mm), menor que os 3 mm do objeto. O desvio medido do objeto não passa dele.
-    let peca = ondulada(30, 0.06, 0.002, 4.0);
+    let peca = ondulada(lados_da_peca, 0.06, 0.002, 4.0);
     let cena = cena_de(
         vec![
             MalhaDeTeste {
-                triangulos: grade(45, 0.0),
+                triangulos: grade(lados_da_grade, 0.0),
                 usos: 1,
             },
             MalhaDeTeste {
@@ -637,7 +654,7 @@ fn desvio_de_cada_malha_nao_passa_de_2_por_cento_da_propria_diagonal() {
         }],
     );
     let opcoes = Opcoes {
-        triangulos_maximos: 2_500,
+        triangulos_maximos: teto,
         ..sem_miniatura()
     };
     let objeto = aprovado(preparar_cena(&cena, "peca.glb", 0, &[], &opcoes, None));
@@ -649,6 +666,7 @@ fn desvio_de_cada_malha_nao_passa_de_2_por_cento_da_propria_diagonal() {
         desvio.medido_mm,
         0.02 * diagonal_da_peca
     );
+    desvio.medido_mm
 }
 
 #[test]

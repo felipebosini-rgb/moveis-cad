@@ -946,7 +946,7 @@ pub struct Sessao {
     edicao_movel: Option<EdicaoDaElevacao>,
     /// O modo de edição do modelo livre, aberto (ver `edicao_livre`). Numa `Box`: a `Sessao` é
     /// passada por valor, e o estado grande por valor estourava a pilha de 512 KiB do CI (ver
-    /// `.github/workflows/ci.yml`, passo "Testes com pilha reduzida").
+    /// `.github/workflows/ci.yml`, passo "Testes").
     edicao_livre: Option<Box<edicao_livre::EdicaoLivre>>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.

@@ -981,6 +981,7 @@ fn gaveteiro_a_1_20_nenhum_balao_fica_sobre_outro() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: só imprime uma tabela")]
 fn tabela_de_lugar_e_sem_lugar_por_ponto_de_partida_e_escala() {
     println!("ponto de partida | escala | balões | com chamada | sem lugar");
     let mut total_20 = (0usize, 0usize);

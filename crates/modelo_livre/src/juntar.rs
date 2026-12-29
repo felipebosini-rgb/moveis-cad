@@ -1551,8 +1551,10 @@ mod testes {
     #[test]
     fn resta_com_dez_segundos_devolve_menos_de_dez_segundos() {
         let inicio = Instant::now();
+        // O relógio do Windows anda em degraus: sem a espera, as duas leituras podem dar o mesmo instante.
+        std::thread::sleep(Duration::from_millis(5));
         match resta(Some(Duration::from_secs(10)), inicio) {
-            Ok(Some(falta)) => assert!(falta < Duration::from_secs(10), "falta {falta:?}"),
+            Ok(Some(falta)) => assert!(falta <= Duration::from_millis(9_999), "falta {falta:?}"),
             outro => panic!("veio {outro:?}"),
         }
     }

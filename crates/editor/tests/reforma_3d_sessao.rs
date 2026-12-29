@@ -242,3 +242,79 @@ fn parede_a_demolir_com_o_item_ligado_desenha_e_mede_igual_a_existente() {
         "a vista 2D do corte sai igual"
     );
 }
+
+/// L com a parede A fica e a B é a que será demolida. Só a A, pelos vértices da base (z = 0).
+#[test]
+fn l_com_a_vizinha_a_demolir_so_mostra_a_quina_com_o_item_ligado() {
+    use modelo::{Ambiente, LadoReferencia, Parede, PontoPlanta, Projeto};
+
+    let mut projeto = Projeto::novo("L com vizinha a demolir");
+    let (ids, _) = projeto
+        .transacao("L", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 1,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let mut ids = Vec::new();
+            for (de, ate, fase) in [
+                ((0.0, 0.0), (4000.0, 0.0), Fase::Existente),
+                ((0.0, 0.0), (0.0, 3000.0), Fase::Demolir),
+            ] {
+                ids.push(tx.inserir(Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(de.0, de.1),
+                    fim: PontoPlanta::novo(ate.0, ate.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: LadoReferencia::Centro,
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                    fase,
+                    etiquetas: vec![],
+                }));
+            }
+            Ok(ids)
+        })
+        .expect("transacao");
+    let a = ids[0];
+    let tem = |cena: &vista3d::CenaVista, ponto: [f64; 3]| {
+        cena.objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede: a })
+            .expect("parede A na cena")
+            .malha
+            .posicoes
+            .iter()
+            .any(|q| (0..3).all(|k| (q[k] - ponto[k]).abs() < 1e-6))
+    };
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    // Item desligado: a B fica escondida, e a A fica reta, sem a quina de fora.
+    let escondida = sessao.cena_da_obra();
+    assert!(tem(&escondida, [0.0, -75.0, 0.0]), "A reta sem (0, -75)");
+    assert!(
+        !tem(&escondida, [-75.0, -75.0, 0.0]),
+        "A com esquadria com a B escondida"
+    );
+    assert!(
+        tem(&sessao.cena_para_posicionar(), [-75.0, -75.0, 0.0]),
+        "o lugar de posicionar, desligado, sem a quina"
+    );
+
+    // Item ligado: a B entra na junção, e a A tem a quina de fora.
+    sessao.alternar_mostrar_a_demolir();
+    let mostrada = sessao.cena_da_obra();
+    assert!(
+        tem(&mostrada, [-75.0, -75.0, 0.0]),
+        "ligado, sem a quina de fora"
+    );
+    assert!(
+        tem(&sessao.cena_para_posicionar(), [-75.0, -75.0, 0.0]),
+        "o lugar de posicionar, ligado, sem a quina"
+    );
+}

@@ -538,7 +538,8 @@ pub fn pecas_da_parede(g: &ParedeGeo, vaos: &[(f64, f64)]) -> Vec<Vec<P>> {
 /// As fatias de nó de uma ponta com miolo: o triângulo (miolo, canto direito, canto esquerdo) e, se a
 /// ponta é dona de um degrau, o triângulo (miolo, canto de `a`, canto de `b`). Anti-horárias. Vazio
 /// fora de nó bom.
-fn fatias_da_ponta(g: &ParedeGeo, ponta: usize) -> Vec<[P; 3]> {
+/// (Pública para a malha 3D, que monta os mesmos triângulos de miolo que a planta.)
+pub fn fatias_da_ponta(g: &ParedeGeo, ponta: usize) -> Vec<[P; 3]> {
     let Some(mio) = g.miolo[ponta] else {
         return Vec::new();
     };

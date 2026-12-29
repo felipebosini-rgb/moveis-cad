@@ -534,19 +534,35 @@ fn giro_no_vertice(a: [i64; 2], p: [i64; 2], b: [i64; 2]) -> f64 {
     (cruz.unsigned_abs() as f64).atan2(escalar as f64)
 }
 
-/// As pontas de cada trecho do contorno onde o contorno vira: os vértices em que o giro é de
-/// [`GIRO_MINIMO_DA_QUINA_GRAUS`] ou mais. Um vértice com mais de dois vizinhos sempre é quina.
-/// Ordenados.
-pub(super) fn quinas_do_contorno(contorno: &[([i64; 2], [i64; 2], [f64; 2])]) -> Vec<[i64; 2]> {
+/// Se o vértice `p`, entre os vizinhos `v`, é quina. Um vértice com mais de dois vizinhos ou uma
+/// ponta sempre é. No contorno livre (`contorno_livre`), é quina o giro de 10 graus ou mais. Nas
+/// outras chapas, é quina todo vértice que não está numa reta, como antes da etapa T: um canto
+/// diagonal de 9,5 graus ganha a vertical.
+fn e_quina(p: [i64; 2], v: &[[i64; 2]], contorno_livre: bool) -> bool {
+    if v.len() != 2 {
+        return true;
+    }
+    if contorno_livre {
+        giro_no_vertice(v[0], p, v[1]) >= GIRO_MINIMO_DA_QUINA_GRAUS.to_radians()
+    } else {
+        cruz_um(p, v[0], v[1]) != 0
+    }
+}
+
+/// As pontas de cada trecho do contorno onde o contorno vira (ver [`e_quina`]). `contorno_livre`
+/// é `Chapa::tem_contorno_livre`. Ordenados.
+pub(super) fn quinas_do_contorno(
+    contorno: &[([i64; 2], [i64; 2], [f64; 2])],
+    contorno_livre: bool,
+) -> Vec<[i64; 2]> {
     let mut vizinhos: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
     for (a, b, _) in contorno {
         vizinhos.entry(*a).or_default().push(*b);
         vizinhos.entry(*b).or_default().push(*a);
     }
-    let limite = GIRO_MINIMO_DA_QUINA_GRAUS.to_radians();
     let mut quinas: Vec<[i64; 2]> = vizinhos
         .into_iter()
-        .filter(|(p, v)| v.len() != 2 || giro_no_vertice(v[0], *p, v[1]) >= limite)
+        .filter(|(p, v)| e_quina(*p, v, contorno_livre))
         .map(|(p, _)| p)
         .collect();
     quinas.sort_unstable();

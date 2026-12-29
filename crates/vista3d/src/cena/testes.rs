@@ -2635,7 +2635,80 @@ fn quina_so_quando_o_contorno_gira_dez_graus_ou_mais() {
     let c = [1_996_195, 87_156];
     let d = [2_935_888, 429_176];
     let contorno = vec![(a, b, [0.0, 0.0]), (b, c, [0.0, 0.0]), (c, d, [0.0, 0.0])];
-    assert_eq!(quinas_do_contorno(&contorno), vec![a, c, d]);
+    assert_eq!(quinas_do_contorno(&contorno, true), vec![a, c, d]);
+}
+
+#[test]
+fn quina_de_9_5_graus_so_some_no_contorno_livre() {
+    use super::contorno::quinas_do_contorno;
+    // Quadrilátero convexo A-B-C-D, em µm, anti-horário. Em B o contorno gira 9,5 graus (BC tem
+    // ângulo de 9,5 graus com AB); em A, C e D gira mais de 90 graus. Fora do contorno livre, todo
+    // vértice que não está numa reta é quina, então B também é. No contorno livre só vale giro de
+    // 10 graus ou mais, e B deixa de ser quina.
+    let (a, b, c, d) = ([0, 0], [1_000_000, 0], [1_986_286, 165_048], [0, 1_000_000]);
+    let contorno = vec![
+        (a, b, [0.0, 0.0]),
+        (b, c, [0.0, 0.0]),
+        (c, d, [0.0, 0.0]),
+        (d, a, [0.0, 0.0]),
+    ];
+    let mut sem_livre = vec![a, b, c, d];
+    sem_livre.sort_unstable();
+    let mut livre = vec![a, c, d];
+    livre.sort_unstable();
+    assert_eq!(quinas_do_contorno(&contorno, false), sem_livre);
+    assert_eq!(quinas_do_contorno(&contorno, true), livre);
+}
+
+#[test]
+fn canto_de_9_5_graus_fora_do_contorno_livre_tem_a_vertical() {
+    use super::malha::EixoLocal;
+    // O mesmo quadrilátero da prova anterior, como uma parte só: 4 quinas sem contorno livre, 3
+    // com ele. A vertical do canto de 9,5 graus fica na chapa diagonal e some no disco.
+    let parte = vec![[0, 0], [1_000_000, 0], [1_986_286, 165_048], [0, 1_000_000]];
+    let t = modelo::Transformacao::identidade();
+    let cor = [200, 200, 200, 255];
+    let (sem_livre, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &t,
+        2.0,
+        2.0,
+        18.0,
+        std::slice::from_ref(&parte),
+        cor,
+        EixoLocal::X,
+        false,
+    );
+    let (livre, _) = MalhaMundo::caixa_de_poligonos_veio(
+        &t,
+        2.0,
+        2.0,
+        18.0,
+        std::slice::from_ref(&parte),
+        cor,
+        EixoLocal::X,
+        true,
+    );
+    assert!(fechada(&sem_livre));
+    assert!(fechada(&livre));
+    assert_eq!(arestas_verticais(&sem_livre), 4);
+    assert_eq!(arestas_verticais(&livre), 3);
+}
+
+#[test]
+fn disco_com_furo_de_100_mm_a_137_menos_61_do_centro_tem_malha_fechada() {
+    // O furo de 100 mm de diâmetro fica a (137, −61) mm do centro do disco (400, 400): o centro
+    // do furo é (537, 339). A 199,9 mm do centro do disco, com raio de 50, ele cabe no disco.
+    let mut recortes = cantos_do_disco(false);
+    recortes.push((circulo_mm(537.0, 339.0, 50.0, 72), false));
+    let projeto = projeto_com_chanfros(800.0, 800.0, &recortes, false);
+    let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    assert_eq!(cena.objetos.len(), 1);
+    let m = &cena.objetos[0].malha;
+    assert!(fechada(m));
+    assert!(todo_vertice_usado(m));
+    assert_eq!(arestas_verticais(m), 0);
+    let esperada = area_poligono_regular(216, 400.0) - area_poligono_regular(72, 50.0);
+    assert!((area_de_cima(m) - esperada).abs() <= esperada * 1e-4);
 }
 
 #[test]
@@ -2677,6 +2750,7 @@ fn partes_com_junta_de_1_micrometro_fecham_a_malha() {
         &[parte0, parte1],
         [200, 200, 200, 255],
         EixoLocal::X,
+        false,
     );
     assert!(fechada(&m));
 }

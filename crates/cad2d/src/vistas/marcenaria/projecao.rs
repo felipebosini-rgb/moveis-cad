@@ -433,6 +433,10 @@ pub(super) fn partes_visiveis_da_peca(
 /// contém o meio dele (nenhuma: a menor da peça). O meio basta porque `contorno_da_uniao` já corta
 /// a aresta onde outra parte começa ou acaba. Uma parte só, todas na mesma frente ou orçamento no
 /// fim: a menor da peça.
+///
+/// Gasto medido (vista externa, discos com furo de 100 mm lado a lado, `dez_discos_com_furo...`
+/// e a medição de 20 discos): o orçamento do trabalho aguenta 10 discos sem aviso; com 20, a vista
+/// passa do limite de cálculo e avisa `LimiteDeTrabalho`.
 fn profundidade_do_pedaco(a: P, b: P, vi: &Visto, trabalho: &mut u64, estourado: &mut bool) -> f64 {
     if vi.frentes.len() < 2 || vi.frentes.iter().all(|f| *f <= vi.prof.0 + TOL) {
         return vi.prof.0;
@@ -597,7 +601,14 @@ pub(super) fn contorno_geral(
     let todas: Vec<Poligono> = pecas.iter().flat_map(|p| silhueta(p, q)).collect();
     let (pedacos, completo) = contorno_da_uniao(&todas, trabalho, CELULA_DA_GRADE);
     if completo {
-        return (pedacos.iter().map(|pd| (pd.a, pd.b)).collect(), true);
+        let segmentos: Vec<(P, P)> = pedacos.iter().map(|pd| (pd.a, pd.b)).collect();
+        // Peça de contorno livre: o contorno da união vem em pedaços de uma mesma reta (no disco
+        // com furo deitado, 584 segmentos viram 296 com a junção). Junta-se aqui, como em
+        // `linhas_visiveis`.
+        if pecas.iter().any(|p| p.chapa.tem_contorno_livre()) {
+            return (juntar_na_mesma_reta(segmentos), true);
+        }
+        return (segmentos, true);
     }
     let pontos: Vec<P> = todas.iter().flat_map(|s| s.pts.iter().copied()).collect();
     if pontos.is_empty() {

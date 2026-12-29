@@ -683,3 +683,27 @@ fn tampo_de_2000_com_cinco_furos_de_60_sobre_quatro_laterais_sai_sem_aviso() {
     );
     assert!(!superior_em_chapa(&v).is_empty());
 }
+
+#[test]
+fn disco_com_furo_deitado_tem_296_linhas_na_camada_movel() {
+    // Conta à mão, vista externa, camada MOVEL. O contorno de cima tem 216 arcos do disco e 72 do
+    // furo: 288, nenhum na mesma reta que outro. A vista de frente e a de lado são um retângulo de
+    // 800 × 18 cada, com 4 lados. Total: 288 + 4 + 4 = 296. Sem a junção de `contorno_geral`, a
+    // camada tinha 584: 220 horizontais (216 pedaços a mais) e 360 de outra direção (72 a mais).
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    let v = externa(&p, m);
+    let movel = segmentos(&v, camadas::MOVEL);
+    assert_eq!(movel.len(), 296, "{movel:?}");
+    let horizontais = movel
+        .iter()
+        .filter(|(a, b)| (a.1 - b.1).abs() < TOL)
+        .count();
+    let verticais = movel
+        .iter()
+        .filter(|(a, b)| (a.0 - b.0).abs() < TOL)
+        .count();
+    assert_eq!(horizontais, 4);
+    assert_eq!(verticais, 4);
+    assert_eq!(movel.len() - horizontais - verticais, 288);
+}

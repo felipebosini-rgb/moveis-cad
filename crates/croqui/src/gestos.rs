@@ -61,7 +61,8 @@ const ALTURA_MAXIMA_DA_JANELA_MM: f64 = 1200.0;
 /// Janela: o centro do traço pode ficar a até esta fração da transversal do meio do corpo. O dedo erra o
 /// centro em pixels, e uma transversal grande erra em milímetros: um desvio de 0,12 da transversal ainda é
 /// janela, e de 0,3 já é parede (testes em `tests/gestos.rs`). Vale o maior entre este desvio, um quarto da
-/// espessura e meia tolerância (ver a conta em [`janela`]). Decidido pelo Felipe em 29/12/2026.
+/// espessura e meia tolerância (ver a conta em [`janela`]). Tolerância maior pedida pelo Felipe em
+/// 29/12/2026; o valor saiu dos testes.
 const DESVIO_DO_CENTRO: f64 = 0.15;
 /// Porta e janela: o tamanho é arredondado a este passo (mm).
 const PASSO_DO_TAMANHO_MM: f64 = 50.0;

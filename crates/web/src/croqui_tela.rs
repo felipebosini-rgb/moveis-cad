@@ -1896,6 +1896,33 @@ pub fn raio_do_toque_mm(px_por_mm: f64) -> f64 {
     (RAIO_DO_TOQUE_PX / limitar_escala(px_por_mm)).clamp(20.0, 400.0)
 }
 
+/// A frase de um traço recusado na ferramenta Parede. Um "Traço curto demais" cuja caixa tem diagonal de 48 px
+/// ou mais (em `px_por_mm`) é um desenho que não virou parede: a frase manda ligar o botão e arrastar sobre a
+/// parede. Qualquer outro motivo, e lista vazia, ficam como estão.
+pub fn frase_do_traco_recusado(motivo: String, pontos: &[PontoPlanta], px_por_mm: f64) -> String {
+    const CURTO: &str = "Traço curto demais";
+    const DIAGONAL_MINIMA_PX: f64 = 48.0;
+    if !motivo.starts_with(CURTO) || pontos.is_empty() {
+        return motivo;
+    }
+    let (x0, x1, y0, y1) = pontos.iter().fold(
+        (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
+    );
+    let diagonal_px = (x1 - x0).hypot(y1 - y0) * px_por_mm;
+    if diagonal_px >= DIAGONAL_MINIMA_PX {
+        "Não entendi esse desenho. Para porta ou janela, ligue o botão e arraste sobre a parede."
+            .to_owned()
+    } else {
+        motivo
+    }
+}
+
 /// Como o botão de trava de uma cota se chama. Travada e "conferir" (a trava não casa mais) mostram
 /// "Destravar"; livre mostra "Travar".
 pub fn rotulo_da_trava(trava: Trava) -> &'static str {
@@ -2232,9 +2259,9 @@ impl Ferramenta {
     /// abertura, então não têm frase própria.
     pub fn aviso_fora_da_parede(self) -> Option<&'static str> {
         match self {
-            Ferramenta::Porta => Some("Toque na parede em que a porta fica."),
-            Ferramenta::Janela => Some("Toque na parede em que a janela fica."),
-            Ferramenta::Vao => Some("Toque na parede em que o vão fica."),
+            Ferramenta::Porta => Some("Toque ou arraste na parede em que a porta fica."),
+            Ferramenta::Janela => Some("Toque ou arraste na parede em que a janela fica."),
+            Ferramenta::Vao => Some("Toque ou arraste na parede em que o vão fica."),
             Ferramenta::Parede | Ferramenta::Apagar => None,
         }
     }
@@ -3782,13 +3809,59 @@ mod testes_de_medida {
         assert!(Ferramenta::Porta.modelo_de_abertura().is_some());
         assert_eq!(
             Ferramenta::Porta.aviso_fora_da_parede(),
-            Some("Toque na parede em que a porta fica.")
+            Some("Toque ou arraste na parede em que a porta fica.")
         );
         assert_eq!(
             Ferramenta::Janela.aviso_fora_da_parede(),
-            Some("Toque na parede em que a janela fica.")
+            Some("Toque ou arraste na parede em que a janela fica.")
+        );
+        assert_eq!(
+            Ferramenta::Vao.aviso_fora_da_parede(),
+            Some("Toque ou arraste na parede em que o vão fica.")
         );
         assert_eq!(Ferramenta::Apagar.aviso_fora_da_parede(), None);
+    }
+
+    #[test]
+    fn traco_curto_so_troca_a_frase_a_partir_de_48_px() {
+        let curto = "Traço curto demais: a parede precisa ter pelo menos 100 mm.".to_owned();
+        let troca = "Não entendi esse desenho. Para porta ou janela, ligue o botão e arraste sobre a parede.";
+        let reta = |comprimento: f64| {
+            vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(comprimento, 0.0),
+            ]
+        };
+        // Com 1 px por mm, a diagonal é o próprio comprimento em px.
+        assert_eq!(
+            frase_do_traco_recusado(curto.clone(), &reta(47.0), 1.0),
+            curto
+        );
+        assert_eq!(
+            frase_do_traco_recusado(curto.clone(), &reta(48.0), 1.0),
+            troca
+        );
+        // Com 0,5 px por mm, 96 mm dão 48 px: a conta usa o zoom.
+        assert_eq!(
+            frase_do_traco_recusado(curto.clone(), &reta(96.0), 0.5),
+            troca
+        );
+        assert_eq!(
+            frase_do_traco_recusado(curto.clone(), &reta(94.0), 0.5),
+            curto
+        );
+    }
+
+    #[test]
+    fn outro_motivo_e_lista_vazia_ficam_como_estao() {
+        let outro = "Toque sobre uma parede.".to_owned();
+        let longo = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(4000.0, 3000.0),
+        ];
+        assert_eq!(frase_do_traco_recusado(outro.clone(), &longo, 1.0), outro);
+        let curto = "Traço curto demais: a parede precisa ter pelo menos 100 mm.".to_owned();
+        assert_eq!(frase_do_traco_recusado(curto.clone(), &[], 1.0), curto);
     }
 
     #[test]

@@ -959,19 +959,27 @@ fn agendar_tinta(t: &Trabalho) {
 }
 
 /// O traço da ferramenta Parede vira o que `croqui::gestos::reconhecer` diz: parede, porta, janela ou apagar.
-/// Com outra ferramenta, o traço não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
+/// Com Porta, Janela ou Vão ligada, o traço é a abertura pelo arraste (`arrastar_abertura`). Com Apagar, o traço
+/// não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
 fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
-    let ferramenta = t.ferramenta.get_untracked();
-    if ferramenta != Ferramenta::Parede {
-        let aviso = ferramenta
-            .aviso_fora_da_parede()
-            .unwrap_or("Toque na parede ou na abertura que quer apagar.");
-        abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
-        return;
-    }
     if abas::somente_leitura(t.ctx, t.id) {
         abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
         return;
+    }
+    let ferramenta = t.ferramenta.get_untracked();
+    match ferramenta {
+        Ferramenta::Parede => {}
+        Ferramenta::Porta | Ferramenta::Janela | Ferramenta::Vao => {
+            arrastar_abertura(t, ferramenta, mundo);
+            return;
+        }
+        Ferramenta::Apagar => {
+            let aviso = ferramenta
+                .aviso_fora_da_parede()
+                .unwrap_or("Toque na parede ou na abertura que quer apagar.");
+            abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
+            return;
+        }
     }
     let camera = t.s.camera.get_untracked();
     let tolerancia = ct::tolerancia_mm(camera.px_por_mm);
@@ -995,7 +1003,10 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
                     abas::avisar_folha(t.ctx, t.id, avisos.join(" "));
                 }
             }
-            Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+            Err(motivo) => {
+                let frase = ct::frase_do_traco_recusado(motivo, &traco.pontos, camera.px_por_mm);
+                abas::avisar_folha(t.ctx, t.id, frase);
+            }
         },
         croqui::gestos::Gesto::Porta { .. } | croqui::gestos::Gesto::Janela { .. } => {
             abrir_gesto(t, nivel, &gesto, traco)
@@ -1023,6 +1034,45 @@ fn centro_do_traco_na_tela(t: &Trabalho, pontos: &[PontoPlanta]) -> Ponto {
     t.s.camera
         .get_untracked()
         .para_tela(centro, t.tela.get_untracked())
+}
+
+/// Porta, janela ou vão pelo arraste do dedo ou da caneta (`croqui::gestos::inserir_pelo_arraste`), numa edição
+/// só, com a largura que o traço cobre na parede. O painel abre no centro do traço, como o toque faz no seu ponto.
+fn arrastar_abertura(t: &Trabalho, ferramenta: Ferramenta, mundo: Vec<PontoPlanta>) {
+    let Some(modelo) = ferramenta.modelo_de_abertura() else {
+        return;
+    };
+    let nivel = nivel_da_folha(t);
+    let raio = ct::raio_do_toque_mm(t.s.camera.get_untracked().px_por_mm);
+    let feito = abas::editar(t.ctx, t.id, |p, _| {
+        croqui::gestos::inserir_pelo_arraste(p, nivel, &mundo, raio, &modelo, Fase::Existente)
+    });
+    let ponto = centro_do_traco_na_tela(t, &mundo);
+    fim_da_abertura_nova(t, ferramenta, feito, ponto);
+}
+
+/// O fim de porta, janela ou vão criado pelo toque ou pelo arraste. `Ok`: a ferramenta volta a Parede, e o painel
+/// da abertura abre no `ponto` da tela. `Err`: o motivo na faixa; se é o de fora da parede, a frase da ferramenta.
+fn fim_da_abertura_nova(
+    t: &Trabalho,
+    ferramenta: Ferramenta,
+    feito: Result<Id<Abertura>, String>,
+    ponto: Ponto,
+) {
+    match feito {
+        Ok(id) => {
+            t.ferramenta.set(Ferramenta::Parede);
+            posicionar(t, ponto);
+            abrir_abertura(t, id);
+        }
+        Err(motivo) => {
+            let aviso = match ferramenta.aviso_fora_da_parede() {
+                Some(frase) if motivo == MSG_FORA_DA_PAREDE => frase.to_owned(),
+                _ => motivo,
+            };
+            abas::avisar_folha(t.ctx, t.id, aviso);
+        }
+    }
 }
 
 /// O traço vira paredes (`editar` com `criar_paredes`), com o nível, a tolerância e o encaixe do próprio traço.
@@ -2104,20 +2154,7 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
                     Fase::Existente,
                 )
             });
-            match feito {
-                Ok(id) => {
-                    t.ferramenta.set(Ferramenta::Parede);
-                    posicionar(t, ponto);
-                    abrir_abertura(t, id);
-                }
-                Err(motivo) => {
-                    let aviso = match ferramenta.aviso_fora_da_parede() {
-                        Some(frase) if motivo == MSG_FORA_DA_PAREDE => frase.to_owned(),
-                        _ => motivo,
-                    };
-                    abas::avisar_folha(t.ctx, t.id, aviso);
-                }
-            }
+            fim_da_abertura_nova(t, ferramenta, feito, ponto);
         }
         Ferramenta::Apagar => {
             if let Some(item) = item_sob(t, nivel, mundo, raio) {

@@ -3,12 +3,13 @@
 //!
 //! Chapa livre é a de um móvel **sem receita**. O painel da peça (com receita) não passa por aqui.
 
-use modelo::{CODIGO_A_DEFINIR_DESENHO, Chapa, Id, Material, Movel, Transformacao, Veio};
+use modelo::{Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Id, Material, Movel, Transformacao, Veio};
 
 use super::Sessao;
 use crate::chapa_livre::{
-    MaterialDaChapaLivre, PainelDaChapaLivre, ResultadoDaChapaLivre, material_tem_veio, medidas,
-    mesma_espessura, nome_da_chapa, titulo, veio_ao_trocar, veio_girado,
+    MaterialDaChapaLivre, PainelDaChapaLivre, ResultadoDaChapaLivre, fita_combina,
+    material_tem_veio, medidas, mesma_espessura, nome_da_chapa, titulo, veio_ao_trocar,
+    veio_girado,
 };
 use crate::movel::ErroEdicao;
 use crate::peca::Comum;
@@ -17,6 +18,7 @@ use crate::virar_chapa::texto_da_medida;
 
 const NOME_DO_PASSO_TROCAR: &str = "Trocar material da chapa";
 const NOME_DO_PASSO_GIRAR: &str = "Girar o veio";
+const NOME_DO_PASSO_FITA: &str = "Fita na borda";
 
 fn recusa(m: impl Into<String>) -> ErroEdicao {
     ErroEdicao::DaPeca(m.into())
@@ -32,7 +34,7 @@ struct PlanoDaChapa {
 impl Sessao {
     /// As chapas selecionadas de um móvel **sem receita**, em ordem de id. `None` se a seleção não
     /// é de chapas de um móvel livre.
-    fn chapas_livres_selecionadas(&self) -> Option<(Id<Movel>, Vec<Id<Chapa>>)> {
+    pub(super) fn chapas_livres_selecionadas(&self) -> Option<(Id<Movel>, Vec<Id<Chapa>>)> {
         let Contexto::Movel(movel) = self.selecao.contexto() else {
             return None;
         };
@@ -104,6 +106,8 @@ impl Sessao {
                     .obter(c.material)
                     .is_some_and(material_tem_veio)
             }),
+            fitas: Borda::TODAS.map(|b| Comum::de(chapas.iter().map(|c| Some(c.fitas.obter(b))))),
+            opcoes_de_fita: self.opcoes_de_fita(&chapas),
             chapas: ids,
         })
     }
@@ -161,6 +165,84 @@ impl Sessao {
             mudou: true,
             avisos: Vec::new(),
         })
+    }
+
+    /// Põe (ou tira, com `None`) a fita nas bordas dadas, em todas as chapas livres selecionadas, num passo só.
+    /// Fita que não é material de fita recusa; se nenhuma borda muda, nada é gravado.
+    pub fn definir_fita_da_chapa_livre(
+        &mut self,
+        bordas: &[Borda],
+        fita: Option<Id<Material>>,
+    ) -> Result<ResultadoDaChapaLivre, ErroEdicao> {
+        let novas = match self.planejar_fita(bordas, fita) {
+            Ok(novas) if novas.is_empty() => {
+                self.mensagem = "As bordas já estão com essa fita; nada foi mudado.".to_owned();
+                return Ok(ResultadoDaChapaLivre::default());
+            }
+            Ok(novas) => novas,
+            Err(erro) => return self.recusar_chapa(erro),
+        };
+        if let Err(erro) = self.aplicar_chapas(NOME_DO_PASSO_FITA, novas, Vec::new()) {
+            return self.recusar_chapa(erro);
+        }
+        self.mensagem = "Fita trocada.".to_owned();
+        Ok(ResultadoDaChapaLivre {
+            mudou: true,
+            avisos: Vec::new(),
+        })
+    }
+
+    /// Confere a fita e monta as chapas que mudam de fita (vazio: nenhuma muda). Não muda o projeto.
+    fn planejar_fita(
+        &self,
+        bordas: &[Borda],
+        fita: Option<Id<Material>>,
+    ) -> Result<Vec<(Id<Chapa>, Chapa)>, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let (_, ids) = self
+            .chapas_livres_selecionadas()
+            .ok_or_else(|| recusa("nenhuma chapa livre selecionada"))?;
+        if let Some(id) = fita {
+            let Some(mat) = self.projeto.obter(id) else {
+                return Err(recusa("o material escolhido não existe mais"));
+            };
+            if !mat.e_fita() {
+                return Err(recusa(format!("«{}» não é fita", mat.nome)));
+            }
+        }
+        let mut novas = Vec::new();
+        for id in ids {
+            let Some(c) = self.projeto.obter(id) else {
+                continue;
+            };
+            let mut nova = c.clone();
+            for borda in bordas {
+                nova.fitas.definir(*borda, fita);
+            }
+            if nova != *c {
+                novas.push((id, nova));
+            }
+        }
+        Ok(novas)
+    }
+
+    /// Os materiais de fita para as chapas: primeiro os que combinam com o material delas, por nome.
+    fn opcoes_de_fita(&self, chapas: &[&Chapa]) -> Vec<(Id<Material>, String)> {
+        let codigos: Vec<&str> = chapas
+            .iter()
+            .filter_map(|c| self.projeto.obter(c.material).map(|m| m.codigo.as_str()))
+            .collect();
+        let mut opcoes: Vec<(bool, Id<Material>, String)> = self
+            .projeto
+            .materiais()
+            .iter()
+            .filter(|(_, m)| m.e_fita())
+            .map(|(id, m)| (!fita_combina(m, &codigos), id, m.nome.clone()))
+            .collect();
+        opcoes.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        opcoes.into_iter().map(|(_, id, nome)| (id, nome)).collect()
     }
 
     /// Recusa uma ação do painel: a frase vai para a mensagem e o erro volta. Nada muda.

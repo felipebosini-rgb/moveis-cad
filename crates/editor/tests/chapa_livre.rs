@@ -8,8 +8,8 @@ use editor::selecao::ModoSelecao;
 use editor::{ComoEntra, Importacao, PedidoDeInsercao, PontoDePartida};
 use importador::recursos::RecursosEmMemoria;
 use modelo::{
-    Ambiente, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, Id, Material, Medida, Movel, Origem,
-    OrigemUsinagem, Papel, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
+    Ambiente, Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, Id, Material, Medida, Movel,
+    Nivel, Origem, OrigemUsinagem, Papel, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 use modelo::{ItemFerragem, RegraFuracao};
 
@@ -67,6 +67,11 @@ type Cenario = (Sessao, Id<Movel>, Vec<Id<Chapa>>, Vec<Id<Material>>);
 
 /// Um móvel **sem receita** com as peças dadas. Devolve a sessão, o móvel, as chapas e os materiais.
 fn cenario(materiais: Vec<Material>, pecas: Vec<Peca>) -> Cenario {
+    cenario_com_nivel(materiais, pecas, None)
+}
+
+/// Como `cenario`, mas o ambiente tem um nível com a elevação dada (mm); sem elevação, nenhum nível.
+fn cenario_com_nivel(materiais: Vec<Material>, pecas: Vec<Peca>, elevacao: Option<f64>) -> Cenario {
     let mut p = Projeto::novo("Teste");
     let (ids_mat, _) = p
         .transacao("materiais", |tx| {
@@ -76,6 +81,19 @@ fn cenario(materiais: Vec<Material>, pecas: Vec<Peca>) -> Cenario {
                 .collect::<Vec<_>>())
         })
         .expect("materiais");
+    let (nivel, _) = p
+        .transacao("nivel", |tx| {
+            Ok(elevacao.map(|e| {
+                tx.inserir(Nivel {
+                    nome: "Piso".into(),
+                    elevacao: e,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                })
+            }))
+        })
+        .expect("nivel");
     let ((movel, chapas), _) = p
         .transacao("movel", |tx| {
             let ambiente = tx.inserir(Ambiente {
@@ -83,7 +101,7 @@ fn cenario(materiais: Vec<Material>, pecas: Vec<Peca>) -> Cenario {
                 nome: "Sala".into(),
                 pe_direito: 2700.0,
                 ordem: 0,
-                nivel: None,
+                nivel,
                 etiquetas: vec![],
             });
             let movel = tx.inserir(Movel {
@@ -620,4 +638,303 @@ fn chapa_importada_como_livre_abre_o_painel_com_titulo_e_medidas() {
     let painel = s.chapa_livre_do_painel().expect("painel da chapa livre");
     assert_eq!(painel.titulo, "Lateral");
     assert_eq!(painel.medidas, "600 × 400 × 18 mm");
+}
+
+/// Um material de fita, com o código da chapa com que combina (se houver).
+fn fita_com(nome: &str, codigo: &str, combina: Option<&str>) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: combina.map(String::from),
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+#[test]
+fn opcoes_de_fita_vem_primeiro_as_que_combinam_com_a_chapa_e_depois_por_nome() {
+    let (s, _, _, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita preta", "FP", Some("PT25")),
+            fita_com("Fita sem par", "FS", None),
+            fita_com("Fita branca", "FB", Some("BR18")),
+            fita_com("Fita cinza", "FC", Some("BR18")),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    let painel = s.chapa_livre_do_painel().expect("painel");
+    let nomes: Vec<&str> = painel
+        .opcoes_de_fita
+        .iter()
+        .map(|(_, n)| n.as_str())
+        .collect();
+    assert_eq!(
+        nomes,
+        vec!["Fita branca", "Fita cinza", "Fita preta", "Fita sem par"]
+    );
+    assert_eq!(painel.opcoes_de_fita[0].0, mats[3]);
+}
+
+#[test]
+fn pone_fita_em_c1_de_uma_chapa_e_o_painel_mostra() {
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    let r = s
+        .definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[1]))
+        .expect("fita");
+    assert!(r.mudou);
+    let c = s.projeto().obter(chapas[0]).expect("chapa");
+    assert_eq!(c.fitas.c1, Some(mats[1]));
+    assert_eq!(c.fitas.c2, None);
+    assert_eq!(c.fitas.l1, None);
+    assert_eq!(c.fitas.l2, None);
+    let painel = s.chapa_livre_do_painel().expect("painel");
+    assert!(matches!(painel.fitas[0], Comum::Igual(Some(f)) if f == mats[1]));
+    assert!(matches!(painel.fitas[1], Comum::Igual(None)));
+}
+
+#[test]
+fn pone_fita_em_c1_de_duas_chapas_num_passo_so() {
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![
+            peca("A", 0, 18, Veio::Indiferente),
+            peca("B", 0, 18, Veio::Indiferente),
+        ],
+    );
+    s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[1]))
+        .expect("fita");
+    for chapa in &chapas {
+        assert_eq!(
+            s.projeto().obter(*chapa).expect("chapa").fitas.c1,
+            Some(mats[1])
+        );
+    }
+    // Um passo só: desfazer tira as duas, e não resta outro passo.
+    assert!(s.desfazer().is_some());
+    for chapa in &chapas {
+        assert_eq!(s.projeto().obter(*chapa).expect("chapa").fitas.c1, None);
+    }
+    assert!(!s.pode_desfazer());
+}
+
+#[test]
+fn tirar_fita_grava_none_na_borda() {
+    let (mut s, _, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    s.definir_fita_da_chapa_livre(&[Borda::C1, Borda::L2], Some(mats[1]))
+        .expect("fita");
+    s.definir_fita_da_chapa_livre(&[Borda::C1], None)
+        .expect("tira");
+    let c = s.projeto().obter(chapas[0]).expect("chapa");
+    assert_eq!(c.fitas.c1, None);
+    assert_eq!(c.fitas.l2, Some(mats[1]));
+}
+
+#[test]
+fn fita_que_nao_e_fita_recusa_sem_passo() {
+    let (mut s, _, _, mats) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    assert!(
+        s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[0]))
+            .is_err()
+    );
+    assert!(s.mensagem().starts_with("Não foi possível mudar a chapa"));
+    assert!(!s.pode_desfazer());
+}
+
+#[test]
+fn fita_igual_a_que_ja_esta_nao_cria_passo() {
+    let (mut s, _, _, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    assert!(
+        s.definir_fita_da_chapa_livre(&[Borda::C2], Some(mats[1]))
+            .expect("fita")
+            .mudou
+    );
+    let r = s
+        .definir_fita_da_chapa_livre(&[Borda::C2], Some(mats[1]))
+        .expect("igual");
+    assert!(!r.mudou);
+    assert!(s.desfazer().is_some());
+    assert!(!s.pode_desfazer());
+}
+
+#[test]
+fn fita_diferente_nas_chapas_da_comum_diverge() {
+    let (mut s, movel, chapas, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![
+            peca("A", 0, 18, Veio::Indiferente),
+            peca("B", 0, 18, Veio::Indiferente),
+        ],
+    );
+    selecionar(&mut s, movel, &chapas[..1]);
+    s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[1]))
+        .expect("fita");
+    selecionar(&mut s, movel, &chapas);
+    let painel = s.chapa_livre_do_painel().expect("painel");
+    assert!(matches!(painel.fitas[0], Comum::Diverge));
+    assert!(matches!(painel.fitas[1], Comum::Igual(None)));
+}
+
+#[test]
+fn faxina_do_provisorio_nao_apaga_fita_usada_nem_avulsa() {
+    let (mut s, _, _, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            chapa_mat("A definir", CODIGO_A_DEFINIR_DESENHO, 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+            fita_com("Fita avulsa", "FA", None),
+        ],
+        vec![peca("Lateral", 1, 18, Veio::Indiferente)],
+    );
+    s.definir_fita_da_chapa_livre(&[Borda::C1], Some(mats[2]))
+        .expect("fita");
+    s.trocar_material_da_chapa_livre(mats[0]).expect("troca");
+    // O provisório que ninguém usa saiu; as fitas ficam.
+    assert!(s.projeto().obter(mats[1]).is_none());
+    assert!(s.projeto().obter(mats[2]).is_some());
+    assert!(s.projeto().obter(mats[3]).is_some());
+}
+
+/// Os vértices dos destaques, no sistema local da chapa (mm): a volta pela posição do móvel na obra, com a cota do
+/// piso, e pela posição da chapa. Cada destaque tem três vértices.
+fn realce_no_local(s: &mut Sessao, movel: Id<Movel>, chapa: Id<Chapa>) -> Vec<[f64; 3]> {
+    let no_mundo = {
+        let m = s.projeto().obter(movel).expect("móvel");
+        let c = s.projeto().obter(chapa).expect("chapa");
+        s.projeto()
+            .posicao_do_movel_na_obra(m)
+            .compor(&c.posicao)
+            .inversa()
+    };
+    s.destaques_livres()
+        .iter()
+        .flat_map(|d| [d.a, d.b, d.c])
+        .map(|p| no_mundo.aplicar(p))
+        .collect()
+}
+
+#[test]
+fn realce_da_borda_cai_na_face_certa_da_obra_com_chapa_girada_e_cota() {
+    // Chapa de 600 × 400 × 18 mm girada 30 graus, no móvel, com o piso do ambiente a 800 mm.
+    let (mut s, movel, chapas, _) = cenario_com_nivel(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![Peca {
+            posicao: Transformacao::translacao(1100.0, 700.0, 0.0)
+                .compor(&Transformacao::rotacao_z(30.0)),
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+        Some(800.0),
+    );
+    // Cada borda com o intervalo local, em mm, de x e de y. Folga de 0,6 mm: o realce sai 0,5 mm para fora.
+    type Caso = (Borda, (f64, f64), (f64, f64), f64);
+    let casos: [Caso; 4] = [
+        (Borda::C1, (-0.6, 600.6), (-0.6, 0.6), 600.0),
+        (Borda::C2, (-0.6, 600.6), (399.4, 400.6), 600.0),
+        (Borda::L1, (-0.6, 0.6), (-0.6, 400.6), 400.0),
+        (Borda::L2, (599.4, 600.6), (-0.6, 400.6), 400.0),
+    ];
+    for (borda, xr, yr, comprido) in casos {
+        s.realcar_borda_da_chapa(Some(borda));
+        let pontos = realce_no_local(&mut s, movel, chapas[0]);
+        assert_eq!(pontos.len(), 6, "{borda:?}: dois triângulos");
+        for p in &pontos {
+            assert!(
+                (xr.0..=xr.1).contains(&p[0])
+                    && (yr.0..=yr.1).contains(&p[1])
+                    && (-0.6..=18.6).contains(&p[2]),
+                "{borda:?}: vértice {p:?} fora da face"
+            );
+        }
+        let extensao = |i: usize| {
+            let (lo, hi) = pontos.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                (lo.min(p[i]), hi.max(p[i]))
+            });
+            hi - lo
+        };
+        // A face cobre o lado comprido inteiro e a espessura inteira (18 mm), não um pedaço.
+        let lado = if matches!(borda, Borda::C1 | Borda::C2) {
+            0
+        } else {
+            1
+        };
+        assert!(
+            (extensao(lado) - comprido).abs() < 0.01,
+            "{borda:?}: {}",
+            extensao(lado)
+        );
+        assert!(
+            (extensao(2) - 18.0).abs() < 0.01,
+            "{borda:?}: espessura {}",
+            extensao(2)
+        );
+    }
+}
+
+#[test]
+fn realce_da_borda_some_ao_mudar_a_selecao() {
+    let (mut s, movel, chapas, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![
+            peca("A", 0, 18, Veio::Indiferente),
+            peca("B", 0, 18, Veio::Indiferente),
+        ],
+    );
+    s.realcar_borda_da_chapa(Some(Borda::C1));
+    assert_eq!(s.destaques_livres().len(), 4);
+    selecionar(&mut s, movel, &chapas[..1]);
+    assert!(s.destaques_livres().is_empty());
+}
+
+#[test]
+fn realce_da_borda_some_ao_mudar_o_projeto_e_volta_com_novo_realce() {
+    let (mut s, _, _, mats) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    s.realcar_borda_da_chapa(Some(Borda::C2));
+    assert!(!s.destaques_livres().is_empty());
+    s.definir_fita_da_chapa_livre(&[Borda::C2], Some(mats[1]))
+        .expect("fita");
+    assert!(s.destaques_livres().is_empty());
+    s.realcar_borda_da_chapa(Some(Borda::C2));
+    assert!(!s.destaques_livres().is_empty());
+    s.realcar_borda_da_chapa(None);
+    assert!(s.destaques_livres().is_empty());
 }

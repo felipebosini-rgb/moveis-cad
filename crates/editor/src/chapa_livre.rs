@@ -23,6 +23,10 @@ pub struct PainelDaChapaLivre {
     pub veio: Comum<Veio>,
     /// Alguma chapa tem material com veio: "Girar veio" faz sentido.
     pub pode_girar: bool,
+    /// A fita de cada borda, na ordem C1, C2, L1, L2. `Diverge` quando as chapas têm fitas diferentes.
+    pub fitas: [Comum<Option<Id<Material>>>; 4],
+    /// Os materiais de fita: primeiro os que combinam com as chapas, depois os outros, por nome.
+    pub opcoes_de_fita: Vec<(Id<Material>, String)>,
     pub chapas: Vec<Id<Chapa>>,
 }
 
@@ -50,6 +54,18 @@ pub fn mesma_espessura(a: Medida, b: Medida) -> bool {
 /// O material de chapa tem veio.
 pub fn material_tem_veio(material: &Material) -> bool {
     matches!(material.tipo, TipoMaterial::Chapa { tem_veio: true, .. })
+}
+
+/// A fita combina com as chapas quando o `combina_com` dela é o código de cada uma. Sem chapa, não combina.
+pub fn fita_combina(fita: &Material, codigos_das_chapas: &[&str]) -> bool {
+    let TipoMaterial::Fita {
+        combina_com: Some(codigo),
+        ..
+    } = &fita.tipo
+    else {
+        return false;
+    };
+    !codigos_das_chapas.is_empty() && codigos_das_chapas.iter().all(|c| *c == codigo.as_str())
 }
 
 /// O veio da chapa quando troca de material: sem veio no material, `Indiferente`; com veio,

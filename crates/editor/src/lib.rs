@@ -126,6 +126,7 @@ pub use peso::{
     peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::eletrodutos::{AvisoDaEletrica, ResumoDaSugestao, avisos_da_eletrica};
 pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
 pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,

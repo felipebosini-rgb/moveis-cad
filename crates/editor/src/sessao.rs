@@ -208,6 +208,7 @@ pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 pub use pintar_livre::{Balde, MaterialParaPintar};
 mod eletro;
+pub mod eletrodutos;
 pub(crate) use eletro::apagar_eletro_no_tx;
 mod elevacao;
 mod encostar;

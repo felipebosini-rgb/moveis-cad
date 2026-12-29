@@ -5,7 +5,7 @@
 use super::super::avaliador::{limpar, posicao_no_detalhe};
 use super::super::geo::{
     P, Pedaco, Poligono, TOL, caixa_dos_pontos, caixas_se_tocam, contorno_da_uniao, cruz, dist,
-    finito, intervalos_no_poligono, sub,
+    finito, intervalos_no_poligono, juntar_na_mesma_reta, sub,
 };
 use super::super::movel::CaixaDoMovel;
 use super::pecas::Peca;
@@ -344,7 +344,12 @@ pub(super) fn linhas_visiveis_com(
                 linhas.push((lerp(a, b, t0), lerp(a, b, t1)));
             }
         }
-        segmentos.push(linhas);
+        // Peça de contorno livre: as linhas de cada reta viram uma só (depois de tapar).
+        if pecas[i].chapa.tem_contorno_livre() {
+            segmentos.push(juntar_na_mesma_reta(linhas));
+        } else {
+            segmentos.push(linhas);
+        }
     }
     let mut sem_tapar = Vec::new();
     for (i, vi) in vistos.iter().enumerate() {

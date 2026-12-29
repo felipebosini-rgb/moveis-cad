@@ -272,7 +272,7 @@ impl Chapa {
     /// de [`partes_da_regiao`]: as partes saem convexas. Recorte que não é simples (se cruza, ou não
     /// tem área) segue ignorado, como em `partes_retangulares`: a chapa fica inteira nessa parte.
     pub fn partes_poligonais(&self) -> Vec<Vec<Ponto2>> {
-        if self.tem_recorte_de_outra_forma_simples() {
+        if self.tem_contorno_livre() {
             return self.partes_pela_regiao();
         }
         let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
@@ -316,8 +316,11 @@ impl Chapa {
         })
     }
 
-    /// Se algum recorte é nem retângulo nem chanfro, e é simples: aí a chapa vai pela região.
-    fn tem_recorte_de_outra_forma_simples(&self) -> bool {
+    /// Se a chapa tem contorno livre: algum recorte é nem retângulo nem chanfro (losango, L, furo
+    /// redondo, ...) e é simples. Nesse caso a chapa vai pela região (ver
+    /// [`partes_poligonais`](Self::partes_poligonais)), e as vistas de marcenaria juntam as linhas
+    /// de cada peça por reta só para ela: peça de canto ou retangular segue como antes.
+    pub fn tem_contorno_livre(&self) -> bool {
         let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
         self.contornos_de_recorte().any(|c| {
             retangulo_alinhado(c).is_none()

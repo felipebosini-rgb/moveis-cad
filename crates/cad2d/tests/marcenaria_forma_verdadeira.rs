@@ -218,3 +218,130 @@ fn disco_na_ficha_sai_completo_e_sem_aviso_de_recorte() {
     let lados = segmentos(&v, camadas::MOVEL).len();
     assert_eq!(lados, 216, "contorno do disco com {lados} lados");
 }
+
+/// Um furo redondo de `raio` mm no centro (400, 400), com `lados` lados: um recorte interno.
+fn furo_redondo(raio: f64, lados: u32) -> Usinagem {
+    let pontos = (0..lados)
+        .map(|k| {
+            let t = f64::from(k) * std::f64::consts::TAU / f64::from(lados);
+            p2(400.0 + raio * t.cos(), 400.0 + raio * t.sin())
+        })
+        .collect();
+    Usinagem::Recorte {
+        contorno: pontos,
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    }
+}
+
+/// O disco de [`movel_com_disco`] com um furo de 100 mm de diâmetro (72 lados) no centro.
+fn movel_com_disco_furado(p: &mut Projeto) -> (Id<Movel>, Id<Chapa>) {
+    let (m, id) = movel_com_disco(p);
+    p.transacao("furo do disco", |tx| {
+        tx.alterar(id, |ch: &mut Chapa| {
+            ch.usinagens.push(furo_redondo(50.0, 72))
+        })
+    })
+    .expect("furo do disco");
+    (m, id)
+}
+
+#[test]
+fn disco_com_furo_de_cima_tem_216_do_disco_mais_72_do_furo() {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    let v = externa(&p, m);
+    let superior: Vec<Seg> = segmentos(&v, camadas::CHAPA)
+        .into_iter()
+        .filter(|(a, b)| a.1 < 0.0 && b.1 < 0.0)
+        .collect();
+    // 216 lados do disco e 72 do furo; nenhum vão de 1 µm na reta de cada lado.
+    assert_eq!(superior.len(), 288, "{superior:?}");
+    for (a, b) in &superior {
+        for ponto in [a, b] {
+            let (x, y) = de_cima_para_chapa(*ponto);
+            let raio = ((x - 400.0).powi(2) + (y - 400.0).powi(2)).sqrt();
+            assert!(
+                (raio - 400.0).abs() <= 0.002 || (raio - 50.0).abs() <= 0.002,
+                "ponto {ponto:?} a {raio} do centro, fora do disco e do furo"
+            );
+        }
+    }
+}
+
+#[test]
+fn disco_com_furo_de_frente_e_um_retangulo_800_por_18() {
+    let mut p = Projeto::novo("t");
+    let (m, _) = movel_com_disco_furado(&mut p);
+    let v = externa(&p, m);
+    let dentro =
+        |(x, y): (f64, f64)| (-TOL..=800.0 + TOL).contains(&x) && (-TOL..=18.0 + TOL).contains(&y);
+    let frontal: Vec<Seg> = segmentos(&v, camadas::CHAPA)
+        .into_iter()
+        .filter(|(a, b)| dentro(*a) && dentro(*b))
+        .collect();
+    assert_eq!(frontal.len(), 4, "{frontal:?}");
+}
+
+#[test]
+fn disco_com_furo_na_ficha_sai_com_288_lados_completo_e_sem_aviso() {
+    let mut p = Projeto::novo("t");
+    let amb = ambiente(&mut p, "A", None);
+    let m = movel_em(&mut p, amb, "Disco", 0.0, 0.0, (800.0, 800.0, 800.0));
+    let base = p
+        .chapas_do_movel(m)
+        .find(|(_, ch)| ch.papel == Papel::Base)
+        .map(|(id, _)| id)
+        .expect("chapa da base");
+    let mut usinagens = recortes_do_disco();
+    usinagens.push(furo_redondo(50.0, 72));
+    p.transacao("disco com furo", |tx| {
+        tx.alterar(base, |ch: &mut Chapa| ch.usinagens = usinagens)
+    })
+    .expect("usinagens do disco com furo");
+    let v = gerar_detalhe_de_marcenaria(
+        &p,
+        m,
+        ConteudoDaMarcenaria::FichaDePeca { chapa: base },
+        &ParametrosVista::default(),
+    );
+    assert!(
+        v.avisos
+            .iter()
+            .all(|a| a.codigo != CodigoDeAviso::LimiteDeTrabalho
+                && a.codigo != CodigoDeAviso::PecaNaoDesenhada),
+        "{:?}",
+        v.avisos
+    );
+    // 216 do disco mais 72 do furo, uma vez cada.
+    let lados = segmentos(&v, camadas::MOVEL).len();
+    assert_eq!(lados, 288, "contorno do disco com furo com {lados} lados");
+}
+
+#[test]
+fn losango_no_meio_da_chapa_tem_8_segmentos_de_cima() {
+    let mut p = Projeto::novo("t");
+    let (m, id) = movel_com_disco(&mut p);
+    // Losango de diagonais 200 mm, no centro (400, 400): um furo com 4 lados.
+    let losango = Usinagem::Recorte {
+        contorno: vec![
+            p2(400.0, 300.0),
+            p2(500.0, 400.0),
+            p2(400.0, 500.0),
+            p2(300.0, 400.0),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    };
+    p.transacao("losango", |tx| {
+        tx.alterar(id, |ch: &mut Chapa| ch.usinagens = vec![losango])
+    })
+    .expect("losango");
+    let v = externa(&p, m);
+    let superior: Vec<Seg> = segmentos(&v, camadas::CHAPA)
+        .into_iter()
+        .filter(|(a, b)| a.1 < 0.0 && b.1 < 0.0)
+        .collect();
+    // As 4 bordas da chapa quadrada e os 4 lados do losango.
+    assert_eq!(superior.len(), 8, "{superior:?}");
+}

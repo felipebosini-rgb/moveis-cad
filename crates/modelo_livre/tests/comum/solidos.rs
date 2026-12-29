@@ -613,3 +613,280 @@ pub fn duas_chapas_com_furos(por_lado: usize) -> (ModeloLivre, Vec<Id>) {
     .expect("duas chapas com furos");
     (m, vec![1, 2])
 }
+
+/// Pontos novos no grupo `g`, na ordem da lista (`[x, y, z]` em metros).
+pub fn pontos(x: &mut Model, n: &mut u64, g: Id, lista: &[[f64; 3]]) -> Vec<Id> {
+    lista
+        .iter()
+        .map(|c| ponto(x, n, g, DVec3::new(c[0], c[1], c[2])))
+        .collect()
+}
+
+/// Peça de `peca_com_bolso` (defeitos da entrega 3): um cubo de 1 m com um bolso de 0,5 m no topo que fura o fundo,
+/// que vai até z = −0,2 m. O topo é uma face com furo. Montada à mão, como nos testes de `juntar.rs`.
+pub fn peca_com_bolso(x: &mut Model, n: &mut u64, g: Id) {
+    x.groups.insert(
+        g,
+        Group {
+            name: "P".into(),
+            ..Default::default()
+        },
+    );
+    let mut feitas = BTreeSet::new();
+    let base = pontos(
+        x,
+        n,
+        g,
+        &[
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+    );
+    let topo = pontos(
+        x,
+        n,
+        g,
+        &[
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+    );
+    let furo = pontos(
+        x,
+        n,
+        g,
+        &[
+            [0.25, 0.25, 1.0],
+            [0.75, 0.25, 1.0],
+            [0.75, 0.75, 1.0],
+            [0.25, 0.75, 1.0],
+        ],
+    );
+    let fundo = pontos(
+        x,
+        n,
+        g,
+        &[
+            [0.25, 0.25, -0.2],
+            [0.75, 0.25, -0.2],
+            [0.75, 0.75, -0.2],
+            [0.25, 0.75, -0.2],
+        ],
+    );
+    // base (normal para baixo) e quatro laterais (normal para fora)
+    face_com_arestas(x, n, g, &mut feitas, base.clone(), vec![]);
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![base[0], topo[0], topo[3], base[1]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![base[0], base[3], topo[1], topo[0]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![base[3], base[2], topo[2], topo[1]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![base[1], topo[3], topo[2], base[2]],
+        vec![],
+    );
+    // topo: contorno por fora, furo no sentido contrário
+    let furo_contrario = vec![furo[0], furo[3], furo[2], furo[1]];
+    face_com_arestas(x, n, g, &mut feitas, topo.clone(), vec![furo_contrario]);
+    // quatro paredes do bolso (normal para dentro do bolso) e o fundo
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![furo[0], fundo[0], fundo[3], furo[3]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![furo[1], furo[2], fundo[2], fundo[1]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![furo[0], furo[1], fundo[1], fundo[0]],
+        vec![],
+    );
+    face_com_arestas(
+        x,
+        n,
+        g,
+        &mut feitas,
+        vec![furo[2], furo[3], fundo[3], fundo[2]],
+        vec![],
+    );
+    face_com_arestas(x, n, g, &mut feitas, fundo.clone(), vec![]);
+}
+
+/// A peça com bolso (primeiro grupo) e, depois dela, as outras peças por polígonos. Devolve os grupos na ordem.
+pub fn monta_com_bolso(outras: &[Vec<Poly>]) -> (ModeloLivre, Vec<Id>) {
+    let mut m = ModeloLivre::novo();
+    let mut grupos: Vec<Id> = vec![];
+    m.operar(None, |x| {
+        let mut n = 1000u64;
+        let g = novo_id(&mut n);
+        peca_com_bolso(x, &mut n, g);
+        grupos.push(g);
+        x.next_id = (n + 1) as _;
+        for p in outras {
+            grupos.push(csg::to_group(x, p, "p")?);
+        }
+        Ok(())
+    })
+    .expect("montar a peça com bolso");
+    (m, grupos)
+}
+
+/// Peça de perfil (prisma de base não convexa) montada à mão no grupo `g`: `base` são os pontos da base, já girados, e
+/// `h` é o vetor de varredura. Tampas e um quadrilátero por lado, com as normais para fora: a tampa de partida vai na
+/// ordem da base (normal contra `h`), a de chegada na inversa, e cada lado sai de `[P_k, P_k + h, P_k+1 + h, P_k+1]`.
+pub fn peca_de_perfil(x: &mut Model, n: &mut u64, g: Id, base: &[DVec3], h: DVec3) {
+    x.groups.insert(
+        g,
+        Group {
+            name: "P".into(),
+            ..Default::default()
+        },
+    );
+    let mut feitas = BTreeSet::new();
+    let ini: Vec<Id> = base.iter().map(|p| ponto(x, n, g, *p)).collect();
+    let fim: Vec<Id> = base.iter().map(|p| ponto(x, n, g, *p + h)).collect();
+    face_com_arestas(x, n, g, &mut feitas, ini.clone(), vec![]);
+    let mut tampa_final = fim.clone();
+    tampa_final.reverse();
+    face_com_arestas(x, n, g, &mut feitas, tampa_final, vec![]);
+    for k in 0..base.len() {
+        let j = (k + 1) % base.len();
+        face_com_arestas(
+            x,
+            n,
+            g,
+            &mut feitas,
+            vec![ini[k], fim[k], fim[j], ini[j]],
+            vec![],
+        );
+    }
+}
+
+/// Peças de D4 (como `pecas_de_d4` da sonda), com `lados` lados no cilindro (180 na rodada completa, 48 em debug).
+pub fn pecas_de_d4(
+    q: DQuat,
+    ly: f64,
+    lz: f64,
+    h: f64,
+    afastamento: f64,
+    lados: usize,
+) -> Vec<Vec<Poly>> {
+    let raio = 0.05;
+    let a = caixa(DVec3::ZERO, DVec3::new(1.0, 1.0, 0.02), q);
+    let b = caixa(DVec3::new(0.0, 0.2, 0.02), DVec3::new(0.02, ly, lz), q);
+    let centro = DVec3::new(0.02 + raio + afastamento, 0.35, 0.02);
+    let c = prisma(
+        q * centro,
+        q * -DVec3::X,
+        q * DVec3::Y,
+        raio,
+        raio,
+        lados,
+        q * DVec3::new(0.0, 0.0, h),
+    );
+    vec![a, b, c]
+}
+
+/// Chapa de 0,6 × 0,4 × 0,018 m, de canto na origem, no grupo `g`, com um furo de `LADOS_FURO` lados e raio `raio`
+/// (m) centrado em `centro` (x, y). Sem `profundidade`, o furo é passante; com ela (m, contada do topo), é cego e
+/// aberto em cima. Montada à mão, como `chapa_com_furos`.
+pub fn chapa_com_furo(
+    x: &mut Model,
+    n: &mut u64,
+    g: Id,
+    centro: (f64, f64),
+    raio: f64,
+    profundidade: Option<f64>,
+) {
+    let (lx, ly, t) = (0.6, 0.4, 0.018);
+    x.groups.insert(
+        g,
+        Group {
+            name: "P".into(),
+            ..Default::default()
+        },
+    );
+    let mut feitas = BTreeSet::new();
+    let cantos = [(0.0, 0.0), (lx, 0.0), (lx, ly), (0.0, ly)];
+    let topo_c: Vec<Id> = cantos
+        .iter()
+        .map(|(a, b)| ponto(x, n, g, DVec3::new(*a, *b, t)))
+        .collect();
+    let base_c: Vec<Id> = cantos
+        .iter()
+        .map(|(a, b)| ponto(x, n, g, DVec3::new(*a, *b, 0.0)))
+        .collect();
+    let z_fundo = profundidade.map_or(0.0, |p| t - p);
+    let mut cima = Vec::new();
+    let mut fundo = Vec::new();
+    for k in 0..LADOS_FURO {
+        let a = TAU * k as f64 / LADOS_FURO as f64;
+        let (x0, y0) = (centro.0 + raio * a.cos(), centro.1 + raio * a.sin());
+        cima.push(ponto(x, n, g, DVec3::new(x0, y0, t)));
+        fundo.push(ponto(x, n, g, DVec3::new(x0, y0, z_fundo)));
+    }
+    // Contorno de cima em sentido horário (índices decrescentes); o de baixo, antihorário.
+    let furo_topo: Vec<Id> = (0..LADOS_FURO)
+        .map(|k| cima[(LADOS_FURO - k) % LADOS_FURO])
+        .collect();
+    let furo_fundo: Vec<Id> = fundo.clone();
+    face_com_arestas(x, n, g, &mut feitas, topo_c.clone(), vec![furo_topo]);
+    let base_ext = vec![base_c[0], base_c[3], base_c[2], base_c[1]];
+    match profundidade {
+        // passante: a base tem o furo; cego: a base é inteira e o fundo do furo é um disco
+        None => face_com_arestas(x, n, g, &mut feitas, base_ext, vec![furo_fundo]),
+        Some(_) => {
+            face_com_arestas(x, n, g, &mut feitas, base_ext, vec![]);
+            face_com_arestas(x, n, g, &mut feitas, furo_fundo.clone(), vec![]);
+        }
+    }
+    for k in 0..LADOS_FURO {
+        let jp = (LADOS_FURO - k) % LADOS_FURO;
+        let jq = (LADOS_FURO - (k + 1) % LADOS_FURO) % LADOS_FURO;
+        let parede = vec![fundo[jp], fundo[jq], cima[jq], cima[jp]];
+        face_com_arestas(x, n, g, &mut feitas, parede, vec![]);
+    }
+    for k in 0..4 {
+        let (p1, q1) = (k, (k + 1) % 4);
+        let parede = vec![base_c[p1], base_c[q1], topo_c[q1], topo_c[p1]];
+        face_com_arestas(x, n, g, &mut feitas, parede, vec![]);
+    }
+}

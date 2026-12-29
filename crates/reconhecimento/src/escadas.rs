@@ -81,8 +81,9 @@ fn candidatos_na_faixa(
 }
 
 /// Degraus paralelos a um ângulo de referência, na faixa de `candidatos_na_faixa`. `itens` são
-/// `(proj_u, j, ang_j, comp_j)`, com `proj_u` medido na direção de `ang_ref`, ordenados por
-/// `proj_u` (`total_cmp`) e depois por `j`.
+/// `(proj_u, j, ang_j, comp_j, meio_j)`, com `proj_u` medido na direção de `ang_ref`, ordenados por
+/// `proj_u` (`total_cmp`) e depois por `j`. O ponto médio vai junto para não buscar o segmento, que
+/// está longe na memória, a cada comparação.
 ///
 /// A lista serve a outro ângulo `ang_i` que esteja perto: ao girar a direção um ângulo pequeno `d`
 /// (radianos), a projeção de um ponto a uma distância `R` da origem muda no máximo `R·d`, e a
@@ -93,7 +94,7 @@ fn candidatos_na_faixa(
 struct DegrausParalelos {
     ang_ref: f64,
     raio_mm: f64,
-    itens: Vec<(f64, usize, f64, f64)>,
+    itens: Vec<(f64, usize, f64, f64, PontoPlanta)>,
 }
 
 impl DegrausParalelos {
@@ -104,7 +105,7 @@ impl DegrausParalelos {
     ) -> Self {
         let rad = ang_ref.to_radians();
         let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
-        let mut itens: Vec<(f64, usize, f64, f64)> = Vec::new();
+        let mut itens: Vec<(f64, usize, f64, f64, PontoPlanta)> = Vec::new();
         let mut raio_mm = 0.0_f64;
         for &(j, ang_j, comp_j) in candidatos_na_faixa(candidatos, ang_ref) {
             let mj = ponto_medio(&segmentos[j]);
@@ -115,7 +116,7 @@ impl DegrausParalelos {
                 f64::INFINITY
             };
             let proj_u_j = mj.x * u.0 + mj.y * u.1;
-            itens.push((proj_u_j, j, ang_j, comp_j));
+            itens.push((proj_u_j, j, ang_j, comp_j, mj));
         }
         itens.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         Self {
@@ -162,7 +163,7 @@ fn grupo_de_degraus(
     let itens = &paralelos.itens;
     let ini = itens.partition_point(|it| it.0.total_cmp(&(proj_ref_i - 31.0)).is_lt());
     let fim = itens.partition_point(|it| it.0.total_cmp(&(proj_ref_i + 31.0)).is_le());
-    for &(_, j, ang_j, comp_j) in &itens[ini..fim] {
+    for &(_, j, ang_j, comp_j, mj) in &itens[ini..fim] {
         if usados[j] {
             continue;
         }
@@ -172,7 +173,6 @@ fn grupo_de_degraus(
         if (comp_i - comp_j).abs() > TOL_COMP_MM {
             continue;
         }
-        let mj = ponto_medio(&segmentos[j]);
         let proj_u_j = mj.x * u.0 + mj.y * u.1;
         if (proj_u_j - proj_u_i).abs() <= 30.0 {
             let proj_v_j = mj.x * v.0 + mj.y * v.1;

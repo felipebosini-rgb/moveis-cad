@@ -377,7 +377,13 @@ impl Planta {
                 return;
             }
             match base.or(self.ultimo_ponto) {
-                Some(p) => self.dar_ponto(mundo, p, None, None),
+                Some(p) => self.dar_ponto(
+                    mundo,
+                    p,
+                    None,
+                    None,
+                    super::mover_movel::ComoVeioOPonto::Digitado,
+                ),
                 None => self.linha.erro("Ainda não há um último ponto."),
             }
             return;
@@ -392,7 +398,13 @@ impl Planta {
         }
         let ctx = self.contexto_de_coordenada(mundo, base);
         match interpretar(t).and_then(|e| e.resolver(&ctx)) {
-            Ok(p) => self.dar_ponto(mundo, p, None, None),
+            Ok(p) => self.dar_ponto(
+                mundo,
+                p,
+                None,
+                None,
+                super::mover_movel::ComoVeioOPonto::Digitado,
+            ),
             Err(e) => self.linha.erro(e.to_string()),
         }
     }
@@ -413,7 +425,9 @@ impl Planta {
         ponto: Ponto2D,
         entidade: Option<modelo::Id<modelo::Entidade2D>>,
         objeto: Option<modelo::LigacaoObjeto>,
+        como: super::mover_movel::ComoVeioOPonto,
     ) {
+        self.ponto_digitado = como == super::mover_movel::ComoVeioOPonto::Digitado;
         match self.modo_atual() {
             Some(ModoDePedido::Distancia { base: Some(b) }) => {
                 self.alimentar(mundo, Evento::Numero(super::modos::polar(b, ponto).0));

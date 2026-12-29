@@ -60,6 +60,7 @@ mod alcas;
 mod comandos;
 pub(crate) mod construcao;
 mod entrada;
+mod mover_movel;
 mod mover_ponto;
 pub(crate) mod objeto_do_modelo;
 mod selecionar;
@@ -163,6 +164,9 @@ pub struct Planta {
     consumiu_selecao: bool,
     ultimo_verbo: Option<Verbo>,
     ultimo_ponto: Option<Ponto2D>,
+    /// Se o último ponto do comando veio digitado (`@`, coordenada, distância ou Enter), e não do
+    /// mouse. Um móvel movido por ponto digitado não cola na parede (`mover_movel`).
+    ponto_digitado: bool,
     cursor: Option<Ponto2D>,
     cursor_px: Option<PontoDaTela>,
     gesto: Gesto,
@@ -225,6 +229,7 @@ impl Planta {
             consumiu_selecao: false,
             ultimo_verbo: None,
             ultimo_ponto: None,
+            ponto_digitado: false,
             cursor: None,
             cursor_px: None,
             gesto: Gesto::Nenhum,

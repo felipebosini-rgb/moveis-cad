@@ -490,7 +490,13 @@ impl Planta {
             | Some(ModoDePedido::Angulo { base }) => {
                 let (p, _, origem) = self.resolver_ponto(mundo, cur, base, true);
                 let objeto = self.objeto_da_cota(mundo, &origem, p);
-                self.dar_ponto(mundo, p, origem.livre, objeto);
+                self.dar_ponto(
+                    mundo,
+                    p,
+                    origem.livre,
+                    objeto,
+                    super::mover_movel::ComoVeioOPonto::Mouse,
+                );
             }
             Some(ModoDePedido::Objetos) => {
                 let msg = self.pendente_clicar(mundo, cur, shift);
@@ -651,7 +657,13 @@ impl Planta {
             if (travou && todos) || (!digitando && self.dinamica.tem_travado()) {
                 let cur = self.cursor.unwrap_or(b);
                 let p = self.dinamica.resolver(b, cur);
-                self.dar_ponto(mundo, p, None, None);
+                self.dar_ponto(
+                    mundo,
+                    p,
+                    None,
+                    None,
+                    super::mover_movel::ComoVeioOPonto::Digitado,
+                );
                 return;
             }
             if travou || digitando {

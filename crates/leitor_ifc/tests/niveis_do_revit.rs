@@ -898,6 +898,8 @@ fn luz_da_pessoa(comodo: Id<Comodo>, ponto: PontoPlanta) -> Ponto {
         apoio: ApoioDoPonto::Forro { comodo, ponto },
         altura: Some(2750.0),
         cano: Vec::new(),
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,

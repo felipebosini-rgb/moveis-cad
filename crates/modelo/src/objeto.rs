@@ -13,6 +13,7 @@ use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
 use crate::construcao::{Cobertura, Comodo, Escada, Forro, Laje, Nivel, Pilar, Piso, Ponto, Viga};
 use crate::diferenca::{AlteracaoDesenho, AlteracaoModeloLivre};
+use crate::eletroduto::Eletroduto;
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::livre::ObjetoLivre;
@@ -317,4 +318,5 @@ tabelas! {
     Vistas, vistas, DefinicaoDeVista, "vista";
     Pranchas, pranchas, Prancha, "prancha";
     ModelosLivres, modelos_livres, ObjetoLivre, "modelo livre";
+    Eletrodutos, eletrodutos, Eletroduto, "eletroduto";
 }

@@ -458,6 +458,8 @@ fn casa_com_ponto_no_piso() -> (Projeto, Id<Ponto>, String) {
                 },
                 altura: None,
                 cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: "ralo".into(),
                 fase: Fase::Existente,

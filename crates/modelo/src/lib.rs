@@ -63,6 +63,7 @@ mod comodo_de_paredes;
 mod construcao;
 mod desenho2d;
 mod diferenca;
+mod eletroduto;
 mod erro;
 mod geometria;
 mod historico;
@@ -114,10 +115,10 @@ pub use construcao::{
     Agua, ApoioDoPonto, AvisoEscada, COMPRIMENTO_MAXIMO_DO_TRECHO_MM,
     COMPRIMENTO_MINIMO_DO_TRECHO_MM, CURVAS_MAXIMAS_DO_CANO, CalculoEscada, CaminhoDaEscada,
     CaminhoDoCano, Cobertura, Comodo, ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada,
-    EscadaResolvida, Fase, Forro, Laje, LanceResolvido, MAX_ABERTURAS_POR_LAJE, MedidaTravada,
-    Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso, Ponto, SentidoDoCano, TipoDeEscada,
-    TipoDePonto, TrechoDoCano, Viga, calcular_escada, motivo_de_cano_invalido, ponto_no_poligono,
-    resolver_escada,
+    EscadaResolvida, FamiliaDoPonto, Fase, Forro, Laje, LanceResolvido, MAX_ABERTURAS_POR_LAJE,
+    MedidaTravada, Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso, Ponto, SentidoDoCano,
+    TipoDeEscada, TipoDePonto, TrechoDoCano, Viga, calcular_escada, motivo_de_cano_invalido,
+    ponto_no_poligono, resolver_escada,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -131,6 +132,7 @@ pub use diferenca::{
     AlteracaoDesenho, AlteracaoModeloLivre, Alterado, Celula, DeltaBloco, DeltaFolha,
     DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
 };
+pub use eletroduto::{Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto};
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,

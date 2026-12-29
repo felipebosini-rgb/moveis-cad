@@ -1,4 +1,4 @@
-versao_formato: 29
+versao_formato: 30
 
 arquivo Cabecalho.criado_em: DataHora
 arquivo Cabecalho.formato: String
@@ -294,7 +294,11 @@ modelo ConteudoDaMarcenaria::Interna.trecho: u8
 modelo ConteudoDaMarcenaria::QuadroDeFerragens.pagina: u16
 modelo ConteudoDaMarcenaria::QuadroDePecas.pagina: u16
 modelo ConteudoDaPlanta #[rename_all = "snake_case"]
+modelo ConteudoDaPlanta::DadosETv #[rename = "dados_e_tv"]
 modelo ConteudoDaPlanta::DemolirEConstruir
+modelo ConteudoDaPlanta::Forca
+modelo ConteudoDaPlanta::Hidraulica
+modelo ConteudoDaPlanta::Luz
 modelo ConteudoDaPlanta::Pontos
 modelo ConteudoDaPlanta::SemMoveis
 modelo ContornoHachura.bordas: Vec<BordaHachura>
@@ -338,6 +342,7 @@ modelo Dados.chapas: Tabela<Chapa>
 modelo Dados.coberturas: Tabela<Cobertura>
 modelo Dados.comodos: Tabela<Comodo>
 modelo Dados.desenhos: Tabela<Desenho2D>
+modelo Dados.eletrodutos: Tabela<Eletroduto>
 modelo Dados.escadas: Tabela<Escada>
 modelo Dados.etiquetas: Tabela<Etiqueta>
 modelo Dados.ferragens: Tabela<FerragemAplicada>
@@ -436,6 +441,11 @@ modelo Eixo #[rename_all = "snake_case"]
 modelo Eixo::X
 modelo Eixo::Y
 modelo Eixo::Z
+modelo Eletroduto.a: Id<Ponto>
+modelo Eletroduto.b: Id<Ponto>
+modelo Eletroduto.estado: EstadoDoEletroduto
+modelo Eletroduto.flecha: f64
+modelo Eletroduto.percurso: PercursoDoEletroduto
 modelo Entidade2D.comuns: Propriedades
 modelo Entidade2D.forma: Forma2D #[flatten]
 modelo Entidade2D.id: Id<Entidade2D>
@@ -455,6 +465,10 @@ modelo EscopoDaVista #[rename_all = "snake_case"] #[tag = "tipo"]
 modelo EscopoDaVista::Ambiente.ambiente: Id<Ambiente>
 modelo EscopoDaVista::Nivel.nivel: Option<Id<Nivel>>
 modelo EscopoDaVista::Predio
+modelo EstadoDoEletroduto #[rename_all = "snake_case"]
+modelo EstadoDoEletroduto::Manual
+modelo EstadoDoEletroduto::Recusado
+modelo EstadoDoEletroduto::Sugerido
 modelo EstiloCota.estilo_texto: String
 modelo EstiloCota.nome: String
 modelo EstiloCota.variaveis: Vec<VariavelCota>
@@ -742,6 +756,7 @@ modelo MedidaTravada.de: PontoPlanta
 modelo Meta.ceu_realista: Option<CeuDoProjeto>
 modelo Meta.cliente: Option<String>
 modelo Meta.codigos_externos: BTreeMap<String, String>
+modelo Meta.dados_e_tv_em_folha_propria: bool
 modelo Meta.endereco: Option<String>
 modelo Meta.nome: String
 modelo Meta.proximo_codigo_ambiente: u32
@@ -924,6 +939,10 @@ modelo ParteDaMalha.no: usize
 modelo Passa #[rename_all = "snake_case"]
 modelo Passa::Primeiro
 modelo Passa::Segundo
+modelo PercursoDoEletroduto #[rename_all = "snake_case"]
+modelo PercursoDoEletroduto::Parede
+modelo PercursoDoEletroduto::Piso
+modelo PercursoDoEletroduto::Teto
 modelo PerfilPilar #[rename_all = "snake_case"] #[tag = "tipo"]
 modelo PerfilPilar::Circular.centro: PontoPlanta
 modelo PerfilPilar::Circular.raio: f64
@@ -960,9 +979,11 @@ modelo Ponto.altura: Option<f64>
 modelo Ponto.apoio: ApoioDoPonto
 modelo Ponto.cano: Vec<CaminhoDoCano>
 modelo Ponto.circuito: Option<String>
+modelo Ponto.comandos: Vec<String>
 modelo Ponto.etiquetas: Vec<Id<Etiqueta>>
 modelo Ponto.fase: Fase
 modelo Ponto.observacao: String
+modelo Ponto.potencia_w: Option<u32>
 modelo Ponto.tipo: TipoDePonto
 modelo Ponto2.x: Medida
 modelo Ponto2.y: Medida
@@ -1287,6 +1308,7 @@ modelo TipoDePonto::Interruptor
 modelo TipoDePonto::InterruptorParalelo
 modelo TipoDePonto::LuzDeParede
 modelo TipoDePonto::LuzDeTeto
+modelo TipoDePonto::Quadro
 modelo TipoDePonto::Ralo
 modelo TipoDePonto::RegistroDeAgua
 modelo TipoDePonto::RegistroDeGas

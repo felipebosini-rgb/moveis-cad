@@ -1438,11 +1438,11 @@ mod testes {
             );
         }
         assert!(
-            ((fd[0] - fe[0]).powi(2) + (fd[1] - fe[1]).powi(2)).sqrt() - 4150.0 < 1e-6,
+            (((fd[0] - fe[0]).powi(2) + (fd[1] - fe[1]).powi(2)).sqrt() - 4150.0).abs() < 1e-6,
             "de fora"
         );
         assert!(
-            ((dd[0] - de[0]).powi(2) + (dd[1] - de[1]).powi(2)).sqrt() - 3850.0 < 1e-6,
+            (((dd[0] - de[0]).powi(2) + (dd[1] - de[1]).powi(2)).sqrt() - 3850.0).abs() < 1e-6,
             "de dentro"
         );
     }

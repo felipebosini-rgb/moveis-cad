@@ -45,6 +45,15 @@ fn geo_de(de: (f64, f64), ate: (f64, f64)) -> ParedeGeo {
     ParedeGeo::nova(Id::novo(), &parede_de(de, ate)).expect("parede com corpo")
 }
 
+/// `geo_de` com o sentido dado: com `inverte`, a parede vai de `ate` até `de` (a quina pode ser o fim dela).
+fn geo_no_sentido(de: (f64, f64), ate: (f64, f64), inverte: bool) -> ParedeGeo {
+    if inverte {
+        geo_de(ate, de)
+    } else {
+        geo_de(de, ate)
+    }
+}
+
 /// Como `geo_de`, com `lado_referencia` dado.
 fn geo_com_lado(de: (f64, f64), ate: (f64, f64), lado: LadoReferencia) -> ParedeGeo {
     let mut p = parede_de(de, ate);
@@ -400,6 +409,40 @@ fn porta_de_900_no_canto_deixa_a_cunha_ate_o_alto() {
 }
 
 #[test]
+fn porta_no_fim_da_parede_a_no_canto_tem_a_cunha_do_canto_de_dentro() {
+    // A de (0,0) a (2000,0) e B de (2000,0) a (2000,2000), 150 mm, Centro. Porta de 1100 a 2000 no fim de A, até 2100.
+    // É o espelho em x de `porta_de_900_no_canto_deixa_a_cunha_ate_o_alto`: o volume de A é o mesmo, 538.312.500 mm³.
+    // O canto de dentro é (1925, 75) em z = 0; o ponto (2000, 75) não é quina e não pode estar na malha.
+    let mut v = vec![
+        geo_de((0.0, 0.0), (2000.0, 0.0)),
+        geo_de((2000.0, 0.0), (2000.0, 2000.0)),
+    ];
+    let mut avisos: Vec<AvisoDaJuncao> = Vec::new();
+    juntar(&mut v, &mut avisos);
+    let a = malha(&v[0], &[[1100.0, 2000.0, 0.0, 2100.0]]);
+    let b = malha(&v[1], &[]);
+    assert!(solido(&a) && solido(&b), "porta no fim com malha aberta");
+    assert!(
+        perto_de_volume(volume(&a), 538_312_500.0),
+        "volume de A com a porta no fim: {}",
+        volume(&a)
+    );
+    assert!(
+        perto_de_volume(volume(&b), 810e6),
+        "volume de B: {}",
+        volume(&b)
+    );
+    assert!(
+        tem_ponto(&a, [1925.0, 75.0, 0.0]),
+        "sem o canto de dentro (1925, 75)"
+    );
+    assert!(
+        !tem_ponto(&a, [2000.0, 75.0, 0.0]),
+        "tem o ponto falso (2000, 75)"
+    );
+}
+
+#[test]
 fn janela_a_40_mm_do_canto_deixa_a_cunha_inteira() {
     // Mesmo L. Janela de x de 40 a 900 e z de 900 a 1500. Com x entre 40 e 75, a área é a de y de -75 a x:
     // integral de (x + 75), de 40 a 75, = 4637,5 mm². De 75 a 900: 123.750 mm². Total do vão: 128.387,5 mm².
@@ -703,8 +746,6 @@ fn parede_de_4000_entre_duas_de_3000_mede_4150_por_fora_e_3850_por_dentro() {
     ] {
         assert!(tem_ponto(m, p), "sem a quina {p:?}");
     }
-    assert!(perto_de_volume(4075.0 + 75.0, 4150.0));
-    assert!(perto_de_volume(3925.0 - 75.0, 3850.0));
 }
 
 #[test]
@@ -1341,7 +1382,11 @@ fn sorteio_de_300_l_com_vaos_bate_com_a_conta_das_pecas() {
             s.entre(800.0, 4000.0).floor(),
             s.entre(800.0, 4000.0).floor(),
         );
-        let mut v = vec![geo_de((0.0, 0.0), (a, 0.0)), geo_de((0.0, 0.0), (0.0, b))];
+        let (inv_a, inv_b) = (s.prox() < 0.5, s.prox() < 0.5);
+        let mut v = vec![
+            geo_no_sentido((0.0, 0.0), (a, 0.0), inv_a),
+            geo_no_sentido((0.0, 0.0), (0.0, b), inv_b),
+        ];
         let mut avisos: Vec<AvisoDaJuncao> = Vec::new();
         juntar(&mut v, &mut avisos);
         for (k, c) in [a, b].into_iter().enumerate() {
@@ -1386,7 +1431,13 @@ fn sorteio_de_300_nos_com_vaos_bate_com_a_conta_das_pecas() {
                 _ => LadoReferencia::Centro,
             };
             let ate = (x0 + c * r.cos(), y0 + c * r.sin());
-            v.push(geo_com_lado_espessura((x0, y0), ate, esp, lado));
+            let inverte = s.prox() < 0.5;
+            let g = if inverte {
+                geo_com_lado_espessura(ate, (x0, y0), esp, lado)
+            } else {
+                geo_com_lado_espessura((x0, y0), ate, esp, lado)
+            };
+            v.push(g);
             comprimentos.push(c);
         }
         let mut avisos: Vec<AvisoDaJuncao> = Vec::new();

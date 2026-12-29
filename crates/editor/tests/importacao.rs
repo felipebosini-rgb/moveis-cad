@@ -2056,6 +2056,7 @@ fn marcar_em_lote_com_corpos_do_mesmo_no_grava_cada_escolha() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: mede a velocidade")]
 fn marcar_em_lote_em_vinte_mil_sugestoes_e_rapido_em_release() {
     use std::time::Instant;
     let mut obj = Obj::novo();

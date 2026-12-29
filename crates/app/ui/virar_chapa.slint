@@ -317,6 +317,8 @@ export component TelaVirarChapa inherits Rectangle {
                     }
                 }
                 Text {
+                    // Sempre duas linhas: encolher para uma tiraria as setas de cima do lugar.
+                    min-height: 36px;
                     text: VirarChapaUi.rodape;
                     font-family: Paleta.sans;
                     font-size: 13px;

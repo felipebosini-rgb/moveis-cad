@@ -80,66 +80,102 @@ fn candidatos_na_faixa(
         .chain(candidatos[depois..].iter())
 }
 
-/// Degraus paralelos a um ângulo de referência: `(proj_u, proj_v, j, comp_j)` de cada candidato
-/// com ângulo a até `TOL_ANGULO_GRAUS`, ordenados por `proj_u` e depois por `j`. `proj_u` e
-/// `proj_v` são medidos na direção do ângulo de referência. Não depende de `usados`: quem usa
-/// confere isso item a item.
+/// Degraus paralelos a um ângulo de referência, na faixa de `candidatos_na_faixa`. `itens` são
+/// `(proj_u, j, ang_j, comp_j)`, com `proj_u` medido na direção de `ang_ref`, ordenados por
+/// `proj_u` (`total_cmp`) e depois por `j`.
+///
+/// A lista serve a outro ângulo `ang_i` que esteja perto: ao girar a direção um ângulo pequeno `d`
+/// (radianos), a projeção de um ponto a uma distância `R` da origem muda no máximo `R·d`, e a
+/// distância entre duas projeções, no máximo `2·R·d`. Com `2·R·d` até 0,5 mm, a folga de 1 mm
+/// ainda pega todos. A faixa de 1 grau cobre os 0,5 da regra mais esse `d`: com `d` de até 0,5
+/// grau, por isso `serve_para` também exige `|ang_i - ang_ref| <= 0.4` (importa quando o raio é
+/// pequeno).
 struct DegrausParalelos {
-    angulo_bits: u64,
-    itens: Vec<(f64, f64, usize, f64)>,
+    ang_ref: f64,
+    raio_mm: f64,
+    itens: Vec<(f64, usize, f64, f64)>,
 }
 
 impl DegrausParalelos {
     fn montar(
         segmentos: &[SegmentoExtraido],
         candidatos: &[(usize, f64, f64)],
-        ang_i: f64,
+        ang_ref: f64,
     ) -> Self {
-        let rad = ang_i.to_radians();
+        let rad = ang_ref.to_radians();
         let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
-        let v = (-rad.sin(), rad.cos()); // direção perpendicular (ao longo do lance)
-        let mut itens: Vec<(f64, f64, usize, f64)> = Vec::new();
-        for &(j, ang_j, comp_j) in candidatos_na_faixa(candidatos, ang_i) {
-            if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
-                continue;
-            }
+        let mut itens: Vec<(f64, usize, f64, f64)> = Vec::new();
+        let mut raio_mm = 0.0_f64;
+        for &(j, ang_j, comp_j) in candidatos_na_faixa(candidatos, ang_ref) {
             let mj = ponto_medio(&segmentos[j]);
+            let r = mj.x.hypot(mj.y);
+            raio_mm = if r.is_finite() {
+                raio_mm.max(r)
+            } else {
+                f64::INFINITY
+            };
             let proj_u_j = mj.x * u.0 + mj.y * u.1;
-            let proj_v_j = mj.x * v.0 + mj.y * v.1;
-            itens.push((proj_u_j, proj_v_j, j, comp_j));
+            itens.push((proj_u_j, j, ang_j, comp_j));
         }
-        itens.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        itens.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         Self {
-            angulo_bits: ang_i.to_bits(),
+            ang_ref,
+            raio_mm,
             itens,
         }
     }
+
+    /// `true` se a lista serve ao ângulo `ang_i` (ver a explicação na struct).
+    fn serve_para(&self, ang_i: f64) -> bool {
+        if ang_i.to_bits() == self.ang_ref.to_bits() {
+            return true;
+        }
+        let d = (ang_i - self.ang_ref).abs();
+        2.0 * self.raio_mm * d.to_radians() <= 0.5 && d <= 0.4
+    }
 }
 
-/// Grupo do degrau `i`, na ordem de `itens`: `(j, proj_v_j, comp_j)` dos candidatos não usados,
-/// com comprimento a até `TOL_COMP_MM` de `comp_i` e `proj_u` a até 30 mm de `proj_u_i`. Medida
-/// não finita não entra: NaN não passa por `<= 30.0`, como antes.
+/// Grupo do degrau `i`, na ordem de `itens`: `(j, proj_v_j, comp_j)`. Confere item a item, na
+/// ordem do laço antigo: `usados`, o ângulo (`TOL_ANGULO_GRAUS`), o comprimento (`TOL_COMP_MM`) e,
+/// por fim, a distância em `u` do ângulo de `i` (`<= 30 mm`). Só percorre o intervalo de `itens`
+/// em volta de `i`, medido na direção de `ang_ref`, com folga de 31 mm. Projeção não finita devolve
+/// vazio, como antes.
 fn grupo_de_degraus(
-    itens: &[(f64, f64, usize, f64)],
+    paralelos: &DegrausParalelos,
+    segmentos: &[SegmentoExtraido],
     usados: &[bool],
-    proj_u_i: f64,
+    i: usize,
+    ang_i: f64,
     comp_i: f64,
 ) -> Vec<(usize, f64, f64)> {
     let mut grupo = Vec::new();
-    if !proj_u_i.is_finite() {
+    let mi = ponto_medio(&segmentos[i]);
+    let rad_ref = paralelos.ang_ref.to_radians();
+    let proj_ref_i = mi.x * rad_ref.cos() + mi.y * rad_ref.sin();
+    if !proj_ref_i.is_finite() {
         return grupo;
     }
-    // Folga de 1 mm além dos 30 mm: a conferência exata é a de baixo.
-    let ini = itens.partition_point(|it| it.0.total_cmp(&(proj_u_i - 31.0)).is_lt());
-    let fim = itens.partition_point(|it| it.0.total_cmp(&(proj_u_i + 31.0)).is_le());
-    for &(proj_u_j, proj_v_j, j, comp_j) in &itens[ini..fim] {
+    let rad = ang_i.to_radians();
+    let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
+    let v = (-rad.sin(), rad.cos()); // direção perpendicular (ao longo do lance)
+    let proj_u_i = mi.x * u.0 + mi.y * u.1;
+    let itens = &paralelos.itens;
+    let ini = itens.partition_point(|it| it.0.total_cmp(&(proj_ref_i - 31.0)).is_lt());
+    let fim = itens.partition_point(|it| it.0.total_cmp(&(proj_ref_i + 31.0)).is_le());
+    for &(_, j, ang_j, comp_j) in &itens[ini..fim] {
         if usados[j] {
+            continue;
+        }
+        if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
             continue;
         }
         if (comp_i - comp_j).abs() > TOL_COMP_MM {
             continue;
         }
+        let mj = ponto_medio(&segmentos[j]);
+        let proj_u_j = mj.x * u.0 + mj.y * u.1;
         if (proj_u_j - proj_u_i).abs() <= 30.0 {
+            let proj_v_j = mj.x * v.0 + mj.y * v.1;
             grupo.push((j, proj_v_j, comp_j));
         }
     }
@@ -328,25 +364,21 @@ pub fn reconhecer_escadas(
     });
 
     let mut lances: Vec<LanceDetectado> = Vec::new();
-    // Os candidatos vêm ordenados por ângulo: a lista de paralelos só é refeita quando ele muda.
+    // Os candidatos vêm ordenados por ângulo: a lista de paralelos é reaproveitada enquanto
+    // `serve_para` aceita o ângulo do degrau, e refeita só quando não serve mais.
     let mut paralelos: Option<DegrausParalelos> = None;
 
     for &(i, ang_i, comp_i) in &candidatos {
         if usados[i] {
             continue;
         }
-        let rad = ang_i.to_radians();
-        let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
-
-        let mi = ponto_medio(&preparado.segmentos[i]);
-        let proj_u_i = mi.x * u.0 + mi.y * u.1;
-
-        // Reúne os segmentos paralelos, de mesmo comprimento e alinhados na direção u (±30 mm).
+        // Reúne os segmentos paralelos, de mesmo comprimento e alinhados na direção do degrau (±30 mm).
         let do_angulo = match paralelos.take() {
-            Some(p) if p.angulo_bits == ang_i.to_bits() => p,
+            Some(p) if p.serve_para(ang_i) => p,
             _ => DegrausParalelos::montar(&preparado.segmentos, &candidatos, ang_i),
         };
-        let mut grupo = grupo_de_degraus(&do_angulo.itens, &usados, proj_u_i, comp_i);
+        let mut grupo =
+            grupo_de_degraus(&do_angulo, &preparado.segmentos, &usados, i, ang_i, comp_i);
         paralelos = Some(do_angulo);
         if grupo.len() < 4 {
             continue;
@@ -577,13 +609,19 @@ mod testes {
 
     const ANGULOS_SORTEADOS: [f64; 9] = [0.0, 0.2, 0.5, 0.7, 45.0, 90.0, 179.4, 179.6, 179.9];
 
-    /// Desenho de 60 segmentos: ângulo, comprimento (600..=3000 em passos de 2 mm), posição (passos
-    /// de 10 mm numa área de 3 m) e um terço marcado como usado.
+    /// Desenho de 60 segmentos. O ângulo sorteado ganha um desvio de até 4 × 1e-9 grau, e em um
+    /// terço dos segmentos até 4 × 0,01 grau, para a lista ser reaproveitada com ângulo de bits
+    /// diferentes. Comprimento de 800 a 820 mm (passos de 2 mm); pontos médios de 0 a 290 mm
+    /// (passos de 10 mm). Um terço marcado como usado.
     fn desenho_sorteado(sorteio: &mut Sorteio) -> (Vec<SegmentoExtraido>, Vec<bool>) {
         let mut segmentos = Vec::new();
         let mut usados = Vec::new();
         for _ in 0..60 {
-            let ang = ANGULOS_SORTEADOS[sorteio.ate(ANGULOS_SORTEADOS.len() as u64) as usize];
+            let mut ang = ANGULOS_SORTEADOS[sorteio.ate(ANGULOS_SORTEADOS.len() as u64) as usize];
+            ang += sorteio.ate(5) as f64 * 1e-9;
+            if sorteio.ate(3) == 0 {
+                ang += sorteio.ate(5) as f64 * 0.01;
+            }
             let comp = (800 + 2 * sorteio.ate(11)) as f64;
             // A posição sorteada é a do ponto médio; início e fim saem dele, meio comprimento para
             // cada lado na direção do ângulo.
@@ -602,13 +640,6 @@ mod testes {
             usados.push(sorteio.ate(3) == 0);
         }
         (segmentos, usados)
-    }
-
-    /// Projeção do ponto médio do degrau `i` na direção do ângulo `ang_i`.
-    fn proj_u_do_degrau(segmentos: &[SegmentoExtraido], i: usize, ang_i: f64) -> f64 {
-        let rad = ang_i.to_radians();
-        let mi = ponto_medio(&segmentos[i]);
-        mi.x * rad.cos() + mi.y * rad.sin()
     }
 
     /// Laço de antes: compara o degrau `i` com todos os candidatos. Só para conferir
@@ -652,8 +683,9 @@ mod testes {
         let mut sorteio = Sorteio(20_261_229);
         let mut grupos_com_dois_ou_mais = 0usize;
         let mut grupos_que_cruzam_a_volta = 0usize;
+        let mut reaproveitamentos_com_bits_diferentes = 0usize;
         for _ in 0..200 {
-            let (segmentos, usados) = desenho_sorteado(&mut sorteio);
+            let (segmentos, mut usados) = desenho_sorteado(&mut sorteio);
             let mut candidatos: Vec<(usize, f64, f64)> = segmentos
                 .iter()
                 .enumerate()
@@ -670,37 +702,53 @@ mod testes {
                     .then(a.2.total_cmp(&b.2))
                     .then(a.0.cmp(&b.0))
             });
+            // Uma lista só, como no laço real: reaproveitada enquanto `serve_para` aceita.
+            let mut paralelos: Option<DegrausParalelos> = None;
             for &(i, ang_i, comp_i) in &candidatos {
-                let mut antigo =
-                    grupo_comparando_tudo(&segmentos, &candidatos, &usados, i, ang_i, comp_i);
-                let paralelos = DegrausParalelos::montar(&segmentos, &candidatos, ang_i);
-                let proj_u_i = proj_u_do_degrau(&segmentos, i, ang_i);
-                let mut novo = grupo_de_degraus(&paralelos.itens, &usados, proj_u_i, comp_i);
-                antigo.sort_by_key(|g| g.0);
-                novo.sort_by_key(|g| g.0);
+                if !usados[i] {
+                    let do_angulo = match paralelos.take() {
+                        Some(p) if p.serve_para(ang_i) => {
+                            if p.ang_ref.to_bits() != ang_i.to_bits() {
+                                reaproveitamentos_com_bits_diferentes += 1;
+                            }
+                            p
+                        }
+                        _ => DegrausParalelos::montar(&segmentos, &candidatos, ang_i),
+                    };
+                    let mut novo =
+                        grupo_de_degraus(&do_angulo, &segmentos, &usados, i, ang_i, comp_i);
+                    paralelos = Some(do_angulo);
+                    let mut antigo =
+                        grupo_comparando_tudo(&segmentos, &candidatos, &usados, i, ang_i, comp_i);
+                    antigo.sort_by_key(|g| g.0);
+                    novo.sort_by_key(|g| g.0);
 
-                assert_eq!(antigo.len(), novo.len(), "tamanho do grupo do degrau {i}");
-                for (a, b) in antigo.iter().zip(&novo) {
-                    assert_eq!(a.0, b.0, "índice no grupo do degrau {i}");
-                    assert_eq!(
-                        a.1.to_bits(),
-                        b.1.to_bits(),
-                        "proj_v no grupo do degrau {i}"
-                    );
-                    assert_eq!(a.2.to_bits(), b.2.to_bits(), "comp no grupo do degrau {i}");
-                }
-                if antigo.len() >= 2 {
-                    grupos_com_dois_ou_mais += 1;
-                    // Algum item do outro lado da volta: diferença direta dos ângulos acima de 90°.
-                    let cruza_a_volta = antigo.iter().any(|g| {
-                        let ang_j =
-                            angulo_normalizado_graus(segmentos[g.0].inicio, segmentos[g.0].fim);
-                        (ang_i - ang_j).abs() > 90.0
-                    });
-                    if cruza_a_volta {
-                        grupos_que_cruzam_a_volta += 1;
+                    assert_eq!(antigo.len(), novo.len(), "tamanho do grupo do degrau {i}");
+                    for (a, b) in antigo.iter().zip(&novo) {
+                        assert_eq!(a.0, b.0, "índice no grupo do degrau {i}");
+                        assert_eq!(
+                            a.1.to_bits(),
+                            b.1.to_bits(),
+                            "proj_v no grupo do degrau {i}"
+                        );
+                        assert_eq!(a.2.to_bits(), b.2.to_bits(), "comp no grupo do degrau {i}");
+                    }
+                    if antigo.len() >= 2 {
+                        grupos_com_dois_ou_mais += 1;
+                        // Algum item do outro lado da volta: diferença direta dos ângulos acima de 90°.
+                        let cruza_a_volta = antigo.iter().any(|g| {
+                            let ang_j =
+                                angulo_normalizado_graus(segmentos[g.0].inicio, segmentos[g.0].fim);
+                            (ang_i - ang_j).abs() > 90.0
+                        });
+                        if cruza_a_volta {
+                            grupos_que_cruzam_a_volta += 1;
+                        }
                     }
                 }
+                // Entre um degrau e outro, `usados` muda num segmento sorteado, como no laço real.
+                let k = sorteio.ate(usados.len() as u64) as usize;
+                usados[k] = !usados[k];
             }
         }
         assert!(
@@ -710,6 +758,10 @@ mod testes {
         assert!(
             grupos_que_cruzam_a_volta >= 100,
             "só {grupos_que_cruzam_a_volta} grupos com item do outro lado da volta em 180°"
+        );
+        assert!(
+            reaproveitamentos_com_bits_diferentes >= 500,
+            "só {reaproveitamentos_com_bits_diferentes} reaproveitamentos com ângulo de bits diferentes"
         );
     }
 }

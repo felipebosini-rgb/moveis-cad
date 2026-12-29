@@ -2127,6 +2127,57 @@ fn d1_desempenho_50_mil_linhas() {
     }
 }
 
+/// Grade de 25.000 pares de linhas paralelas (50.000 linhas), girada em torno da origem. Comprimento
+/// de cada par `800 + (i % 1200)` mm; colunas a cada 2.500 mm e linhas a cada 2.000 mm.
+/// `desnivel_da_primeira_mm` é somado só ao Y do fim da primeira linha do par 0, antes do giro.
+fn grade_de_pares(giro_graus: f64, desnivel_da_primeira_mm: f64) -> Documento2D {
+    let (seno, cosseno) = giro_graus.to_radians().sin_cos();
+    let girar = |x: f64, y: f64| (x * cosseno - y * seno, x * seno + y * cosseno);
+    let mut doc = doc_mm();
+    doc.modelo.reserve(50_000);
+    for i in 0..25_000 {
+        let col = (i % 250) as f64;
+        let lin = (i / 250) as f64;
+        let x0 = col * 2500.0;
+        let y0 = lin * 2000.0;
+        let comp = 800.0 + (i % 1200) as f64;
+        let desnivel = if i == 0 { desnivel_da_primeira_mm } else { 0.0 };
+        let (ax, ay) = girar(x0, y0);
+        let (bx, by) = girar(x0 + comp, y0 + desnivel);
+        doc.modelo.push(linha("ALVENARIA", ax, ay, bx, by));
+        let (cx, cy) = girar(x0, y0 + 150.0);
+        let (dx, dy) = girar(x0 + comp, y0 + 150.0);
+        doc.modelo.push(linha("ALVENARIA", cx, cy, dx, dy));
+    }
+    doc
+}
+
+fn conferir_tempo_da_grade(doc: &Documento2D) {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let inicio = std::time::Instant::now();
+    let prop = reconhecer(doc, &perfil);
+    let duracao = inicio.elapsed();
+    assert!(!prop.paredes.is_empty());
+    // No debug aceitamos folga; em --release verificamos < 2s diretamente.
+    if !cfg!(debug_assertions) {
+        assert!(
+            duracao.as_secs_f64() < 2.0,
+            "grade de 50k linhas demorou {:.3}s (meta < 2s)",
+            duracao.as_secs_f64()
+        );
+    }
+}
+
+#[test]
+fn d1_desempenho_50_mil_linhas_giradas() {
+    conferir_tempo_da_grade(&grade_de_pares(30.0, 0.0));
+}
+
+#[test]
+fn d1_desempenho_50_mil_linhas_uma_torta() {
+    conferir_tempo_da_grade(&grade_de_pares(0.0, 0.5));
+}
+
 // =========================================================================
 // Testes D2: aberturas (ABE-01..09), cômodos/níveis (COM-01..05) e cotas (COT-01)
 // =========================================================================

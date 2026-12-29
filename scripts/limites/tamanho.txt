@@ -143,7 +143,7 @@
 322	crates/reconhecimento/src/comodos.rs::extrair_faces_internas
 250	crates/reconhecimento/src/comodos.rs::reconhecer_comodos
 258	crates/reconhecimento/src/comparador.rs::comparar_proposta
-291	crates/reconhecimento/src/escadas.rs::reconhecer_escadas
+287	crates/reconhecimento/src/escadas.rs::reconhecer_escadas
 448	crates/reconhecimento/src/paredes.rs::reconhecer_paredes
 455	crates/reconhecimento/src/preparo.rs::processar_entidade
 952	crates/vista3d/src/cena/montar.rs::montar_com_cache

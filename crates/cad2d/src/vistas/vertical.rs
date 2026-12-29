@@ -649,24 +649,55 @@ pub fn gerar_corte(
         -24.0 * parametros.escala_valida(),
         "CORTE A-A",
     );
-    // As larguras das paredes cortadas (peças inteiras, sem a soleira e a verga), unidas.
-    let mut faixas: Vec<(f64, f64)> = cortes
-        .iter()
-        .filter(|x| x.papel.starts_with("peca"))
-        .map(|x| {
-            let xs = x.poligono.pts.iter().map(|p| p.0);
-            (
-                xs.clone().fold(f64::INFINITY, f64::min),
-                xs.fold(f64::NEG_INFINITY, f64::max),
-            )
-        })
-        .collect();
-    faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut pecas: Vec<(f64, f64)> = Vec::new();
-    for f in faixas {
-        match pecas.last_mut() {
-            Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
-            _ => pecas.push(f),
+    // As larguras das paredes cortadas: a parede INTEIRA (sem os vãos, `pecas_da_parede(g, &[])`)
+    // cortada pelo plano, em `h`. Assim a parede cortada por uma janela, porta ou vão conta inteira;
+    // os vãos ficam de fora desta conta. O desenho do corte não muda. Cada andar (`cota_base` da
+    // parede) forma uma cadeia própria, da cota maior para a menor: paredes de andares diferentes
+    // não formam um vão que nenhum cômodo mede.
+    let mut andares: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
+    for g in &desenhadas {
+        let mut trechos: Vec<(f64, f64)> = Vec::new();
+        for pts in pecas_da_parede(g, &[]) {
+            let Some(pol) = Poligono::novo(pts) else {
+                continue;
+            };
+            for (t0, t1) in intervalos_no_poligono(a, b, &pol) {
+                trechos.push((h(t0).min(h(t1)), h(t0).max(h(t1))));
+            }
+        }
+        match andares
+            .iter_mut()
+            .find(|(cota, _)| (cota - g.cota_base).abs() <= TOL)
+        {
+            Some((_, v)) => v.extend(trechos),
+            None => andares.push((g.cota_base, trechos)),
+        }
+    }
+    andares.sort_by(|x, y| y.0.total_cmp(&x.0));
+    // Cada andar, unido como antes. Uma cadeia com as mesmas pontas e a mesma quantidade de faixas
+    // que uma já aceita não entra de novo (andares iguais saem uma vez); cadeia vazia não entra.
+    let mut cadeias: Vec<Vec<(f64, f64)>> = Vec::new();
+    for (_, mut faixas) in andares {
+        faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut pecas: Vec<(f64, f64)> = Vec::new();
+        for f in faixas {
+            match pecas.last_mut() {
+                Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
+                _ => pecas.push(f),
+            }
+        }
+        if pecas.is_empty() {
+            continue;
+        }
+        // Mesmas faixas: a mesma quantidade e, faixa a faixa, as duas pontas a até TOL.
+        let repetida = cadeias.iter().any(|c| {
+            c.len() == pecas.len()
+                && c.iter()
+                    .zip(&pecas)
+                    .all(|(x, y)| (x.0 - y.0).abs() <= TOL && (x.1 - y.1).abs() <= TOL)
+        });
+        if !repetida {
+            cadeias.push(pecas);
         }
     }
     // R4: sem nível (ambientes sem nível), as lajes, coberturas e escadas do corte são as do nível
@@ -686,10 +717,19 @@ pub fn gerar_corte(
         h,
         intervalos_no_poligono,
     );
-    let topo = desenhadas
+    // O topo é o da parede mais alta na cota dela: a parede desenhada parte de `cota_base`, então o
+    // topo é `cota_base + altura`. No prédio, conta também o topo de cada nível que entra.
+    let mut topo = desenhadas
         .iter()
-        .map(|g| g.altura)
+        .map(|g| g.cota_base + g.altura)
         .fold(pe.max(z_obra), f64::max);
+    if predio {
+        for (_, n) in projeto.niveis().iter() {
+            if n.elevacao.is_finite() && n.pe_direito.is_finite() {
+                topo = topo.max(n.elevacao + n.pe_direito);
+            }
+        }
+    }
     // X4: o pé-direito do corte é "A DEFINIR" quando um dos ambientes cortados tem a marca do perfil.
     let pe_direito_a_definir = ambientes
         .iter()
@@ -804,7 +844,7 @@ pub fn gerar_corte(
             },
         );
     }
-    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, topo, &cadeias);
     Vista {
         origens: Default::default(),
         documento: c.doc,

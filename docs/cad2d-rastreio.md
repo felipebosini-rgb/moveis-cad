@@ -1756,8 +1756,18 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   em cima os vãos e o comprimento (**comprimento da face vista**, de borda a borda da face; uma borda que
   cai estritamente dentro de um vão não entra na cadeia dos vãos), à esquerda soleira/altura/verga e a altura da parede, embaixo a
   largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
-  superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
-  os pontos são interseções do plano com o objeto, não pontos do objeto).
+  superior, profundidade e altura da lateral. Corte: em cima, a largura de cada parede **inteira** (sem os
+  vãos: a parede cortada por uma janela, porta ou vão conta de borda a borda), o **vão livre** entre duas
+  paredes e, com duas paredes ou mais, o **total** de fora a fora; a linha de corte não entra (ela só
+  sobra: `cota.plano` deixou de existir, A2). Cadeia **por andar** (A2b): as paredes de cada andar (a
+  `cota_base` delas) formam uma cadeia própria, da cota maior para a menor, cada uma numa fileira (a
+  cadeia `n` sobe `n` passos de papel); andares com as mesmas faixas saem uma vez; o total é só um, de
+  todas as cadeias, na fileira depois da última. O total sai com duas paredes ou mais, ou quando as pontas
+  diferem entre andares. A primeira fileira fica acima do topo da parede mais alta (cota do piso + altura
+  dela; no prédio, também a cota + pé-direito de cada nível). Vão entre andares diferentes não existe
+  (paredes de andares diferentes não formam um vão que cômodo nenhum mede). **Limitação:** o desnível no
+  mesmo pavimento (níveis de cotas diferentes) sai em cadeias separadas. Pé-direito (**sem ligação**: os pontos são interseções do
+  plano com o objeto, não pontos do objeto).
 - **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro
   da classe, em subcamadas: dois trechos que se sobrepõem nunca ficam na mesma linha; os que só se
   encostam (a cadeia) dividem a linha. Teste: nenhuma dupla de cotas colineares se sobrepõe (planta,

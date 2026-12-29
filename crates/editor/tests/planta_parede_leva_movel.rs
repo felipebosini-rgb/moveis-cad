@@ -1,0 +1,441 @@
+//! A parede movida leva junto o móvel encostado nela (D3). Cenário e ajudantes de
+//! `planta_movel_comum`: sala de 4000 × 3000 com paredes de 150 no eixo e o balcão de 800 × 560
+//! encaixado no canto da origem, fundo na parede de baixo (`sul`) e lateral na da esquerda
+//! (`oeste`). Os seis exemplos do contrato vêm primeiro; depois a Parte 2 (S, casos-limite,
+//! elevação e a conta dos avisos).
+
+mod planta_movel_comum;
+
+use cad2d::vistas::{gerar_elevacao, Olhar, ParametrosVista};
+use editor::planta::TeclaDeComando;
+use editor::{Item, Modificadores, PontoDePartida, Sessao};
+use modelo::{Ambiente, Id, Movel, Parede, Ponto2D};
+use planta_movel_comum::*;
+
+/// Os cantos (início e fim) de uma parede do projeto.
+fn cantos(s: &Sessao, id: Id<Parede>) -> ((f64, f64), (f64, f64)) {
+    let w = s.projeto().paredes().obter(id).expect("parede");
+    ((w.inicio.x, w.inicio.y), (w.fim.x, w.fim.y))
+}
+
+/// A parede que vai de `a` até `b` (os cantos exatos, como a cena os põe).
+fn parede_entre(s: &Sessao, a: (f64, f64), b: (f64, f64)) -> Id<Parede> {
+    s.projeto()
+        .paredes()
+        .iter()
+        .find(|(_, w)| (w.inicio.x, w.inicio.y) == a && (w.fim.x, w.fim.y) == b)
+        .map(|(id, _)| id)
+        .expect("a parede da cena")
+}
+
+/// Tira a seleção da cena (o balcão) com Esc e põe só a parede (x, y) na seleção: o teste move a
+/// parede sem o móvel selecionado junto.
+fn so_a_parede(s: &mut Sessao, x: f64, y: f64) {
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+    clicar(s, x, y);
+}
+
+/// Põe um móvel de teste, com a posição `t` e o vínculo dados. A forma vem do pedido da cena
+/// (`partida`); a posição, da conta do teste.
+fn copia(
+    s: &mut Sessao,
+    partida: PontoDePartida,
+    ambiente: Id<Ambiente>,
+    base: Id<Movel>,
+    t: [f64; 3],
+    encostado: Option<Id<Parede>>,
+) -> Id<Movel> {
+    let novo = s
+        .inserir_movel_de_partida(&pedido(partida, ambiente), &catalogo())
+        .expect("insere o móvel de teste");
+    let mut posicao = s.projeto().moveis().obter(base).expect("o balcão").posicao;
+    posicao.translacao = t;
+    s.aplicar_no_projeto(|pr| {
+        pr.transacao("posiciona o móvel de teste", |tx| {
+            tx.alterar(novo, |mv: &mut Movel| {
+                mv.posicao = posicao;
+                mv.encostado_em = encostado;
+            })
+        })
+    })
+    .expect("posiciona o móvel de teste");
+    novo
+}
+
+/// Quantos móveis a elevação da parede mostra, de qualquer lado.
+fn vistos(s: &Sessao, parede: Id<Parede>) -> usize {
+    let par = ParametrosVista::default();
+    [Olhar::ParaDireita, Olhar::ParaEsquerda]
+        .into_iter()
+        .map(|o| gerar_elevacao(s.projeto(), parede, o, &par).moveis)
+        .sum()
+}
+
+/// `M` na parede de baixo, `@0,-300`: o balcão anda -300 em Y, continua encostado; um desfazer
+/// volta os dois.
+#[test]
+fn m_na_parede_de_baixo_leva_o_balcao_e_um_desfazer_volta_os_dois() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    assert!(c.s.selecao().contem(Item::Parede(c.sul)));
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    let depois = translacao(&c.s, c.balcao);
+    assert!(
+        perto(depois[0], antes[0]) && perto(depois[1], antes[1] - 300.0),
+        "o balcão anda -300 em Y: {depois:?}"
+    );
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, -300.0), (4000.0, -300.0)));
+
+    desfazer(&mut c.s);
+    assert!(perto(translacao(&c.s, c.balcao)[1], antes[1]));
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, 0.0), (4000.0, 0.0)));
+}
+
+/// `M` na parede da esquerda, `@-300,0`: o balcão fica, com o aviso de que ele encostava; a de
+/// baixo só cresce para a esquerda e o vínculo continua.
+#[test]
+fn m_na_parede_da_esquerda_300_para_fora_deixa_o_balcao_e_avisa() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    assert!(c.s.selecao().contem(Item::Parede(c.oeste)));
+    linhas(&mut c.s, &["M", "0,0", "@-300,0"]);
+
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    assert_eq!(cantos(&c.s, c.sul), ((-300.0, 0.0), (4000.0, 0.0)));
+    let msgs = mensagens(&c.s);
+    assert!(
+        msgs.contains("encostava na parede movida e ficou onde estava: confira."),
+        "{msgs}"
+    );
+}
+
+/// `M` na parede da esquerda, `@1000,0`: a de baixo passa a ir de 1000 a 4000; as costas (75 a
+/// 875) não cabem mais, então o balcão fica sem encosto, com o aviso "não cabe mais".
+#[test]
+fn m_na_parede_da_esquerda_1000_para_dentro_solta_o_balcao_que_nao_cabe() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    linhas(&mut c.s, &["M", "0,0", "@1000,0"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((1000.0, 0.0), (4000.0, 0.0)));
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), None);
+    let msgs = mensagens(&c.s);
+    assert!(msgs.contains("ele não cabe mais na parede."), "{msgs}");
+}
+
+/// `M` na parede da esquerda, `@0,200`: a ponta esquerda da de baixo sobe 200 e ela gira; o
+/// balcão fica sem encosto, com o aviso "mudou de direção".
+#[test]
+fn m_na_parede_da_esquerda_0_200_gira_a_de_baixo_e_solta_o_balcao() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,200"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, 200.0), (4000.0, 0.0)));
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), None);
+    let msgs = mensagens(&c.s);
+    assert!(msgs.contains("a parede dele mudou de direção."), "{msgs}");
+}
+
+/// `S` na ponta direita da parede de baixo, +500: a parede vai até 4500; o balcão não muda e
+/// não sai nenhum aviso dele. A janela vai da direita para a esquerda (toque) e cobre a ponta
+/// (4000, 0); a parede da direita, que tem essa ponta, entorta (é esperado).
+#[test]
+fn s_na_ponta_direita_da_parede_de_baixo_nao_mexe_no_balcao() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    c.s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+    linhas(&mut c.s, &["S"]);
+    c.s.planta_com(|p, m| {
+        p.arrastar_de_a(
+            m,
+            Ponto2D::novo(4300.0, -300.0),
+            Ponto2D::novo(3700.0, 300.0),
+            Modificadores::NENHUM,
+        )
+    });
+    c.s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    linhas(&mut c.s, &["4000,0", "@500,0"]);
+
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, 0.0), (4500.0, 0.0)));
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    let msgs = mensagens(&c.s);
+    assert!(
+        !msgs.contains("encostava") && !msgs.contains("não está mais encostado"),
+        "o balcão não avisa: {msgs}"
+    );
+}
+
+/// Parede de baixo e balcão selecionados juntos, `@0,-300`: o par anda 300, não 600. O vínculo
+/// fica (o móvel só anda `d`, como no caso de um móvel selecionado com a parede).
+#[test]
+fn parede_de_baixo_e_balcao_juntos_andam_300_e_nao_600() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    // O balcão já está selecionado; o Ctrl-clique soma a parede de baixo.
+    c.s.planta_com(|p, m| p.clicar_em(m, Ponto2D::novo(1000.0, 0.0), Modificadores::CTRL));
+    assert!(c.s.selecao().contem(Item::Parede(c.sul)));
+    assert!(c.s.selecao().contem(Item::Movel(c.balcao)));
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    let depois = translacao(&c.s, c.balcao);
+    assert!(
+        perto(depois[1], antes[1] - 300.0),
+        "anda 300, não 600: {depois:?}"
+    );
+    assert_eq!(cantos(&c.s, c.sul), ((0.0, -300.0), (4000.0, -300.0)));
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+}
+
+// ------------------------------------------------------------------------- Parte 2
+
+/// Parede de baixo com o balcão dela selecionado: o `M` anda uma vez só, e o texto não diz que
+/// o móvel deixou de acompanhar.
+#[test]
+fn m_da_parede_de_baixo_com_o_balcao_selecionado_anda_uma_vez_so() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    clicar(&mut c.s, 1000.0, 0.0);
+    assert!(c.s.selecao().contem(Item::Parede(c.sul)));
+    assert!(c.s.selecao().contem(Item::Movel(c.balcao)));
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    let depois = translacao(&c.s, c.balcao);
+    assert!(
+        perto(depois[1], antes[1] - 300.0),
+        "anda uma vez: {depois:?}"
+    );
+    let msgs = mensagens(&c.s);
+    assert!(
+        !msgs.contains("não está mais encostado") && !msgs.contains("encostava"),
+        "{msgs}"
+    );
+}
+
+/// Parede da esquerda com o balcão selecionado junto: o móvel selecionado não entra na conta de
+/// `acompanhar_moveis`, então não sai o aviso "encostava na parede movida" dele.
+#[test]
+fn parede_movida_com_o_balcao_selecionado_nao_avisa_o_balcao() {
+    let mut c = cena();
+    clicar(&mut c.s, 0.0, 1500.0);
+    assert!(c.s.selecao().contem(Item::Movel(c.balcao)));
+    linhas(&mut c.s, &["M", "0,0", "@-300,0"]);
+
+    let msgs = mensagens(&c.s);
+    assert!(!msgs.contains("encostava na parede movida"), "{msgs}");
+}
+
+/// Parede vizinha que só entorta porque a outra andou (canto em comum): o móvel encostado nela
+/// solta o encosto, com o aviso de direção, e não anda.
+#[test]
+fn parede_vizinha_que_so_entorta_solta_o_movel_dela() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    let oeste = c.oeste;
+    let balcao = c.balcao;
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("encosta o balcão na esquerda", |tx| {
+            tx.alterar(balcao, |mv: &mut Movel| mv.encostado_em = Some(oeste))
+        })
+    })
+    .expect("encosta o balcão na esquerda");
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@300,0"]);
+
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), None);
+    let msgs = mensagens(&c.s);
+    assert!(msgs.contains("a parede dele mudou de direção."), "{msgs}");
+}
+
+/// Dois móveis na mesma parede: os dois andam -300 e continuam encostados; a altura do segundo
+/// (aéreo) fica igual.
+#[test]
+fn dois_moveis_na_mesma_parede_andam_juntos_e_o_aereo_fica_na_altura() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    let ambiente = c.ambiente;
+    let sul = c.sul;
+    let base = c.balcao;
+    let segundo = copia(
+        &mut c.s,
+        PontoDePartida::Aereo,
+        ambiente,
+        base,
+        [antes[0] + 1000.0, antes[1], 1400.0],
+        Some(sul),
+    );
+    let antes_segundo = translacao(&c.s, segundo);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert!(perto(translacao(&c.s, c.balcao)[1], antes[1] - 300.0));
+    let depois = translacao(&c.s, segundo);
+    assert!(perto(depois[1], antes_segundo[1] - 300.0), "{depois:?}");
+    assert!(perto(depois[0], antes_segundo[0]), "{depois:?}");
+    assert!(
+        perto(depois[2], 1400.0),
+        "a altura do aéreo fica: {depois:?}"
+    );
+    assert_eq!(vinculo(&c.s, segundo), Some(sul));
+}
+
+/// Móvel sem vínculo, longe da parede: nada muda nele e nenhum aviso dele sai.
+#[test]
+fn movel_sem_vinculo_longe_da_parede_nao_muda() {
+    let mut c = cena();
+    let ambiente = c.ambiente;
+    let base = c.balcao;
+    let longe = copia(
+        &mut c.s,
+        PontoDePartida::Balcao,
+        ambiente,
+        base,
+        [2500.0, 1500.0, 0.0],
+        None,
+    );
+    let antes = translacao(&c.s, longe);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert_eq!(translacao(&c.s, longe), antes);
+    assert_eq!(vinculo(&c.s, longe), None);
+    let msgs = mensagens(&c.s);
+    assert!(
+        !msgs.contains("encostava") && !msgs.contains("não está mais encostado"),
+        "{msgs}"
+    );
+}
+
+/// Móvel encostado numa parede que não mudou (a de cima, que não divide canto com a de baixo):
+/// nada muda nele.
+#[test]
+fn movel_encostado_em_parede_que_nao_mudou_fica_quieto() {
+    let mut c = cena();
+    let ambiente = c.ambiente;
+    let base = c.balcao;
+    let norte = parede_entre(&c.s, (4000.0, 3000.0), (0.0, 3000.0));
+    let no_norte = copia(
+        &mut c.s,
+        PontoDePartida::Balcao,
+        ambiente,
+        base,
+        [2000.0, 2850.0, 0.0],
+        Some(norte),
+    );
+    let antes = translacao(&c.s, no_norte);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    assert_eq!(translacao(&c.s, no_norte), antes);
+    assert_eq!(vinculo(&c.s, no_norte), Some(norte));
+}
+
+/// As chapas do balcão têm o mesmo tamanho antes e depois de andar com a parede.
+#[test]
+fn chapas_do_balcao_iguais_antes_e_depois_de_andar_com_a_parede() {
+    let mut c = cena();
+    let ((x0, x1), (y0, y1)) = caixa_do_movel(&c.s, c.balcao);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+    let ((x0b, x1b), (y0b, y1b)) = caixa_do_movel(&c.s, c.balcao);
+
+    assert!(perto(x1 - x0, x1b - x0b), "a largura muda");
+    assert!(perto(y1 - y0, y1b - y0b), "a altura muda");
+}
+
+/// Caso 10 do D2 na elevação da parede de baixo, por contagem de móveis: `@500,0` mantém o
+/// balcão na elevação (ele anda 500 em X); `@500,300` solto some dela.
+#[test]
+fn caso_10_elevacao_mostra_o_balcao_com_500_e_some_quando_solto() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    let vistos_antes = vistos(&c.s, c.sul);
+    assert!(
+        vistos_antes >= 1,
+        "o balcão encostado aparece na elevação: {vistos_antes}"
+    );
+
+    linhas(&mut c.s, &["M", "0,0", "@500,0"]);
+    assert!(perto(translacao(&c.s, c.balcao)[0], antes[0] + 500.0));
+    assert_eq!(vistos(&c.s, c.sul), vistos_antes);
+    desfazer(&mut c.s);
+
+    linhas(&mut c.s, &["M", "0,0", "@500,300"]);
+    assert_eq!(vistos(&c.s, c.sul), 0, "solto, o balcão não aparece");
+}
+
+/// Elevação antes e depois de a parede andar com o móvel: a mesma quantidade de móveis na
+/// elevação da parede de baixo, agora na posição nova.
+#[test]
+fn elevacao_da_parede_de_baixo_antes_e_depois_do_movimento_tem_os_mesmos_moveis() {
+    let mut c = cena();
+    let antes = vistos(&c.s, c.sul);
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+    let nova = parede_entre(&c.s, (0.0, -300.0), (4000.0, -300.0));
+    assert_eq!(vistos(&c.s, nova), antes);
+}
+
+/// Sete móveis que encostavam na parede movida e ficaram: cinco avisos e a linha do resto.
+#[test]
+fn sete_moveis_que_ficam_dao_cinco_avisos_e_a_linha_do_resto() {
+    let mut c = cena();
+    let ambiente = c.ambiente;
+    let base = c.balcao;
+    let antes = translacao(&c.s, base);
+    // Seis cópias sem vínculo, na mesma posição da cena: cada uma também encosta na face da esquerda.
+    for _ in 0..6 {
+        copia(
+            &mut c.s,
+            PontoDePartida::Balcao,
+            ambiente,
+            base,
+            antes,
+            None,
+        );
+    }
+    so_a_parede(&mut c.s, 0.0, 1500.0);
+    linhas(&mut c.s, &["M", "0,0", "@-300,0"]);
+
+    let msgs = mensagens(&c.s);
+    assert_eq!(
+        msgs.matches("encostava na parede movida").count(),
+        5,
+        "{msgs}"
+    );
+    assert!(msgs.contains("E mais 2 móveis para conferir."), "{msgs}");
+}
+
+/// Projeto sem cômodo: o aviso de cômodos não sai.
+#[test]
+fn projeto_sem_comodo_nao_avisa_comodos() {
+    let mut c = cena();
+    let comodo =
+        c.s.projeto()
+            .comodos()
+            .iter()
+            .next()
+            .map(|(id, _)| id)
+            .expect("o cômodo da cena");
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("apaga o cômodo", |tx| tx.remover(comodo).map(|_| ()))
+    })
+    .expect("apaga o cômodo");
+    so_a_parede(&mut c.s, 1000.0, 0.0);
+    linhas(&mut c.s, &["M", "0,0", "@0,-300"]);
+
+    let msgs = mensagens(&c.s);
+    assert!(!msgs.contains("cômodos não acompanham"), "{msgs}");
+}

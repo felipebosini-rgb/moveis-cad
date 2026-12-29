@@ -14,6 +14,7 @@ use modelo::{
 };
 
 use super::maquina::limites;
+use super::moveis_da_parede::{acompanhar_moveis, movels_do_pedido};
 use super::mover_movel::{ComoVeioOPonto, MovelMovido, mover_movel};
 use super::vista::{QueMostrar, item_do_modelo};
 use super::{Mundo, Planta};
@@ -262,14 +263,13 @@ fn conferir_pontos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
-/// R10: mover ou esticar paredes não atualiza o contorno dos cômodos nem os móveis encostados. Com
-/// algum cômodo ou móvel no projeto, a operação avisa (o acompanhamento não está implementado).
-fn avisar_comodos_e_moveis(projeto: &Projeto, plano: &mut Plano) {
-    if !plano.paredes.is_empty() && (!projeto.comodos().is_empty() || !projeto.moveis().is_empty())
-    {
+/// R10: mover ou esticar paredes não atualiza o contorno dos cômodos. Com algum cômodo no projeto
+/// e parede no plano, a operação avisa (o móvel é outra conta: `moveis_da_parede.rs`).
+fn avisar_comodos(projeto: &Projeto, plano: &mut Plano) {
+    if !plano.paredes.is_empty() && !projeto.comodos().is_empty() {
         plano
             .avisos
-            .push("cômodos e móveis não acompanham; confira.".to_owned());
+            .push("cômodos não acompanham; confira.".to_owned());
     }
 }
 
@@ -405,7 +405,8 @@ pub(crate) fn planejar_mover(
         }
     }
     compensar_inicio(projeto, &mut plano, &movidas);
-    avisar_comodos_e_moveis(projeto, &mut plano);
+    avisar_comodos(projeto, &mut plano);
+    acompanhar_moveis(projeto, &mut plano, &movidas, d, &movels_do_pedido(itens));
     for item in itens {
         match item {
             Item::Parede(_) => {}
@@ -633,7 +634,14 @@ pub(crate) fn planejar_esticar(
         return Err("Nenhuma parede selecionada para esticar.".to_owned());
     }
     compensar_inicio(projeto, &mut plano, &BTreeSet::new());
-    avisar_comodos_e_moveis(projeto, &mut plano);
+    avisar_comodos(projeto, &mut plano);
+    acompanhar_moveis(
+        projeto,
+        &mut plano,
+        &BTreeSet::new(),
+        (0.0, 0.0),
+        &movels_do_pedido(itens),
+    );
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;

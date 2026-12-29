@@ -62,6 +62,7 @@ mod alcas;
 mod comandos;
 pub(crate) mod construcao;
 mod entrada;
+mod moveis_da_parede;
 mod mover_movel;
 mod mover_ponto;
 pub(crate) mod objeto_do_modelo;

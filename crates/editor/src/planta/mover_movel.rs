@@ -39,6 +39,17 @@ pub(crate) struct MovelMovido {
     pub encostado_em: Option<Id<Parede>>,
 }
 
+/// Ponto local (x, y) do móvel no plano (mm), com a posição `t` dele. É a conta das costas do D2,
+/// também usada por `moveis_da_parede.rs`.
+pub(crate) fn ponto_no_mundo(t: &Transformacao, x: f64, y: f64) -> PontoPlanta {
+    let r = t.rotacao;
+    let u = t.translacao;
+    PontoPlanta {
+        x: r[0][0] * x + r[0][1] * y + u[0],
+        y: r[1][0] * x + r[1][1] * y + u[1],
+    }
+}
+
 /// Anda o `movel` por `d` (mm, no plano). `movidas` são as paredes que andam junto na mesma
 /// operação; `cantos` diz onde cada parede fica depois do plano. `None` se o móvel não existe.
 pub(crate) fn mover_movel(
@@ -73,12 +84,8 @@ pub(crate) fn mover_movel(
         return sem_vinculo();
     }
     let r = posicao.rotacao;
-    let t = posicao.translacao;
     // Local (x, y) do móvel para o mundo, no plano.
-    let no_mundo = |x: f64, y: f64| PontoPlanta {
-        x: r[0][0] * x + r[0][1] * y + t[0],
-        y: r[1][0] * x + r[1][1] * y + t[1],
-    };
+    let no_mundo = |x: f64, y: f64| ponto_no_mundo(&posicao, x, y);
     // As costas: a reta `y = faixas.y.1` do móvel. Para trás (em +Y do móvel) é `yw`.
     let yw = (r[0][1], r[1][1]);
     let (xa, xb) = faixas.x;

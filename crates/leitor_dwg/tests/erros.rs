@@ -11,7 +11,8 @@ use comum::{
     VERSOES, documento_de_teste, documento_grande, gravar_dwg, opcoes_de_teste, opcoes_padrao,
 };
 use leitor_dwg::interno_para_testes::{
-    leitor_com_panic, leitor_com_panic_sem_texto, leitor_lento, ler_bytes_com_leitor,
+    leitor_com_panic, leitor_com_panic_sem_texto, leitor_de_saida_lenta, leitor_lento,
+    ler_bytes_com_leitor,
 };
 use leitor_dwg::{Erro, Opcoes, ler_arquivo, ler_bytes};
 
@@ -355,4 +356,20 @@ fn lixo_depois_da_assinatura_nao_derruba() {
         bytes.extend((0..4000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8));
         let _ = ler_bytes(bytes, &opcoes_de_teste());
     }
+}
+
+#[test]
+fn a_leitura_espera_a_thread_sair() {
+    let saiu = Arc::new(AtomicBool::new(false));
+    let deu_erro = ler_bytes_com_leitor(
+        dwg_2018(),
+        &opcoes_padrao(),
+        leitor_de_saida_lenta(Duration::from_millis(200), Arc::clone(&saiu)),
+    )
+    .is_err();
+    assert!(deu_erro, "a leitura deveria devolver erro");
+    assert!(
+        saiu.load(Ordering::SeqCst),
+        "a leitura devolveu antes de a thread de leitura sair"
+    );
 }

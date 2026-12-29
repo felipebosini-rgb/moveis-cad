@@ -4,12 +4,13 @@
 mod comum;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use comum::{exportar_exemplo, ifc_minimo, opcoes};
 use leitor_ifc::interno_para_testes::{
-    leitor_com_panic, leitor_com_panic_sem_texto, leitor_lento, leitor_real, ler_bytes_com_leitor,
+    leitor_com_panic, leitor_com_panic_sem_texto, leitor_de_saida_lenta, leitor_lento, leitor_real,
+    ler_bytes_com_leitor,
 };
 use leitor_ifc::{Erro, Opcoes};
 
@@ -107,4 +108,20 @@ fn tempo_maximo_enorme_nao_derruba_a_leitura() {
     };
     let leitura = leitor_ifc::ler_bytes(ifc_minimo(), &opcoes).expect("ler sem prazo");
     assert_eq!(leitura.relatorio.entidades_total, 2);
+}
+
+#[test]
+fn a_leitura_espera_a_thread_sair() {
+    let saiu = Arc::new(AtomicBool::new(false));
+    let deu_erro = ler_bytes_com_leitor(
+        ifc_minimo(),
+        &opcoes(false),
+        leitor_de_saida_lenta(Duration::from_millis(200), Arc::clone(&saiu)),
+    )
+    .is_err();
+    assert!(deu_erro, "a leitura deveria devolver erro");
+    assert!(
+        saiu.load(Ordering::SeqCst),
+        "a leitura devolveu antes de a thread de leitura sair"
+    );
 }

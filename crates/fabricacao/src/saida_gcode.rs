@@ -18,7 +18,8 @@ use crate::exportar::chave_do_aviso;
 use crate::gcode::{ErroGcode, Programa, escrever_programa};
 use crate::maquina::{ConfigGcode, ConfigMaquina, Ferramenta};
 use crate::perfil::Perfil;
-use crate::trajetoria::{Operacao, Trajetorias, trajetorias_do_projeto};
+use crate::plano_corte::Plano;
+use crate::trajetoria::{Operacao, TrajetoriaDaChapa, Trajetorias, trajetorias_do_projeto};
 use crate::verificacao::{Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
 
 /// Quantas divergências do conferidor vão na mensagem do `IN003`.
@@ -38,6 +39,8 @@ pub struct SaidaGcode {
     /// Onde cada `GC001` aparece, pela [`chave_do_aviso`] dele. Fica fora da mensagem porque ela é a
     /// chave do "ciente": a mudança do projeto pediria a mesma ciência de novo.
     pub onde_dos_avisos: BTreeMap<String, Vec<OndeDoAviso>>,
+    /// O plano de corte de que saíram os programas. `None` quando nem o plano sai. Vem também com erro no G-code.
+    pub plano: Option<Plano>,
 }
 
 /// O que o `resumo.txt` diz de um programa.
@@ -82,12 +85,39 @@ pub(crate) fn gcode_das_trajetorias(
     trajetorias: Trajetorias,
     fora_do_curso: &mut Vec<(usize, String)>,
 ) -> SaidaGcode {
-    let mut verificacoes = trajetorias.verificacoes;
+    let Trajetorias {
+        plano,
+        chapas,
+        verificacoes,
+    } = trajetorias;
+    let mut saida = montar_programas(
+        projeto,
+        perfil,
+        plano.as_ref(),
+        &chapas,
+        verificacoes,
+        fora_do_curso,
+    );
+    saida.plano = plano;
+    saida
+}
+
+/// O corpo de [`gcode_das_trajetorias`]: monta os programas com o plano que já está pronto. Devolve a
+/// saída com `plano: None`; quem chama é que põe o plano.
+fn montar_programas(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    plano: Option<&Plano>,
+    chapas: &[TrajetoriaDaChapa],
+    mut verificacoes: Vec<Verificacao>,
+    fora_do_curso: &mut Vec<(usize, String)>,
+) -> SaidaGcode {
     let sem_arquivos = |verificacoes| SaidaGcode {
         arquivos: BTreeMap::new(),
         programas: Vec::new(),
         verificacoes,
         onde_dos_avisos: BTreeMap::new(),
+        plano: None,
     };
     if perfil.maquina.as_ref().is_some_and(|m| m.de_exemplo) {
         verificacoes.push(achado_da_trajetoria(
@@ -96,10 +126,10 @@ pub(crate) fn gcode_das_trajetorias(
         ));
         return sem_arquivos(verificacoes);
     }
-    let (Some(plano), Some(maquina)) = (trajetorias.plano, perfil.maquina.as_ref()) else {
+    let (Some(plano), Some(maquina)) = (plano, perfil.maquina.as_ref()) else {
         return sem_arquivos(verificacoes);
     };
-    if trajetorias.chapas.is_empty() {
+    if chapas.is_empty() {
         return sem_arquivos(verificacoes);
     }
     let Some(config) = maquina.gcode.as_ref() else {
@@ -117,7 +147,7 @@ pub(crate) fn gcode_das_trajetorias(
     // Os avisos do conferidor, um por texto, na ordem em que aparecem, e onde cada um aparece.
     let mut avisos: Vec<Verificacao> = Vec::new();
     let mut onde_dos_avisos: BTreeMap<String, Vec<OndeDoAviso>> = BTreeMap::new();
-    for trajetoria in &trajetorias.chapas {
+    for trajetoria in chapas {
         let numero = trajetoria.chapa + 1;
         let Some(chapa) = plano.chapas.get(trajetoria.chapa) else {
             com_erro = true;
@@ -204,6 +234,7 @@ pub(crate) fn gcode_das_trajetorias(
         programas,
         verificacoes,
         onde_dos_avisos,
+        plano: None,
     }
 }
 

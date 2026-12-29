@@ -21,7 +21,9 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
-use super::painel::{Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, painel_view};
+use super::painel::{
+    Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, botoes_da_parede_nova, painel_view,
+};
 use crate::croqui_tela::{
     self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, OpcaoDeNivel, Quadro,
     Tela, Tipo,
@@ -452,18 +454,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                 </button>
                 {move || {
                     let quando = quando.get_value();
-                    let rotulo = ct::rotulo_da_parede_nova(s.espessura.get(), s.altura.get());
-                    let aberto = painel.with(|p| matches!(p, Some(Painel::NovaParede)));
-                    view! {
-                        <button
-                            type="button"
-                            class="botao secundario"
-                            aria-pressed=if aberto { "true" } else { "false" }
-                            on:click=move |_| quando(AcaoDoPainel::AbrirNovaParede)
-                        >
-                            {rotulo}
-                        </button>
-                    }
+                    let (espessura, altura) = (s.espessura.get(), s.altura.get());
+                    painel.with(|p| botoes_da_parede_nova(&quando, p.as_ref(), espessura, altura))
                 }}
                 {move || {
                     let quando = quando.get_value();
@@ -2008,13 +2000,24 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }
         AcaoDoPainel::Espessura(espessura) => t.s.espessura.set(espessura),
         AcaoDoPainel::Altura(altura) => t.s.altura.set(altura),
-        AcaoDoPainel::AbrirNovaParede => {
+        // Cada botão abre o seu painel, ou o fecha se já está aberto; com o outro aberto, troca por ele.
+        AcaoDoPainel::AbrirEspessuraNova => {
             zerar_rolagem(t);
             t.painel.update(|p| {
-                *p = if matches!(p, Some(Painel::NovaParede)) {
+                *p = if matches!(p, Some(Painel::EspessuraNova)) {
                     None
                 } else {
-                    Some(Painel::NovaParede)
+                    Some(Painel::EspessuraNova)
+                };
+            });
+        }
+        AcaoDoPainel::AbrirAlturaNova => {
+            zerar_rolagem(t);
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::AlturaNova)) {
+                    None
+                } else {
+                    Some(Painel::AlturaNova)
                 };
             });
         }

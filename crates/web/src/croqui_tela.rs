@@ -2175,12 +2175,16 @@ pub fn frase_da_espessura(espessura_mm: f64) -> String {
 /// As alturas que a barra oferece para parede nova (mm). "A do nível" é `None`, o padrão.
 pub const ALTURAS_DA_PAREDE_NOVA: [f64; 6] = [2400.0, 2500.0, 2600.0, 2700.0, 2800.0, 3000.0];
 
-/// O nome do botão da parede nova: "Parede 150 × 2700", ou "Parede 150" com a altura do nível.
-pub fn rotulo_da_parede_nova(espessura_mm: f64, altura_mm: Option<f64>) -> String {
-    let e = texto_do_valor(espessura_mm, false);
+/// O nome do botão da espessura da parede nova: "Espessura 150".
+pub fn rotulo_da_espessura_nova(espessura_mm: f64) -> String {
+    format!("Espessura {}", texto_do_valor(espessura_mm, false))
+}
+
+/// O nome do botão da altura da parede nova: "Altura 2700", ou "Altura do nível" sem altura.
+pub fn rotulo_da_altura_nova(altura_mm: Option<f64>) -> String {
     match altura_mm {
-        Some(h) => format!("Parede {e} × {}", texto_do_valor(h, false)),
-        None => format!("Parede {e}"),
+        Some(h) => format!("Altura {}", texto_do_valor(h, false)),
+        None => "Altura do nível".to_owned(),
     }
 }
 
@@ -3760,11 +3764,13 @@ mod testes_de_medida {
 
     #[test]
     fn rotulo_da_parede_nova_mostra_a_altura_so_quando_ha_uma() {
-        assert_eq!(
-            rotulo_da_parede_nova(150.0, Some(2700.0)),
-            "Parede 150 × 2700"
-        );
-        assert_eq!(rotulo_da_parede_nova(150.0, None), "Parede 150");
+        assert_eq!(rotulo_da_espessura_nova(150.0), "Espessura 150");
+        assert_eq!(rotulo_da_espessura_nova(90.0), "Espessura 90");
+        assert_eq!(rotulo_da_espessura_nova(100.0), "Espessura 100");
+        assert_eq!(rotulo_da_altura_nova(Some(2700.0)), "Altura 2700");
+        assert_eq!(rotulo_da_altura_nova(Some(90.0)), "Altura 90");
+        assert_eq!(rotulo_da_altura_nova(Some(100.0)), "Altura 100");
+        assert_eq!(rotulo_da_altura_nova(None), "Altura do nível");
         assert_eq!(frase_da_espessura(90.0), "Espessura 90 mm.");
     }
 

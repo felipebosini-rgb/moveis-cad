@@ -1285,11 +1285,12 @@ fn altura_na_borda_sai_em_faixa_quando_o_y_varia() {
 fn recorte_ignorado_sai_na_principal_e_espelhado_na_oposta_sem_letra() {
     let mut p = Projeto::novo("t");
     let (m, base) = movel_com_base(&mut p);
-    // Contorno em 8: as arestas (250,200)-(350,300) e (350,200)-(250,300) se cruzam em (300,250).
+    // Contorno em 8: não tem os quatro cantos de um retângulo (senão conta como retângulo).
+    // As arestas (250,200)-(350,300) e (350,220)-(250,300) se cruzam em (305,6; 255,6).
     let em_oito = vec![
         ponto(250.0, 200.0),
         ponto(350.0, 300.0),
-        ponto(350.0, 200.0),
+        ponto(350.0, 220.0),
         ponto(250.0, 300.0),
     ];
     usinar(

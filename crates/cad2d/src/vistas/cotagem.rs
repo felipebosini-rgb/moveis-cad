@@ -15,7 +15,8 @@
 //!   altura de cada móvel.
 //! - **Detalhe do móvel:** largura e altura da frontal, profundidade da superior, profundidade e
 //!   altura da lateral.
-//! - **Corte:** a largura de cada parede cortada, o comprimento do plano e o pé-direito. As cotas
+//! - **Corte:** a largura de cada parede (a inteira, em cadeia por andar), o vão livre entre elas, o
+//!   total de fora a fora e o pé-direito. As cotas
 //!   do corte **não são ligadas**: os pontos dela são interseções do plano com o objeto, não
 //!   pontos do objeto.
 //!
@@ -1040,15 +1041,19 @@ pub(crate) fn cotas_da_elevacao(
         olhar,
     };
     let base = g.id.uuid();
+    // As pontas e as origens das pilhas ficam nas bordas da face vista (com as junções); o eixo
+    // (face 2) só serve aos vãos, que não mudam com a face.
+    let face = super::vertical::face_vista(olhar);
+    let (x0, x1) = super::vertical::bordas_da_elevacao(g, olhar);
     let ponta = |av: &mut Avaliador<'_>, fim: bool, topo: bool| {
-        extremo(av, &proj, lig_parede(g.id, fim, 2, topo))
+        extremo(av, &proj, lig_parede(g.id, fim, face, topo))
     };
     // A ponta da parede que cai à esquerda do desenho.
     let fim_na_esquerda = olhar == Olhar::ParaDireita;
 
     // Em cima: a cadeia de vãos e o comprimento.
     let em_cima = Referencia {
-        origem: (0.0, g.altura),
+        origem: (x0, g.altura),
         dir: (1.0, 0.0),
         normal: (0.0, 1.0),
     };
@@ -1058,15 +1063,27 @@ pub(crate) fn cotas_da_elevacao(
         ponta(&mut av, !fim_na_esquerda, true),
     ) {
         if !vaos.is_empty() {
-            let mut nos: Vec<Extremo> = vec![esq];
+            // A borda da face que cai estritamente dentro de um vão não entra na cadeia: o vão já
+            // a corta (a porta junto do canto dá 3025 e 900, não 3025, 825 e 75).
+            let mut nos: Vec<Extremo> = Vec::new();
+            let mut intervalos: Vec<(f64, f64)> = Vec::new();
             for v in vaos {
-                for fim in [false, true] {
-                    if let Some(e) = extremo(&mut av, &proj, lig_abertura(v.id, fim, 2, true)) {
-                        nos.push(e);
-                    }
+                let ext: Vec<Extremo> = [false, true]
+                    .into_iter()
+                    .filter_map(|fim| extremo(&mut av, &proj, lig_abertura(v.id, fim, 2, true)))
+                    .collect();
+                if let [a, b] = ext.as_slice() {
+                    intervalos.push((a.p.0.min(b.p.0), a.p.0.max(b.p.0)));
+                }
+                nos.extend(ext);
+            }
+            let dentro_de_vao =
+                |x: f64| intervalos.iter().any(|&(a, b)| x > a + TOL && x < b - TOL);
+            for borda in [esq, dir] {
+                if !dentro_de_vao(borda.p.0) {
+                    nos.push(borda);
                 }
             }
-            nos.push(dir);
             nos.sort_by(|a, b| a.p.0.total_cmp(&b.p.0));
             for (k, par) in nos.windows(2).enumerate() {
                 candidatas.push(candidata(
@@ -1092,7 +1109,7 @@ pub(crate) fn cotas_da_elevacao(
 
     // À esquerda: soleira, altura e verga de cada vão, e a altura da parede.
     let a_esquerda = Referencia {
-        origem: (0.0, 0.0),
+        origem: (x0, 0.0),
         dir: (0.0, 1.0),
         normal: (-1.0, 0.0),
     };
@@ -1155,12 +1172,12 @@ pub(crate) fn cotas_da_elevacao(
 
     // Os móveis: largura embaixo, altura à direita.
     let embaixo = Referencia {
-        origem: (0.0, 0.0),
+        origem: (x0, 0.0),
         dir: (1.0, 0.0),
         normal: (0.0, -1.0),
     };
     let a_direita = Referencia {
-        origem: (g.comprimento, 0.0),
+        origem: (x1, 0.0),
         dir: (0.0, 1.0),
         normal: (1.0, 0.0),
     };
@@ -1200,49 +1217,90 @@ pub(crate) fn cotas_da_elevacao(
 // Corte
 // ---------------------------------------------------------------------------------------
 
-/// Cota o corte: a largura de cada parede cortada (`pecas`, em `h`) e o comprimento do plano. O
+/// Cota o corte, uma cadeia por andar. A cadeia 0 é a do andar mais alto, a mais perto do desenho; a
+/// cadeia `n` sobe `n` passos e tem a largura de cada faixa de parede (em `h`, a parede inteira) e o vão livre entre duas faixas
+/// dela; fica na fileira `n`, com a origem da linha subida `n` passos (`AFASTAMENTO_GERAL.passo`
+/// vezes a escala). O total de fora a fora de todas as cadeias sai na fileira depois da última, e só
+/// existe se alguma cadeia tem duas faixas ou mais, ou se as pontas das cadeias diferem. Com uma
+/// cadeia só, as cotas e as linhas ficam como eram. A linha de corte não entra (ela só sobra). O
 /// pé-direito total do corte por nível sai na pilha da esquerda (`cotas_de_altura_do_corte`), não
-/// aqui: uma pilha só, para as faixas não se sobreporem (R4 da revisão do PR 143). Sem ligação ao
-/// projeto (ver o módulo).
+/// aqui (R4 da revisão do PR 143). Sem ligação ao projeto (ver o módulo).
 pub(crate) fn cotas_do_corte(
     c: &mut Construtor<'_>,
     base: Uuid,
-    comprimento: f64,
     altura: f64,
-    pecas: &[(f64, f64)],
+    cadeias: &[Vec<(f64, f64)>],
 ) -> usize {
     if !c.p.cotas {
         return 0;
     }
     let solto = |p: P| Extremo { p, lig: None };
-    let em_cima = Referencia {
-        origem: (0.0, altura),
+    let passo = AFASTAMENTO_GERAL.passo * c.p.escala_valida();
+    let em_linha = |n: usize| Referencia {
+        origem: (0.0, altura + n as f64 * passo),
         dir: (1.0, 0.0),
         normal: (0.0, 1.0),
     };
-    let mut candidatas: Vec<Candidata> = pecas
-        .iter()
-        .enumerate()
-        .map(|(k, &(x0, x1))| {
-            candidata(
-                solto((x0, altura)),
-                solto((x1, altura)),
+    for (n, pecas) in cadeias.iter().enumerate() {
+        let papel = if n == 0 {
+            String::new()
+        } else {
+            format!("andar{n}.")
+        };
+        let mut candidatas: Vec<Candidata> = pecas
+            .iter()
+            .enumerate()
+            .map(|(k, &(x0, x1))| {
+                candidata(
+                    solto((x0, altura)),
+                    solto((x1, altura)),
+                    Classe::Detalhe,
+                    Sentido::Horizontal,
+                    base,
+                    format!("cota.{papel}parede.{k}"),
+                )
+            })
+            .collect();
+        // O vão livre: do fim de uma faixa ao começo da próxima.
+        for (k, par) in pecas.windows(2).enumerate() {
+            candidatas.push(candidata(
+                solto((par[0].1, altura)),
+                solto((par[1].0, altura)),
                 Classe::Detalhe,
                 Sentido::Horizontal,
                 base,
-                format!("cota.parede.{k}"),
-            )
-        })
-        .collect();
-    candidatas.push(candidata(
-        solto((0.0, altura)),
-        solto((comprimento, altura)),
-        Classe::Total,
-        Sentido::Horizontal,
-        base,
-        "cota.plano".to_owned(),
-    ));
-    empilhar(c, &em_cima, &candidatas, AFASTAMENTO_GERAL);
+                format!("cota.{papel}vao.{k}"),
+            ));
+        }
+        empilhar(c, &em_linha(n), &candidatas, AFASTAMENTO_GERAL);
+    }
+    // O total: do menor começo ao maior fim de todas as cadeias, na fileira depois da última.
+    let menor = cadeias
+        .iter()
+        .filter_map(|ch| ch.first())
+        .map(|f| f.0)
+        .fold(f64::INFINITY, f64::min);
+    let maior = cadeias
+        .iter()
+        .filter_map(|ch| ch.last())
+        .map(|f| f.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let com_vaos = cadeias.iter().any(|ch| ch.len() >= 2);
+    let pontas_diferem = cadeias.iter().any(|ch| {
+        ch.first().is_some_and(|f| (f.0 - menor).abs() > TOL)
+            || ch.last().is_some_and(|l| (l.1 - maior).abs() > TOL)
+    });
+    if com_vaos || pontas_diferem {
+        let total = candidata(
+            solto((menor, altura)),
+            solto((maior, altura)),
+            Classe::Total,
+            Sentido::Horizontal,
+            base,
+            "cota.total".to_owned(),
+        );
+        empilhar(c, &em_linha(cadeias.len()), &[total], AFASTAMENTO_GERAL);
+    }
     c.fechar_cotas()
 }
 

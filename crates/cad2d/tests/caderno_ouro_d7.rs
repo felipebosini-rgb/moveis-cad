@@ -134,8 +134,12 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Layout - Superior", 50, 32),
         ("Demolir e construir - Térreo", 50, 34),
         ("Planta de Cobertura", 50, 2),
-        ("Corte AA", 50, 8),
-        ("Corte BB", 50, 10),
+        // A2b: cada andar é uma cadeia. Corte AA (dois andares iguais, uma cadeia): 2 larguras + 1 vão
+        // + 1 total + 5 de altura = 9 (antes, 2 + 1 de comprimento do plano + 5 = 8). Corte BB: a cadeia
+        // de cima tem 3 paredes (0, 4000, 8000): 3 + 2 vãos = 5; a do térreo, 3 (0, 4500, 8000): 5; 1
+        // total; 5 de altura = 16 (antes, 4 larguras + plano + 5 = 10).
+        ("Corte AA", 50, 9),
+        ("Corte BB", 50, 16),
         ("Fachada Norte", 50, 2),
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),

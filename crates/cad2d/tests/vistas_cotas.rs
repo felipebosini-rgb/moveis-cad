@@ -793,7 +793,7 @@ fn detalhe_do_movel_tem_cinco_cotas_ligadas_aos_cantos_do_movel() {
 }
 
 #[test]
-fn cotas_do_corte_nao_sao_ligadas_e_medem_paredes_plano_e_pe_direito() {
+fn cotas_do_corte_nao_sao_ligadas_e_medem_paredes_vao_total_e_pe_direito() {
     let (p, amb, _) = sala_simples();
     let par = ParametrosVista::default();
     let v = cad2d::vistas::gerar_corte(
@@ -804,8 +804,10 @@ fn cotas_do_corte_nao_sao_ligadas_e_medem_paredes_plano_e_pe_direito() {
         Olhar::ParaEsquerda,
         &par,
     );
-    // Duas paredes cortadas de 150, o plano de 5000 e o pé-direito de 2700.
-    assert_eq!(medidas(&v), vec![150, 150, 2700, 5000]);
+    // Duas paredes cortadas de 150, o vão livre entre elas (75 a 3925 = 3850), o total de fora a fora
+    // (-75 a 4075 = 4150) e o pé-direito de 2700. A linha de corte (5000, de -500 a 4500) não entra:
+    // ela só sobra.
+    assert_eq!(medidas(&v), vec![150, 150, 2700, 3850, 4150]);
     assert!(
         cotas(&v)
             .iter()

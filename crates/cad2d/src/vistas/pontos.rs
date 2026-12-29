@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use modelo::{ApoioDoPonto, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
+use modelo::{ApoioDoPonto, ConteudoDaPlanta, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::parede::ParedeGeo;
@@ -60,15 +60,14 @@ fn desenhar_circulo(
     c.polilinha(id, camadas::PONTOS, &pts, true);
 }
 
-/// Desenha o símbolo NBR 5444 de um ponto na posição `centro`, apontando na direção normal `dir`
-/// (unitária; em elevação aponta para cima `(0, 1)`).
-fn desenhar_simbolo(
+/// Desenha a forma do símbolo de um tipo de ponto (NBR 5444) em `centro`, apontando na direção
+/// normal `dir`. A planta e a legenda de instalações (E2b) usam a mesma forma.
+pub(super) fn desenhar_forma_do_ponto(
     c: &mut Construtor<'_>,
     base: modelo::Uuid,
-    ponto: &Ponto,
+    tipo: TipoDePonto,
     centro: (f64, f64),
     dir: (f64, f64),
-    etiquetas: &mut Vec<Etiqueta>,
 ) {
     let esc = c.p.escala_valida();
     let r = 1.6 * esc; // ~80 mm em 1:50
@@ -80,7 +79,7 @@ fn desenhar_simbolo(
         )
     };
 
-    match ponto.tipo {
+    match tipo {
         TipoDePonto::TomadaBaixa
         | TipoDePonto::TomadaMedia
         | TipoDePonto::TomadaAlta
@@ -95,7 +94,7 @@ fn desenhar_simbolo(
             ];
             let id_t = c.id(base, "ponto.tri", 0);
             c.polilinha(id_t, camadas::PONTOS, &tri, true);
-            if matches!(ponto.tipo, TipoDePonto::TomadaMedia) {
+            if matches!(tipo, TipoDePonto::TomadaMedia) {
                 let id_m = c.id(base, "ponto.meia", 0);
                 c.linha(
                     id_m,
@@ -104,7 +103,7 @@ fn desenhar_simbolo(
                     pt(r * 1.5, -r * 0.45),
                 );
             } else if matches!(
-                ponto.tipo,
+                tipo,
                 TipoDePonto::TomadaAlta | TipoDePonto::TomadaDeUsoEspecifico
             ) {
                 let id_a1 = c.id(base, "ponto.alta", 0);
@@ -126,7 +125,7 @@ fn desenhar_simbolo(
         TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo => {
             let c_int = pt(r * 1.1, 0.0);
             desenhar_circulo(c, base, "ponto.int", c_int, r * 0.7);
-            if matches!(ponto.tipo, TipoDePonto::InterruptorParalelo) {
+            if matches!(tipo, TipoDePonto::InterruptorParalelo) {
                 let id_p = c.id(base, "ponto.int_par", 0);
                 c.linha(id_p, camadas::PONTOS, pt(r * 0.4, 0.0), pt(r * 1.8, 0.0));
             }
@@ -208,9 +207,44 @@ fn desenhar_simbolo(
             c.polilinha(id_v, camadas::PONTOS, &valvula, true);
         }
     }
+}
+
+/// Desenha o símbolo NBR 5444 de um ponto na posição `centro`, apontando na direção normal `dir`
+/// (unitária; em elevação aponta para cima `(0, 1)`).
+fn desenhar_simbolo(
+    c: &mut Construtor<'_>,
+    base: modelo::Uuid,
+    ponto: &Ponto,
+    centro: (f64, f64),
+    dir: (f64, f64),
+    etiquetas: &mut Vec<Etiqueta>,
+    complemento: &str,
+) {
+    let esc = c.p.escala_valida();
+    let r = 1.6 * esc; // ~80 mm em 1:50
+    let perp = (-dir.1, dir.0);
+    let pt = |dn: f64, dp: f64| {
+        (
+            centro.0 + dir.0 * dn + perp.0 * dp,
+            centro.1 + dir.1 * dn + perp.1 * dp,
+        )
+    };
+
+    desenhar_forma_do_ponto(c, base, ponto.tipo, centro, dir);
 
     // Rótulo com sigla + altura em cm ou "A DEFINIR".
-    let rotulo = format!("{} {}", nome_no_rotulo(ponto), texto_altura(ponto.altura));
+    let hoje = format!("{} {}", nome_no_rotulo(ponto), texto_altura(ponto.altura));
+    // E2a: com complemento, o rótulo cheio o leva, e a quebra põe o texto de hoje numa linha (vermelho
+    // se a altura é A DEFINIR) e o complemento na outra (sem vermelho).
+    let (rotulo, quebra) = if complemento.is_empty() {
+        (hoje, Vec::new())
+    } else {
+        let quebra = vec![
+            (hoje.clone(), ponto.altura.is_none()),
+            (complemento.to_owned(), false),
+        ];
+        (format!("{hoje} {complemento}"), quebra)
+    };
     // D7: a etiqueta vai para o fim da vista, para desviar de textos e cotas (rotulos.rs). Altura
     // mínima de 2,5 mm de papel; "A DEFINIR" sai em vermelho.
     etiquetas.push(Etiqueta {
@@ -223,10 +257,55 @@ fn desenhar_simbolo(
             texto: rotulo,
             altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
             reduzido: None,
-            quebra: Vec::new(),
+            quebra,
         },
         vermelha: ponto.altura.is_none(),
     });
+}
+
+/// O que o rótulo do ponto ganha depois do texto de hoje, só na planta que mostra eletrodutos (E2a):
+/// as letras (interruptor, todas com vírgula; luz, só a primeira; outros, nada), a potência (só
+/// TB, TM, TA, TUE, LT, LP, AR e AC) e o circuito sem espaços nas pontas. Separados por espaço.
+fn texto_complementar(ponto: &Ponto) -> String {
+    let letras: Vec<&str> = match ponto.tipo {
+        TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo => {
+            ponto.comandos.iter().map(String::as_str).collect()
+        }
+        TipoDePonto::LuzDeTeto | TipoDePonto::LuzDeParede | TipoDePonto::Arandela => ponto
+            .comandos
+            .first()
+            .map(String::as_str)
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut partes: Vec<String> = Vec::new();
+    if !letras.is_empty() {
+        partes.push(letras.join(","));
+    }
+    let com_potencia = matches!(
+        ponto.tipo,
+        TipoDePonto::TomadaBaixa
+            | TipoDePonto::TomadaMedia
+            | TipoDePonto::TomadaAlta
+            | TipoDePonto::TomadaDeUsoEspecifico
+            | TipoDePonto::LuzDeTeto
+            | TipoDePonto::LuzDeParede
+            | TipoDePonto::Arandela
+            | TipoDePonto::ArCondicionado
+    );
+    if let Some(watts) = ponto.potencia_w.filter(|_| com_potencia) {
+        partes.push(format!("{watts} W"));
+    }
+    if let Some(circuito) = ponto
+        .circuito
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        partes.push(circuito.to_owned());
+    }
+    partes.join(" ")
 }
 
 /// Desenha todos os pontos do nível na planta.
@@ -242,14 +321,22 @@ pub(crate) fn desenhar_pontos_na_planta(
 
     // A planta do conteúdo só desenha os pontos que ele mostra (ver `ConteudoDaPlanta::mostra_ponto`).
     let dados_em_folha = projeto.meta().dados_e_tv_em_folha_propria;
+    let com_extras =
+        c.p.instalacoes
+            .is_some_and(ConteudoDaPlanta::mostra_eletrodutos);
     for (id, ponto) in projeto.pontos().iter() {
         if !c
             .p
-            .legenda
+            .instalacoes
             .is_none_or(|conteudo| conteudo.mostra_ponto(ponto.tipo, dados_em_folha))
         {
             continue;
         }
+        let complemento = if com_extras {
+            texto_complementar(ponto)
+        } else {
+            String::new()
+        };
         match ponto.apoio {
             ApoioDoPonto::Parede {
                 parede,
@@ -266,7 +353,7 @@ pub(crate) fn desenhar_pontos_na_planta(
                     continue;
                 };
                 let centro = (no_plano.x, no_plano.y);
-                desenhar_simbolo(c, id.uuid(), ponto, centro, dir, etiquetas);
+                desenhar_simbolo(c, id.uuid(), ponto, centro, dir, etiquetas, &complemento);
             }
             ApoioDoPonto::Forro { comodo, ponto: pt }
             | ApoioDoPonto::Piso { comodo, ponto: pt } => {
@@ -278,9 +365,21 @@ pub(crate) fn desenhar_pontos_na_planta(
                 {
                     continue;
                 }
-                desenhar_simbolo(c, id.uuid(), ponto, (pt.x, pt.y), (0.0, 1.0), etiquetas);
+                desenhar_simbolo(
+                    c,
+                    id.uuid(),
+                    ponto,
+                    (pt.x, pt.y),
+                    (0.0, 1.0),
+                    etiquetas,
+                    &complemento,
+                );
             }
         }
+    }
+    // Os eletrodutos saem depois dos símbolos, e só nas plantas que os mostram (E2a).
+    if let Some(conteudo) = c.p.instalacoes.filter(|k| k.mostra_eletrodutos()) {
+        super::eletroduto::desenhar_eletrodutos_na_planta(c, projeto, nivel, &por_parede, conteudo);
     }
 }
 
@@ -314,7 +413,7 @@ pub(crate) fn desenhar_pontos_na_elevacao(
             Some(mm) if mm.is_finite() => mm,
             _ => FAIXA_A_DEFINIR_MM,
         };
-        desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0), etiquetas);
+        desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0), etiquetas, "");
     }
 }
 
@@ -428,5 +527,87 @@ mod testes_da_posicao {
             }
             assert_eq!(faces.len(), 2, "{lado_parede:?}: as duas faces");
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_do_rotulo_com_complemento {
+    use super::*;
+    use crate::vistas::ParametrosVista;
+    use crate::vistas::ids::TipoDeVista;
+    use modelo::{Fase, PontoPlanta, Uuid};
+
+    fn ponto(tipo: TipoDePonto, altura: Option<f64>) -> Ponto {
+        Ponto {
+            tipo,
+            apoio: ApoioDoPonto::Piso {
+                comodo: Id::de_uuid(Uuid::from_u128(5)),
+                ponto: PontoPlanta::novo(0.0, 0.0),
+            },
+            altura,
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        }
+    }
+
+    /// Desenha um símbolo e devolve a etiqueta dele (o rótulo e a quebra).
+    fn etiqueta_de(ponto: &Ponto, complemento: &str) -> Etiqueta {
+        let params = ParametrosVista::default();
+        let mut c = Construtor::novo(&params, TipoDeVista::Planta);
+        let mut etiquetas = Vec::new();
+        desenhar_simbolo(
+            &mut c,
+            Uuid::nil(),
+            ponto,
+            (0.0, 0.0),
+            (0.0, 1.0),
+            &mut etiquetas,
+            complemento,
+        );
+        etiquetas.remove(0)
+    }
+
+    /// Sem complemento, a quebra fica vazia e o rótulo é o de hoje.
+    #[test]
+    fn sem_complemento_o_rotulo_e_o_de_hoje() {
+        let e = etiqueta_de(&ponto(TipoDePonto::LuzDeTeto, None), "");
+        assert_eq!(e.cand.texto, "LT A DEFINIR");
+        assert!(e.cand.quebra.is_empty());
+    }
+
+    /// Com complemento, o rótulo cheio o leva. Numa linha só a cor é a do rótulo inteiro (vermelha
+    /// com A DEFINIR). A quebra em duas linhas põe o texto de hoje em vermelho e o complemento sem.
+    #[test]
+    fn com_complemento_a_quebra_separa_a_cor() {
+        let e = etiqueta_de(&ponto(TipoDePonto::LuzDeTeto, None), "a 100 W C1");
+        assert_eq!(e.cand.texto, "LT A DEFINIR a 100 W C1");
+        assert_eq!(
+            e.cand.quebra,
+            vec![
+                ("LT A DEFINIR".to_owned(), true),
+                ("a 100 W C1".to_owned(), false),
+            ]
+        );
+        assert!(e.vermelha, "numa linha só, a cor é a do rótulo inteiro");
+    }
+
+    /// Com altura informada, o texto de hoje não é vermelho na quebra, e o rótulo não é vermelho.
+    #[test]
+    fn com_altura_a_quebra_nao_tem_vermelho() {
+        let e = etiqueta_de(&ponto(TipoDePonto::TomadaBaixa, Some(300.0)), "600 W C3");
+        assert_eq!(e.cand.texto, "TB h=30cm 600 W C3");
+        assert_eq!(
+            e.cand.quebra,
+            vec![
+                ("TB h=30cm".to_owned(), false),
+                ("600 W C3".to_owned(), false),
+            ]
+        );
+        assert!(!e.vermelha);
     }
 }

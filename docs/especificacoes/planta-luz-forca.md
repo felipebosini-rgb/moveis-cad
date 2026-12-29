@@ -77,11 +77,27 @@ A opção `meta.dados_e_tv_em_folha_propria` (padrão `false`, não gravada quan
 - Cômodo do ponto de parede: o programa procura o cômodo a 21 mm da face, para dentro do cômodo. Um ponto de parede a menos de 20 mm de outra parede pode ficar sem cômodo nenhum; isso não é erro.
 - Eletroduto liga pontos da mesma família, ou qualquer ponto com o quadro; nunca com hidráulico. Ao trocar o tipo de um ponto, sai o eletroduto que o tipo novo não pode ligar. Apagar um ponto apaga os eletrodutos dele, num passo só; desfazer devolve tudo.
 
+## Desenho na planta
+
+Só as plantas de luz, força e dados e TV desenham eletroduto e os textos extras (`ConteudoDaPlanta::mostra_eletrodutos`). A planta de pontos, a sem móveis e a de demolir e construir saem como antes.
+
+**Eletroduto.** Desenha quando o estado não é `recusado`, os dois pontos saem nesta planta (a parede deles foi desenhada, ou o cômodo do piso ou do forro é do nível), o tipo de cada ponto pode ligar ao outro e a distância em planta é de 1 mm ou mais. Senão, sai em silêncio (o aviso é do E4). A flecha vale no máximo metade da distância; abaixo de 0,5 mm é reta; senão é um arco que passa pelo meio afastado. Teto e parede: linha contínua na camada `AX-ELETRODUTO`. Piso: a mesma camada, tracejada.
+
+**Textos do ponto.** Depois do texto de hoje, separados por espaço, sai o que existir, nesta ordem:
+1. letras: interruptor (S e S3) com todas, separadas por vírgula; luz (LT, LP e AR), só a primeira; outros tipos, nenhuma;
+2. potência em `N W`, só em TB, TM, TA, TUE, LT, LP, AR e AC;
+3. circuito, sem espaços nas pontas.
+
+Exemplos: `LT A DEFINIR a 100 W C1`, `S h=110cm a,b`, `TB h=30cm 600 W C3`. Numa linha só, o rótulo inteiro segue a regra de hoje: vermelho com `A DEFINIR`. Quando o rótulo sai em duas linhas (texto de hoje e extras), o texto de hoje fica vermelho se a altura é `A DEFINIR`, e os extras não ficam vermelhos.
+
+**Legenda.** Luz, força, dados e TV e hidráulica levam a legenda de instalações: um item por tipo que aparece, na ordem do enum, com o símbolo de verdade e a quantidade de pontos que a planta desenha (`TB - Tomada baixa (3)`). O ponto de parede de outro ambiente, ou de parede sem corpo, não conta: a legenda diz o que a planta mostra. Depois, só se o eletroduto foi desenhado daquele percurso: `Eletroduto no teto ou na parede` (linha contínua) e `Eletroduto no piso` (tracejada). Por fim, só em luz, força e dados e TV, a frase em duas linhas de texto, no mesmo passo de 8 mm: `Planta orientativa de pontos.` e `Não substitui o projeto elétrico.` A hidráulica não leva a frase. Sem ponto desenhado, a legenda e a frase não saem. Pontos e demolir e construir continuam com a legenda simples de antes.
+
+**Ids.** Os símbolos e os textos da legenda têm Id derivado do nível e do item, nunca o de um ponto: clicar na legenda não seleciona ponto.
+
 ## Ainda não feito
 
 Cada item tem a etapa do plano.
 
-- Desenho do eletroduto e dos textos de potência, circuito e letras (E2a). Legenda das folhas novas, com a quantidade e a frase fixa (E2b); hoje elas usam a legenda simples da folha "Pontos".
 - As folhas Luz, Força, Dados e TV e Hidráulica no caderno. Hoje ele ainda sai com a folha "Pontos" (E3).
 - Sugestão automática de eletrodutos e avisos da elétrica (E4).
 - Telas: potência e letras no painel do ponto, ligar e editar eletroduto, sugerir e esquecer apagados (E5 e E6). Marcar, arrastar e editar o ponto na aba Planta já existem.

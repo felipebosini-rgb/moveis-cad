@@ -205,6 +205,15 @@ pub enum ConteudoDaPlanta {
 }
 
 impl ConteudoDaPlanta {
+    /// Se a planta deste conteúdo leva os eletrodutos e os textos de potência, circuito e letras (E2).
+    /// Verdadeiro em luz, força e dados e TV.
+    pub const fn mostra_eletrodutos(self) -> bool {
+        matches!(
+            self,
+            ConteudoDaPlanta::Luz | ConteudoDaPlanta::Forca | ConteudoDaPlanta::DadosETv
+        )
+    }
+
     /// Se a planta deste conteúdo desenha um ponto do tipo `tipo`. `dados_em_folha_propria` é a opção
     /// do caderno ([`Meta::dados_e_tv_em_folha_propria`](crate::Meta::dados_e_tv_em_folha_propria)):
     /// ligada, dados e TV saem na folha deles, e a planta de força não os desenha.

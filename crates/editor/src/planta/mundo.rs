@@ -337,7 +337,10 @@ pub fn executar_lote_em(
         _ => None,
     };
     let desenho: Option<Id<Desenho2D>> = match destino {
-        DestinoDoLote::Livre(d) => d,
+        DestinoDoLote::Livre(d) => {
+            ctx = ctx.no_desenho_livre();
+            d
+        }
         DestinoDoLote::Papel { desenho, folha } => {
             ctx = ctx.na_folha(folha);
             Some(desenho)

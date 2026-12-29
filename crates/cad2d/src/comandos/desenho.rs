@@ -505,10 +505,12 @@ fn cota(
 ) -> ResultadoEdicao {
     // Na vista o documento é preparado (estilo e escala da vista) antes de criar a cota; uma
     // recusa deixa o documento como estava, preparo incluído.
-    let salvo = ctx
-        .escala_da_vista
-        .filter(|&e| !crate::vistas::desenho_da_vista_preparado(documento, e))
-        .map(|_| documento.clone());
+    let salvo = match ctx.escala_da_vista {
+        Some(e) => {
+            (!crate::vistas::desenho_da_vista_preparado(documento, e)).then(|| documento.clone())
+        }
+        None => ctx.cota_livre.then(|| documento.clone()),
+    };
     let r = cota_no_documento(documento, a, b, linha, rotacao, estilo, ctx);
     if !r.mudou
         && let Some(s) = salvo
@@ -548,6 +550,17 @@ fn cota_no_documento(
             // "Standard" sem diferenciar maiúsculas, como `estilo_cota` o acha.
             if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
                 crate::vistas::ESTILO_DE_COTA
+            } else {
+                estilo
+            }
+        }
+        // Cota à mão na planta: `AX-COTA-LIVRE`, com a letra das automáticas (em mm do modelo).
+        None if ctx.cota_livre
+            && (crate::exibicao::mm_por_unidade(documento.unidade) - 1.0).abs() <= 1e-9 =>
+        {
+            if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
+                crate::vistas::preparar_cota_livre(documento);
+                crate::vistas::ESTILO_DE_COTA_LIVRE
             } else {
                 estilo
             }

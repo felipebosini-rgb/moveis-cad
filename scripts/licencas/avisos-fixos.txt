@@ -937,7 +937,7 @@ Initial modifications (at version 0.1.0) on the `ibig` library:
 The other modifications from later versions can be found in the CHANGELOG.md
 
 ================================================================================
-manifold-rust 0.19.10 (seno e cosseno adaptados do FreeBSD msun)
+manifold-rust 0.19.10 (funções trigonométricas adaptadas do FreeBSD msun)
 Licença: aviso da Sun Microsystems (permissiva), texto abaixo
 Endereço: https://github.com/larsbrubaker/manifold-rust
 Origem do texto: comentário do arquivo src/math.rs do pacote manifold-rust 0.19.10, linhas 15 a 24, copiado abaixo.

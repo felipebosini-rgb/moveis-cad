@@ -2,8 +2,9 @@
 //!
 //! Não calcula plano e não muda o que o plano diz. Só confere que cada peça está numa chapa uma
 //! vez, com a medida e o giro do cadastro, dentro da área útil, separada das outras pelo espaço
-//! da serra ou da fresa e, na serra, cortada de ponta a ponta. Também conta as chapas com tira
-//! fina (que nunca recusa). Tudo em micrômetros.
+//! da serra ou da fresa e, na serra, cortada de ponta a ponta. Também confere que as chapas de
+//! um mesmo material são iguais e que cada peça leva o número que tem na lista. Conta as chapas
+//! com tira fina (que nunca recusa). Tudo em micrômetros.
 
 use std::fmt;
 
@@ -20,12 +21,14 @@ pub struct Conferencia {
     pub chapas_com_tira_fina: usize,
 }
 
-/// O primeiro defeito achado no plano. `item` é o índice da peça na lista de peças e `chapa` é a
-/// posição da chapa em `plano.chapas`.
+/// O primeiro defeito achado no plano. Os campos `chapa` e `item` são índices a partir de 0 (a
+/// chapa na lista `plano.chapas`, a peça na lista de peças); o texto conta a chapa a partir de 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefeitoDoPlano {
     ChapaVazia { chapa: usize },
+    ChapaDiferente { chapa: usize },
     PecaInexistente { chapa: usize, item: usize },
+    NumeroTrocado { item: usize },
     PecaRepetida { item: usize },
     PecaFaltando { item: usize },
     MedidaErrada { item: usize },
@@ -39,12 +42,21 @@ impl fmt::Display for DefeitoDoPlano {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DefeitoDoPlano::ChapaVazia { chapa } => {
-                write!(f, "a chapa {chapa} do plano não tem peça nenhuma")
+                write!(f, "a chapa {} do plano não tem peça nenhuma", chapa + 1)
             }
-            DefeitoDoPlano::PecaInexistente { chapa, item } => write!(
+            DefeitoDoPlano::ChapaDiferente { chapa } => write!(
                 f,
-                "a chapa {chapa} traz a peça {item}, que não está na lista de peças"
+                "a chapa {} tem área útil ou veio diferente das outras do mesmo material",
+                chapa + 1
             ),
+            DefeitoDoPlano::PecaInexistente { chapa, .. } => write!(
+                f,
+                "a chapa {} traz uma peça que não é deste material ou não está na lista",
+                chapa + 1
+            ),
+            DefeitoDoPlano::NumeroTrocado { item } => {
+                write!(f, "a peça {item} está no plano com o número de outra")
+            }
             DefeitoDoPlano::PecaRepetida { item } => {
                 write!(f, "a peça {item} aparece mais de uma vez no plano")
             }
@@ -67,7 +79,8 @@ impl fmt::Display for DefeitoDoPlano {
             ),
             DefeitoDoPlano::SemCorteDePontaAPonta { chapa } => write!(
                 f,
-                "a chapa {chapa} tem peças que não se separam por corte de ponta a ponta"
+                "a chapa {} tem peças que não se separam por corte de ponta a ponta",
+                chapa + 1
             ),
         }
     }
@@ -227,7 +240,9 @@ pub(crate) fn conferir_arranjo(
             {
                 return Err(DefeitoDoPlano::GiroContraOVeio { item });
             }
-            if c.x < 0 || c.y < 0 || c.x + c.w > r.util_c || c.y + c.h > r.util_l {
+            // Comparado com a folga da área útil, não com a soma: x ou y perto de i64::MAX não
+            // pode estourar a conta.
+            if c.x < 0 || c.y < 0 || c.x > r.util_c - c.w || c.y > r.util_l - c.h {
                 return Err(DefeitoDoPlano::ForaDaAreaUtil { item });
             }
         }
@@ -298,6 +313,10 @@ fn traduzir(d: DefeitoDoPlano, globais: &[usize], chapas: &[usize]) -> DefeitoDo
             a: peca(a),
             b: peca(b),
         },
+        // Estes dois já saem com o índice global, de `conferir_plano`.
+        outro @ (DefeitoDoPlano::ChapaDiferente { .. } | DefeitoDoPlano::NumeroTrocado { .. }) => {
+            outro
+        }
     }
 }
 
@@ -338,6 +357,18 @@ pub fn conferir_plano(
             }
             None => (0, 0, false),
         };
+        // As chapas do mesmo material têm de ser a mesma chapa: área útil e veio.
+        if let Some(&primeira) = chapas_do_grupo.first() {
+            for &gc in chapas_do_grupo.iter().skip(1) {
+                let (p, c) = (&plano.chapas[primeira], &plano.chapas[gc]);
+                if c.util_comprimento != p.util_comprimento
+                    || c.util_largura != p.util_largura
+                    || c.tem_veio != p.tem_veio
+                {
+                    return Err(DefeitoDoPlano::ChapaDiferente { chapa: gc });
+                }
+            }
+        }
         let itens: Vec<Item> = globais
             .iter()
             .map(|&i| {
@@ -359,6 +390,9 @@ pub fn conferir_plano(
                         item: pp.indice,
                     });
                 };
+                if pecas[pp.indice].numero != pp.numero {
+                    return Err(DefeitoDoPlano::NumeroTrocado { item: pp.indice });
+                }
                 v.push(Colocada {
                     item: local,
                     x: i64::from(pp.x.um()),
@@ -391,10 +425,10 @@ mod testes {
     use proptest::prelude::*;
 
     use crate::peca::pecas_do_projeto;
-    use crate::perfil::perfis_de_fabrica;
-    use crate::plano_corte::{empacotar, planejar};
-    use crate::testes_comuns::cena;
-    use modelo::Fitas;
+    use crate::perfil::{ConfigNesting, perfis_de_fabrica};
+    use crate::plano_corte::{NestingUsado, PecaPosicionada, empacotar, planejar};
+    use crate::testes_comuns::{cena, chapa_mat, mm};
+    use modelo::{Fitas, TipoMaterial, Veio};
 
     const MM: i64 = 1000;
     const UC: i64 = 1000 * MM;
@@ -562,23 +596,86 @@ mod testes {
     }
 
     #[test]
-    fn distancia_de_exatamente_a_serra_passa_e_menos_1_micrometro_nao() {
+    fn fora_da_area_util_por_cada_lado_e_sem_estouro() {
+        let um = [item(300, 200, Orientacao::Livre)];
+        let na = |x: i64, y: i64| {
+            conferir_arranjo(
+                &serra(),
+                &um,
+                &[vec![Colocada {
+                    item: 0,
+                    x,
+                    y,
+                    w: 300 * MM,
+                    h: 200 * MM,
+                    girada: false,
+                }]],
+            )
+        };
+        let fora = Err(DefeitoDoPlano::ForaDaAreaUtil { item: 0 });
+        // Um caso por lado, 1 µm para fora.
+        assert_eq!(na(-1, 0), fora); // esquerda
+        assert_eq!(na(UC - 300 * MM + 1, 0), fora); // direita
+        assert_eq!(na(0, -1), fora); // embaixo
+        assert_eq!(na(0, UL - 200 * MM + 1), fora); // em cima
+        // Encostada nos quatro lados passa.
+        assert!(na(0, 0).is_ok());
+        assert!(na(UC - 300 * MM, UL - 200 * MM).is_ok());
+        // Posição enorme não estoura a conta: é fora da área útil.
+        assert_eq!(na(i64::MAX, 0), fora);
+        assert_eq!(na(0, i64::MAX), fora);
+    }
+
+    #[test]
+    fn distancia_de_exatamente_a_serra_passa_e_3999_mm_nao() {
         let dois = [
             item(300, 200, Orientacao::Livre),
             item(300, 200, Orientacao::Livre),
         ];
-        let no_limite = [vec![
-            no(0, 0, 0, 300, 200),
-            Colocada {
-                item: 1,
-                x: 304_000,
-                y: 0,
-                w: 300 * MM,
-                h: 200 * MM,
-                girada: false,
-            },
-        ]];
-        assert!(conferir_arranjo(&serra(), &dois, &no_limite).is_ok());
+        let em_x = |x: i64| {
+            [vec![
+                no(0, 0, 0, 300, 200),
+                Colocada {
+                    item: 1,
+                    x,
+                    y: 0,
+                    w: 300 * MM,
+                    h: 200 * MM,
+                    girada: false,
+                },
+            ]]
+        };
+        assert!(conferir_arranjo(&serra(), &dois, &em_x(304_000)).is_ok());
+        assert_eq!(
+            conferir_arranjo(&serra(), &dois, &em_x(303_999)),
+            Err(DefeitoDoPlano::PecasPertoDemais { a: 0, b: 1 })
+        );
+    }
+
+    #[test]
+    fn pecas_perto_demais_em_y_4_mm_passa_e_3999_mm_nao() {
+        let dois = [
+            item(300, 200, Orientacao::Livre),
+            item(300, 200, Orientacao::Livre),
+        ];
+        let em_y = |y: i64| {
+            [vec![
+                no(0, 0, 0, 300, 200),
+                Colocada {
+                    item: 1,
+                    x: 0,
+                    y,
+                    w: 300 * MM,
+                    h: 200 * MM,
+                    girada: false,
+                },
+            ]]
+        };
+        assert!(conferir_arranjo(&serra(), &dois, &em_y(204_000)).is_ok());
+        assert_eq!(
+            conferir_arranjo(&serra(), &dois, &em_y(203_999)),
+            Err(DefeitoDoPlano::PecasPertoDemais { a: 0, b: 1 })
+        );
     }
 
     #[test]
@@ -748,9 +845,63 @@ mod testes {
                 prop_assert!(res.is_ok(), "fresa: {res:?}");
             }
         }
+
+        /// Escolhe uma peça, a separação (serra ou fresa) e uma borda por sorteio, e empurra a
+        /// peça 1 µm para fora daquela borda: a conferência acusa exatamente essa peça.
+        #[test]
+        fn empurrar_uma_peca_1_micrometro_para_fora_e_acusada_naquela_peca(
+            util_c in 300_000i64..3_100_000,
+            util_l in 300_000i64..2_200_000,
+            espaco in 0i64..=20_000,
+            partes in proptest::collection::vec(
+                (1i64..1_500_000, 1i64..1_000_000, orientacao()), 1..40),
+            com_serra in any::<bool>(),
+            eixo_x in any::<bool>(),
+            no_fim in any::<bool>(),
+            escolha in any::<usize>(),
+        ) {
+            let itens: Vec<Item> = partes
+                .iter()
+                .map(|&(c, l, o)| Item { comprimento: c, largura: l, orientacao: o })
+                .collect();
+            let arranjo = if com_serra {
+                empacotar(util_c, util_l, espaco, &itens)
+            } else {
+                crate::nesting::arranjar(util_c, util_l, espaco, &itens)
+            };
+            if let Ok(arranjo) = arranjo {
+                let posicoes: Vec<(usize, usize)> = arranjo
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(ci, ch)| (0..ch.len()).map(move |pi| (ci, pi)))
+                    .collect();
+                if !posicoes.is_empty() {
+                    let (ci, pi) = posicoes[escolha % posicoes.len()];
+                    let mut movido = arranjo.clone();
+                    let peca = &mut movido[ci][pi];
+                    let item = peca.item;
+                    match (eixo_x, no_fim) {
+                        (true, false) => peca.x = -1,
+                        (true, true) => peca.x = util_c - peca.w + 1,
+                        (false, false) => peca.y = -1,
+                        (false, true) => peca.y = util_l - peca.h + 1,
+                    }
+                    let regras = Regras {
+                        util_c,
+                        util_l,
+                        espaco,
+                        separacao: if com_serra { Separacao::Serra } else { Separacao::Fresa },
+                    };
+                    prop_assert_eq!(
+                        conferir_arranjo(&regras, &itens, &movido),
+                        Err(DefeitoDoPlano::ForaDaAreaUtil { item })
+                    );
+                }
+            }
+        }
     }
 
-    /// Cena de teste com seis peças iguais, sem veio, num único material.
+    /// Cena com seis peças 900 x 600 num único material.
     fn plano_da_cena() -> (Plano, Vec<PecaFabricacao>) {
         let mut c = cena();
         for i in 0..6u16 {
@@ -760,6 +911,30 @@ mod testes {
         let perfil = perfis_de_fabrica().remove(2);
         let pecas = pecas_do_projeto(&c.projeto, &perfil);
         let plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        (plano, pecas)
+    }
+
+    /// Seis peças 900 x 600 intercaladas: as de índice par são de MDF 18 e as ímpares de MDF 15.
+    /// Confere a ordem que os testes escrevem à mão: peças na ordem de inserção, e chapas do
+    /// plano com MDF 15 antes de MDF 18 (ordem por nome do material).
+    fn dois_materiais() -> (Plano, Vec<PecaFabricacao>) {
+        let mut c = cena();
+        for i in 0..6u16 {
+            let esp = if i % 2 == 0 { 18.0 } else { 15.0 };
+            let ch = c.chapa(i + 1, 900.0, 600.0, esp, Fitas::default());
+            c.inserir(ch);
+        }
+        let perfil = perfis_de_fabrica().remove(2);
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let espessuras: Vec<Medida> = pecas.iter().map(|p| p.espessura).collect();
+        assert_eq!(
+            espessuras,
+            vec![mm(18.0), mm(15.0), mm(18.0), mm(15.0), mm(18.0), mm(15.0)]
+        );
+        assert_eq!(plano.chapas.len(), 2);
+        assert_eq!(plano.chapas[0].espessura, mm(15.0));
+        assert_eq!(plano.chapas[1].espessura, mm(18.0));
         (plano, pecas)
     }
 
@@ -783,6 +958,126 @@ mod testes {
         assert_eq!(
             conferir_plano(&sem, &pecas),
             Err(DefeitoDoPlano::PecaFaltando { item: removida })
+        );
+    }
+
+    #[test]
+    fn dois_materiais_intercalados_peca_do_segundo_material_leva_o_indice_global() {
+        let (mut plano, pecas) = dois_materiais();
+        assert_eq!(conferir_plano(&plano, &pecas).map(|c| c.pecas), Ok(6));
+        // A peça de índice global 2 é de MDF 18, o segundo material: no grupo ela é a item 1.
+        let p = plano.chapas[1]
+            .pecas
+            .iter_mut()
+            .find(|p| p.indice == 2)
+            .expect("peça 2 no MDF 18");
+        p.girada = !p.girada;
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::MedidaErrada { item: 2 })
+        );
+    }
+
+    #[test]
+    fn dois_materiais_intercalados_chapa_do_segundo_material_leva_o_indice_global() {
+        let (mut plano, pecas) = dois_materiais();
+        // A chapa de índice global 1 é a de MDF 18: no grupo ela é a chapa 0.
+        plano.chapas[1].pecas.clear();
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::ChapaVazia { chapa: 1 })
+        );
+    }
+
+    #[test]
+    fn conferir_plano_com_nesting_passa_e_peca_a_7999_mm_e_recusada() {
+        let mut c = cena();
+        for i in 0..2u16 {
+            let ch = c.chapa(i + 1, 300.0, 200.0, 18.0, Fitas::default());
+            c.inserir(ch);
+        }
+        let mut perfil = perfis_de_fabrica().remove(2);
+        perfil.plano.nesting = Some(ConfigNesting {
+            diametro_da_fresa: Some(mm(6.0)),
+            folga: mm(2.0),
+        });
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let mut plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        assert_eq!(
+            plano.nesting,
+            Some(NestingUsado {
+                diametro_da_fresa: mm(6.0),
+                folga: mm(2.0),
+            })
+        );
+        assert_eq!(plano.chapas.len(), 1);
+        // Posições escritas à mão: a segunda peça a 300 mm da primeira mais 8 mm (fresa + folga).
+        let posicionada = |indice: usize, x: i32| PecaPosicionada {
+            indice,
+            numero: pecas[indice].numero.clone(),
+            x: Medida::de_um(x),
+            y: Medida::de_um(0),
+            comprimento: Medida::de_um(300_000),
+            largura: Medida::de_um(200_000),
+            girada: false,
+        };
+        plano.chapas[0].pecas = vec![posicionada(0, 0), posicionada(1, 308_000)];
+        assert_eq!(conferir_plano(&plano, &pecas).map(|c| c.pecas), Ok(2));
+        // A 7,999 mm do fim da primeira a fresa não passa.
+        plano.chapas[0].pecas = vec![posicionada(0, 0), posicionada(1, 307_999)];
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::PecasPertoDemais { a: 0, b: 1 })
+        );
+    }
+
+    #[test]
+    fn chapa_de_veio_com_peca_na_largura_pede_o_giro_do_veio() {
+        let mut c = cena();
+        let mut m = chapa_mat("Carvalho", 18.0);
+        if let TipoMaterial::Chapa { tem_veio, .. } = &mut m.tipo {
+            *tem_veio = true;
+        }
+        let com_veio = c.inserir(m);
+        let mut ch = c.chapa(1, 600.0, 300.0, 18.0, Fitas::default());
+        ch.material = com_veio;
+        ch.veio = Veio::Largura;
+        c.inserir(ch);
+        let perfil = perfis_de_fabrica().remove(2);
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let mut plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        // Veio na largura: a peça de 600 x 300 tem de ir girada (giro escrito à mão).
+        assert!(plano.chapas[0].pecas[0].girada);
+        assert!(conferir_plano(&plano, &pecas).is_ok());
+        plano.chapas[0].pecas[0].girada = false;
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::MedidaErrada { item: 0 })
+        );
+    }
+
+    #[test]
+    fn chapas_do_mesmo_material_com_area_util_diferente_sao_recusadas() {
+        let (mut plano, pecas) = plano_da_cena();
+        let mut outra = plano.chapas[0].clone();
+        outra.pecas.clear();
+        outra.util_comprimento = mm(2000.0);
+        plano.chapas.push(outra);
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::ChapaDiferente { chapa: 1 })
+        );
+    }
+
+    #[test]
+    fn numero_de_outra_peca_e_recusado() {
+        let (mut plano, pecas) = plano_da_cena();
+        let p = &mut plano.chapas[0].pecas[0];
+        p.numero = "Z-99-99".to_owned();
+        let indice = p.indice;
+        assert_eq!(
+            conferir_plano(&plano, &pecas),
+            Err(DefeitoDoPlano::NumeroTrocado { item: indice })
         );
     }
 }

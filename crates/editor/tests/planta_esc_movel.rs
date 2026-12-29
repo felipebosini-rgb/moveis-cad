@@ -2,7 +2,7 @@
 //! seleção do modelo é limpa. A montagem é a de `edicao_movel.rs`.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{Modificadores, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{Id, ItemFerragem, Material, Medida, Movel, RegraFuracao, TipoMaterial};
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -118,6 +118,9 @@ fn esc_na_planta_com_a_edicao_do_movel_aberta_limpa_a_selecao_e_nao_fecha_a_edic
     let (mut s, _m, _) = com_balcao();
     assert!(s.entrar_na_edicao_do_movel());
     assert!(s.edicao_do_movel().is_some());
+    let f = s.frontal_de_edicao().unwrap();
+    s.clicar_na_elevacao(centro(&f.pecas[0]), 1.0, Modificadores::default());
+    assert!(!s.selecao().e_vazia(), "antes do Esc há chapa selecionada");
     s.planta_com(|pl, mu| pl.tecla(mu, editor::planta::TeclaDeComando::Esc));
     // O Esc da planta limpa a seleção do modelo; a edição continua aberta.
     assert!(
@@ -125,4 +128,8 @@ fn esc_na_planta_com_a_edicao_do_movel_aberta_limpa_a_selecao_e_nao_fecha_a_edic
         "o Esc da planta limpa a seleção do modelo"
     );
     assert!(s.edicao_do_movel().is_some(), "a edição continua aberta");
+}
+
+fn centro(p: &cad2d::vistas::PecaNaFrontal) -> (f64, f64) {
+    ((p.min.0 + p.max.0) / 2.0, (p.min.1 + p.max.1) / 2.0)
 }

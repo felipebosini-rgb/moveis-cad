@@ -615,12 +615,17 @@ impl Planta {
 
     fn esc(&mut self, mundo: &mut Mundo<'_>) {
         self.dinamica.limpar();
-        if matches!(self.gesto, Gesto::PontoDoModelo { .. }) {
+        let arrastava_ponto = matches!(self.gesto, Gesto::PontoDoModelo { .. });
+        if arrastava_ponto {
             self.gesto = Gesto::Nenhum;
             self.botoes.esquerdo = false;
         }
         if self.maquina.is_some() {
             self.alimentar(mundo, Evento::Esc);
+            return;
+        }
+        // Esc no meio do arrasto de um ponto técnico só cancela o arrasto: a seleção fica.
+        if arrastava_ponto {
             return;
         }
         if !matches!(self.gesto, Gesto::Nenhum) {

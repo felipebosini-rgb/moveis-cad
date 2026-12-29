@@ -20,6 +20,7 @@ import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } fr
 import { TelaCatalogo, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
 import { TelaCompletar, CompletarUi, LinhaCompletarUi } from "completar.slint";
+import { TelaVirarChapa, VirarChapaUi, LinhaVirarUi } from "virar_chapa.slint";
 import { TelaEletro, EletroUi, CampoEletroUi, PainelDoEletro } from "eletro.slint";
 import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
@@ -62,6 +63,7 @@ export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
 export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { CompletarUi, LinhaCompletarUi }
+export { VirarChapaUi, LinhaVirarUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -838,6 +840,7 @@ export component Janela inherits Window {
                         largura-menu: 300px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
+                        ItemMenu { texto: "Virar chapa…"; habilitado: VirarChapaUi.pode-abrir; ativado => { VirarChapaUi.abrir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
                         ItemMenu { texto: "Inserir louça ou metal…"; ativado => { EletroUi.abrir-loucas(); } }
                         ItemMenu {
@@ -2777,6 +2780,7 @@ export component Janela inherits Window {
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
     if CompletarUi.aberta: TelaCompletar { }
+    if VirarChapaUi.aberta: TelaVirarChapa { }
     if EletroUi.aberta: TelaEletro { }
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }

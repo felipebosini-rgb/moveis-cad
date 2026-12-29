@@ -78,12 +78,30 @@ impl Sessao {
             minima: self.padrao_da_empresa.limites.espessura_minima_chapa,
             maxima: self.padrao_da_empresa.limites.espessura_maxima_chapa,
         };
-        let linhas = pecas
+        let linhas: Vec<LinhaDeConversao> = pecas
             .iter()
             .enumerate()
             .map(|(i, p)| linha_da_peca(&self.projeto, p, limites, i))
             .collect();
-        Ok(Conversao::nova(objeto, dados.geometria.clone(), linhas))
+        let sobra_solta = sobra_com_tudo_marcado(&modelo, &linhas);
+        Ok(Conversao::nova(
+            objeto,
+            dados.geometria.clone(),
+            linhas,
+            sobra_solta,
+        ))
+    }
+
+    /// Realça as `faces` do objeto `objeto` (a linha escolhida na janela "Virar chapa"), dentro e fora do modo. Lista
+    /// vazia tira o realce. Não muda o projeto nem o histórico.
+    pub fn realcar_conversao(&mut self, objeto: Id<ObjetoLivre>, faces: &[u32]) {
+        self.realce_da_conversao =
+            (!faces.is_empty()).then(|| (objeto, faces.iter().copied().collect::<BTreeSet<u32>>()));
+    }
+
+    /// Tira o realce da conversão, se há. Não muda o projeto nem o histórico.
+    pub fn tirar_realce_da_conversao(&mut self) {
+        self.realce_da_conversao = None;
     }
 
     /// Os móveis livres (sem receita) do mesmo ambiente do desenho `objeto`, em ordem de número: id e nome com o número.
@@ -271,6 +289,8 @@ impl Sessao {
         // Fecha o modo sem gravar passo: o objeto convertido já saiu do projeto ou ainda tem geometria, então
         // `sair_da_edicao_livre` não gravaria o passo do vazio aqui.
         self.fechar_modo();
+        // O realce era da linha convertida: o objeto (ou as faces) já não é o que a janela mostrava.
+        self.tirar_realce_da_conversao();
         self.invalidar_cena();
         self.atualizar_malhas_livres();
         self.selecao.selecionar_so(Item::Movel(movel));
@@ -323,6 +343,22 @@ fn apagar_alvos(m: &mut ModeloLivre, alvos: &[AlvoRef]) -> Result<(), ErroVirarC
     modelo_livre::desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO))
         .map_err(|erro| recusa(&erro.to_string()))?;
     Ok(())
+}
+
+/// Se sobra algo no desenho quando as peças que servem são todas apagadas, pelo mesmo caminho da gravação (uma cópia
+/// do modelo, sem gravar). Conta também as peças de fora da escolha, que não são linha. Um erro do apagar conta como
+/// sobra: o desenho fica, e a gravação dirá o motivo.
+///
+/// Custo: cerca de metade do preparo, cresce em linha reta com as caixas (em debug, 22 ms para 36 ms com 100 caixas,
+/// medido em 28/12/2026). Custo aceito na rodada 1 das correções V3a; se pesar, o caminho é contar a sobra sem clonar o modelo.
+fn sobra_com_tudo_marcado(modelo: &ModeloLivre, linhas: &[LinhaDeConversao]) -> bool {
+    let marcadas: Vec<&LinhaDeConversao> = linhas.iter().filter(|l| l.chapa.is_some()).collect();
+    let mut m = modelo.clone();
+    let alvos = alvos_da_conversao(&m, &marcadas);
+    match apagar_alvos(&mut m, &alvos) {
+        Ok(()) => !m.vazio(),
+        Err(_) => true,
+    }
 }
 
 /// Cada linha marcada tem de ainda bater com o projeto: o material existe e tem a espessura da linha. Devolve o par

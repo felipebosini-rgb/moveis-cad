@@ -59,6 +59,10 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_System_Threading",
 ] }
 
+# Fixtures de teste (caixas do modelo livre) para a janela "Virar chapa"; não entra no programa.
+[dev-dependencies]
+modelo_livre = { path = "../modelo_livre" }
+
 [build-dependencies]
 slint-build.workspace = true
 

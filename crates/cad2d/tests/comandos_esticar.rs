@@ -140,10 +140,12 @@ fn cota_ligada_acompanha_a_ponta_esticada_e_desfaz_em_um_passo() {
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(0.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(100.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         p(50.0, 20.0),
         "Standard",

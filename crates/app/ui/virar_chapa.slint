@@ -1,0 +1,357 @@
+// Janela "Virar chapa" (V3a, sentada C): a janela fica encostada à direita, sem véu, para a peça
+// continuar à vista no desenho. O estado e as contas moram em `virar_chapa_ui.rs` e no pacote `editor`.
+
+import { Paleta, Botao } from "estilo.slint";
+import { Seta } from "inserir.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct LinhaVirarUi {
+    nome: string,
+    medida: string,
+    detalhe: string,
+    marcada: bool,
+    travada: bool,
+    alerta: bool,
+    selecionada: bool,
+}
+
+export global VirarChapaUi {
+    in property <bool> aberta: false;
+    // Liga o comando "Virar chapa" (menu e painel): espelhado a cada quadro, como `pode-juntar`.
+    in property <bool> pode-abrir: false;
+    in property <string> nome;
+    in property <[LinhaVirarUi]> linhas;
+    // A linha escolhida: o material, o giro do veio, os avisos e o destino.
+    in property <bool> tem-linha: false;
+    in property <int> indice-selecionada: 0;
+    in property <string> material;
+    in property <bool> pode-trocar: false;
+    in property <bool> pode-girar: false;
+    in property <string> avisos;
+    // O motivo da peça travada escolhida, inteiro (vazio nas outras).
+    in property <string> motivo;
+    in property <string> vai-para;
+    in property <bool> vai-para-trocavel: false;
+    in property <string> rodape;
+    in property <string> nota;
+    in property <string> erro;
+    in property <bool> pode-converter: false;
+
+    callback abrir();
+    callback marcar(int);
+    callback marcar-todas(bool);
+    callback selecionar(int);
+    callback girar();
+    callback ciclar-material(int);
+    callback ciclar-destino(int);
+    callback confirmar();
+    callback cancelar();
+}
+
+// A caixa de marcar da lista: a mesma aparência da `Caixinha` da importação (a peça travada mostra o "×" e não responde).
+component CaixaVirar inherits Rectangle {
+    in property <bool> marcada;
+    in property <bool> travada;
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    border-width: 1.5px;
+    border-color: root.travada ? Paleta.borda : (root.marcada ? Paleta.petroleo : Paleta.borda-forte);
+    background: root.travada ? Paleta.creme : (root.marcada ? Paleta.petroleo : Paleta.papel);
+    Text {
+        visible: root.marcada && !root.travada;
+        text: "✓";
+        color: Paleta.papel;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        visible: root.travada;
+        text: "×";
+        color: Paleta.rotulo;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Uma linha da lista: 52 px, nome com a medida à direita e o detalhe embaixo (âmbar quando há alerta).
+// O TouchArea do resto da linha fica ANTES do layout: a caixa, por cima, marca; o resto seleciona.
+component LinhaDoVirar inherits Rectangle {
+    in property <LinhaVirarUi> linha;
+    in property <int> indice;
+    callback selecionou();
+    callback marcou();
+    height: 52px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.linha.selecionada ? Paleta.petroleo : transparent;
+    background: root.linha.selecionada ? Paleta.campo : transparent;
+    TouchArea {
+        clicked => { root.selecionou(); }
+    }
+    HorizontalLayout {
+        // À direita, 12 px a mais que a margem: a barra de rolagem da lista não cobre o nome nem a medida.
+        padding-left: 6px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-right: 18px;
+        spacing: 8px;
+        CaixaVirar {
+            marcada: root.linha.marcada;
+            travada: root.linha.travada;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.linha.nome;
+                    font-family: Paleta.sans;
+                    font-size: 14px;
+                    color: Paleta.texto;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.linha.medida;
+                    font-family: Paleta.mono;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                }
+            }
+            Text {
+                text: root.linha.detalhe;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: root.linha.alerta ? Paleta.ambar-texto : Paleta.texto-suave;
+                overflow: elide;
+            }
+        }
+    }
+    // A coluna da caixa: 32 px à esquerda, na altura toda da linha. Marca a linha não travada; na travada, o clique
+    // passa e escolhe a linha. Vem depois do layout, por cima dele.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: 32px;
+        height: parent.height;
+        enabled: !root.linha.travada;
+        mouse-cursor: root.linha.travada ? MouseCursor.not-allowed : MouseCursor.pointer;
+        clicked => { root.marcou(); }
+    }
+}
+
+export component TelaVirarChapa inherits Rectangle {
+    // Segura os cliques que caem fora do cartão, para o desenho de baixo não responder.
+    TouchArea { }
+    esc := FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                VirarChapaUi.cancelar();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(480px, parent.width - 40px);
+            height: parent.height - 40px;
+            x: parent.width - self.width - 20px;
+            y: 20px;
+            // Mesmo cartão do `Dialogo` (estilo.slint): fundo, raio, borda e margem interna de 24 px; sem sombra.
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Paleta.borda;
+            background: Paleta.papel;
+            // A roda sobre o cartão não passa para a vista; a lista, por cima, rola sozinha.
+            TouchArea {
+                scroll-event(_) => { accept }
+            }
+            VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                Text {
+                    text: "Virar chapa";
+                    font-family: Paleta.titulo;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                }
+                Text {
+                    text: VirarChapaUi.nome;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 30px;
+                    Botao {
+                        texto: "Marcar todas";
+                        compacto: true;
+                        altura: 30px;
+                        clicado => { VirarChapaUi.marcar-todas(true); }
+                    }
+                    Botao {
+                        texto: "Desmarcar todas";
+                        compacto: true;
+                        altura: 30px;
+                        clicado => { VirarChapaUi.marcar-todas(false); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                // A lista ocupa o que sobra (mínimo 160 px): na janela de 1280 × 720 ela encolhe, os botões ficam.
+                ListView {
+                    vertical-stretch: 1;
+                    min-height: 160px;
+                    for linha[i] in VirarChapaUi.linhas: LinhaDoVirar {
+                        linha: linha;
+                        indice: i;
+                        selecionou => { VirarChapaUi.selecionar(i); }
+                        marcou => { VirarChapaUi.marcar(i); }
+                    }
+                }
+                // O bloco de baixo tem teto de altura: quando a lista é longa, ela é quem encolhe.
+                VerticalLayout {
+                    spacing: 8px;
+                    max-height: 240px;
+                    if VirarChapaUi.tem-linha: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            height: 32px;
+                            Text {
+                                width: 80px;
+                                text: "Material";
+                                font-family: Paleta.sans;
+                                font-size: 14px;
+                                color: Paleta.texto-suave;
+                                vertical-alignment: center;
+                            }
+                            Seta {
+                                texto: "‹";
+                                habilitada: VirarChapaUi.pode-trocar;
+                                clicado => { VirarChapaUi.ciclar-material(-1); }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: VirarChapaUi.material;
+                                font-family: Paleta.mono;
+                                font-size: 13px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Seta {
+                                texto: "›";
+                                habilitada: VirarChapaUi.pode-trocar;
+                                clicado => { VirarChapaUi.ciclar-material(1); }
+                            }
+                            Botao {
+                                texto: "Girar veio";
+                                compacto: true;
+                                altura: 32px;
+                                habilitado: VirarChapaUi.pode-girar;
+                                clicado => { VirarChapaUi.girar(); }
+                            }
+                        }
+                        if VirarChapaUi.avisos != "": Text {
+                            text: VirarChapaUi.avisos;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.ambar-texto;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if !VirarChapaUi.tem-linha && VirarChapaUi.motivo != "": VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Fica no desenho";
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Paleta.texto-suave;
+                        }
+                        Text {
+                            text: VirarChapaUi.motivo;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 32px;
+                        Text {
+                            width: 80px;
+                            text: "Vai para";
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto-suave;
+                            vertical-alignment: center;
+                        }
+                        if VirarChapaUi.vai-para-trocavel: Seta {
+                            texto: "‹";
+                            clicado => { VirarChapaUi.ciclar-destino(-1); }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: VirarChapaUi.vai-para;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if VirarChapaUi.vai-para-trocavel: Seta {
+                            texto: "›";
+                            clicado => { VirarChapaUi.ciclar-destino(1); }
+                        }
+                    }
+                }
+                Text {
+                    text: VirarChapaUi.rodape;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: VirarChapaUi.nota;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                if VirarChapaUi.erro != "": Text {
+                    text: VirarChapaUi.erro;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.erro-texto;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 44px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Botao {
+                        texto: "Cancelar";
+                        clicado => { VirarChapaUi.cancelar(); }
+                    }
+                    Botao {
+                        texto: "Virar chapa";
+                        ativo: true;
+                        habilitado: VirarChapaUi.pode-converter;
+                        clicado => { VirarChapaUi.confirmar(); }
+                    }
+                }
+            }
+        }
+    }
+}

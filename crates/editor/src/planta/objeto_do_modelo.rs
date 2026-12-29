@@ -808,7 +808,7 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Viga(v) => tx.remover(v).map(|_| ()),
         Item::Laje(l) => tx.remover(l).map(|_| ()),
         Item::Escada(e) => tx.remover(e).map(|_| ()),
-        Item::Ponto(p) => tx.remover(p).map(|_| ()),
+        Item::Ponto(p) => tx.remover_ponto_em_cascata(p),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
         Item::Decoracao(d) => crate::sessao::apagar_eletro_no_tx(tx, d),
         Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),

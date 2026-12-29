@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 
 use editor::Sessao;
 use editor::virar_chapa::{
-    ChapaSugerida, Conversao, ErroVirarChapa, LinhaDeConversao, MaterialDaLinha, texto_da_medida,
+    ChapaSugerida, Conversao, DestinoDaConversao, ErroVirarChapa, LinhaDeConversao,
+    MaterialDaLinha, texto_da_medida,
 };
 use importador::candidatas::{Tolerancias, Triangulo, medir};
 use modelo::{
@@ -1023,4 +1024,97 @@ fn escolha_por_instancia_sai_travada_e_so_vertice_nao_escolhe_nada() {
         ErroVirarChapa::NadaEscolhido,
         "vértice não conta"
     );
+}
+
+/// Prepara a conversão de `m` (o desenho inteiro, ou a escolha) e confere `sobra_no_desenho`. Se há peça marcada,
+/// converte de verdade e confere que `desenho_acabou` é o contrário: é o que a janela promete na nota.
+fn sobra_conferida(m: &ModeloLivre, escolha: Option<&[AlvoRef]>) -> bool {
+    let (p, _) = projeto_com(vec![]);
+    let (mut s, id) = sessao_do_objeto(p, m, Transformacao::identidade());
+    let conv = s.preparar_virar_chapa(id, escolha).expect("prepara");
+    let sobra = conv.sobra_no_desenho();
+    if conv.marcadas() > 0 {
+        let feito = s
+            .virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+            .expect("converte");
+        assert_eq!(
+            feito.desenho_acabou, !sobra,
+            "a nota e a gravação dizem a mesma coisa"
+        );
+    }
+    sobra
+}
+
+#[test]
+fn so_a_caixa_nao_deixa_sobra_no_desenho() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    assert!(!sobra_conferida(&m, None));
+}
+
+#[test]
+fn caixa_com_linha_solta_deixa_sobra() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    desenho::desenhar_linha(
+        &mut m,
+        None,
+        pm(2000.0, 0.0, 0.0),
+        pm(2600.0, 0.0, 0.0),
+        None,
+    )
+    .expect("linha solta");
+    assert!(sobra_conferida(&m, None));
+}
+
+#[test]
+fn caixa_com_face_solta_deixa_sobra() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    desenho::desenhar_retangulo(
+        &mut m,
+        None,
+        [
+            pm(2000.0, 0.0, 0.0),
+            pm(2600.0, 0.0, 0.0),
+            pm(2600.0, 400.0, 0.0),
+            pm(2000.0, 400.0, 0.0),
+        ],
+        None,
+    )
+    .expect("face solta");
+    assert!(sobra_conferida(&m, None));
+}
+
+#[test]
+fn caixa_com_linha_guia_nao_deixa_sobra() {
+    // A linha-guia não é aresta nem face: sai junto com o objeto.
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    modelo_livre::guias::criar_linha_guia(&mut m, pm(0.0, 0.0, 0.0), DVec3::X).expect("guia");
+    assert!(!sobra_conferida(&m, None));
+}
+
+#[test]
+fn duas_caixas_com_uma_na_escolha_deixa_sobra() {
+    let mut m = ModeloLivre::novo();
+    let faces_a = caixa_solta_em(&mut m, 0.0);
+    caixa_solta_em(&mut m, 1000.0);
+    // A escolha é só a face de cima da primeira; a segunda é de fora da escolha e fica no desenho.
+    let escolha = [AlvoRef::Face(faces_a[0])];
+    assert!(sobra_conferida(&m, Some(&escolha)));
+}
+
+#[test]
+fn linha_desmarcada_deixa_sobra_e_a_marcada_de_volta_tira() {
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    let (p, _) = projeto_com(vec![]);
+    let (s, id) = sessao_do_objeto(p, &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert!(!conv.sobra_no_desenho());
+    assert!(conv.marcar(0, false));
+    assert!(conv.sobra_no_desenho(), "linha não marcada fica no desenho");
+    assert!(conv.marcar(0, true));
+    assert!(!conv.sobra_no_desenho());
 }

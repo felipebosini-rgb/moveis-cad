@@ -122,6 +122,9 @@ mod tabelas_disco;
 mod teclado;
 mod tipo_de_arquivo;
 mod trabalho_de_bloco;
+#[cfg(test)]
+mod virar_chapa_teste;
+mod virar_chapa_ui;
 mod vista_corte_ui;
 
 use std::cell::{Cell, RefCell};
@@ -275,6 +278,8 @@ struct Estado {
     insercao: inserir_ui::EstadoDeInsercao,
     /// O diálogo "Completar com o catálogo" (o que falta no móvel do iPad).
     completar: completar_ui::EstadoDeCompletar,
+    /// A janela "Virar chapa" (V3a): a escolha da pessoa; a conversão é a da `Sessao`.
+    virar_chapa: virar_chapa_ui::EstadoDeVirarChapa,
     /// O diálogo "Inserir eletrodoméstico" e a bandeja do eletrodoméstico selecionado (PR 5).
     eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -685,6 +690,7 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     // O céu do Realista segue o projeto (escolha, giro, desfazer, abrir): antes da tela, que o mostra.
     ceu_ui::sincronizar(e);
     edicao_livre_ui::sincronizar(app, &mut e.projeto.sessao);
+    virar_chapa_ui::sincronizar(app, e);
     sincronizar(app, e);
     e.selecao_na_tela = Some(planta_ui::chave_da_selecao(&e.projeto.sessao));
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
@@ -1970,6 +1976,7 @@ fn main() {
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         completar: completar_ui::EstadoDeCompletar::default(),
+        virar_chapa: virar_chapa_ui::EstadoDeVirarChapa::default(),
         eletro: eletro_ui::EstadoDoEletro::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
         biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
@@ -2100,6 +2107,7 @@ fn main() {
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     completar_ui::ligar(&ctx);
+    virar_chapa_ui::ligar(&ctx);
     eletro_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     biblioteca_ui::ligar(&ctx);
@@ -3523,6 +3531,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<CatalogoUi>().get_aberta()
         || app.global::<InserirUi>().get_aberta()
         || app.global::<CompletarUi>().get_aberta()
+        || app.global::<VirarChapaUi>().get_aberta()
         || app.global::<EletroUi>().get_aberta()
         || app.global::<AcervoUi>().get_aberta()
         || app.global::<CreditosUi>().get_aberta()

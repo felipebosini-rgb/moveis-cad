@@ -165,6 +165,8 @@ pub(super) struct VistaGeradaPronta {
     pub avisos: Vec<String>,
     /// Os objetos do modelo que a vista mostra, por entidade (para selecionar clicando).
     pub objetos: Arc<ObjetosDaVista>,
+    /// Qual objeto do modelo gerou cada entidade da vista (só a planta tem; ver `Vista::origens`).
+    pub origens: Arc<BTreeMap<Id<Entidade2D>, Uuid>>,
 }
 
 /// Os objetos do modelo que a vista gerada mostra. Cotas e textos não contam: uma cota de parede
@@ -250,6 +252,9 @@ pub(super) struct DesenhoEmCache {
     pub fonte: Arc<FonteDeCaptura>,
     pub indice: Arc<IndiceEntidades>,
     pub mm_por_unidade: f64,
+    /// O desenho livre religado às posições atuais do projeto (cotas ligadas a objetos), se ele tem
+    /// alguma. A exibição, a fonte e o índice saem dele quando existe.
+    pub religado: Option<Arc<modelo::Documento2D>>,
 }
 
 pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
@@ -347,11 +352,16 @@ pub(super) fn gerar(
     let objetos = ObjetosDaVista::do_exibicao(&exibicao, &vista.origens);
     let mut avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
     avisos.extend(exibicao.avisos.iter().cloned());
+    let origens = match que {
+        QueMostrar::Planta(_) => vista.origens.clone(),
+        _ => BTreeMap::new(),
+    };
     Ok(VistaGeradaPronta {
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos,
         objetos: Arc::new(objetos),
+        origens: Arc::new(origens),
     })
 }
 
@@ -371,34 +381,75 @@ impl Planta {
     }
 }
 
-/// Monta o cache do desenho livre.
+/// Monta o cache do desenho livre. Mostra o desenho religado às posições atuais do projeto quando
+/// ele tem cotas ligadas a objetos (ver [`religado_do_desenho`]).
 pub(super) fn montar_livre(projeto: &Projeto, desenho: Option<Id<Desenho2D>>) -> DesenhoEmCache {
-    let doc = desenho
-        .and_then(|id| projeto.desenhos().obter(id))
-        .map(|d| &d.documento);
-    match doc {
-        Some(doc) => {
-            let exibicao = Exibicao::montar(doc, &OpcoesExibicao::default());
-            DesenhoEmCache {
-                exibicao: Arc::new(exibicao),
-                fonte: Arc::new(FonteDeCaptura::do_modelo(doc)),
-                indice: Arc::new(IndiceEntidades::novo(doc)),
-                mm_por_unidade: mm_por_unidade(doc.unidade),
-            }
-        }
-        None => {
-            let vazio = modelo::Documento2D::novo();
-            DesenhoEmCache {
-                exibicao: Arc::new(Exibicao::nova()),
-                fonte: Arc::new(FonteDeCaptura::do_modelo(&vazio)),
-                indice: Arc::new(IndiceEntidades::novo(&vazio)),
-                mm_por_unidade: 1.0,
-            }
-        }
+    let Some(d) = desenho.and_then(|id| projeto.desenhos().obter(id)) else {
+        let vazio = modelo::Documento2D::novo();
+        return DesenhoEmCache {
+            exibicao: Arc::new(Exibicao::nova()),
+            fonte: Arc::new(FonteDeCaptura::do_modelo(&vazio)),
+            indice: Arc::new(IndiceEntidades::novo(&vazio)),
+            mm_por_unidade: 1.0,
+            religado: None,
+        };
+    };
+    let religado = religado_do_desenho(projeto, d).map(Arc::new);
+    let doc: &modelo::Documento2D = religado.as_deref().unwrap_or(&d.documento);
+    DesenhoEmCache {
+        exibicao: Arc::new(Exibicao::montar(doc, &OpcoesExibicao::default())),
+        fonte: Arc::new(FonteDeCaptura::do_modelo(doc)),
+        indice: Arc::new(IndiceEntidades::novo(doc)),
+        mm_por_unidade: mm_por_unidade(doc.unidade),
+        religado,
     }
 }
 
+/// O desenho livre religado às posições atuais do projeto. O do projeto (dono projeto, origem livre)
+/// pelo `desenho_livre_religado`; o de uma vista, com cota ligada a objeto, pelo desenho livre que a
+/// prancha leva. `None` para os outros (ambiente, papel) e quando nada muda.
+fn religado_do_desenho(projeto: &Projeto, d: &Desenho2D) -> Option<modelo::Documento2D> {
+    match &d.dono {
+        modelo::DonoDesenho::Projeto if d.origem == modelo::OrigemDesenho::Livre => {
+            cad2d::vistas::desenho_livre_religado(projeto, &d.documento)
+        }
+        modelo::DonoDesenho::Vista { vista } if tem_cota_ligada_a_objeto(&d.documento) => {
+            cad2d::prancha::gerar_documentos_da_vista(
+                projeto,
+                *vista,
+                cad2d::vistas::LimitesDaVista::default(),
+            )
+            .livre
+        }
+        _ => None,
+    }
+}
+
+/// Alguma cota do documento tem uma ponta ligada a um objeto do projeto?
+fn tem_cota_ligada_a_objeto(doc: &modelo::Documento2D) -> bool {
+    doc.modelo.iter().any(|e| match &e.forma {
+        modelo::Forma2D::Cota(c) => (0..c.ligacoes.len())
+            .any(|p| cad2d::edicao::ligacao::ponta_ligada_a_objeto(c, p).is_some()),
+        _ => false,
+    })
+}
+
 impl Planta {
+    /// O documento do desenho livre que a tela mostra: o religado às posições atuais do projeto (o
+    /// do cache, quando existe), senão o gravado. Alças, prévias, seleção e captura leem este.
+    pub(super) fn documento_livre<'a>(
+        &'a self,
+        projeto: &'a Projeto,
+    ) -> Option<&'a modelo::Documento2D> {
+        if let Some((_, c)) = &self.cache_livre
+            && let Some(religado) = &c.religado
+        {
+            return Some(religado.as_ref());
+        }
+        let id = self.desenho_livre(projeto)?;
+        projeto.desenhos().obter(id).map(|d| &d.documento)
+    }
+
     /// O desenho livre que se edita: o escolhido no seletor, ou o primeiro desenho livre do projeto (dono projeto e
     /// origem `Livre`) por `Id`. As vistas de corte não entram aqui: só se abrem pelo seletor.
     /// `None` se o projeto não tem desenho livre (o primeiro comando de criação cria um) ou
@@ -576,6 +627,14 @@ impl Planta {
     /// planta nasceu. Serve para medir e testar que uma mudança do projeto o refaz **uma** vez.
     pub fn reconstrucoes_do_cache(&self) -> u64 {
         self.reconstrucoes_do_cache
+    }
+
+    /// O desenho livre na tela está religado às posições atuais do projeto (há cota ligada a objeto
+    /// que se refez)? Para saber se a cota acompanhou sem ler o quadro.
+    pub fn desenho_livre_esta_religado(&self) -> bool {
+        self.cache_livre
+            .as_ref()
+            .is_some_and(|(_, c)| c.religado.is_some())
     }
 
     /// O erro da última geração da vista (parede que sumiu, elevação paralela...).

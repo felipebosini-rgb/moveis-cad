@@ -1809,6 +1809,62 @@ await bloco('T1 layout nas duas orientações', async (contexto, erros) => {
   await capturar(pagina, 'croqui-em-pe.png');
 });
 
+// Espessura e altura da parede nova em dois botões (C1): cada um abre o seu painel, e a escolha vira o nome do botão.
+await bloco('T1 espessura e altura da parede nova em dois botões', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Espessura-altura');
+  const nomesDosBotoes = () => pagina.$$eval('.croqui-barra button', (els) => els.map((e) => e.getAttribute('aria-label') ?? e.textContent.trim()));
+  const painelEspessura = 'section[aria-label="Espessura da parede nova (mm)"]';
+  const painelAltura = 'section[aria-label="Altura da parede nova (mm)"]';
+  const semBotaoDeParede = (nomes) => !nomes.some((t) => /^Parede \d/.test(t));
+
+  const inicio = await nomesDosBotoes();
+  confere(inicio.includes('Espessura 150') && inicio.includes('Altura do nível'), `(C1) a barra mostra "Espessura 150" e "Altura do nível" (${JSON.stringify(inicio)})`);
+  confere(semBotaoDeParede(inicio), `(C1) nenhum botão "Parede" com número na barra (${JSON.stringify(inicio)})`);
+  const alturasDosBotoes = await pagina.$$eval('.croqui-barra .botao-medida', (els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+  confere(alturasDosBotoes.length === 2 && alturasDosBotoes.every((h) => h === 44), `(C1) os dois botões de espessura e altura têm 44 px de altura (${JSON.stringify(alturasDosBotoes)})`);
+
+  // Abre a espessura e toca 100: o botão vira "Espessura 100", e o painel continua aberto.
+  await pagina.getByRole('button', { name: 'Espessura 150', exact: true }).click();
+  await pagina.waitForSelector(painelEspessura, { timeout: 5_000 });
+  await pagina.locator(painelEspessura).getByRole('button', { name: '100', exact: true }).click();
+  confere((await pagina.getByRole('button', { name: 'Espessura 100', exact: true }).count()) === 1, '(C1) tocar 100 faz o botão virar "Espessura 100"');
+  confere((await pagina.locator(painelEspessura).count()) === 1, '(C1) tocar numa espessura deixa o painel aberto');
+
+  // Com a espessura aberta, abre a altura: só um painel na tela, e é o da altura. Toca 2600.
+  await pagina.getByRole('button', { name: 'Altura do nível', exact: true }).click();
+  await pagina.waitForSelector(painelAltura, { timeout: 5_000 });
+  confere((await pagina.locator(painelEspessura).count()) === 0, '(C1) abrir a altura fecha o painel da espessura');
+  await pagina.locator(painelAltura).getByRole('button', { name: '2600', exact: true }).click();
+  confere((await pagina.getByRole('button', { name: 'Altura 2600', exact: true }).count()) === 1, '(C1) tocar 2600 faz o botão virar "Altura 2600"');
+  await pagina.locator(painelAltura).getByRole('button', { name: 'Fechar', exact: true }).click();
+  await pagina.waitForSelector(painelAltura, { state: 'detached', timeout: 5_000 });
+
+  // Uma parede desenhada com a espessura 100 e a altura 2600.
+  const antes = await exportarProjeto(pagina);
+  await tracar(pagina, [[-1000, -1000], [-1000, -200]]);
+  await pagina.waitForTimeout(400);
+  const depois = await exportarProjeto(pagina);
+  const novas = paredesNovas(antes, depois);
+  confere(novas.length === 1, `(C1) o traço criou uma parede (${novas.length})`);
+  if (novas.length === 1) {
+    const parede = depois.paredes[novas[0]];
+    confere(parede.espessura === 100, `(C1) a parede sai com espessura 100 (${parede.espessura})`);
+    confere(parede.altura === 2600, `(C1) a parede sai com altura 2600 (${parede.altura})`);
+  }
+
+  // Celular em pé (402 x 874): os dois botões aparecem e a página não tem rolagem lateral.
+  await pagina.setViewportSize({ width: 402, height: 874 });
+  await pagina.waitForTimeout(300);
+  const nomes = await nomesDosBotoes();
+  confere(nomes.includes('Espessura 100') && nomes.includes('Altura 2600'), `(C1) 402 x 874: os botões com a escolha continuam na barra (${JSON.stringify(nomes)})`);
+  confere(semBotaoDeParede(nomes), '(C1) 402 x 874: nenhum botão "Parede" com número na barra');
+  confere(await pagina.getByRole('button', { name: 'Espessura 100', exact: true }).isVisible(), '(C1) 402 x 874: o botão da espessura está visível');
+  confere(await pagina.getByRole('button', { name: 'Altura 2600', exact: true }).isVisible(), '(C1) 402 x 874: o botão da altura está visível');
+  const semRolagemLateral = await pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  confere(semRolagemLateral, '(C1) 402 x 874: sem rolagem lateral');
+});
+
 await bloco('T1 sala em L salva e reaberta', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Sala-em-L');

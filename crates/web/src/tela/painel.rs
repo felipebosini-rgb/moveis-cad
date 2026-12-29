@@ -70,8 +70,10 @@ pub(super) enum Painel {
         frases: Vec<String>,
         traco: Option<crate::tela::abas::TracoDoGesto>,
     },
-    /// A parede nova: espessura e altura da próxima parede que o traço criar.
-    NovaParede,
+    /// A espessura da parede nova: a da próxima parede que o traço criar.
+    EspessuraNova,
+    /// A altura da parede nova: a da próxima parede que o traço criar (`None` é "A do nível").
+    AlturaNova,
     /// "Como desenhar": os quatro gestos da caneta, com o desenho de cada um.
     Ajuda,
 }
@@ -84,7 +86,7 @@ impl Painel {
             | Painel::Abertura { rev, .. }
             | Painel::Parede { rev, .. }
             | Painel::Apagar { rev, .. } => Some(*rev),
-            Painel::NovaParede | Painel::Ajuda => None,
+            Painel::EspessuraNova | Painel::AlturaNova | Painel::Ajuda => None,
         }
     }
 
@@ -149,8 +151,10 @@ pub(super) enum Acao {
     /// A parede nova: espessura e altura.
     Espessura(f64),
     Altura(Option<f64>),
-    /// Abre o painel da parede nova (o botão da barra).
-    AbrirNovaParede,
+    /// Abre o painel da espessura da parede nova, ou o fecha se ele já está aberto (o botão "Espessura 150").
+    AbrirEspessuraNova,
+    /// Abre o painel da altura da parede nova, ou o fecha se ele já está aberto (o botão "Altura do nível").
+    AbrirAlturaNova,
     /// "Era parede" da confirmação de apagar (o gesto ainda não mudou nada).
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
@@ -300,12 +304,22 @@ pub(super) fn painel_view(
                 acoes,
             )
         }
-        Painel::NovaParede => {
-            let (conteudo, acoes) =
-                nova_parede_partes(&quando, espessura_da_parede, altura_da_parede);
+        Painel::EspessuraNova => {
+            let (conteudo, acoes) = espessura_partes(&quando, espessura_da_parede);
             moldura(
-                "Parede nova",
-                "Parede nova",
+                "Espessura da parede nova (mm)",
+                "Espessura da parede nova (mm)",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        Painel::AlturaNova => {
+            let (conteudo, acoes) = altura_partes(&quando, altura_da_parede);
+            moldura(
+                "Altura da parede nova (mm)",
+                "Altura da parede nova (mm)",
                 posicao,
                 rolagem,
                 conteudo,
@@ -652,7 +666,8 @@ fn ajuda_partes(quando: &Quando) -> (AnyView, AnyView) {
     (conteudo, acoes)
 }
 
-fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (AnyView, AnyView) {
+/// O painel da espessura da parede nova: as espessuras da barra. Tocar numa grava e o painel continua aberto.
+fn espessura_partes(quando: &Quando, espessura: f64) -> (AnyView, AnyView) {
     let espessuras: Vec<AnyView> = crate::tela::folha::ESPESSURAS
         .iter()
         .map(|e| {
@@ -668,6 +683,19 @@ fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (
             .into_any()
         })
         .collect();
+    let conteudo = view! { <div class="escolhas">{espessuras}</div> }.into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+/// O painel da altura da parede nova: "A do nível" primeiro, depois as alturas da barra. Tocar numa grava e o
+/// painel continua aberto.
+fn altura_partes(quando: &Quando, altura: Option<f64>) -> (AnyView, AnyView) {
     let mut alturas: Vec<AnyView> = Vec::new();
     for opcao in std::iter::once(None).chain(ct::ALTURAS_DA_PAREDE_NOVA.iter().map(|h| Some(*h))) {
         let quando = Rc::clone(quando);
@@ -686,13 +714,7 @@ fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (
             .into_any(),
         );
     }
-    let conteudo = view! {
-        <p class="painel-rotulo">"Espessura (mm)"</p>
-        <div class="escolhas">{espessuras}</div>
-        <p class="painel-rotulo">"Altura (mm)"</p>
-        <div class="escolhas">{alturas}</div>
-    }
-    .into_any();
+    let conteudo = view! { <div class="escolhas">{alturas}</div> }.into_any();
     let acoes = view! {
         <div class="painel-acoes">
             {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
@@ -728,6 +750,47 @@ pub(super) fn barra_de_ferramentas(
         .collect();
     view! { <div class="ferramentas" role="radiogroup" aria-label="Ferramenta">{botoes}</div> }
         .into_any()
+}
+
+/// Os dois botões da parede nova, na barra, na ordem espessura e altura (ficam no lugar do antigo botão
+/// "Parede 150 × 2700"). `aberto` é o painel que está na folha: cada botão fica pressionado com o seu.
+pub(super) fn botoes_da_parede_nova(
+    quando: &Quando,
+    aberto: Option<&Painel>,
+    espessura: f64,
+    altura: Option<f64>,
+) -> AnyView {
+    let pressionado = |ligado: bool| if ligado { "true" } else { "false" };
+    let quando_espessura = Rc::clone(quando);
+    let quando_altura = Rc::clone(quando);
+    // O nome em cima e o valor embaixo (CSS `.botao-medida`): a barra cabe numa linha no iPad deitado.
+    let valor_da_altura = match altura {
+        Some(h) => ct::texto_do_valor(h, false),
+        None => "do nível".to_owned(),
+    };
+    view! {
+        <button
+            type="button"
+            class="botao secundario botao-medida"
+            aria-label=ct::rotulo_da_espessura_nova(espessura)
+            aria-pressed=pressionado(matches!(aberto, Some(Painel::EspessuraNova)))
+            on:click=move |_| quando_espessura(Acao::AbrirEspessuraNova)
+        >
+            <span class="medida-nome">"Espessura"</span>
+            <span class="medida-valor">{ct::texto_do_valor(espessura, false)}</span>
+        </button>
+        <button
+            type="button"
+            class="botao secundario botao-medida"
+            aria-label=ct::rotulo_da_altura_nova(altura)
+            aria-pressed=pressionado(matches!(aberto, Some(Painel::AlturaNova)))
+            on:click=move |_| quando_altura(Acao::AbrirAlturaNova)
+        >
+            <span class="medida-nome">"Altura"</span>
+            <span class="medida-valor">{valor_da_altura}</span>
+        </button>
+    }
+    .into_any()
 }
 
 #[cfg(test)]

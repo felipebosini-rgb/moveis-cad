@@ -151,6 +151,7 @@ fn cancelar_interrompe_a_uniao() {
     let r = com_caminho(Caminho::SoNova, || {
         juntar(&mut m, &alvos, Some(Duration::from_secs(1)))
     });
+    let voltou = Instant::now();
     let gasto = inicio.elapsed();
     assert_eq!(
         r.expect_err("prazo de 1 s"),
@@ -161,9 +162,10 @@ fn cancelar_interrompe_a_uniao() {
         "tinha de voltar em menos de 2 s, voltou em {gasto:?}"
     );
     assert_eq!(fotografia(&m), antes);
-    let depois = espera_threads_terminarem(Duration::from_secs(10));
+    espera_threads_terminarem(Duration::from_secs(10));
+    let vida = voltou.elapsed();
     println!(
-        "cancelar_interrompe_a_uniao: voltou em {gasto:?}; a thread terminou {depois:?} depois do prazo"
+        "cancelar_interrompe_a_uniao: voltou em {gasto:?}; a thread terminou {vida:?} depois de voltar"
     );
     assert_eq!(
         threads_vivas_da_nova(),
@@ -181,17 +183,28 @@ fn quatrocentos_furos_recusam_em_ate_seis_segundos() {
     let _g = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut m, gids) = duas_chapas_com_furos(20);
     let alvos = alvos_dos_grupos(&m, &gids);
+    let antes = fotografia(&m);
     let inicio = Instant::now();
     let r = com_caminho(Caminho::HojeDepoisNova, || {
         juntar(&mut m, &alvos, Some(Duration::from_secs(5)))
     });
     let gasto = inicio.elapsed();
-    assert!(r.is_err(), "400 furos com prazo de 5 s: tem de recusar");
+    assert_eq!(
+        r.expect_err("400 furos com prazo de 5 s: tem de recusar"),
+        ErroJuntar::Livre(ErroLivre::PrazoEstourado)
+    );
     assert!(
         gasto < Duration::from_secs(6),
         "tinha de recusar em até 6 s, levou {gasto:?}"
     );
+    assert_eq!(fotografia(&m), antes, "a recusa não pode mudar o modelo");
     espera_threads_terminarem(Duration::from_secs(10));
+    assert_eq!(
+        threads_vivas_da_nova(),
+        0,
+        "a thread da nova tem de terminar no fim"
+    );
+    println!("quatrocentos_furos_recusam_em_ate_seis_segundos: recusou em {gasto:?}");
 }
 
 #[test]
@@ -215,21 +228,32 @@ fn prazo_vale_para_as_duas_contas() {
     let _g = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut m, alvos) = cilindros_cruzados();
     let antes = fotografia(&m);
+    let criadas_antes = threads_criadas_da_nova();
     let inicio = Instant::now();
     let r = com_caminho(Caminho::HojeDepoisNova, || {
-        com_demora_na_nova(Duration::from_secs(3), || {
-            juntar(&mut m, &alvos, Some(Duration::from_secs(1)))
+        com_demora_na_nova(Duration::from_secs(6), || {
+            juntar(&mut m, &alvos, Some(Duration::from_secs(3)))
         })
     });
     let gasto = inicio.elapsed();
-    assert!(
-        r.is_err(),
-        "a conta de hoje recusa e a nova estoura o prazo"
+    assert_eq!(
+        r.expect_err("a conta de hoje recusa e a nova estoura o prazo de 3 s"),
+        ErroJuntar::Livre(ErroLivre::PrazoEstourado)
+    );
+    assert_eq!(
+        threads_criadas_da_nova(),
+        criadas_antes + 1,
+        "a conta nova tem de ter rodado numa thread"
     );
     assert!(
-        gasto < Duration::from_secs(2),
-        "tinha de voltar em menos de 2 s, voltou em {gasto:?}"
+        gasto < Duration::from_secs(4),
+        "tinha de voltar em menos de 4 s, voltou em {gasto:?}"
     );
     assert_eq!(fotografia(&m), antes);
-    espera_threads_terminarem(Duration::from_secs(5));
+    espera_threads_terminarem(Duration::from_secs(10));
+    assert_eq!(
+        threads_vivas_da_nova(),
+        0,
+        "a thread da nova tem de terminar no fim"
+    );
 }

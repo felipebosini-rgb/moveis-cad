@@ -221,10 +221,10 @@ fn juntar_na_nova(
     prazo: Option<Duration>,
     inicio: Instant,
 ) -> Result<Juntado, ErroJuntar> {
-    let restante = resta(prazo, inicio)?;
     let mut copia = m.clone();
     let alvos_da_thread = alvos.to_vec();
     let ganchos = ganchos_da_nova();
+    let restante = resta(prazo, inicio)?;
     let feito = conta_separada::em_separado(restante, move || {
         aplicar_ganchos(ganchos);
         let r = juntar_com(&mut copia, &alvos_da_thread, prazo, inicio, conta_nova());
@@ -239,9 +239,9 @@ fn juntar_na_nova(
             resultado
         }
         Err(Falha::Prazo) => Err(ErroJuntar::Livre(ErroLivre::PrazoEstourado)),
-        Err(Falha::Quebrou) => Err(ErroJuntar::Livre(ErroLivre::Interno(
-            "a conta nova quebrou por dentro".to_string(),
-        ))),
+        Err(Falha::Quebrou(causa)) => Err(ErroJuntar::Livre(ErroLivre::Interno(format!(
+            "a conta nova quebrou por dentro: {causa}"
+        )))),
     }
 }
 

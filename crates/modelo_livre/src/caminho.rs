@@ -208,6 +208,7 @@ pub(crate) fn chama_a_nova(erro: &ErroJuntar) -> bool {
 /// Os ganchos desta thread, levados à thread da conta nova (que não os enxerga sozinha).
 #[derive(Clone, Copy)]
 #[cfg_attr(not(feature = "casos"), allow(dead_code))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Ganchos {
     falha_na_cor: bool,
     panico: bool,
@@ -253,6 +254,7 @@ pub fn com_demora_na_nova<T>(d: std::time::Duration, f: impl FnOnce() -> T) -> T
 }
 
 /// Os ganchos que valem nesta thread, para levar à thread da conta nova.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
 pub(crate) fn ganchos_da_nova() -> Ganchos {
     Ganchos {
@@ -263,6 +265,7 @@ pub(crate) fn ganchos_da_nova() -> Ganchos {
 }
 
 /// No programa, não há ganchos.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
 pub(crate) fn ganchos_da_nova() -> Ganchos {
     Ganchos {
@@ -273,6 +276,7 @@ pub(crate) fn ganchos_da_nova() -> Ganchos {
 }
 
 /// Põe os ganchos na thread da conta nova; antes da conta, dorme a demora e entra em pânico se for o caso (só os testes).
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
 pub(crate) fn aplicar_ganchos(g: Ganchos) {
     FALHA_NA_COR.with(|x| x.set(g.falha_na_cor));
@@ -285,28 +289,33 @@ pub(crate) fn aplicar_ganchos(g: Ganchos) {
 }
 
 /// No programa, nada a aplicar.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
 pub(crate) fn aplicar_ganchos(_g: Ganchos) {}
 
 /// Quantas segundas tentativas, sem a cor, rodaram nesta thread (para somar na thread de quem pediu).
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
 pub(crate) fn contagem_da_thread() -> u32 {
     SEGUNDAS_SEM_COR.with(|c| c.get())
 }
 
 /// No programa, não há contagem.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
 pub(crate) fn contagem_da_thread() -> u32 {
     0
 }
 
 /// Soma `n` segundas tentativas à contagem desta thread (só os testes).
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "casos")]
 pub(crate) fn somar_segundas_sem_cor(n: u32) {
     SEGUNDAS_SEM_COR.with(|c| c.set(c.get() + n));
 }
 
 /// No programa, não há contagem.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(feature = "casos"))]
 pub(crate) fn somar_segundas_sem_cor(_n: u32) {}
 

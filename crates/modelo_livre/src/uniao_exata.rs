@@ -8,6 +8,7 @@
 //! planos do mesmo lado (as duas peças têm a mesma face no mesmo plano, como um pé que atravessa um tampo rente). Nos dois
 //! casos o plano comum vai para z = 0 do referencial novo: todo ponto dele fica com z exatamente 0, e os dois topos voltam a
 //! ser o mesmo plano, em vez de ficarem a 1e-17 m um do outro por arredondamento (o que criava lascas e faces estreitas).
+//! `has_self_intersections` não recebe o sinal de cancelamento: a thread abandonada só para depois dessa etapa.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

@@ -73,7 +73,7 @@ pub(crate) fn cores_das_pecas(
             relogio()?;
         }
         let candidatos = candidatos_de(&p, &entrada, &indice, &divisas);
-        saida.extend(colorir(p, &candidatos));
+        saida.extend(colorir(p, &candidatos, relogio)?);
     }
     Ok(saida)
 }
@@ -252,59 +252,74 @@ fn cor_do_centro(
 }
 
 /// O polígono `p` com as cores dos `candidatos`. Sem candidato, sai como veio. Com um material só, sai inteiro com ele. Senão,
-/// é cortado pelas divisas e cada pedaço leva a cor do centro dele. Se todos os pedaços têm a mesma cor, sai inteiro.
-fn colorir(p: Poly, candidatos: &[Candidato]) -> Vec<Poly> {
+/// é cortado pelas divisas e cada pedaço leva a cor do centro dele. Se todos os pedaços têm a mesma cor, sai inteiro. `relogio`
+/// é repassado ao `repartir`.
+fn colorir(
+    p: Poly,
+    candidatos: &[Candidato],
+    relogio: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<Poly>> {
     let Some(primeiro) = candidatos.first() else {
-        return vec![p];
+        return Ok(vec![p]);
     };
     if candidatos
         .iter()
         .all(|c| c.poly.material == primeiro.poly.material)
     {
         let material = primeiro.poly.material.clone();
-        return vec![com_material(p, material)];
+        return Ok(vec![com_material(p, material)]);
     }
     let padrao = p.material.clone();
-    let pedacos = repartir(&p, candidatos);
+    let pedacos = repartir(&p, candidatos, relogio)?;
     let cores: Vec<Option<String>> = pedacos
         .iter()
         .map(|pts| cor_do_centro(pts, &padrao, candidatos))
         .collect();
     let Some(primeira) = cores.first().cloned() else {
-        return vec![p];
+        return Ok(vec![p]);
     };
     if cores.iter().all(|c| *c == primeira) {
-        return vec![com_material(p, primeira)];
+        return Ok(vec![com_material(p, primeira)]);
     }
     let validos: Option<Vec<Poly>> = pedacos
         .into_iter()
         .zip(cores)
         .map(|(pts, cor)| Poly::new(pts, cor))
         .collect();
-    match validos {
+    Ok(match validos {
         Some(polis) => polis,
         // Um pedaço que a biblioteca de polígonos recusa: o polígono inteiro sai com a cor do seu centro, sem buraco.
         None => {
             let cor = cor_do_centro(&p.pts, &padrao, candidatos);
             vec![com_material(p, cor)]
         }
-    }
+    })
 }
 
 /// Corta `p` pelas divisas dos candidatos, na ordem. Cada divisa corta só os pedaços que ela atravessa (ver
-/// `cortar_se_preciso`).
-fn repartir(p: &Poly, candidatos: &[Candidato]) -> Vec<Vec<DVec3>> {
+/// `cortar_se_preciso`). `relogio` confere o prazo a cada 256 pedaços examinados.
+fn repartir(
+    p: &Poly,
+    candidatos: &[Candidato],
+    relogio: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<Vec<DVec3>>> {
     let n = normal(p).normalize_or_zero();
     let mut pedacos: Vec<Vec<DVec3>> = vec![p.pts.clone()];
+    let mut examinados: usize = 0;
     for c in candidatos {
         for &(a, b) in c.divisa {
-            pedacos = pedacos
-                .into_iter()
-                .flat_map(|pd| cortar_se_preciso(pd, a, b, n))
-                .collect();
+            let mut novos = Vec::with_capacity(pedacos.len());
+            for pd in pedacos {
+                if examinados.is_multiple_of(PASSO_RELOGIO) {
+                    relogio()?;
+                }
+                examinados += 1;
+                novos.extend(cortar_se_preciso(pd, a, b, n));
+            }
+            pedacos = novos;
         }
     }
-    pedacos
+    Ok(pedacos)
 }
 
 /// Corta o convexo `pd` pela reta da divisa (a, b), com a normal `n`, só se o trecho da divisa que fica dentro de `pd` tem
@@ -534,7 +549,8 @@ mod testes {
                 divisa: &arestas_do_quadrado,
             },
         ];
-        let saida = colorir(quadrado.clone(), &candidatos);
+        let sem_prazo = || -> anyhow::Result<()> { Ok(()) };
+        let saida = colorir(quadrado.clone(), &candidatos, &sem_prazo).expect("cor");
         let areas = area_por_material(&saida);
         let vermelho = areas.get("vermelho").copied().unwrap_or(0.0);
         let azul = areas.get("azul").copied().unwrap_or(0.0);

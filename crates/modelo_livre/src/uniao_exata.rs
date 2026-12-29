@@ -11,9 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::conta_separada::token_atual;
 use crate::cor_da_uniao::cores_das_pecas;
 use anyhow::{anyhow, bail};
 use glam::{DMat3, DQuat, DVec3};
+use manifold_rust::cancel::CancelToken;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{BooleanEngine, Error, MeshGL64, OpType};
 use sketchcraft::csg::{self, Poly};
@@ -39,6 +41,18 @@ const TOLERANCIA_FACE_M: f64 = 25e-6;
 /// Fração dessa tolerância que a trava 5 usa.
 const FRACAO_TOLERANCIA_TRAVA_5: f64 = 0.05;
 
+/// O mesmo texto de `Model::check_deadline`: a conta parada pelo prazo, ou pelo cancelamento, diz isso.
+const MSG_PRAZO: &str =
+    "that took too long, so it was stopped (use fewer or simpler outlines, or a smaller model)";
+
+/// Erro do prazo se o sinal de cancelamento da conta nova foi dado. Sem sinal (fora da thread da conta nova), não faz nada.
+fn conferir_cancelado(token: Option<&CancelToken>) -> anyhow::Result<()> {
+    if token.is_some_and(|t| t.is_cancelled()) {
+        bail!(MSG_PRAZO);
+    }
+    Ok(())
+}
+
 /// Volta: do ponto arredondado na grade da malha ao ponto de entrada (em metros, no mundo).
 type Volta = HashMap<[u64; 3], DVec3>;
 
@@ -60,7 +74,13 @@ pub(crate) fn unir(m: &mut Model, ids: &[Id], com_cor: bool) -> anyhow::Result<(
         m.check_deadline()?;
         pecas.push(csg::solid_polys(m, *id)?);
     }
-    let (acumulado, prova) = unir_pecas(&pecas, com_cor, &|| m.check_deadline())?;
+    let token = token_atual();
+    let relogio = || {
+        m.check_deadline()?;
+        conferir_cancelado(token.as_ref())
+    };
+    let (acumulado, prova) = unir_pecas(&pecas, com_cor, &relogio)?;
+    relogio()?;
     trocar_pelo_grupo(m, ids, &acumulado).map(|grupo| (grupo, prova))
 }
 
@@ -78,6 +98,8 @@ fn unir_pecas(
         .copied()
         .ok_or_else(|| anyhow!("peça sem polígono"))?;
 
+    // O sinal de cancelamento da conta nova (só na thread dela); as duas chamadas da biblioteca o recebem.
+    let token = token_atual();
     // Travas 1 e 2 nas peças de entrada: cada uma na própria malha, sem giro.
     for peca in pecas {
         relogio()?;
@@ -127,19 +149,26 @@ fn unir_pecas(
         let a = acumulado_malha
             .take()
             .ok_or_else(|| anyhow!("acumulado sem malha"))?;
+        relogio()?;
         let b = malha(peca, &mut origem, q, o, &mut volta);
         conferir_status(&a, "montagem do acumulado")?;
         conferir_status(&b, "montagem da peça")?;
 
         relogio()?;
-        let comum =
-            a.boolean_with_engine_and_token(&b, OpType::Intersect, BooleanEngine::Exact, None);
+        let comum = a.boolean_with_engine_and_token(
+            &b,
+            OpType::Intersect,
+            BooleanEngine::Exact,
+            token.as_ref(),
+        );
         conferir_status(&comum, "interseção")?;
         trechos += comum.volume();
 
         relogio()?;
-        let u = a.boolean_with_engine_and_token(&b, OpType::Add, BooleanEngine::Exact, None);
+        let u =
+            a.boolean_with_engine_and_token(&b, OpType::Add, BooleanEngine::Exact, token.as_ref());
         conferir_status(&u, "união")?;
+        relogio()?;
         acumulado = polys(&u, &origem, q, o, &volta)?;
         acumulado_malha = Some(u);
     }
@@ -228,6 +257,9 @@ pub(crate) fn conferir_solda(
 
 /// Recusa a malha se a biblioteca tiver recusado a operação (trava 2).
 fn conferir_status(mesh: &Manifold, quem: &str) -> anyhow::Result<()> {
+    if mesh.status() == Error::Cancelled {
+        bail!(MSG_PRAZO);
+    }
     if mesh.status() != Error::NoError {
         bail!(
             "trava 2: a biblioteca recusou a {quem} ({:?})",

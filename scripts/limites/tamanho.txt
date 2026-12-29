@@ -59,7 +59,7 @@
 253	crates/cad2d/src/vistas/marcenaria/interna.rs::cotar_nas_laterais
 245	crates/cad2d/src/vistas/obra.rs::desenhar_escadas_na_planta
 413	crates/cad2d/src/vistas/obra.rs::desenhar_obra_no_corte
-2060	crates/cad2d/src/vistas/planta.rs
+1985	crates/cad2d/src/vistas/planta.rs
 248	crates/cad2d/src/vistas/planta.rs::gerar_planta_com_caixas_p99
 460	crates/cad2d/src/vistas/vertical.rs::gerar_corte
 588	crates/catalogo/src/ficha.rs::medidas_da_regra

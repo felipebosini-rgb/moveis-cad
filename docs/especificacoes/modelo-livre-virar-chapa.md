@@ -53,7 +53,21 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 ## Limites
 
 - Só retângulo por enquanto. Peça em L, ou de contorno que não é retângulo, fica no desenho.
-- Não cria fita nem ferragem.
+- Não cria ferragem. A fita se põe depois, pelo painel "Chapa livre" (ver "Depois de virar chapa").
+
+## Depois de virar chapa
+
+- Seleção: duplo clique no móvel sem receita e clique na chapa. O painel "Chapa livre" aparece na bandeja, no lugar do "Peça selecionada". Várias chapas selecionadas mudam num passo só.
+- Material: a lista traz os materiais do projeto que são chapa e não estão "a definir", e as chapas do catálogo que o projeto ainda não tem (ao escolher uma, ela entra no projeto no mesmo passo). Primeiro vêm os da mesma espessura (folga de 0,05 mm); depois, sob "Outra espessura".
+- Espessura: trocar o material muda a espessura da chapa para a do material. A face principal não sai do lugar: a posição leva a diferença no eixo local z. Em chapa importada, a face principal pode ser a de dentro; a regra é a mesma.
+- Usinagem: a troca de espessura recusa a chapa com usinagem, exceto quando todas as usinagens são recortes que atravessam a chapa. A recusa não deixa nada trocado.
+- Veio: "Veio: no comprimento", "Veio: na largura" ou "Sem veio" (material sem veio). Com chapas de veios diferentes, "Veio: varia". "Girar veio" só vale quando algum material tem veio.
+- Fita: uma linha por borda (Comprimento 1, Comprimento 2, Largura 1 e Largura 2), com a fita atual e a medida da borda à direita. As setas ‹ › andam por "Sem fita" e pelas fitas (as que combinam com a chapa vêm primeiro). Com fitas diferentes entre as chapas, a linha mostra "varia", e a medida some se as chapas têm medidas diferentes.
+- Fita nas quatro: repete a primeira fita que as bordas têm em comum, na ordem C1, C2, L1, L2. Fica apagado se nenhuma borda tem fita igual em todas as chapas. Tirar todas: fica apagado se não há fita.
+- Realce: passar o mouse numa linha acende a face daquela borda na 3D, só com a 3D à mostra; ao sair da linha, o realce apaga.
+- Sem nenhuma fita no projeto nem no catálogo, a tela mostra "Nenhuma fita no catálogo. Cadastre em Móveis > Catálogo da empresa.", e as setas ficam apagadas.
+- Cada ação (material, veio, fita) é um passo de desfazer; trazer a cópia do catálogo e pôr a fita ou o material saem juntos no desfazer. Erro e aviso da ação somem quando o projeto muda por fora, como ao desfazer.
+- Material "a definir" trava o pedido de corte com FB026 até ser escolhido (ver "Material e pintura").
 
 ## Código
 

@@ -1,12 +1,20 @@
 // Painel "Chapa livre" da bandeja direita: a chapa de um móvel sem receita. Mostra o título, as
 // medidas, o material (a lista, com as de outra espessura depois de um rótulo), o veio e "Girar
-// veio". Cada botão só devolve o número da sua ação; o que ele faz é decidido em `chapa_livre_ui.rs`
+// veio", e a fita de cada borda. Cada botão só devolve o número da sua ação; o que ele faz é decidido em `chapa_livre_ui.rs`
 // e no pacote `editor`.
 
 import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
 import { BotaoPequeno } from "movel.slint";
 import { OpcaoPecaUi, OpcaoDeMaterial, AvisoAmbar } from "peca.slint";
 import { ScrollView } from "std-widgets.slint";
+
+// Uma linha da fita de borda: o rótulo ("Comprimento 1"), a fita ("Sem fita", "varia" ou o nome) e a
+// medida da borda ("600 mm"; vazia quando as chapas têm medidas diferentes).
+export struct LinhaDeFitaUi {
+    rotulo: string,
+    valor: string,
+    medida: string,
+}
 
 export global ChapaLivreUi {
     in property <bool> ativo: false;
@@ -21,12 +29,26 @@ export global ChapaLivreUi {
     in property <int> indice-outras: -1;
     in property <string> veio;
     in property <bool> pode-girar: false;
+    // Uma linha por borda, na ordem C1, C2, L1, L2.
+    in property <[LinhaDeFitaUi]> fitas;
+    // A frase quando não há nenhuma fita para escolher (vazia quando há).
+    in property <string> sem-fitas;
+    // Falso quando não há nenhuma opção de fita: as setas ficam apagadas.
+    in property <bool> tem-opcoes-de-fita: false;
+    in property <bool> pode-fita-nas-quatro: false;
+    in property <bool> pode-tirar-fitas: false;
     in property <string> erro;
     in property <string> aviso;
 
     // O índice da opção na lista `materiais`, e o pedido de girar o veio.
     callback material(int);
     callback girar-veio();
+    // O índice da linha da fita sob o mouse (-1 quando o mouse saiu da linha).
+    callback realcar-borda(int);
+    // A linha da fita e a direção (-1 para ‹, 1 para ›).
+    callback fita-anda(int, int);
+    callback fita-nas-quatro();
+    callback tirar-fitas();
 }
 
 export component PainelDaChapaLivre inherits Rectangle {
@@ -108,6 +130,86 @@ export component PainelDaChapaLivre inherits Rectangle {
                     texto: "Girar veio";
                     habilitado: ChapaLivreUi.pode-girar;
                     clicado => { ChapaLivreUi.girar-veio(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // Fita de borda: depois do veio. ‹ valor › anda por Sem fita e as opções; a linha acende a borda na 3D.
+            Text {
+                text: "Fita de borda";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+            }
+            if ChapaLivreUi.sem-fitas != "": Text {
+                text: ChapaLivreUi.sem-fitas;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            for linha[i] in ChapaLivreUi.fitas: Rectangle {
+                height: 30px;
+                border-radius: 5px;
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    changed has-hover => { ChapaLivreUi.realcar-borda(self.has-hover ? i : -1); }
+                }
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 4px;
+                    Text {
+                        text: linha.rotulo;
+                        width: 96px;
+                        vertical-alignment: center;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.texto;
+                    }
+                    BotaoPequeno {
+                        texto: "‹";
+                        habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                        clicado => { ChapaLivreUi.fita-anda(i, -1); }
+                    }
+                    Text {
+                        text: linha.valor;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Paleta.texto;
+                        overflow: elide;
+                    }
+                    BotaoPequeno {
+                        texto: "›";
+                        habilitado: ChapaLivreUi.tem-opcoes-de-fita;
+                        clicado => { ChapaLivreUi.fita-anda(i, 1); }
+                    }
+                    Text {
+                        text: linha.medida;
+                        width: 56px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                    }
+                }
+            }
+            HorizontalLayout {
+                BotaoPequeno {
+                    texto: "Fita nas quatro";
+                    habilitado: ChapaLivreUi.pode-fita-nas-quatro;
+                    clicado => { ChapaLivreUi.fita-nas-quatro(); }
+                }
+                BotaoPequeno {
+                    texto: "Tirar todas";
+                    habilitado: ChapaLivreUi.pode-tirar-fitas;
+                    clicado => { ChapaLivreUi.tirar-fitas(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }

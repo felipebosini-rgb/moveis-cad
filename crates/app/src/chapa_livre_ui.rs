@@ -4,6 +4,8 @@
 //! aqui se monta o **texto** a partir do [`PainelDaChapaLivre`] e se traduz cada clique numa
 //! chamada da [`Sessao`]. O painel da peça (com receita) não passa por aqui.
 //!
+//! A fita de cada borda (E2) sai do mesmo painel: a linha, as setas ‹ › e o realce da face na 3D.
+//!
 //! As funções puras e o estado têm testes sem janela; a ligação com o Slint fica no fim do arquivo.
 
 use catalogo::CatalogoDaEmpresa;
@@ -11,13 +13,13 @@ use editor::chapa_livre::{
     MaterialDaChapaLivre, OrigemDaOpcao, PainelDaChapaLivre, ResultadoDaChapaLivre,
 };
 use editor::{Comum, Item, Sessao};
-use modelo::{Id, Material, Projeto, Veio};
+use modelo::{Borda, Chapa, Id, Material, Medida, Projeto, Veio};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::movel_ui::medida_em_mm;
 use crate::peca_ui::OpcaoDeMaterial;
-use crate::{ChapaLivreUi, Estado, Janela, OpcaoPecaUi};
+use crate::{ChapaLivreUi, Estado, Janela, LinhaDeFitaUi, OpcaoPecaUi};
 
 /// O aviso do material a definir: o pedido de corte trava até a pessoa escolher outro.
 const AVISO_A_DEFINIR: &str =
@@ -26,6 +28,15 @@ const AVISO_A_DEFINIR: &str =
 /// A frase quando não há nenhuma chapa para escolher: o projeto não tem e o catálogo também não.
 /// O caminho é o do menu "Móveis", onde fica o "Catálogo da empresa…".
 const SEM_CHAPAS: &str = "Nenhuma chapa no catálogo. Cadastre em Móveis > Catálogo da empresa.";
+
+/// A frase quando não há nenhuma fita para escolher. Vale a mesma saída do menu "Móveis".
+const SEM_FITAS: &str = "Nenhuma fita no catálogo. Cadastre em Móveis > Catálogo da empresa.";
+
+/// Os rótulos das linhas da fita, na ordem de `Borda::TODAS` (C1, C2, L1, L2).
+const ROTULOS_DAS_BORDAS: [&str; 4] = ["Comprimento 1", "Comprimento 2", "Largura 1", "Largura 2"];
+
+/// A frase quando a linha ou a seta já não vale (a seleção ou a lista mudou entre o quadro e o clique).
+const FITA_NAO_VALE: &str = "Essa fita não vale mais; tente de novo.";
 
 /// O painel como a tela o desenha.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +54,25 @@ pub struct TextosDaChapaLivre {
     pub indice_outras: i32,
     pub veio: String,
     pub pode_girar: bool,
+    /// As quatro linhas da fita de borda, na ordem C1, C2, L1, L2.
+    pub fitas: Vec<LinhaDeFitaTexto>,
+    /// A frase quando não há nenhuma fita para escolher; vazia quando há.
+    pub sem_fitas: String,
+    /// Falso quando não há nenhuma opção de fita: as setas ficam apagadas.
+    pub tem_opcoes_de_fita: bool,
+    /// Alguma borda tem a mesma fita em todas as chapas: "Fita nas quatro" vale.
+    pub pode_fita_nas_quatro: bool,
+    /// Alguma borda tem fita: "Tirar todas" vale.
+    pub pode_tirar_fitas: bool,
+}
+
+/// Uma linha da fita de borda como a tela a mostra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaDeFitaTexto {
+    pub rotulo: String,
+    pub valor: String,
+    /// "600 mm" quando a medida da borda é a mesma em todas as chapas; vazia quando varia.
+    pub medida: String,
 }
 
 /// O que a bandeja guarda do painel da chapa livre entre um quadro e outro.
@@ -172,7 +202,68 @@ pub fn textos(painel: &PainelDaChapaLivre, projeto: &Projeto) -> TextosDaChapaLi
             .unwrap_or(-1),
         veio: texto_do_veio(painel.veio),
         pode_girar: painel.pode_girar,
+        fitas: linhas_das_fitas(painel, projeto),
+        sem_fitas: if painel.opcoes_de_fita.is_empty() {
+            SEM_FITAS.to_owned()
+        } else {
+            String::new()
+        },
+        tem_opcoes_de_fita: !painel.opcoes_de_fita.is_empty(),
+        pode_fita_nas_quatro: painel
+            .fitas
+            .iter()
+            .any(|f| matches!(f, Comum::Igual(Some(_)))),
+        pode_tirar_fitas: painel
+            .fitas
+            .iter()
+            .any(|f| !matches!(f, Comum::Igual(None) | Comum::NaoSeAplica)),
     }
+}
+
+/// O nome da fita de uma borda: "Sem fita"; o nome quando é a mesma fita em todas as chapas; "varia"
+/// quando elas têm fitas diferentes.
+fn texto_da_fita(fita: Comum<Option<Id<Material>>>, projeto: &Projeto) -> String {
+    match fita {
+        Comum::Igual(Some(id)) => projeto
+            .obter(id)
+            .map_or_else(String::new, |m| m.nome.clone()),
+        Comum::Igual(None) => "Sem fita".to_owned(),
+        Comum::Diverge => "varia".to_owned(),
+        Comum::NaoSeAplica => String::new(),
+    }
+}
+
+/// A medida da borda nas chapas: o comprimento para C1 e C2, a largura para L1 e L2. Vazia quando as
+/// chapas têm medidas diferentes.
+fn medida_da_borda(borda: Borda, chapas: &[Id<Chapa>], projeto: &Projeto) -> String {
+    let medidas: Vec<Medida> = chapas
+        .iter()
+        .filter_map(|id| projeto.obter(*id))
+        .map(|c| match borda {
+            Borda::C1 | Borda::C2 => c.comprimento,
+            Borda::L1 | Borda::L2 => c.largura,
+        })
+        .collect();
+    match medidas.first() {
+        Some(primeira) if medidas.iter().all(|m| m == primeira) => {
+            format!("{} mm", medida_em_mm(*primeira))
+        }
+        _ => String::new(),
+    }
+}
+
+/// As linhas da fita de borda, na ordem da tela (C1, C2, L1, L2).
+fn linhas_das_fitas(painel: &PainelDaChapaLivre, projeto: &Projeto) -> Vec<LinhaDeFitaTexto> {
+    Borda::TODAS
+        .into_iter()
+        .zip(painel.fitas)
+        .zip(ROTULOS_DAS_BORDAS)
+        .map(|((borda, fita), rotulo)| LinhaDeFitaTexto {
+            rotulo: rotulo.to_owned(),
+            valor: texto_da_fita(fita, projeto),
+            medida: medida_da_borda(borda, &painel.chapas, projeto),
+        })
+        .collect()
 }
 
 /// Troca o material das chapas livres selecionadas pelo índice da lista mostrada (`ids` é a lista
@@ -198,12 +289,102 @@ pub fn girar(sessao: &mut Sessao) -> Result<ResultadoDaChapaLivre, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A fita que a seta põe a seguir, dada a atual. A ordem é "Sem fita" (`None`) e depois as opções, com
+/// volta: a seta ‹ (`direcao` negativa) da primeira vai para a última. "Varia" anda como "Sem fita".
+fn proxima_fita(
+    atual: Comum<Option<Id<Material>>>,
+    opcoes: &[(OrigemDaOpcao, String)],
+    direcao: i32,
+) -> Option<OrigemDaOpcao> {
+    let posicao = match atual {
+        Comum::Igual(Some(id)) => opcoes
+            .iter()
+            .position(|(origem, _)| *origem == OrigemDaOpcao::Projeto(id))
+            .map_or(0, |i| i + 1),
+        _ => 0,
+    };
+    let total = opcoes.len() + 1;
+    let passo = if direcao < 0 { total - 1 } else { 1 };
+    let nova = (posicao + passo) % total;
+    (nova > 0).then(|| opcoes[nova - 1].0.clone())
+}
+
+/// Põe, na borda da linha `linha` (0 a 3, na ordem da tela), a fita que a seta anda: `direcao` -1 é
+/// ‹ e 1 é ›. A escolha e o passo de desfazer são de `Sessao::escolher_fita_da_chapa_livre`.
+pub fn fita_anda(
+    sessao: &mut Sessao,
+    catalogo: Option<&CatalogoDaEmpresa>,
+    linha: i32,
+    direcao: i32,
+) -> Result<ResultadoDaChapaLivre, String> {
+    let i = usize::try_from(linha).map_err(|_| FITA_NAO_VALE)?;
+    let borda = *Borda::TODAS.get(i).ok_or(FITA_NAO_VALE)?;
+    let painel = sessao
+        .chapa_livre_do_painel(catalogo)
+        .ok_or(FITA_NAO_VALE)?;
+    let atual = *painel.fitas.get(i).ok_or(FITA_NAO_VALE)?;
+    let alvo = proxima_fita(atual, &painel.opcoes_de_fita, direcao);
+    sessao
+        .escolher_fita_da_chapa_livre(&[borda], alvo.as_ref(), catalogo)
+        .map_err(|e| e.to_string())
+}
+
+/// "Fita nas quatro": repete a primeira fita que alguma borda tem em todas as chapas (na ordem C1, C2,
+/// L1, L2). Se nenhuma tem, não muda nada.
+pub fn fita_nas_quatro(
+    sessao: &mut Sessao,
+    catalogo: Option<&CatalogoDaEmpresa>,
+) -> Result<ResultadoDaChapaLivre, String> {
+    let painel = sessao
+        .chapa_livre_do_painel(catalogo)
+        .ok_or(FITA_NAO_VALE)?;
+    let primeira = painel.fitas.iter().find_map(|fita| match fita {
+        Comum::Igual(Some(id)) => Some(*id),
+        _ => None,
+    });
+    let Some(id) = primeira else {
+        return Ok(ResultadoDaChapaLivre::default());
+    };
+    sessao
+        .escolher_fita_da_chapa_livre(&Borda::TODAS, Some(&OrigemDaOpcao::Projeto(id)), catalogo)
+        .map_err(|e| e.to_string())
+}
+
+/// "Tirar todas": tira a fita das quatro bordas das chapas livres selecionadas.
+pub fn tirar_fitas(
+    sessao: &mut Sessao,
+    catalogo: Option<&CatalogoDaEmpresa>,
+) -> Result<ResultadoDaChapaLivre, String> {
+    sessao
+        .escolher_fita_da_chapa_livre(&Borda::TODAS, None, catalogo)
+        .map_err(|e| e.to_string())
+}
+
+/// Acende a face da borda da linha em que o mouse está (-1 apaga). Com a 3D fora da tela, nada acende.
+pub fn realcar_da_linha(sessao: &mut Sessao, linha: i32) {
+    let mostra = vista_3d_a_mostra(sessao);
+    let borda = usize::try_from(linha)
+        .ok()
+        .and_then(|i| Borda::TODAS.get(i).copied())
+        .filter(|_| mostra);
+    sessao.realcar_borda_da_chapa(borda);
+}
+
+/// A vista 3D está à mostra (a aba grande ou a dividida com a Planta), como em `virar_chapa_ui`.
+fn vista_3d_a_mostra(sessao: &Sessao) -> bool {
+    sessao.abas().esta_visivel(editor::Aba::Vista3d)
+}
+
 // ------------------------------------------------------------------------------------------
 // A ligação com a janela (Slint).
 // ------------------------------------------------------------------------------------------
 
 /// Copia o painel da chapa livre para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
+    // O realce da face só existe com a 3D à mostra: sem ela, a borda realçada some.
+    if !vista_3d_a_mostra(&e.projeto.sessao) {
+        e.projeto.sessao.realcar_borda_da_chapa(None);
+    }
     let selecao: Vec<Item> = e.projeto.sessao.selecao().itens().collect();
     e.chapa_livre.selecionar(selecao.clone());
     e.chapa_livre
@@ -251,6 +432,20 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_indice_outras(t.indice_outras);
     ui.set_veio(t.veio.as_str().into());
     ui.set_pode_girar(t.pode_girar);
+    ui.set_fitas(ModelRc::new(VecModel::from(
+        t.fitas
+            .iter()
+            .map(|l| LinhaDeFitaUi {
+                rotulo: l.rotulo.as_str().into(),
+                valor: l.valor.as_str().into(),
+                medida: l.medida.as_str().into(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_sem_fitas(t.sem_fitas.as_str().into());
+    ui.set_tem_opcoes_de_fita(t.tem_opcoes_de_fita);
+    ui.set_pode_fita_nas_quatro(t.pode_fita_nas_quatro);
+    ui.set_pode_tirar_fitas(t.pode_tirar_fitas);
     ui.set_erro(e.chapa_livre.erro.as_str().into());
     ui.set_aviso(e.chapa_livre.aviso.as_str().into());
 }
@@ -292,6 +487,44 @@ pub fn ligar(ctx: &Ctx) {
             rodar(&ctx, |e| girar(&mut e.projeto.sessao));
         });
     }
+    {
+        let ctx = ctx.clone();
+        ui.on_fita_anda(move |linha, direcao| {
+            rodar(&ctx, |e| {
+                fita_anda(
+                    &mut e.projeto.sessao,
+                    Some(e.catalogo.catalogo()),
+                    linha,
+                    direcao,
+                )
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_fita_nas_quatro(move || {
+            rodar(&ctx, |e| {
+                fita_nas_quatro(&mut e.projeto.sessao, Some(e.catalogo.catalogo()))
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_tirar_fitas(move || {
+            rodar(&ctx, |e| {
+                tirar_fitas(&mut e.projeto.sessao, Some(e.catalogo.catalogo()))
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_realcar_borda(move |linha| {
+            ctx.com_estado_e_janela(|app, e| {
+                realcar_da_linha(&mut e.projeto.sessao, linha);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -302,7 +535,7 @@ mod testes {
     };
     use editor::ModoSelecao;
     use fabricacao::{pecas_do_projeto, perfis_de_fabrica, verificar};
-    use modelo::{Chapa, Medida, Movel};
+    use modelo::{Chapa, Medida, Movel, TipoMaterial};
 
     /// Uma caixa de 600 × 400 × 18 mm virada em chapa, num móvel sem receita, com a chapa
     /// selecionada. Com `pintada`, a chapa sai com o primeiro material do projeto; sem ela, com o
@@ -581,6 +814,210 @@ mod testes {
         assert_eq!(t.titulo, "2 chapas");
         assert_eq!(t.material_atual, "varia");
         assert_eq!(t.veio, "Veio: varia");
+    }
+
+    /// Uma fita de 22 mm por 0,45 mm, sem combinação com chapa.
+    fn fita(nome: &str, codigo: &str) -> Material {
+        Material {
+            nome: nome.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Fita {
+                largura: Medida::de_decimos(220),
+                espessura: Medida::de_um(450),
+                combina_com: None,
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        }
+    }
+
+    /// As linhas da fita de borda, como a tela as mostra.
+    fn linhas(s: &Sessao, catalogo: Option<&CatalogoDaEmpresa>) -> Vec<LinhaDeFitaTexto> {
+        let painel = s.chapa_livre_do_painel(catalogo).expect("painel");
+        textos(&painel, s.projeto()).fitas
+    }
+
+    /// A origem, na lista do painel, da fita com esse nome.
+    fn origem_da_fita(s: &Sessao, nome: &str) -> OrigemDaOpcao {
+        s.chapa_livre_do_painel(None)
+            .expect("painel")
+            .opcoes_de_fita
+            .into_iter()
+            .find(|(_, texto)| texto == nome)
+            .map(|(origem, _)| origem)
+            .expect("a fita na lista")
+    }
+
+    fn id_do_projeto(origem: &OrigemDaOpcao) -> Id<Material> {
+        match origem {
+            OrigemDaOpcao::Projeto(id) => *id,
+            OrigemDaOpcao::Catalogo(_) => panic!("a fita devia estar no projeto"),
+        }
+    }
+
+    #[test]
+    fn a_seta_anda_pelas_fitas_com_volta_por_sem_fita_e_varia_anda_a_partir_dele() {
+        let (s, _, _, _) = chapa_livre(
+            vec![
+                chapa("Branco 18", "BR18", 18.0, false),
+                fita("Fita A", "FTA"),
+                fita("Fita B", "FTB"),
+            ],
+            true,
+        );
+        let painel = s.chapa_livre_do_painel(None).expect("painel");
+        let opcoes = &painel.opcoes_de_fita;
+        assert_eq!(opcoes.len(), 2, "duas fitas no projeto");
+        let ida = id_do_projeto(&opcoes[0].0);
+        let idb = id_do_projeto(&opcoes[1].0);
+        let na_posicao = |i: usize| Some(opcoes[i].0.clone());
+        assert_eq!(
+            proxima_fita(Comum::Igual(None), opcoes, 1),
+            na_posicao(0),
+            "› sai de Sem fita"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Igual(Some(ida)), opcoes, 1),
+            na_posicao(1),
+            "› anda para a segunda"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Igual(Some(idb)), opcoes, 1),
+            None,
+            "a volta passa por Sem fita"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Igual(None), opcoes, -1),
+            na_posicao(1),
+            "‹ de Sem fita vai para a última"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Igual(Some(ida)), opcoes, -1),
+            None,
+            "‹ da primeira vai para Sem fita"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Diverge, opcoes, 1),
+            na_posicao(0),
+            "varia anda a partir de Sem fita"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Diverge, opcoes, -1),
+            na_posicao(1),
+            "varia com ‹ vai para a última"
+        );
+        assert_eq!(
+            proxima_fita(Comum::Igual(None), &[], 1),
+            None,
+            "sem opções, a seta fica em Sem fita"
+        );
+    }
+
+    #[test]
+    fn as_linhas_da_fita_mostram_sem_fita_o_nome_e_a_medida_da_borda() {
+        let (mut s, _, _, _) = chapa_livre(
+            vec![
+                chapa("Branco 18", "BR18", 18.0, false),
+                fita("Fita A", "FTA"),
+            ],
+            true,
+        );
+        let antes = linhas(&s, None);
+        assert_eq!(antes.len(), 4, "quatro bordas");
+        assert_eq!(
+            antes[0],
+            LinhaDeFitaTexto {
+                rotulo: "Comprimento 1".to_owned(),
+                valor: "Sem fita".to_owned(),
+                medida: "600 mm".to_owned(),
+            }
+        );
+        assert_eq!(antes[1].rotulo, "Comprimento 2");
+        assert_eq!(
+            antes[2],
+            LinhaDeFitaTexto {
+                rotulo: "Largura 1".to_owned(),
+                valor: "Sem fita".to_owned(),
+                medida: "400 mm".to_owned(),
+            }
+        );
+        assert_eq!(antes[3].rotulo, "Largura 2");
+        let origem = origem_da_fita(&s, "Fita A");
+        s.escolher_fita_da_chapa_livre(&[Borda::C1], Some(&origem), None)
+            .expect("põe a fita em C1");
+        let depois = linhas(&s, None);
+        assert_eq!(depois[0].valor, "Fita A");
+        assert_eq!(depois[1].valor, "Sem fita", "só C1 tem fita");
+    }
+
+    #[test]
+    fn a_seta_da_linha_poe_a_fita_num_passo_e_fita_nas_quatro_repete_a_primeira_com_fita() {
+        let (mut s, _, _, _) = chapa_livre(
+            vec![
+                chapa("Branco 18", "BR18", 18.0, false),
+                fita("Fita A", "FTA"),
+            ],
+            true,
+        );
+        let t = textos(&s.chapa_livre_do_painel(None).expect("painel"), s.projeto());
+        assert!(
+            !t.pode_fita_nas_quatro && !t.pode_tirar_fitas,
+            "sem fita, nenhum dos dois botões vale"
+        );
+        fita_anda(&mut s, None, 1, 1).expect("› na segunda borda (C2)");
+        let depois = linhas(&s, None);
+        assert_eq!(depois[1].valor, "Fita A");
+        assert_eq!(depois[0].valor, "Sem fita", "só C2 tem fita");
+        let t = textos(&s.chapa_livre_do_painel(None).expect("painel"), s.projeto());
+        assert!(t.pode_fita_nas_quatro && t.pode_tirar_fitas);
+        fita_nas_quatro(&mut s, None).expect("fita nas quatro");
+        assert!(
+            linhas(&s, None).iter().all(|l| l.valor == "Fita A"),
+            "a primeira com fita (C2) vai para as quatro"
+        );
+        tirar_fitas(&mut s, None).expect("tirar todas");
+        assert!(linhas(&s, None).iter().all(|l| l.valor == "Sem fita"));
+        let t = textos(&s.chapa_livre_do_painel(None).expect("painel"), s.projeto());
+        assert!(!t.pode_tirar_fitas, "sem fita, Tirar todas apaga");
+    }
+
+    #[test]
+    fn a_fita_do_catalogo_entra_com_a_seta_num_passo_so_e_desfazer_tira_as_duas() {
+        let cat = catalogo_com(vec![fita("Fita do catálogo", "FCAT")]);
+        let (mut s, _, _, _) = chapa_livre(vec![chapa("Branco 18", "BR18", 18.0, false)], true);
+        let materiais_antes = s.projeto().materiais().iter().count();
+        fita_anda(&mut s, Some(&cat), 0, 1).expect("› traz a fita e põe em C1");
+        assert_eq!(linhas(&s, Some(&cat))[0].valor, "Fita do catálogo");
+        assert!(
+            s.projeto().materiais().iter().count() > materiais_antes,
+            "a cópia entrou"
+        );
+        s.desfazer();
+        assert_eq!(linhas(&s, Some(&cat))[0].valor, "Sem fita");
+        assert_eq!(
+            s.projeto().materiais().iter().count(),
+            materiais_antes,
+            "desfazer tira a cópia e a fita"
+        );
+    }
+
+    #[test]
+    fn o_realce_da_linha_so_acende_com_a_3d_a_mostrar() {
+        let (mut s, _, _, _) = chapa_livre(vec![chapa("Branco 18", "BR18", 18.0, false)], true);
+        assert!(vista_3d_a_mostra(&s), "a 3D grande (a inicial) mostra a 3D");
+        realcar_da_linha(&mut s, 0);
+        assert!(!s.destaques_livres().is_empty(), "C1 acende a face na 3D");
+        realcar_da_linha(&mut s, -1);
+        assert!(s.destaques_livres().is_empty(), "sair da linha apaga");
+        s.abas_mut().selecionar(editor::Aba::Planta);
+        realcar_da_linha(&mut s, 0);
+        assert!(
+            s.destaques_livres().is_empty(),
+            "com a Planta grande, a 3D não mostra o realce"
+        );
     }
 
     /// A ligação na bandeja fica no principal.slint: o painel só aparece com `ativo` e nunca junto com

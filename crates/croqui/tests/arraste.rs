@@ -858,7 +858,8 @@ fn retangulo_apoiado_fechado_vai_para_a_a() {
 }
 
 /// (F) Retângulo mal fechado, centrado na A: começa em (3850, 490), dá a volta (x de 2950 a 3850, y de -490 a 490)
-/// e termina em (3850, 140). As pontas estão a 350 mm, mais que o raio, mas menos de 20% do comprimento: é fechado,
+/// e termina em (3850, 140). As pontas estão a 350 mm, mais que o raio, mas menos de D / 3 (D, a diagonal da caixa,
+/// passa de 1300): é fechado,
 /// atravessa a A, e a porta é de 900 na A.
 #[test]
 fn retangulo_mal_fechado_centrado_na_a_vai_para_a_a() {
@@ -991,8 +992,8 @@ fn vao_de_900_entre_perpendiculares_a_30_graus_da_900() {
 }
 
 /// (F) U reto: sobe 1080 de (1000, 0) a (1000, 1080), atravessa até (2000, 1080) e desce até (2000, 0). A ponta da
-/// folha é a de cima (ela está a 1080), mas a aresta de cima inteira (de 1000 a 2000) está nos dois quartos: não é
-/// um quarto só, então a dobradiça é onde o traço começou, em 1000.
+/// folha é a de cima (ela está a 1080), mas a aresta de cima inteira (de 1000 a 2000) está nas duas faixas de ponta:
+/// não está numa faixa só, então a dobradiça é onde o traço começou, em 1000.
 #[test]
 fn u_reto_tem_dobradica_onde_o_traco_comeca() {
     let (mut c, _) = muro(LadoReferencia::Centro);
@@ -1068,8 +1069,7 @@ fn tremido(pontos: &[PontoPlanta], por_segmento: usize) -> Vec<PontoPlanta> {
 }
 
 /// (F) Meia elipse de 800 por 1080 junto da B, na A, com 301 amostras e tremor de ±19 mm: é traço aberto, e a
-/// porta é de 800 (tolerância 50) na parede A. Com a regra do comprimento, o tremor a fechava e a porta ia para
-/// outra parede.
+/// porta é de 800 (tolerância 50) na parede A.
 #[test]
 fn meia_elipse_com_tremor_continua_aberta_e_vai_para_a_a() {
     let (mut c, a, _) = canto();
@@ -1117,7 +1117,7 @@ fn retangulo_mal_fechado_com_tremor_vai_para_a_a() {
     assert!((ab.largura - 900.0).abs() <= 50.0, "largura {}", ab.largura);
 }
 
-/// (F) Sala do navegador: paredes em x = 1961 e x = -2033, y = -1483 e y = 1518. Meia elipse de 800 ao longo da
+/// Sala do navegador: paredes em x = 1961 e x = -2033, y = -1483 e y = 1518. Meia elipse de 800 ao longo da
 /// parede da direita (de y -1300 a -500) e 1080 para dentro da sala, com 301 amostras e tremor de ±19 mm.
 fn sala_de_canto() -> (Cena, Id<Parede>) {
     let mut c = cena();
@@ -1174,4 +1174,73 @@ fn meia_elipse_de_canto_com_tremor_vai_para_a_parede_da_direita() {
     let ab = abertura_de(&c, id);
     assert_eq!(ab.parede, direita, "parede {:?}", ab.parede);
     assert!((ab.largura - 800.0).abs() <= 50.0, "largura {}", ab.largura);
+}
+
+/// (F) Retângulo fechado de x 3000 a 4100 e y -490 a 490, no canto: atravessa a A e a B. Entre as duas atravessadas,
+/// vence a de maior extensão (a A, de 3000 a 4000 no traço): janela de 950 na A (o trecho da A vai até a face da B,
+/// em 3925, e 925 arredonda para 950).
+#[test]
+fn retangulo_que_atravessa_a_a_e_a_b_vai_para_a_a_pela_extensao() {
+    let (mut c, a, _) = canto();
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &retangulo_fechado(3000.0, 4100.0, 490.0),
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    )
+    .expect("janela do retângulo entre as duas paredes");
+    let ab = abertura_de(&c, id);
+    assert_eq!(ab.parede, a);
+    assert_eq!(ab.largura, 950.0);
+}
+
+/// (F) Divisória em T em x = 2000 (de y 0 a 1500), e retângulo fechado de x 1200 a 2100 e y -490 a 490: atravessa a
+/// A e a divisória, e a extensão na A (900) passa da extensão na divisória. Vai para a A.
+#[test]
+fn retangulo_que_atravessa_a_a_e_a_divisoria_vai_para_a_a() {
+    let (mut c, a) = muro(LadoReferencia::Centro);
+    parede(
+        &mut c,
+        pt(2000.0, 0.0),
+        pt(2000.0, 1500.0),
+        LadoReferencia::Centro,
+    );
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &retangulo_fechado(1200.0, 2100.0, 490.0),
+        RAIO,
+        &ModeloDeAbertura::janela(),
+        Fase::Existente,
+    )
+    .expect("janela do retângulo na divisória em T");
+    assert_eq!(abertura_de(&c, id).parede, a);
+}
+
+/// (F) Porta, retângulo fechado de x 1000 a 1900 e y -80 a 1080, numa parede de referência do lado oposto ao
+/// desenho (Direito, -n). Os dois lados saem de 5 e de 1005 mm: não estão quase iguais, então a folha abre para o
+/// lado do desenho (abre_para_referencia é falso).
+#[test]
+fn fechado_com_lados_desiguais_abre_para_o_lado_do_desenho() {
+    let (mut c, _) = muro(LadoReferencia::Direito);
+    let retangulo = vec![
+        pt(1000.0, -80.0),
+        pt(1000.0, 1080.0),
+        pt(1900.0, 1080.0),
+        pt(1900.0, -80.0),
+        pt(1000.0, -80.0),
+    ];
+    let (id, _) = inserir_pelo_arraste(
+        &mut c.projeto,
+        c.nivel,
+        &retangulo,
+        RAIO,
+        &ModeloDeAbertura::porta(),
+        Fase::Existente,
+    )
+    .expect("porta do retângulo que atravessa");
+    let sentido = abertura_de(&c, id).sentido.expect("porta tem sentido");
+    assert!(!sentido.abre_para_referencia);
 }

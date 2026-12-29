@@ -1064,8 +1064,9 @@ struct CandidataDoArraste<'a> {
     smax: f64,
 }
 
-/// Entre duas candidatas. Traço fechado: a que o traço atravessa, depois a menor distância média das amostras
-/// perto, depois a maior extensão, depois o menor `Id`. Traço aberto: a menor soma das distâncias das pontas ao
+/// Entre duas candidatas. Traço fechado: a que o traço atravessa; entre duas atravessadas, a maior extensão e
+/// depois a menor distância média; sem atravessar nenhuma, a menor distância média, depois a maior extensão, e
+/// depois o menor `Id`. Traço aberto: a menor soma das distâncias das pontas ao
 /// corpo, depois a maior extensão, a menor distância média e o menor `Id`. Empate: até 1e-6.
 fn melhor_candidata_do_arraste<'a>(
     a: CandidataDoArraste<'a>,
@@ -1078,6 +1079,14 @@ fn melhor_candidata_do_arraste<'a>(
         b.atravessa
     } else if !fechado && (a.pontas - b.pontas).abs() > 1e-6 {
         b.pontas < a.pontas
+    } else if fechado && a.atravessa {
+        if extensao_diferente {
+            b.ext_perto > a.ext_perto
+        } else if media_diferente {
+            b.media < a.media
+        } else {
+            b.w.id < a.w.id
+        }
     } else if fechado {
         if media_diferente {
             b.media < a.media
@@ -1251,7 +1260,7 @@ fn recorte_do_arraste(
 /// primeira amostra, limitado). No traço aberto, a exceção: se a amostra mais longe da face passa de `raio` e
 /// TODAS as amostras a até 5% dessa distância estão na mesma faixa de ponta de [smin, smax] (35% de cada ponta),
 /// a dobradiça é a ponta da folha desenhada. A folha abre para o lado dessa amostra se ela sai da face por mais
-/// de `raio / 2`; senão, para o lado de referência. Traço fechado que atravessa a parede: o lado de referência.
+/// de `raio / 2`; senão, para o lado de referência. Traço fechado que atravessa a parede: o lado de referência só se os dois lados saem quase igual, senão como no aberto.
 fn sentido_do_arraste(
     w: &ParedeDaRede,
     amostras: &[PontoPlanta],
@@ -1284,13 +1293,20 @@ fn sentido_do_arraste(
             s_dobradica = s_de(p);
         }
     }
-    let abre_para_mais = if !fechado || !atravessa {
+    // Quanto o traço sai de cada face. Fechado que atravessa abre para o lado de referência só se os dois lados
+    // saem quase igual (o menor tem pelo menos metade do maior); senão, como no aberto.
+    let (sai_de_baixo, sai_de_cima) = amostras.iter().fold((0.0_f64, 0.0_f64), |(b, c), p| {
+        let d = no_eixo(w, *p).1;
+        (b.max(lo - d), c.max(d - hi))
+    });
+    let equilibrado = sai_de_baixo.min(sai_de_cima) >= 0.5 * sai_de_baixo.max(sai_de_cima);
+    let abre_para_mais = if fechado && atravessa && equilibrado {
+        w.lado != LadoReferencia::Direito
+    } else {
         match mais_longe {
             Some(p) if lateral(p) > raio / 2.0 => no_eixo(w, p).1 > meio,
             _ => w.lado != LadoReferencia::Direito,
         }
-    } else {
-        w.lado != LadoReferencia::Direito
     };
     sentido_da_porta(w, s_centro, s_dobradica, abre_para_mais)
 }
@@ -1370,4 +1386,94 @@ pub fn inserir_pelo_arraste(
         )
     });
     itens::inserir_abertura_na_parede(projeto, nivel, w.id, recorte.centro, &modelo, sentido, fase)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    const RAIO_DO_TESTE: f64 = 312.0;
+
+    /// Tremor do dedo, determinado: cada segmento vira `por_segmento` amostras e cada uma sai de ±19 mm em x e y.
+    fn tremido(pontos: &[PontoPlanta], por_segmento: usize) -> Vec<PontoPlanta> {
+        let mut estado: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut ruido = move || {
+            estado = estado
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (estado >> 11) as f64 / (1_u64 << 53) as f64 * 38.0 - 19.0
+        };
+        let mut saida = Vec::new();
+        for p in pontos.windows(2) {
+            for i in 0..por_segmento {
+                let t = i as f64 / por_segmento as f64;
+                let (x, y) = (
+                    p[0].x + (p[1].x - p[0].x) * t,
+                    p[0].y + (p[1].y - p[0].y) * t,
+                );
+                saida.push(PontoPlanta::novo(x + ruido(), y + ruido()));
+            }
+        }
+        let ultimo = pontos[pontos.len() - 1];
+        saida.push(PontoPlanta::novo(ultimo.x + ruido(), ultimo.y + ruido()));
+        saida
+    }
+
+    fn p(x: f64, y: f64) -> PontoPlanta {
+        PontoPlanta::novo(x, y)
+    }
+
+    /// Meia elipse de 800 por 1080, com 301 amostras e tremor: é traço aberto.
+    #[test]
+    fn meia_elipse_800_por_1080_com_tremor_e_aberta() {
+        let arco: Vec<PontoPlanta> = (0..=60)
+            .map(|i| {
+                let f = std::f64::consts::PI * i as f64 / 60.0;
+                p(400.0 - 400.0 * f.cos(), 1080.0 * f.sin())
+            })
+            .collect();
+        let pontos = tremido(&arco, 5);
+        assert_eq!(pontos.len(), 301);
+        assert!(!traco_fechado(&pontos, RAIO_DO_TESTE));
+    }
+
+    /// Retângulo de 900 por 980 com 350 entre as pontas: é fechado.
+    #[test]
+    fn retangulo_900_por_980_com_350_entre_pontas_e_fechado() {
+        let pontos = [
+            p(0.0, 0.0),
+            p(900.0, 0.0),
+            p(900.0, 980.0),
+            p(0.0, 980.0),
+            p(0.0, 350.0),
+        ];
+        assert!(traco_fechado(&pontos, RAIO_DO_TESTE));
+    }
+
+    /// Símbolo de 800 por 850 (um L com as pontas a 1167 mm): é aberto.
+    #[test]
+    fn simbolo_800_por_850_e_aberto() {
+        let pontos = [p(800.0, 0.0), p(0.0, 0.0), p(0.0, 850.0)];
+        assert!(!traco_fechado(&pontos, RAIO_DO_TESTE));
+    }
+
+    /// Reta de 1200 mm: é aberta.
+    #[test]
+    fn reta_de_1200_e_aberta() {
+        let pontos = [p(0.0, 0.0), p(1200.0, 0.0)];
+        assert!(!traco_fechado(&pontos, RAIO_DO_TESTE));
+    }
+
+    /// Retângulo pequeno, de 200 por 200 (diagonal 283, menos que 1,5 vez o raio): é aberto.
+    #[test]
+    fn retangulo_pequeno_com_diagonal_menor_que_1_5_raio_e_aberto() {
+        let pontos = [
+            p(0.0, 0.0),
+            p(200.0, 0.0),
+            p(200.0, 200.0),
+            p(0.0, 200.0),
+            p(0.0, 0.0),
+        ];
+        assert!(!traco_fechado(&pontos, RAIO_DO_TESTE));
+    }
 }

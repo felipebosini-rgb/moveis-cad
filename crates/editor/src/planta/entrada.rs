@@ -466,20 +466,15 @@ impl Planta {
                 }),
             _ => None,
         };
-        // A entidade do desenho livre que não é cota tem precedência na ligação (ver `ligar`): a cota
-        // se liga a ela, e não há o que avisar.
-        let livre_nao_cota = origem.livre.is_some_and(|id| {
+        // A cota se liga à entidade livre que tem ponto onde a pessoa clicou (ver `ligar`): aí não há o
+        // que avisar. No meio de uma linha não há ponto, e a cota fica solta.
+        let livre_liga = origem.livre.is_some_and(|id| {
             self.documento_livre(mundo.projeto)
                 .zip(self.cache_livre.as_ref())
                 .and_then(|(doc, (_, c))| c.indice.entidade(doc, id))
-                .is_some_and(|e| {
-                    !matches!(
-                        e.forma,
-                        modelo::Forma2D::Cota(_) | modelo::Forma2D::Janela(_)
-                    )
-                })
+                .is_some_and(|e| cad2d::comandos::desenho::ligacao_na_entidade(e, ponto).is_some())
         });
-        if origem.gerada.is_some() && objeto.is_none() && !livre_nao_cota {
+        if origem.gerada.is_some() && objeto.is_none() && !livre_liga {
             self.linha.aviso("Cota solta: não acompanha o projeto.");
         }
         objeto

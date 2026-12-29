@@ -24,6 +24,11 @@ use modelo::{
     Prancha, Projeto, Registro,
 };
 
+/// A recusa de desenhar numa vista indisponível: a mesma mensagem no comando e na alça.
+pub(super) fn recusa_vista_indisponivel(nome: &str, motivo: &str) -> String {
+    format!("A vista «{nome}» está indisponível ({motivo}): não dá para desenhar nela.")
+}
+
 /// Como um registro chegou ao projeto numa chamada da planta ou da prancha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sentido {
@@ -351,9 +356,7 @@ pub fn executar_lote_em(
                 cad2d::vistas::LimitesDaVista::default(),
             );
             if let EstadoDaVista::Indisponivel(motivo) = estado {
-                return Err(format!(
-                    "A vista «{nome_novo}» está indisponível ({motivo}): não dá para desenhar nela."
-                ));
+                return Err(recusa_vista_indisponivel(&nome_novo, &motivo));
             }
             let existente = mundo
                 .projeto

@@ -262,7 +262,7 @@ fn laje_capturada_no_canto_acha_a_parede_do_mesmo_nivel() {
         150.0,
         LadoReferencia::Centro,
     );
-    parede(
+    let w2 = parede(
         &mut p,
         amb,
         (0.0, 0.0),
@@ -292,13 +292,16 @@ fn laje_capturada_no_canto_acha_a_parede_do_mesmo_nivel() {
     );
     let l = ligacao_do_ponto_na_planta(&p, laje.uuid(), ponto(75.0, 75.0))
         .expect("a laje no canto acha a parede");
+    // Empate no canto: W1 e W2 passam por (75,75) à mesma distância. Vence a de menor Id, a primeira na
+    // ordem fixa das paredes do nível (a de W2 tem a face 0, a de W1 a face 1).
+    let (esperada, face) = if w1 < w2 { (w1, 1) } else { (w2, 0) };
     assert_eq!(
         l,
         ligacao(
-            IdQualquer::de(w1),
+            IdQualquer::de(esperada),
             ReferenciaObjeto::Parede {
                 fim: false,
-                face: 1,
+                face,
                 topo: false
             }
         )

@@ -620,15 +620,9 @@ fn ligar(
 ) -> Option<modelo::LigacaoCota> {
     if let Some(id) = ponto.entidade
         && let Some(e) = indice.entidade(documento, id)
-        && !matches!(e.forma, Forma2D::Cota(_) | Forma2D::Janela(_))
+        && let Some(l) = ligacao_na_entidade(e, ponto.ponto)
     {
-        let pontos = pontos_da_entidade(&e.forma);
-        let tol = tolerancia_de_coincidencia(ponto.ponto);
-        if let Some(i) = pontos.iter().position(|q| dist(*q, ponto.ponto) <= tol)
-            && let Some(l) = ligacao_do_ponto(e, i)
-        {
-            return Some(l);
-        }
+        return Some(l);
     }
     if let Some(objeto) = ponto.objeto {
         return Some(modelo::LigacaoCota {
@@ -638,6 +632,20 @@ fn ligar(
         });
     }
     ligacao_da_posicao(lista, cota, ponta)
+}
+
+/// A ligação de uma cota ao `ponto` de uma entidade do desenho. Cota e janela não ligam. Só liga se
+/// o ponto é um dos pontos da entidade, a até `tolerancia_de_coincidencia`; no meio de uma linha,
+/// `None`.
+pub fn ligacao_na_entidade(entidade: &Entidade2D, ponto: Ponto2D) -> Option<modelo::LigacaoCota> {
+    if matches!(entidade.forma, Forma2D::Cota(_) | Forma2D::Janela(_)) {
+        return None;
+    }
+    let tol = tolerancia_de_coincidencia(ponto);
+    let i = pontos_da_entidade(&entidade.forma)
+        .iter()
+        .position(|q| dist(*q, ponto) <= tol)?;
+    ligacao_do_ponto(entidade, i)
 }
 
 /// Os padrões de hachura que o desenho oferece.

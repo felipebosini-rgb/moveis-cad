@@ -93,9 +93,8 @@ impl Planta {
                     .obter(vista)
                     .map(|d| d.nome.clone())
                     .unwrap_or_default();
-                self.linha.erro(format!(
-                    "A vista «{nome}» está indisponível ({motivo}): não dá para desenhar nela."
-                ));
+                self.linha
+                    .erro(super::mundo::recusa_vista_indisponivel(&nome, &motivo));
                 return;
             }
         }

@@ -836,3 +836,120 @@ fn cota_numa_elevacao_fica_solta_e_avisa() {
         .expect("o desenho da vista");
     assert_eq!(pontas_da_unica_cota_de(&d.documento), vec![false, false]);
 }
+
+#[test]
+fn cota_no_meio_da_linha_livre_avisa_cota_solta() {
+    // Item 1 da 2ª revisão: a linha não tem ponto no meio. A cota não liga a ela e a pessoa é avisada.
+    let (mut b, _amb, _porta) = cena();
+    b.digitar_tudo(&["L", "75,75", "2000,75", ""]);
+    b.digitar("DLI");
+    b.clicar(p(1037.5, 75.0));
+    b.clicar(p(1500.0, 1500.0));
+    b.clicar(p(1200.0, 2000.0));
+    let cotas = desenho_livre(&b.projeto)
+        .modelo
+        .iter()
+        .filter(|e| matches!(e.forma, Forma2D::Cota(_)))
+        .count();
+    assert_eq!(cotas, 1, "a cota foi criada");
+    assert!(
+        b.mensagens()
+            .contains("Cota solta: não acompanha o projeto."),
+        "{}",
+        b.mensagens()
+    );
+}
+
+#[test]
+fn cota_na_ponta_da_linha_livre_nao_avisa() {
+    // Item 1 da 2ª revisão: na ponta da linha a cota liga a ela, e não há o que avisar.
+    let (mut b, _amb, _porta) = cena();
+    b.digitar_tudo(&["L", "75,75", "2000,75", ""]);
+    b.digitar("DLI");
+    b.clicar(p(75.0, 75.0));
+    b.clicar(p(1500.0, 1500.0));
+    b.clicar(p(1200.0, 2000.0));
+    assert!(!b.mensagens().contains("Cota solta"), "{}", b.mensagens());
+    let ligada_a_linha = desenho_livre(&b.projeto)
+        .modelo
+        .iter()
+        .any(|e| match &e.forma {
+            Forma2D::Cota(c) => c.ligacoes[0].entidade.is_some(),
+            _ => false,
+        });
+    assert!(ligada_a_linha, "a cota liga à linha na ponta");
+}
+
+#[test]
+fn alca_numa_vista_indisponivel_recusa_e_nao_grava() {
+    // Item 2 da 2ª revisão: a elevação da W1 some quando a W1 é apagada. A alça da linha livre da
+    // vista recusa, sem gravar nada e sem passo novo de desfazer.
+    let (mut b, _amb, porta) = cena();
+    let parede = b
+        .projeto
+        .paredes()
+        .iter()
+        .find(|(_, p)| p.inicio.x == 0.0 && p.fim.x == 5000.0 && p.fim.y == 0.0)
+        .map(|(id, _)| id)
+        .expect("a parede W1");
+    let vista = b
+        .projeto
+        .transacao("elevacao", |tx| {
+            Ok(tx.inserir(DefinicaoDeVista::nova(
+                "Elevação Sul",
+                EscalaDaVista::nova(50).expect("escala"),
+                TipoDaVista::Elevacao {
+                    parede,
+                    olhando_para: DirecaoCardeal::Sul,
+                },
+            )))
+        })
+        .expect("a vista")
+        .0;
+    b.com(|pl, m| {
+        pl.definir_alvo(AlvoDaEdicao::Vista {
+            vista,
+            denominador: 50,
+        });
+        pl.enquadrar_tudo(m);
+    });
+    b.digitar_tudo(&["L", "100,100", "1000,100", ""]);
+    b.com(|pl, m| {
+        // A porta é da W1: apaga-se junto, como o programa faz ao apagar a parede.
+        m.transacao("apagar a W1", |tx| {
+            tx.remover(porta)?;
+            tx.remover(parede).map(|_| ())
+        })
+        .expect("apagar a parede");
+        m.versao = proxima_versao();
+        pl.quadro(m);
+    });
+    b.clicar(p(500.0, 100.0));
+    assert_eq!(selecionadas(&mut b), 1);
+    let pontos = alcas(&mut b);
+    assert!(tem_alca_em(&pontos, 1000.0, 100.0), "{pontos:?}");
+    let antes = b
+        .projeto
+        .vista()
+        .desenho_da_vista(vista)
+        .expect("o desenho da vista")
+        .1
+        .documento
+        .clone();
+    let passos = b.passos_de_desfazer();
+    b.arrastar(p(1000.0, 100.0), p(1200.0, 300.0));
+    assert!(
+        b.mensagens().contains("está indisponível"),
+        "{}",
+        b.mensagens()
+    );
+    let depois = &b
+        .projeto
+        .vista()
+        .desenho_da_vista(vista)
+        .expect("o desenho da vista")
+        .1
+        .documento;
+    assert!(antes == *depois, "o documento não pode mudar");
+    assert_eq!(b.passos_de_desfazer(), passos);
+}

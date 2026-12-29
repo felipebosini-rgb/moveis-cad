@@ -193,10 +193,12 @@ fn cota_explode_nas_entidades_do_desenho_dela() {
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(0.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(100.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         p(50.0, 20.0),
         "Standard",
@@ -230,10 +232,12 @@ fn cota_explodida_herda_a_cor_da_cota_nas_partes_porbloco() {
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(0.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(100.0, 0.0),
             entidade: Some(l),
+            objeto: None,
         },
         p(50.0, 20.0),
         "Standard",

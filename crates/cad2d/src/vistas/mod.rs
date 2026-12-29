@@ -39,6 +39,7 @@ mod estilo;
 mod forro_piso;
 mod geo;
 mod ids;
+mod ligar_cota;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
 mod no_de_paredes;
@@ -74,6 +75,7 @@ pub use edicao::{
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
+pub use ligar_cota::{desenho_livre_religado, ligacao_do_ponto_na_planta, soltar_cotas_arrastadas};
 pub use marcenaria::{
     LINHAS_POR_PAGINA_DO_QUADRO, chapas_com_ficha, gerar_detalhe_de_marcenaria,
     paginas_do_quadro_de_ferragens, paginas_do_quadro_de_pecas,

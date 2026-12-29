@@ -630,6 +630,10 @@ impl Planta {
         }
         self.modos.entrada.cancelar_passe();
         self.selecao.limpar();
+        // Na aba Planta, o Esc tira também a seleção do modelo (a mesma que a vista 3D mostra).
+        if matches!(self.alvo, super::alvo::AlvoDaEdicao::Livre) {
+            Self::limpar_selecao_do_modelo(mundo);
+        }
         self.linha.pedir("Comando:");
     }
 

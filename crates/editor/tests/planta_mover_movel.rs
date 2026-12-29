@@ -625,3 +625,38 @@ fn movel_que_colou_de_volta_diz_que_ja_esta_encostado() {
         mensagens(&c.s)
     );
 }
+
+/// 4. Balcão em L, girado 180 graus e com a translação em (2500, 647): a costa (y = 560 do L) fica em
+///    y = 87, a 12 mm da face interna da parede de baixo (y = 75). Com o mouse, `d = (500, 0)`, o móvel
+///    cola pelas costas (translação final (3000, 635)), e todas as chapas andam (500, -12).
+#[test]
+fn balcao_em_l_com_costas_a_12_cola_pelas_costas() {
+    let mut c = cena_com(None, PontoDePartida::BalcaoEmL);
+    let balcao = c.balcao;
+    girar(&mut c.s, balcao, 180.0);
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("L em (2500, 647)", |tx| {
+            tx.alterar(balcao, |mv: &mut Movel| {
+                mv.posicao.translacao[0] = 2500.0;
+                mv.posicao.translacao[1] = 647.0;
+            })
+        })
+    })
+    .expect("o L anda");
+    let antes = caixas_de_cada_chapa(&c.s, balcao);
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (600.0, 100.0));
+    let depois = caixas_de_cada_chapa(&c.s, balcao);
+    assert_eq!(antes.len(), depois.len(), "{}", mensagens(&c.s));
+    for (a, d) in antes.iter().zip(&depois) {
+        assert!(perto(d.0.0 - a.0.0, 500.0), "xmin {a:?} -> {d:?}");
+        assert!(perto(d.0.1 - a.0.1, 500.0), "xmax {a:?} -> {d:?}");
+        assert!(perto(d.1.0 - a.1.0, -12.0), "ymin {a:?} -> {d:?}");
+        assert!(perto(d.1.1 - a.1.1, -12.0), "ymax {a:?} -> {d:?}");
+    }
+    let t = translacao(&c.s, balcao);
+    assert!(
+        perto(t[0], 3000.0) && perto(t[1], 635.0),
+        "translação {t:?}"
+    );
+    assert_eq!(vinculo(&c.s, balcao), Some(c.sul), "{}", mensagens(&c.s));
+}

@@ -935,3 +935,20 @@ Initial modifications (at version 0.1.0) on the `ibig` library:
 6. MSRV is increased to 1.56
 
 The other modifications from later versions can be found in the CHANGELOG.md
+
+================================================================================
+manifold-rust 0.19.10 (seno e cosseno adaptados do FreeBSD msun)
+Licença: aviso da Sun Microsystems (permissiva), texto abaixo
+Endereço: https://github.com/larsbrubaker/manifold-rust
+Origem do texto: comentário do arquivo src/math.rs do pacote manifold-rust 0.19.10, linhas 15 a 24, copiado abaixo.
+
+Deterministic trigonometric helpers.
+
+Adapted from FreeBSD msun implementations via musl libc sources.
+These produce bit-identical results across all platforms, unlike
+the platform-dependent std::f64::sin/cos/etc.
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+Developed at SunPro/SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this software is freely
+granted, provided that this notice is preserved.

@@ -3035,7 +3035,8 @@ export component Janela inherits Window {
         largura: root.mostrar-aviso-da-rvt ? 620px : 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
         // Com o de .rvt, mais três linhas de crédito; na janela baixa o cartão rola.
-        altura: (root.leitor-skp-presente ? 664px : 624px) + (root.aviso-da-rvt != "" ? 64px : 0px);
+        // O crédito da manifold-rust ocupa mais duas linhas.
+        altura: (root.leitor-skp-presente ? 712px : 672px) + (root.aviso-da-rvt != "" ? 64px : 0px);
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;

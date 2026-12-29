@@ -12,6 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::arquivo_ui::Ctx;
 use crate::{Estado, Janela, LinhaVirarUi, VirarChapaUi};
 
+use catalogo::CatalogoDaEmpresa;
+use editor::chapa_livre::OrigemDaOpcao;
 use editor::virar_chapa::{Conversao, DestinoDaConversao, MaterialDaLinha, texto_da_medida};
 use editor::{Item, Modificadores, Sessao};
 use modelo::{Id, Material, ObjetoLivre, Projeto, Veio};
@@ -218,7 +220,7 @@ impl EstadoDeVirarChapa {
     }
 
     /// O detalhe da linha escolhida. Peça travada não tem detalhe.
-    pub fn detalhe(&self, projeto: &Projeto) -> Detalhe {
+    pub fn detalhe(&self, projeto: &Projeto, catalogo: Option<&CatalogoDaEmpresa>) -> Detalhe {
         let Some(conversao) = &self.conversao else {
             return Detalhe::default();
         };
@@ -232,6 +234,7 @@ impl EstadoDeVirarChapa {
                 ..Detalhe::default()
             };
         };
+        let pode_trocar = self.opcoes(projeto, catalogo).len() >= 2;
         let mut avisos = Vec::new();
         if chapa.a_definir {
             avisos.push(
@@ -246,9 +249,16 @@ impl EstadoDeVirarChapa {
         if chapa.perde_pintura {
             avisos.push("Parte da pintura desta peça se perde na chapa.".to_string());
         }
+        // Provisória sem nenhuma opção além da sugestão: nem o projeto nem o catálogo têm chapa dessa espessura.
+        if !pode_trocar && matches!(chapa.material, MaterialDaLinha::Provisorio { .. }) {
+            avisos.push(format!(
+                "Nenhuma chapa de {} mm no projeto nem no catálogo",
+                texto_da_medida(chapa.espessura)
+            ));
+        }
         Detalhe {
             material: material_da_linha(projeto, &chapa.material),
-            pode_trocar: self.opcoes(projeto).len() >= 2,
+            pode_trocar,
             pode_girar: !matches!(chapa.veio, Veio::Indiferente),
             avisos,
             motivo: String::new(),
@@ -294,10 +304,15 @@ impl EstadoDeVirarChapa {
     }
 
     /// Anda pelas opções de material da linha escolhida, com volta. `passo` é 1 ou -1. Limpa o erro.
-    /// `projeto` é preciso: as opções são os materiais do projeto que servem à linha.
-    pub fn ciclar_material(&mut self, projeto: &Projeto, passo: i32) {
+    /// `projeto` e `catalogo` são precisos: as opções são os materiais do projeto e do catálogo que servem à linha.
+    pub fn ciclar_material(
+        &mut self,
+        projeto: &Projeto,
+        catalogo: Option<&CatalogoDaEmpresa>,
+        passo: i32,
+    ) {
         self.erro.clear();
-        let opcoes = self.opcoes(projeto);
+        let opcoes = self.opcoes(projeto, catalogo);
         let atual = self.atual();
         let pos = opcoes.iter().position(|o| *o == atual).unwrap_or(0);
         let n = i64::try_from(opcoes.len()).unwrap_or(1).max(1);
@@ -306,7 +321,7 @@ impl EstadoDeVirarChapa {
                 .unwrap_or(0);
         if let Some(conversao) = self.conversao.as_mut() {
             // Material que não serve (o `trocar_material` devolve `false`) não muda nada: a janela segue como está.
-            conversao.trocar_material(projeto, self.selecionada, opcoes[novo]);
+            conversao.trocar_material(projeto, catalogo, self.selecionada, opcoes[novo].as_ref());
         }
     }
 
@@ -348,8 +363,20 @@ impl EstadoDeVirarChapa {
         texto
     }
 
-    /// Converte pela sessão. Certo: a janela fecha e devolve `true`. Erro: a janela fica aberta com a frase em `erro`.
+    /// Converte sem catálogo (a sugestão e os materiais do projeto). Só os testes usam; a tela chama
+    /// `confirmar_com_catalogo`. Uma linha do catálogo, sem o catálogo, devolve `Mudou` e nada grava.
+    #[cfg(test)]
     pub fn confirmar(&mut self, sessao: &mut Sessao) -> bool {
+        self.confirmar_com_catalogo(sessao, None)
+    }
+
+    /// Converte pela sessão. Certo: a janela fecha e devolve `true`. Erro: a janela fica aberta com a frase em `erro`.
+    /// Os avisos do acervo (se houver) vão para a mensagem da sessão, a que a janela mostra no fim.
+    pub fn confirmar_com_catalogo(
+        &mut self,
+        sessao: &mut Sessao,
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> bool {
         self.erro.clear();
         let Some(&(destino, _)) = self.destinos.get(self.destino) else {
             return false;
@@ -357,7 +384,7 @@ impl EstadoDeVirarChapa {
         let Some(conversao) = &self.conversao else {
             return false;
         };
-        match sessao.virar_chapa(conversao, destino) {
+        match sessao.virar_chapa(conversao, destino, catalogo) {
             Ok(_) => {
                 self.fechar();
                 true
@@ -382,9 +409,13 @@ impl EstadoDeVirarChapa {
         self.conversao.as_ref().map(Conversao::objeto)
     }
 
-    /// As opções de material da linha escolhida: "Sugestão" (`None`), depois os materiais que servem, sem repetir a
-    /// sugestão.
-    fn opcoes(&self, projeto: &Projeto) -> Vec<Option<Id<Material>>> {
+    /// As opções de material da linha escolhida: "Sugestão" (`None`), depois os materiais do projeto e do catálogo que
+    /// servem, sem repetir a sugestão.
+    fn opcoes(
+        &self,
+        projeto: &Projeto,
+        catalogo: Option<&CatalogoDaEmpresa>,
+    ) -> Vec<Option<OrigemDaOpcao>> {
         let Some(conversao) = &self.conversao else {
             return vec![None];
         };
@@ -392,17 +423,20 @@ impl EstadoDeVirarChapa {
         let mut opcoes = vec![None];
         opcoes.extend(
             conversao
-                .materiais_que_servem(projeto, self.selecionada)
+                .materiais_que_servem(projeto, catalogo, self.selecionada)
                 .into_iter()
-                .map(|(id, _)| id)
-                .filter(|id| Some(*id) != sugestao)
+                .map(|(origem, _)| origem)
+                .filter(|origem| match origem {
+                    OrigemDaOpcao::Projeto(id) => Some(*id) != sugestao,
+                    OrigemDaOpcao::Catalogo(_) => true,
+                })
                 .map(Some),
         );
         opcoes
     }
 
     /// A opção que a linha escolhida tem agora: `None` se é a sugestão (ou provisória).
-    fn atual(&self) -> Option<Id<Material>> {
+    fn atual(&self) -> Option<OrigemDaOpcao> {
         let sugestao = self.sugestoes.get(self.selecionada).copied().flatten();
         let material = self
             .conversao
@@ -411,7 +445,12 @@ impl EstadoDeVirarChapa {
             .and_then(|l| l.chapa.as_ref())
             .map(|c| &c.material);
         match material {
-            Some(MaterialDaLinha::DoProjeto(id)) if Some(*id) != sugestao => Some(*id),
+            Some(MaterialDaLinha::DoProjeto(id)) if Some(*id) != sugestao => {
+                Some(OrigemDaOpcao::Projeto(*id))
+            }
+            Some(MaterialDaLinha::DoCatalogo { codigo, .. }) => {
+                Some(OrigemDaOpcao::Catalogo(codigo.clone()))
+            }
             _ => None,
         }
     }
@@ -439,13 +478,15 @@ fn modelo_livre_selecionado(sessao: &Sessao) -> Option<Id<ObjetoLivre>> {
     }
 }
 
-/// O nome do material da linha: o do projeto, ou o provisório. Material que não está no projeto sai vazio.
+/// O nome do material da linha: o do projeto, o do catálogo (com "do catálogo" ao lado, porque a cópia ainda não entrou
+/// no projeto), ou o provisório. Material que não está no projeto sai vazio.
 fn material_da_linha(projeto: &Projeto, material: &MaterialDaLinha) -> String {
     match material {
         MaterialDaLinha::DoProjeto(id) => projeto
             .obter(*id)
             .map(|m| m.nome.clone())
             .unwrap_or_default(),
+        MaterialDaLinha::DoCatalogo { nome, .. } => format!("{nome} · do catálogo"),
         MaterialDaLinha::Provisorio { nome, .. } => nome.clone(),
     }
 }
@@ -542,7 +583,7 @@ pub fn espelhar(app: &Janela, e: &Estado) {
     let projeto = e.projeto.sessao.projeto();
     let linhas = v.linhas(projeto);
     let tem_linha = linhas.get(v.selecionada).is_some_and(|l| !l.travada);
-    let det = v.detalhe(projeto);
+    let det = v.detalhe(projeto, Some(e.catalogo.catalogo()));
     ui.set_nome(v.nome.as_str().into());
     ui.set_linhas(ModelRc::new(VecModel::from(
         linhas
@@ -639,8 +680,11 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_ciclar_material(move |passo| {
             mudar(&ctx, |e| {
-                e.virar_chapa
-                    .ciclar_material(e.projeto.sessao.projeto(), passo)
+                e.virar_chapa.ciclar_material(
+                    e.projeto.sessao.projeto(),
+                    Some(e.catalogo.catalogo()),
+                    passo,
+                )
             });
         });
     }
@@ -656,7 +700,8 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_confirmar(move || {
             mudar(&ctx, |e| {
-                e.virar_chapa.confirmar(&mut e.projeto.sessao);
+                e.virar_chapa
+                    .confirmar_com_catalogo(&mut e.projeto.sessao, Some(e.catalogo.catalogo()));
             });
         });
     }
@@ -712,7 +757,8 @@ fn gancho_de_teste(app: &Janela, e: &mut Estado, modo: &str) {
     e.projeto.sessao.clicar(cid, Modificadores::default());
     abrir_na_sessao(e);
     if modo == "confirmar" {
-        e.virar_chapa.confirmar(&mut e.projeto.sessao);
+        e.virar_chapa
+            .confirmar_com_catalogo(&mut e.projeto.sessao, Some(e.catalogo.catalogo()));
     }
     sincronizar_realce(e);
     espelhar(app, e);
@@ -720,7 +766,7 @@ fn gancho_de_teste(app: &Janela, e: &mut Estado, modo: &str) {
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::*;
     use editor::Modificadores;
     use fabricacao::{pecas_do_projeto, perfis_de_fabrica, verificar};
@@ -729,7 +775,7 @@ mod testes {
     use modelo_livre::{DVec3, ModeloLivre, desenho, para_geometria, puxar};
     use vista3d::ReferenciaObjeto;
 
-    fn chapa(nome: &str, codigo: &str, espessura_mm: f64, tem_veio: bool) -> Material {
+    pub(crate) fn chapa(nome: &str, codigo: &str, espessura_mm: f64, tem_veio: bool) -> Material {
         Material {
             nome: nome.into(),
             codigo: codigo.into(),
@@ -748,7 +794,7 @@ mod testes {
         }
     }
 
-    fn projeto_com(materiais: Vec<Material>) -> (Projeto, Vec<Id<Material>>) {
+    pub(crate) fn projeto_com(materiais: Vec<Material>) -> (Projeto, Vec<Id<Material>>) {
         let mut p = Projeto::novo("Teste");
         let (ids, _) = p
             .transacao("materiais", |tx| {
@@ -786,7 +832,7 @@ mod testes {
     }
 
     /// O desenho com uma caixa por posição de `xs` (em mm); pintado com `mat` se houver.
-    fn desenho_com(xs: &[f64], mat: Option<Id<Material>>) -> ModeloLivre {
+    pub(crate) fn desenho_com(xs: &[f64], mat: Option<Id<Material>>) -> ModeloLivre {
         let mut m = ModeloLivre::novo();
         for &x in xs {
             caixa_em(&mut m, x);
@@ -807,7 +853,7 @@ mod testes {
 
     /// A sessão do projeto `p` com o desenho `m` numa sala de 850 mm. Com `movel_livre`, também um móvel livre
     /// (sem receita) na mesma sala. Devolve a sessão, o objeto e o móvel livre.
-    fn sessao_do_desenho(
+    pub(crate) fn sessao_do_desenho(
         mut p: Projeto,
         m: &ModeloLivre,
         movel_livre: bool,
@@ -860,7 +906,7 @@ mod testes {
     }
 
     /// Entra no modo de edição do objeto (sem escolha) e abre a janela sobre o desenho inteiro.
-    fn abrir_no_modo(s: &mut Sessao, objeto: Id<ObjetoLivre>) -> EstadoDeVirarChapa {
+    pub(crate) fn abrir_no_modo(s: &mut Sessao, objeto: Id<ObjetoLivre>) -> EstadoDeVirarChapa {
         s.entrar_na_edicao_livre(objeto).expect("entra");
         let mut e = EstadoDeVirarChapa::default();
         e.abrir(s).expect("abre");
@@ -868,7 +914,7 @@ mod testes {
     }
 
     fn material_do(e: &EstadoDeVirarChapa, s: &Sessao) -> String {
-        e.detalhe(s.projeto()).material
+        e.detalhe(s.projeto(), None).material
     }
 
     /// Escolhe a face de cima da caixa em x = 300 mm (a da esquerda, no desenho de duas caixas) com um clique no modo.
@@ -911,16 +957,16 @@ mod testes {
         let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
         let mut e = abrir_no_modo(&mut s, objeto);
         assert_eq!(material_do(&e, &s), "Branco 18", "a sugestão");
-        assert!(e.detalhe(s.projeto()).pode_trocar);
-        e.ciclar_material(s.projeto(), 1);
+        assert!(e.detalhe(s.projeto(), None).pode_trocar);
+        e.ciclar_material(s.projeto(), None, 1);
         assert_eq!(material_do(&e, &s), "Carvalho 18");
-        e.ciclar_material(s.projeto(), 1);
+        e.ciclar_material(s.projeto(), None, 1);
         assert_eq!(
             material_do(&e, &s),
             "Branco 18",
             "dar a volta retorna ao começo"
         );
-        e.ciclar_material(s.projeto(), -1);
+        e.ciclar_material(s.projeto(), None, -1);
         assert_eq!(material_do(&e, &s), "Carvalho 18", "-1 vai ao último");
     }
 
@@ -937,15 +983,15 @@ mod testes {
         let mut e = abrir_no_modo(&mut s, objeto);
         let sugestao = material_do(&e, &s);
         assert!(e.linhas(s.projeto())[0].alerta, "provisória tem alerta");
-        e.ciclar_material(s.projeto(), 1);
+        e.ciclar_material(s.projeto(), None, 1);
         assert_eq!(material_do(&e, &s), "Branco 18");
         assert!(
             !e.linhas(s.projeto())[0].alerta,
             "com material escolhido, o alerta some"
         );
-        e.ciclar_material(s.projeto(), 1);
+        e.ciclar_material(s.projeto(), None, 1);
         assert_eq!(material_do(&e, &s), "Carvalho 18");
-        e.ciclar_material(s.projeto(), 1);
+        e.ciclar_material(s.projeto(), None, 1);
         assert_eq!(
             material_do(&e, &s),
             sugestao,
@@ -960,7 +1006,10 @@ mod testes {
         let m = desenho_com(&[0.0], Some(ids[0]));
         let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
         let mut e = abrir_no_modo(&mut s, objeto);
-        assert!(e.detalhe(s.projeto()).pode_girar, "o material tem veio");
+        assert!(
+            e.detalhe(s.projeto(), None).pode_girar,
+            "o material tem veio"
+        );
         assert!(
             e.linhas(s.projeto())[0]
                 .detalhe
@@ -1138,7 +1187,7 @@ mod testes {
         assert!(linhas[0].medida.contains(" × ") && linhas[0].medida.ends_with(" mm"));
         assert!(linhas[0].alerta, "sem pintura, a peça é provisória");
         assert_eq!(e.rodape(), "1 vira chapa · 1 com material a definir");
-        let detalhe = e.detalhe(s.projeto());
+        let detalhe = e.detalhe(s.projeto(), None);
         assert!(
             detalhe
                 .avisos
@@ -1443,12 +1492,12 @@ mod testes {
         let mut e = EstadoDeVirarChapa::default();
         e.abrir(&s).expect("abre");
         assert!(
-            !e.detalhe(s.projeto()).pode_trocar,
+            !e.detalhe(s.projeto(), None).pode_trocar,
             "só a sugestão: nada a trocar"
         );
-        e.ciclar_material(s.projeto(), 1);
-        e.ciclar_material(s.projeto(), -1);
-        assert!(!e.detalhe(s.projeto()).pode_trocar);
+        e.ciclar_material(s.projeto(), None, 1);
+        e.ciclar_material(s.projeto(), None, -1);
+        assert!(!e.detalhe(s.projeto(), None).pode_trocar);
     }
 
     /// Peça travada escolhida: o detalhe traz o motivo inteiro, sem material nem avisos.
@@ -1458,7 +1507,7 @@ mod testes {
         let mut e = EstadoDeVirarChapa::default();
         e.abrir(&s).expect("abre");
         let linhas = e.linhas(s.projeto());
-        let det = e.detalhe(s.projeto());
+        let det = e.detalhe(s.projeto(), None);
         assert!(
             det.motivo.starts_with("Tem 600 mm de espessura") && det.motivo.ends_with('.'),
             "motivo: {}",
@@ -1473,5 +1522,172 @@ mod testes {
         assert_eq!(linhas[0].detalhe, format!("Fica no desenho: {bruto}"));
         assert_eq!(det.material, "");
         assert!(det.avisos.is_empty());
+    }
+
+    /// Um catálogo só com estas chapas (o resto vazio).
+    fn catalogo_com(materiais: Vec<Material>) -> CatalogoDaEmpresa {
+        CatalogoDaEmpresa {
+            materiais,
+            ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    /// O material que a linha escolhida mostra, com este catálogo.
+    fn material_com(e: &EstadoDeVirarChapa, s: &Sessao, cat: &CatalogoDaEmpresa) -> String {
+        e.detalhe(s.projeto(), Some(cat)).material
+    }
+
+    #[test]
+    fn projeto_vazio_oferece_so_a_chapa_do_catalogo_da_mesma_espessura() {
+        let (p, _) = projeto_com(vec![]);
+        let cat = catalogo_com(vec![
+            chapa("Cinza 18", "CZ18", 18.0, false),
+            chapa("Preto 25", "PT25", 25.0, false),
+        ]);
+        // Sem pintura, a sugestão é provisória. Só o Cinza 18 serve à peça de 18 mm; o Preto 25 nunca aparece.
+        let m = desenho_com(&[0.0], None);
+        let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
+        let mut e = abrir_no_modo(&mut s, objeto);
+        let sugestao = material_com(&e, &s, &cat);
+        assert!(
+            e.detalhe(s.projeto(), Some(&cat)).pode_trocar,
+            "o Cinza 18 do catálogo serve"
+        );
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert_eq!(material_com(&e, &s, &cat), "Cinza 18 · do catálogo");
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert_eq!(
+            material_com(&e, &s, &cat),
+            sugestao,
+            "dois passos dão a volta à sugestão"
+        );
+    }
+
+    #[test]
+    fn escolher_do_catalogo_e_virar_grava_a_copia_num_passo_so() {
+        let (p, _) = projeto_com(vec![]);
+        let cat = catalogo_com(vec![chapa("Cinza 18", "CZ18", 18.0, false)]);
+        let m = desenho_com(&[0.0], None);
+        let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
+        let mut e = abrir_no_modo(&mut s, objeto);
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert!(
+            e.confirmar_com_catalogo(&mut s, Some(&cat)),
+            "a linha escolhida converte"
+        );
+        assert!(
+            s.projeto().modelos_livres().obter(objeto).is_none(),
+            "o desenho saiu do projeto"
+        );
+        let copia = s
+            .projeto()
+            .materiais()
+            .iter()
+            .find(|(_, mat)| mat.codigo == "CZ18")
+            .map(|(_, mat)| mat.nome.clone());
+        assert_eq!(
+            copia.as_deref(),
+            Some("Cinza 18"),
+            "a cópia entrou no projeto"
+        );
+        // Um passo só: o desfazer devolve o desenho e tira a cópia junto.
+        assert!(s.desfazer().is_some(), "a conversão tem passo de desfazer");
+        assert!(
+            s.projeto().modelos_livres().obter(objeto).is_some(),
+            "o desfazer devolve o desenho"
+        );
+        assert!(
+            s.projeto()
+                .materiais()
+                .iter()
+                .all(|(_, mat)| mat.codigo != "CZ18"),
+            "o desfazer tira a cópia"
+        );
+    }
+
+    #[test]
+    fn projeto_e_catalogo_seguem_a_ordem_e_a_volta_pela_sugestao() {
+        let (p, ids) = projeto_com(vec![
+            chapa("Branco 18", "BR18", 18.0, false),
+            chapa("Carvalho 18", "CV18", 18.0, true),
+        ]);
+        let cat = catalogo_com(vec![
+            chapa("Cinza 18", "CZ18", 18.0, false),
+            chapa("Preto 25", "PT25", 25.0, false),
+        ]);
+        // Pintada com o Branco 18: a sugestão é ele. As opções são Carvalho 18 (projeto) e Cinza 18 (catálogo).
+        let m = desenho_com(&[0.0], Some(ids[0]));
+        let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
+        let mut e = abrir_no_modo(&mut s, objeto);
+        assert_eq!(material_com(&e, &s, &cat), "Branco 18", "a sugestão");
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert_eq!(
+            material_com(&e, &s, &cat),
+            "Carvalho 18",
+            "o do projeto vem antes"
+        );
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert_eq!(material_com(&e, &s, &cat), "Cinza 18 · do catálogo");
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        assert_eq!(
+            material_com(&e, &s, &cat),
+            "Branco 18",
+            "a volta retorna à sugestão"
+        );
+        e.ciclar_material(s.projeto(), Some(&cat), -1);
+        assert_eq!(
+            material_com(&e, &s, &cat),
+            "Cinza 18 · do catálogo",
+            "-1 vai ao último"
+        );
+    }
+
+    #[test]
+    fn sem_chapa_da_espessura_no_projeto_nem_no_catalogo_a_janela_diz_isso() {
+        let (p, _) = projeto_com(vec![]);
+        let so_25 = catalogo_com(vec![chapa("Preto 25", "PT25", 25.0, false)]);
+        let m = desenho_com(&[0.0], None);
+        let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
+        let e = abrir_no_modo(&mut s, objeto);
+        let frase = "Nenhuma chapa de 18 mm no projeto nem no catálogo";
+        let det = e.detalhe(s.projeto(), Some(&so_25));
+        assert!(!det.pode_trocar, "nenhuma opção além da sugestão");
+        assert!(det.avisos.iter().any(|a| a == frase), "{:?}", det.avisos);
+        let sem_catalogo = e.detalhe(s.projeto(), None);
+        assert!(
+            sem_catalogo.avisos.iter().any(|a| a == frase),
+            "{:?}",
+            sem_catalogo.avisos
+        );
+        let com_18 = catalogo_com(vec![chapa("Cinza 18", "CZ18", 18.0, false)]);
+        let det = e.detalhe(s.projeto(), Some(&com_18));
+        assert!(det.pode_trocar, "o Cinza 18 serve");
+        assert!(!det.avisos.iter().any(|a| a == frase), "{:?}", det.avisos);
+    }
+
+    #[test]
+    fn catalogo_que_mudou_desde_a_janela_recusa_e_nao_grava() {
+        let (p, _) = projeto_com(vec![]);
+        let cat = catalogo_com(vec![chapa("Cinza 18", "CZ18", 18.0, false)]);
+        let m = desenho_com(&[0.0], None);
+        let (mut s, objeto, _) = sessao_do_desenho(p, &m, false);
+        let mut e = abrir_no_modo(&mut s, objeto);
+        e.ciclar_material(s.projeto(), Some(&cat), 1);
+        // O código sumiu do catálogo depois de a janela abrir: a virada recusa e nada muda.
+        let vazio = catalogo_com(vec![]);
+        assert!(!e.confirmar_com_catalogo(&mut s, Some(&vazio)), "recusa");
+        assert!(e.aberta, "a janela segue aberta");
+        assert!(!e.erro.is_empty(), "com a frase do erro");
+        assert!(
+            s.projeto().modelos_livres().obter(objeto).is_some(),
+            "o desenho segue no projeto"
+        );
+        assert!(
+            s.projeto()
+                .materiais()
+                .iter()
+                .all(|(_, mat)| mat.codigo != "CZ18"),
+            "nenhuma cópia entrou"
+        );
     }
 }

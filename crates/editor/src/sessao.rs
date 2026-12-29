@@ -189,6 +189,7 @@ pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arquitetura;
 mod arremate;
 mod ceu;
+mod chapa_livre;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
@@ -200,6 +201,7 @@ mod juntar_livre;
 mod offset_livre;
 mod pintar_livre;
 mod puxar_livre;
+mod realce_da_borda;
 mod transformar_livre;
 mod virar_chapa;
 pub use desenho_livre::ErroDesenhoLivre;
@@ -952,6 +954,8 @@ pub struct Sessao {
     /// O realce da conversão em chapas: o objeto e as faces da linha escolhida na janela "Virar chapa" (ver
     /// `realcar_conversao`). Vale dentro e fora do modo de edição; some com a conversão e com o projeto que sai.
     realce_da_conversao: Option<(Id<modelo::ObjetoLivre>, BTreeSet<u32>)>,
+    /// O realce da borda da chapa livre (ver `realcar_borda_da_chapa`): some ao mudar a seleção ou o projeto.
+    realce_da_borda: Option<realce_da_borda::RealceDaBorda>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
@@ -1113,6 +1117,7 @@ impl Sessao {
             edicao_movel: None,
             edicao_livre: None,
             realce_da_conversao: None,
+            realce_da_borda: None,
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,

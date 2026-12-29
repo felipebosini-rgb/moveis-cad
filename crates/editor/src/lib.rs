@@ -39,6 +39,7 @@ pub mod abas;
 pub mod bandejas;
 pub mod biblioteca_empresa;
 pub mod caixa_de_medidas;
+pub mod chapa_livre;
 /// O formato da biblioteca da empresa (`biblioteca`), reexportado para a interface, que o usa sem depender dele
 /// direto (o editor já depende dele).
 pub use biblioteca;

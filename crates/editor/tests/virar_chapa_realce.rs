@@ -306,7 +306,7 @@ fn converter_tira_o_realce_mesmo_com_o_objeto_que_sobra() {
     let conv = s
         .preparar_virar_chapa(id, Some(&[AlvoRef::Face(primeira[0])]))
         .expect("prepara a primeira caixa");
-    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo)
+    s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, None)
         .expect("vira chapa");
     assert!(
         s.projeto().modelos_livres().obter(id).is_some(),

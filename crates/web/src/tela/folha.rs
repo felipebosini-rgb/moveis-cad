@@ -21,6 +21,7 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 use super::Ctx;
 use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
 use super::barra;
+use super::celular;
 use super::painel::{Acao as AcaoDoPainel, Painel, Quando, painel_view};
 use crate::croqui_tela::{
     self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, Quadro, Tela, Tipo,
@@ -97,6 +98,20 @@ struct Trabalho {
     /// Quando a próxima medida abriu sozinha (ms, `js_sys::Date::now`), ou `None` se a pessoa a abriu. Um "Aplicar"
     /// logo depois não vale (ver `ct::aplicar_cedo_demais`).
     aberta_sozinha: Rc<Cell<Option<f64>>>,
+}
+
+/// A medida digitada no painel (um campo mexido) segura o Salvar, o Desfazer e o Refazer do celular (ver
+/// `cabecalho.rs`): o sinal segue o painel e só grava quando muda. Ao sair da folha, zera (o painel some com ela).
+fn medida_digitada_no_sinal(s: abas::CroquiSinais, painel: RwSignal<Option<Painel>>) {
+    Effect::new(move |_| {
+        let digitado = painel.with(|p| p.as_ref().is_some_and(Painel::tem_digitado));
+        if s.medida_digitada.get_untracked() != digitado {
+            s.medida_digitada.set(digitado);
+        }
+    });
+    on_cleanup(move || {
+        let _ = s.medida_digitada.try_set(false);
+    });
 }
 
 /// A tela do croqui da aba `id`.
@@ -244,6 +259,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         });
     });
 
+    medida_digitada_no_sinal(s, painel);
+
     // O destaque das medidas corrigidas só vale na revisão em que a correção saiu. Outra revisão (desfazer,
     // recuperação, outra janela) o limpa.
     Effect::new(move |_| {
@@ -259,7 +276,9 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             let aberto = t.painel.with_untracked(|p| match p {
                 Some(Painel::Medida { pergunta, .. }) => pergunta.is_none(),
                 Some(Painel::Abertura { .. }) => true,
-                Some(Painel::Apagar { .. } | Painel::Parede { .. } | Painel::Ajuda) => true,
+                Some(
+                    Painel::Apagar { .. } | Painel::Parede { .. } | Painel::Ajuda | Painel::Mais,
+                ) => true,
                 _ => false,
             });
             if !aberto {
@@ -283,7 +302,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             // A ajuda só responde a Esc (que a fecha): Enter e os dígitos são de um painel com campo.
             let ajuda = t
                 .painel
-                .with_untracked(|p| matches!(p, Some(Painel::Ajuda)));
+                .with_untracked(|p| matches!(p, Some(Painel::Ajuda | Painel::Mais)));
             if ajuda && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
                 return;
             }
@@ -582,6 +601,10 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                 {move || {
                     let quando = quando.get_value();
                     painel.get().map(|aberto| {
+                        // O "Mais" precisa de `ctx` e do id: a folha o desenha aqui, não a `painel_view`.
+                        if matches!(aberto, Painel::Mais) {
+                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value());
+                        }
                         painel_view(
                             aberto,
                             Rc::clone(&quando),
@@ -784,7 +807,7 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
         Ferramenta::Apagar => {
             let aviso = ferramenta
                 .aviso_fora_da_parede()
-                .unwrap_or("Toque na parede ou na abertura que quer apagar.");
+                .unwrap_or(barra::FRASE_DO_APAGAR);
             abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
             return;
         }
@@ -1824,6 +1847,32 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }
         // As ações do painel da peça e do móvel (M3b-2) não fazem nada na folha.
         AcaoDoPainel::VerMovel | AcaoDoPainel::VerPeca(_) => {}
+        AcaoDoPainel::AbrirMais => {
+            zerar_rolagem(t);
+            t.posicao.set(ct::PosicaoDoPainel {
+                esquerda: false,
+                em_cima: false,
+            });
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::Mais)) {
+                    None
+                } else {
+                    Some(Painel::Mais)
+                };
+            });
+        }
+        AcaoDoPainel::Ajustar => {
+            ajustar(t.ctx, t.id, t.s, t.tela.get_untracked(), t.provisorio);
+            t.painel.set(None);
+        }
+        AcaoDoPainel::AlternarDedo => {
+            t.s.dedo.update(|ligado| *ligado = !*ligado);
+            t.s.dedo_manual.set(true);
+        }
+        AcaoDoPainel::Exportar => {
+            abas::exportar_id(t.ctx, t.id);
+            t.painel.set(None);
+        }
         AcaoDoPainel::AbrirAjuda => {
             zerar_rolagem(t);
             t.posicao.set(ct::PosicaoDoPainel {

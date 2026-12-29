@@ -646,7 +646,7 @@
         .grade-de-tipos .escolha { font-size: 15px; padding: 0 6px; line-height: 1.15; }
         .painel-rotulo + .grade-de-tipos { margin-top: -4px; }
         /* Celular (até 600 px; iPhone em retrato, 375 e 402 px). O painel é preso à janela (`fixed`), e não à folha: a
-           folha começa a 356 px do alto da página, e no iPhone o pé dela (e do painel) ficava abaixo da janela, com o
+           folha começava mais abaixo na página, e no iPhone o pé dela (e do painel) ficava abaixo da janela, com o
            teclado cortado. Com o painel preso, a página ganha uma sobra abaixo da folha para rolar até o desenho aparecer
            por cima dele; a folha continua do mesmo tamanho. O rodapé do painel cabe
            numa linha, os rótulos dos campos cabem numa linha e o teclado inteiro fica no miolo. As teclas continuam com
@@ -659,11 +659,16 @@
                 z-index: 5;
             }
             /* Sobra invisível abaixo da folha, só para a página rolar até o desenho aparecer por cima do painel. É
-               `absolute`: aumenta a rolagem e não muda o tamanho da folha. 500 px é a altura mínima da folha. */
+               `absolute`: aumenta a rolagem e não muda o tamanho da folha. Na vista da parede a folha fica 500 px acima
+               do fim da janela (como na `main`). No croqui do celular (etapa 2g), a folha tem 200 px no mínimo e a barra
+               fica à esquerda dela: a regra mais específica abaixo usa 300 px. A folha da tela de abas não usa esta conta. */
             .folha-caixa:has(> .painel-croqui)::after {
                 content: ""; position: absolute; top: 100%; left: 0; width: 1px;
                 height: max(0px, calc(100vh - 500px)); height: max(0px, calc(100dvh - 500px));
                 pointer-events: none;
+            }
+            .croqui-secao:not(.vista-parede) > .folha-caixa:has(> .painel-croqui)::after {
+                height: max(0px, calc(100vh - 300px)); height: max(0px, calc(100dvh - 300px));
             }
             .painel-croqui .painel-acoes { gap: 6px; }
             .painel-croqui .painel-acoes .botao { padding: 0 10px; font-size: 16px; }
@@ -689,6 +694,80 @@
             font-weight: 600;
             text-align: center;
             border-top: 1px solid var(--borda);
+        }
+        /* Os ícones da barra (tela/icones.rs): o traço e a cor vêm daqui, em qualquer tela. */
+        .icone { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+        .icone-mais { stroke-width: 4; }
+        /* Celular com um projeto na frente (tela/celular.rs e tela/cabecalho.rs): o cabeçalho é uma linha de 52 px,
+           e o rodapé fica logo abaixo do cabeçalho e da lista, em vez de fixo embaixo. Sem essas classes, nada muda. */
+        body.celular.com-projeto .barra-celular { height: 52px; padding: 0 8px; gap: 4px; flex-wrap: nowrap; justify-content: flex-start; }
+        body.celular.com-projeto .botao-icone { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--azul); cursor: pointer; }
+        body.celular.com-projeto .nome-do-projeto { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 4px; padding: 0 4px; border: 0; background: transparent; color: var(--azul); font: inherit; font-size: 17px; font-weight: 700; text-align: left; cursor: pointer; }
+        body.celular.com-projeto .nome-do-projeto .projeto-aberto-nome-texto { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        body.celular.com-projeto .nome-do-projeto .projeto-aberto-pendente, body.celular.com-projeto .nome-do-projeto .icone { flex: none; }
+        body.celular.com-projeto .botao-salvar { flex: none; padding: 0 12px; }
+        body.celular.com-projeto .lista-de-abertos { display: flex; flex-direction: column; gap: 8px; padding: 8px; background: #fff; box-shadow: 0 1px 4px rgba(21, 67, 77, 0.18); }
+        body.celular.com-projeto .lista-de-abertos .projetos-abertos { display: flex; flex-direction: column; gap: 8px; overflow-x: hidden; }
+        body.celular.com-projeto .lista-de-abertos .projeto-aberto { width: 100%; }
+        body.celular.com-projeto .lista-de-abertos .projeto-aberto-nome { flex: 1; min-width: 0; max-width: none; }
+        body.celular.com-projeto .lista-de-abertos .projeto-aberto-fechar { flex: none; min-width: 44px; min-height: 44px; }
+        body.celular.com-projeto .rodape { position: static; order: 1; padding: 3px 8px; font-size: 13px; border-top: 0; }
+        body.celular.com-projeto .corpo { order: 2; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); gap: 8px; }
+        body.celular.com-projeto .abas .aba { min-height: 44px; font-size: 16px; }
+        /* Croqui do celular (etapa 2c): o desenho em cima e a barra de baixo, petróleo, com as seis colunas. */
+        body.celular.com-projeto .croqui-secao:not(.vista-parede) { display: flex; flex-direction: column; gap: 6px; }
+        body.celular.com-projeto .croqui-secao:not(.vista-parede) .folha-caixa { min-height: 240px; flex: 1 1 auto; }
+        body.celular.com-projeto .croqui-barra.barra-de-baixo { position: relative; order: 1; flex-direction: column; align-items: stretch; gap: 6px; }
+        body.celular.com-projeto .nivel-no-desenho { position: absolute; right: 8px; bottom: 100%; margin-bottom: 14px; }
+        body.celular.com-projeto .opcoes-da-ferramenta { height: 48px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; text-align: center; font-size: 15px; overflow: hidden; }
+        body.celular.com-projeto .frase-da-ferramenta { margin: 0; }
+        body.celular.com-projeto .ferramentas-de-baixo { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 4px; border-radius: 16px; background: var(--azul); }
+        body.celular.com-projeto .ferramentas-de-baixo .ferramentas { display: contents; }
+        body.celular.com-projeto .ferramentas-de-baixo button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 52px; padding: 0 2px; border: 0; border-radius: 12px; background: transparent; color: #fff; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
+        body.celular.com-projeto .ferramentas-de-baixo button[aria-checked="true"], body.celular.com-projeto .ferramentas-de-baixo .botao-mais[aria-expanded="true"] { background: var(--ouro); color: var(--azul); }
+        body.celular.com-projeto .painel-mais { display: flex; flex-direction: column; gap: 8px; }
+        body.celular.com-projeto .renomear-do-mais { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+        body.celular.com-projeto .renomear-do-mais .rotulo-campo { width: 100%; flex: none; }
+        body.celular.com-projeto .botao-do-mais { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 48px; text-align: left; }
+        /* O "Mais" começa abaixo do cabeçalho (52 px): Voltar, o nome e o Salvar continuam ao alcance com ele aberto. */
+        body.celular.com-projeto .painel-croqui:has(.painel-mais) { max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+        /* Celular deitado: o desenho é baixo, então o painel é preso à janela, de alto a baixo, do lado oposto ao item. */
+        /* Celular (etapa 2g): o que cai por cima do painel preso (z-index 5) fica por cima dele. */
+        body.celular.com-projeto .lista-de-abertos, body.celular.com-projeto .confirmar-fechar, body.celular.com-projeto .erro-forte { position: relative; z-index: 6; }
+        /* Celular (etapa 2i): o aviso da folha ("Confirme ou cancele a medida antes de salvar.") fica por cima do painel
+           preso (5), também quando o painel está à esquerda e cobre o canto de cima da folha. */
+        body.celular.com-projeto .croqui-secao:not(.vista-parede) .faixas-folha { z-index: 6; }
+        @media (min-width: 601px) {
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui { position: fixed; top: 8px; bottom: auto; right: calc(8px + env(safe-area-inset-right)); left: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); z-index: 5; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui.painel-esquerda { left: calc(8px + env(safe-area-inset-left)); right: auto; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui:has(.painel-mais) { top: calc(60px + env(safe-area-inset-top)); max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top)); }
+            /* O teclado fica ao lado dos textos: embaixo deles, os dígitos de 7 a 0 só apareciam rolando o painel. */
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada:has(> .teclado-medida) { display: grid; grid-template-columns: minmax(0, 1fr) 204px; grid-template-rows: repeat(5, auto) 1fr; column-gap: 12px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > * { grid-column: 1; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > .teclado-medida { grid-column: 2; grid-row: 1 / span 6; gap: 6px; align-self: start; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada:has(> .teclado-medida) .numero-do-painel { font-size: 21px; white-space: nowrap; }
+            /* Com o painel à esquerda (448 px), o aviso fica no espaço livre à direita dele, sem tapar as teclas. */
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .folha-caixa:has(> .painel-esquerda) > .faixas-folha { left: auto; right: 8px; max-width: calc(100vw - 472px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
+            /* Celular deitado (etapa 2g): as ferramentas à vista, sem rolar. As abas sobem para dentro do cabeçalho; a
+               barra de baixo fica à esquerda do desenho, em duas colunas; o desenho ocupa o que sobra. */
+            body.celular.com-projeto .abas { position: absolute; top: calc(4px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 280px; z-index: 1; }
+            body.celular.com-projeto .nome-do-projeto { max-width: calc(50vw - 200px - env(safe-area-inset-left)); }
+            body.celular.com-projeto .nome-do-projeto + * { margin-left: auto; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) { flex-direction: row; position: relative; gap: 8px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo { order: -1; position: static; flex: none; width: 148px; justify-content: flex-start; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo { order: -1; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .opcoes-da-ferramenta { height: auto; overflow: visible; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .opcoes-da-ferramenta > .botao-medida { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 14px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .botao-medida .medida-valor { font-size: 14px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .folha-caixa { flex: 1 1 auto; min-height: 200px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .nivel-no-desenho { right: 8px; bottom: 8px; margin-bottom: 0; }
+            /* Celular deitado com 350 px de altura (874 x 350, com as barras do Safari): sem rolar, a coluna de ferramentas
+               e o "Corrigir medida" cabem na janela. Botões da barra com 48 px; o painel com teclado tem 8 px por dentro e
+               vãos de 4 px (as teclas continuam com 44 px ou mais; a letra não muda). */
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo button { min-height: 48px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui:has(.teclado-medida) { padding: 8px; gap: 4px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > .teclado-medida { gap: 4px; }
         }
     </style>
 </head>

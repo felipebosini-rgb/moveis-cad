@@ -20,6 +20,7 @@ use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
+use super::icones::{Icone, icone};
 use crate::croqui_tela::{
     self as ct, AVISO_DA_TRAVA_QUE_NAO_CASA, CampoDeValor, Ferramenta, PosicaoDoPainel,
     TeclaDoValor,
@@ -76,6 +77,8 @@ pub(super) enum Painel {
     AlturaNova,
     /// "Como desenhar": os quatro gestos da caneta, com o desenho de cada um.
     Ajuda,
+    /// O painel "Mais" do celular (`celular::painel_mais`): a folha o desenha, porque precisa de `ctx` e do id.
+    Mais,
 }
 
 impl Painel {
@@ -86,7 +89,17 @@ impl Painel {
             | Painel::Abertura { rev, .. }
             | Painel::Parede { rev, .. }
             | Painel::Apagar { rev, .. } => Some(*rev),
-            Painel::EspessuraNova | Painel::AlturaNova | Painel::Ajuda => None,
+            Painel::EspessuraNova | Painel::AlturaNova | Painel::Ajuda | Painel::Mais => None,
+        }
+    }
+
+    /// Se a pessoa mexeu num campo de medida ou de abertura (digitou ou apagou): o recém-aberto não conta. Segura o
+    /// "Salvar", o "Desfazer" e o "Refazer" do celular (ver `cabecalho.rs` e `CroquiSinais::medida_digitada`).
+    pub(super) fn tem_digitado(&self) -> bool {
+        match self {
+            Painel::Medida { campo, .. } => campo_mexido(campo),
+            Painel::Abertura { campos, .. } => campos.iter().any(campo_mexido),
+            _ => false,
         }
     }
 
@@ -104,6 +117,12 @@ impl Painel {
             _ => None,
         }
     }
+}
+
+/// Um campo que a pessoa mexeu (digitou ou apagou). O `primeiro` do campo vale até a primeira tecla; um campo
+/// vazio foi apagado (o recém-aberto tem o valor atual).
+fn campo_mexido(campo: &CampoDeValor) -> bool {
+    campo.texto().is_empty() || !campo.aparencia().1
 }
 
 /// O que a pessoa tocou num painel.
@@ -159,6 +178,14 @@ pub(super) enum Acao {
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
     AbrirAjuda,
+    /// Abre ou fecha o painel "Mais" (o botão "Mais" da barra do celular).
+    AbrirMais,
+    /// "Ajustar" do painel "Mais": enquadra a folha e fecha o painel.
+    Ajustar,
+    /// "Desenhar com o dedo" do painel "Mais": liga ou desliga, sem fechar.
+    AlternarDedo,
+    /// "Exportar" do painel "Mais": exporta o projeto e fecha o painel.
+    Exportar,
     /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
     MarcarTipo(TipoDePonto),
     /// Um tipo escolhido na grade do "Móvel novo" da vista da parede: troca o tipo da prévia (M3a-1).
@@ -326,6 +353,8 @@ pub(super) fn painel_view(
                 acoes,
             )
         }
+        // O "Mais" é desenhado pela folha (precisa de `ctx` e do id, ver `celular::painel_mais`): aqui não há nada.
+        Painel::Mais => "".into_any(),
         Painel::Ajuda => {
             let (conteudo, acoes) = ajuda_partes(&quando);
             moldura(
@@ -724,10 +753,23 @@ fn altura_partes(quando: &Quando, altura: Option<f64>) -> (AnyView, AnyView) {
     (conteudo, acoes)
 }
 
-/// A ferramenta da barra (um botão ligado por vez, `role="radiogroup"`).
+/// O ícone de cada ferramenta da barra do celular.
+fn icone_da_ferramenta(f: Ferramenta) -> Icone {
+    match f {
+        Ferramenta::Parede => Icone::Parede,
+        Ferramenta::Porta => Icone::Porta,
+        Ferramenta::Janela => Icone::Janela,
+        Ferramenta::Vao => Icone::Vao,
+        Ferramenta::Apagar => Icone::Apagar,
+    }
+}
+
+/// A ferramenta da barra (um botão ligado por vez, `role="radiogroup"`). `com_icone`: o ícone antes do texto (a barra
+/// do celular); a barra de sempre passa `false`.
 pub(super) fn barra_de_ferramentas(
     ferramenta: RwSignal<Ferramenta>,
     escolher: Rc<dyn Fn(Ferramenta)>,
+    com_icone: bool,
 ) -> AnyView {
     let botoes: Vec<AnyView> = Ferramenta::TODAS
         .iter()
@@ -742,6 +784,7 @@ pub(super) fn barra_de_ferramentas(
                     aria-checked=move || if ferramenta.get() == f { "true" } else { "false" }
                     on:click=move |_| escolher(f)
                 >
+                    {com_icone.then(|| icone(icone_da_ferramenta(f)))}
                     {f.rotulo()}
                 </button>
             }
@@ -805,6 +848,28 @@ mod testes {
         assert_eq!(campo.aparencia(), ("4", false));
         campo.tecla(crate::croqui_tela::TeclaDoValor::Limpar);
         assert_eq!(campo.aparencia(), ("–", true));
+    }
+
+    #[test]
+    fn tem_digitado_so_depois_de_mexer_no_campo() {
+        let aberta = || Painel::Abertura {
+            rev: 1,
+            id: Id::<Abertura>::novo(),
+            tipo: TipoAbertura::Porta,
+            campos: vec![crate::croqui_tela::CampoDeValor::com_valor(900.0)],
+            ativo: 0,
+            erro: None,
+            a_conferir: false,
+        };
+        let mut painel = aberta();
+        assert!(!painel.tem_digitado());
+        let campo = painel.campo_ativo_mut().expect("campo");
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Digito(3));
+        assert!(painel.tem_digitado());
+        let mut so_apagou = aberta();
+        let campo = so_apagou.campo_ativo_mut().expect("campo");
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Apagar);
+        assert!(so_apagou.tem_digitado());
     }
 
     #[test]

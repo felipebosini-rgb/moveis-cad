@@ -74,9 +74,9 @@ const MSG_SOLTA: &str =
     "Parede solta: as medidas até as pontas vão pelo eixo da parede, não pela face.";
 /// O painel pede a confirmação da medida digitada antes de um toque na parede, no contador ou em "Marcar ponto"
 /// (decisão 12). Com painel aberto, a frase fica nele; sem painel, a faixa é que a mostra.
-const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
+pub(super) const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
 /// O painel diz por que "Salvar" não salva com medida digitada (decisão 11).
-const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
+pub(super) const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
 
 /// Se `texto` começa com uma das medidas da abertura (`MSG_ESTIMADA` ou `MSG_SOLTA`). Quando a medida deixa de ser
 /// estimada ou solta, a faixa tira esse aviso (ver o efeito da face).

@@ -595,8 +595,23 @@ fn sala_em_andares(ambiente_no: Andar, paredes: &[Andar]) -> Sessao {
 
 /// Uma sala em L (eixos): a parede de baixo (y = 0) sai, e o canto reentrante é (2000, 1500).
 fn sala_em_l() -> Sessao {
+    sala_com_eixos(vec![
+        ((0.0, 0.0), (4000.0, 0.0), Fase::Demolir),
+        ((4000.0, 0.0), (4000.0, 1500.0), Fase::Existente),
+        ((4000.0, 1500.0), (2000.0, 1500.0), Fase::Existente),
+        ((2000.0, 1500.0), (2000.0, 4000.0), Fase::Existente),
+        ((2000.0, 4000.0), (0.0, 4000.0), Fase::Existente),
+        ((0.0, 4000.0), (0.0, 0.0), Fase::Existente),
+    ])
+}
+
+/// Um eixo de parede: o início, o fim e a fase.
+type Eixo = ((f64, f64), (f64, f64), Fase);
+
+/// Uma sala com as paredes dadas (eixos, de 150 no `Centro`), num ambiente "Cozinha" sem nível.
+fn sala_com_eixos(eixos: Vec<Eixo>) -> Sessao {
     let mut p = Projeto::novo("Nasce");
-    p.transacao("Sala em L", |tx| {
+    p.transacao("Sala", |tx| {
         let ambiente = tx.inserir(Ambiente {
             codigo: 1,
             nome: "Cozinha".into(),
@@ -605,14 +620,6 @@ fn sala_em_l() -> Sessao {
             nivel: None,
             etiquetas: vec![],
         });
-        let eixos = [
-            ((0.0, 0.0), (4000.0, 0.0), Fase::Demolir),
-            ((4000.0, 0.0), (4000.0, 1500.0), Fase::Existente),
-            ((4000.0, 1500.0), (2000.0, 1500.0), Fase::Existente),
-            ((2000.0, 1500.0), (2000.0, 4000.0), Fase::Existente),
-            ((2000.0, 4000.0), (0.0, 4000.0), Fase::Existente),
-            ((0.0, 4000.0), (0.0, 0.0), Fase::Existente),
-        ];
         for (a, b, fase) in eixos {
             tx.inserir(parede(ambiente, a, b, fase));
         }
@@ -620,6 +627,34 @@ fn sala_em_l() -> Sessao {
     })
     .unwrap();
     Sessao::com_projeto(p)
+}
+
+#[test]
+fn sala_em_l_estreita_o_balcao_em_l_nasce_no_canto_da_origem_com_os_dois_trechos_no_contorno() {
+    let c = catalogo();
+    // Canto reentrante em (1200, 1200). O balcão em L de 2600 x 2600 no canto da origem tem o centro
+    // da caixa inteira em (1375, 1375), no vazio do canto; o centro de cada trecho cai na sala.
+    let mut s = sala_com_eixos(vec![
+        ((0.0, 0.0), (4000.0, 0.0), Fase::Existente),
+        ((4000.0, 0.0), (4000.0, 1200.0), Fase::Existente),
+        ((4000.0, 1200.0), (1200.0, 1200.0), Fase::Existente),
+        ((1200.0, 1200.0), (1200.0, 4000.0), Fase::Existente),
+        ((1200.0, 4000.0), (0.0, 4000.0), Fase::Existente),
+        ((0.0, 4000.0), (0.0, 0.0), Fase::Existente),
+    ]);
+    let mut p = pedido(PontoDePartida::BalcaoEmL, None);
+    p.larguras = [Medida::de_mm(2600.0), Medida::de_mm(2600.0), None];
+    let (m, _) = s.inserir_primeiro_no_canto(&p, &c, [None; 2]).unwrap();
+    let caixa = caixa_no_mundo(&s, m);
+    assert!(
+        no_canto_da_origem(caixa),
+        "fora do canto da origem: {}",
+        bbox(caixa)
+    );
+    assert!(
+        s.projeto().obter(m).unwrap().encostado_em.is_some(),
+        "encostado numa parede por dentro"
+    );
 }
 
 #[test]
@@ -667,9 +702,10 @@ fn ambiente_no_terreo_com_as_paredes_so_no_superior_fica_como_hoje() {
 }
 
 #[test]
-fn paredes_iguais_nos_dois_andares_o_encosto_e_numa_do_nivel_do_ambiente() {
+fn paredes_iguais_nos_dois_andares_com_a_sala_de_cima_300_mm_deslocada_o_encosto_e_na_do_terreo() {
     let c = catalogo();
-    // As de cima entram primeiro, nos mesmos cantos das de baixo.
+    // As de cima entram primeiro. A sala de cima está 300 mm deslocada em X (canto (300, 0)), mais perto
+    // do móvel que o canto da origem: o encosto tem de ser de parede do térreo, o nível do ambiente.
     let paredes = [
         Andar::Superior,
         Andar::Superior,

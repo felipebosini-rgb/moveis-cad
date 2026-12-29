@@ -67,21 +67,32 @@ impl Sessao {
         if eixos.is_empty() {
             return Ok(());
         }
-        // Com contorno fechado (a sala, até em L), só vale o canto cujo centro cai dentro dele. As
-        // paredes de demolir entram na conta do contorno, mas não valem como canto.
+        // Com contorno fechado (a sala, até em L), só vale o canto em que o centro de cada trecho cai
+        // dentro do mesmo contorno. O centro da caixa inteira não serve: num L ele pode cair no vazio
+        // do canto reentrante. As paredes de demolir entram na conta do contorno, mas não valem como canto.
         let contornos = detectar_contornos_de_paredes(&eixos);
         let Some(caixa) = self.caixa_do_encaixe(movel) else {
             return Ok(());
         };
-        let meio = [
-            (caixa.x.0 + caixa.x.1) / 2.0,
-            (caixa.y.0 + caixa.y.1) / 2.0,
-            0.0,
-        ];
+        let centros: Vec<[f64; 3]> = caixa
+            .trechos
+            .iter()
+            .map(|t| [(t.x.0 + t.x.1) / 2.0, (t.y.0 + t.y.1) / 2.0, 0.0])
+            .collect();
         let dentro_da_sala = |posicao: &modelo::Transformacao| {
-            let p = posicao.aplicar(meio);
-            let centro = PontoPlanta::novo(p[0], p[1]);
-            contornos.is_empty() || contornos.iter().any(|c| ponto_no_poligono(centro, c))
+            if contornos.is_empty() {
+                return true;
+            }
+            let pontos: Vec<PontoPlanta> = centros
+                .iter()
+                .map(|meio| {
+                    let p = posicao.aplicar(*meio);
+                    PontoPlanta::novo(p[0], p[1])
+                })
+                .collect();
+            contornos
+                .iter()
+                .any(|c| pontos.iter().all(|p| ponto_no_poligono(*p, c)))
         };
         let valida = |id: Id<Parede>| {
             self.projeto

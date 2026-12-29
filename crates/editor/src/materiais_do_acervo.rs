@@ -150,7 +150,8 @@ pub(crate) fn origem_de(copia: &Material) -> Option<&OrigemAcervo> {
 /// não está instalado (ou está com outra revisão), e nem por isso é outro material. Compara-se o código,
 /// a revisão, o nome, o tipo e a cor, tudo como está no material.
 pub(crate) fn mesma_copia_do_catalogo(a: &Material, b: &Material) -> bool {
-    sem_aparencia(a) == sem_aparencia(b)
+    // O código é o que mais separa cópias: confere antes de clonar as duas para comparar o resto.
+    a.codigo == b.codigo && sem_aparencia(a) == sem_aparencia(b)
 }
 
 /// A cópia sem a aparência (a textura e a `aparencia` inteira, que o projeto pode trocar) e sem os

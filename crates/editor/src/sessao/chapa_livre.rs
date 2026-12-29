@@ -330,7 +330,13 @@ impl Sessao {
             .filter_map(|c| self.projeto.obter(c.material).map(|m| m.codigo.as_str()))
             .collect();
         let mut opcoes: Vec<(bool, String, OrigemDaOpcao, String)> = Vec::new();
-        for (id, m) in self.projeto.materiais().iter().filter(|(_, m)| m.e_fita()) {
+        // Fita "a definir" não é escolha: nem a do projeto nem a do catálogo entram na lista.
+        for (id, m) in self
+            .projeto
+            .materiais()
+            .iter()
+            .filter(|(_, m)| m.e_fita() && !m.a_definir())
+        {
             opcoes.push((
                 !fita_combina(m, &codigos),
                 m.nome.to_lowercase(),
@@ -340,7 +346,7 @@ impl Sessao {
         }
         if let Some(catalogo) = catalogo {
             for m in catalogo.fitas() {
-                if copia_existente(self.projeto.materiais(), m).is_none() {
+                if !m.a_definir() && copia_existente(self.projeto.materiais(), m).is_none() {
                     opcoes.push((
                         !fita_combina(m, &codigos),
                         m.nome.to_lowercase(),

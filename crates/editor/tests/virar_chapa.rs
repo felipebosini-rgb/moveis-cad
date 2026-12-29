@@ -3,7 +3,11 @@
 //! `tests/pintar_livre.rs`.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use acervo::Acervos;
 use catalogo::CatalogoDaEmpresa;
 use editor::Sessao;
 use editor::chapa_livre::OrigemDaOpcao;
@@ -16,6 +20,7 @@ use modelo::{
     Ambiente, CODIGO_A_DEFINIR, GeometriaLivre, Id, Material, Medida, ObjetoLivre, Projeto,
     TipoMaterial, Transformacao, Veio,
 };
+use modelo::{AparenciaMaterial, OrigemAcervo};
 use modelo_livre::pintar::{Quais, Tinta, pintar};
 use modelo_livre::placa::MotivoDeFicar;
 use modelo_livre::{
@@ -1377,4 +1382,199 @@ fn chapa_do_catalogo_com_veio_corre_no_comprimento_e_sem_veio_fica_indiferente()
         conv.linhas()[0].chapa.as_ref().expect("chapa").veio,
         Veio::Indiferente
     );
+}
+
+/// Pasta temporária apagada ao sair do teste.
+struct Pasta(PathBuf);
+
+impl Drop for Pasta {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Acervo mínimo com o item `ambientcg/Carv` (cor, relevo e rugosidade; bytes quaisquer, conferidos pelo sha256).
+/// O mesmo molde de `tests/materiais_do_acervo_insercao.rs`.
+fn acervo_de_teste(nome: &str) -> (Pasta, Acervos) {
+    let raiz = std::env::temp_dir().join(format!("axiordos-virar-{}-{nome}", std::process::id()));
+    let _ = fs::remove_dir_all(&raiz);
+    fs::create_dir_all(raiz.join("materiais")).unwrap();
+    fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+    fs::write(
+        raiz.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        raiz.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let arquivos = [
+        ("materiais/Carv_cor.png", "cor", b"cor-carvalho".as_slice()),
+        ("materiais/Carv_relevo.png", "relevo", b"relevo-carvalho"),
+        (
+            "materiais/Carv_rugosidade.png",
+            "rugosidade",
+            b"rugosidade-carvalho",
+        ),
+    ];
+    let mut registros = Vec::new();
+    for (caminho, papel, bytes) in arquivos {
+        fs::write(raiz.join(caminho), bytes).unwrap();
+        registros.push(serde_json::json!({
+            "caminho": caminho,
+            "papel": papel,
+            "sha256": acervo::sha256_hex(bytes),
+            "bytes": bytes.len(),
+        }));
+    }
+    let manifesto = serde_json::json!({
+        "formato": 1,
+        "versao": "acervo-v1",
+        "itens": [{
+            "id": "ambientcg/Carv",
+            "revisao": 1,
+            "nome": "Carvalho de teste",
+            "categoria": "madeira",
+            "fonte": "ambientCG",
+            "url": "https://ambientcg.com/view?id=Carv",
+            "autor": "ambientCG",
+            "licenca": "CC0-1.0",
+            "obtido_em": "2026-12-05",
+            "arquivos": registros,
+            "tamanho_mm": [2750.0, 1850.0],
+            "alterado": "sem alteração"
+        }]
+    });
+    fs::write(
+        raiz.join("acervo.json"),
+        serde_json::to_vec(&manifesto).unwrap(),
+    )
+    .unwrap();
+    let acervo = Acervos::abrir_um(&raiz).expect("abre o acervo de teste");
+    (Pasta(raiz), acervo)
+}
+
+/// Chapa de 18 mm, sem veio, com origem no acervo `ambientcg/Carv` (nome e código = `codigo`).
+fn chapa_do_acervo(codigo: &str) -> Material {
+    Material {
+        aparencia: Some(AparenciaMaterial {
+            acervo: Some(OrigemAcervo {
+                id: "ambientcg/Carv".into(),
+                revisao: 1,
+                licenca: "CC0-1.0".into(),
+            }),
+            tamanho_mm: Some([2750.0, 1850.0]),
+            ..AparenciaMaterial::default()
+        }),
+        ..chapa(codigo, Medida::de_decimos(180), false)
+    }
+}
+
+#[test]
+fn virar_com_copia_do_acervo_leva_textura_e_recursos_e_um_desfazer_tira_tudo() {
+    let (_pasta, acervo) = acervo_de_teste("virar-com-acervo");
+    let cat = catalogo_de_teste(vec![chapa_do_acervo("Cat18")]);
+    let (p, _) = projeto_com(vec![]);
+    let m = caixa(600.0, 400.0, 18.0);
+    let (mut s, id) = sessao_do_objeto(p.clone(), &m, Transformacao::identidade());
+    s.definir_acervo(Some(Arc::new(acervo)));
+    let materiais_antes = s.projeto().materiais().iter().count();
+    let recursos_antes = s.projeto().recursos().len();
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert!(conv.trocar_material(&p, Some(&cat), 0, Some(&do_catalogo("Cat18"))));
+
+    let r = s
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo, Some(&cat))
+        .expect("vira");
+    assert!(
+        r.avisos.is_empty(),
+        "com acervo instalado: sem aviso: {:?}",
+        r.avisos
+    );
+    let gravada = s.projeto().obter(r.chapas[0]).expect("chapa").clone();
+    let mat = s
+        .projeto()
+        .materiais()
+        .obter(gravada.material)
+        .expect("material");
+    assert!(mat.textura.is_some(), "a cópia leva a textura do acervo");
+    assert_eq!(
+        s.projeto().recursos().len(),
+        recursos_antes + 3,
+        "cor, relevo e rugosidade entram no projeto"
+    );
+    assert_eq!(
+        s.imagens_dos_materiais().len(),
+        3,
+        "os bytes vão para o arquivo"
+    );
+
+    assert_eq!(s.desfazer().as_deref(), Some("Virar chapa"), "um passo só");
+    assert_eq!(
+        s.projeto().materiais().iter().count(),
+        materiais_antes,
+        "desfazer tira a cópia"
+    );
+    assert_eq!(
+        s.projeto().recursos().len(),
+        recursos_antes,
+        "desfazer tira os recursos"
+    );
+    assert!(
+        s.projeto().obter(r.chapas[0]).is_none(),
+        "desfazer tira a chapa"
+    );
+}
+
+#[test]
+fn virar_sem_acervo_com_peca_provisoria_junto_mostra_o_aviso_na_mensagem() {
+    let cat = catalogo_de_teste(vec![chapa_do_acervo("Cat18")]);
+    let (p, _) = projeto_com(vec![]);
+    let mut m = ModeloLivre::novo();
+    caixa_solta_em(&mut m, 0.0);
+    caixa_solta_em(&mut m, 1000.0);
+    let (mut s, id) = sessao_do_objeto(p.clone(), &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert_eq!(conv.linhas().len(), 2, "duas peças no desenho");
+    assert!(conv.trocar_material(&p, Some(&cat), 0, Some(&do_catalogo("Cat18"))));
+    assert_eq!(conv.provisorias(), 1, "a outra peça segue provisória");
+
+    let r = s
+        .virar_chapa(&conv, DestinoDaConversao::MovelNovo, Some(&cat))
+        .expect("vira");
+    assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
+    assert_eq!(
+        s.mensagem(),
+        "2 peças viraram chapa. 1 com material a definir: escolha o material antes do corte. \
+         Cat18: o acervo não está instalado; a cópia vai sem imagens."
+    );
+}
+
+#[test]
+fn catalogo_com_nome_trocado_desde_a_conferencia_recusa_sem_gravar_nada() {
+    let cat = catalogo_de_teste(vec![chapa("Cat18", Medida::de_decimos(180), false)]);
+    let (p, _) = projeto_com(vec![]);
+    let m = caixa(600.0, 400.0, 18.0);
+    let (mut s, id) = sessao_do_objeto(p.clone(), &m, Transformacao::identidade());
+    let mut conv = s.preparar_virar_chapa(id, None).expect("prepara");
+    assert!(conv.trocar_material(&p, Some(&cat), 0, Some(&do_catalogo("Cat18"))));
+    let materiais_antes = s.projeto().materiais().iter().count();
+    let pode_antes = s.pode_desfazer();
+
+    let mut renomeado = chapa("Cat18", Medida::de_decimos(180), false);
+    renomeado.nome = "Cat18 nova".into();
+    let renomeado = catalogo_de_teste(vec![renomeado]);
+    assert_eq!(
+        s.virar_chapa(&conv, DestinoDaConversao::MovelNovo, Some(&renomeado)),
+        Err(ErroVirarChapa::Mudou),
+        "o nome do material mudou"
+    );
+    assert_eq!(
+        s.projeto().materiais().iter().count(),
+        materiais_antes,
+        "projeto igual"
+    );
+    assert_eq!(s.pode_desfazer(), pode_antes, "nenhum passo");
 }

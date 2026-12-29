@@ -417,9 +417,15 @@ fn chapa_com_material(
 }
 
 /// Se a cópia do catálogo `mat` ainda serve à linha `chapa` na hora de virar: serve à placa, tem a espessura que a
-/// linha guardou e tem (ou não) veio como a linha guardou. Senão, o catálogo mudou desde a conferência.
+/// linha guardou, tem (ou não) veio como a linha guardou e tem o nome que a linha guardou. Senão, o catálogo mudou
+/// desde a conferência.
 pub(crate) fn catalogo_ainda_serve(chapa: &ChapaSugerida, mat: &Material) -> bool {
-    serve_na_escolha(&chapa.placa, mat)
+    let nome_guardado = match &chapa.material {
+        MaterialDaLinha::DoCatalogo { nome, .. } => nome == &mat.nome,
+        _ => false,
+    };
+    nome_guardado
+        && serve_na_escolha(&chapa.placa, mat)
         && mat.espessura() == Some(chapa.espessura)
         && matches!(mat.tipo, TipoMaterial::Chapa { tem_veio: true, .. })
             == (chapa.veio != Veio::Indiferente)

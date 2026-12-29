@@ -1,6 +1,11 @@
 //! Chapa livre, sentada A (E1): as regras do painel de uma chapa de móvel sem receita. Medidas
 //! inventadas, em milímetros; a tolerância é de 0,001 mm, salvo onde o teste diz outra.
 
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use acervo::Acervos;
 use catalogo::CatalogoDaEmpresa;
 use editor::Sessao;
 use editor::chapa_livre::OrigemDaOpcao;
@@ -11,10 +16,10 @@ use editor::{ComoEntra, Importacao, PedidoDeInsercao, PontoDePartida};
 use importador::recursos::RecursosEmMemoria;
 use modelo::{
     Ambiente, Borda, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, GeometriaLivre, Id, Material,
-    Medida, Movel, Nivel, ObjetoLivre, Origem, OrigemUsinagem, Papel, Projeto, TipoMaterial,
-    Transformacao, Usinagem, Veio,
+    Medida, Movel, Nivel, ObjetoLivre, Origem, OrigemUsinagem, Papel, Ponto2, Projeto,
+    TipoMaterial, Transformacao, Usinagem, Veio,
 };
-use modelo::{ItemFerragem, RegraFuracao};
+use modelo::{AparenciaMaterial, ItemFerragem, OrigemAcervo, RegraFuracao};
 use modelo_livre::pintar::{Quais, Tinta, pintar};
 use modelo_livre::{caixa_em_mm, de_geometria, para_geometria};
 
@@ -1126,8 +1131,15 @@ fn espessura_dentro_da_folga_e_a_mesma_grava_a_do_material_sem_aviso_e_aceita_fu
 
 #[test]
 fn recorte_que_atravessa_nao_impede_a_troca_de_espessura() {
+    // Retângulo de verdade, 100 × 50 mm, no canto da peça (600 × 400 mm).
+    let contorno = vec![
+        Ponto2::novo(mm(0), mm(0)),
+        Ponto2::novo(mm(100), mm(0)),
+        Ponto2::novo(mm(100), mm(50)),
+        Ponto2::novo(mm(0), mm(50)),
+    ];
     let recorte = Usinagem::Recorte {
-        contorno: Vec::new(),
+        contorno: contorno.clone(),
         origem: OrigemUsinagem::Manual,
         fita: None,
     };
@@ -1145,9 +1157,15 @@ fn recorte_que_atravessa_nao_impede_a_troca_de_espessura() {
         .trocar_material_da_chapa_livre(mats[1])
         .expect("recorte que atravessa não recusa");
     assert_eq!(r.avisos.len(), 1);
-    assert_eq!(
-        s.projeto().obter(chapas[0]).expect("chapa").espessura,
-        mm(25)
+    let chapa = s.projeto().obter(chapas[0]).expect("chapa");
+    assert_eq!(chapa.espessura, mm(25));
+    assert!(
+        matches!(
+            chapa.usinagens.as_slice(),
+            [Usinagem::Recorte { contorno: depois, .. }] if *depois == contorno
+        ),
+        "o recorte continua com o mesmo contorno: {:?}",
+        chapa.usinagens
     );
 }
 
@@ -1462,4 +1480,172 @@ fn provisorio_citado_por_face_pintada_de_modelo_livre_fica_depois_da_troca() {
     // Nenhuma chapa usa o provisório, mas a face pintada do modelo livre usa: ele fica.
     assert!(s.projeto().obter(mats[1]).is_some());
     assert_eq!(s.projeto().materiais().iter().count(), 2);
+}
+
+/// Pasta temporária apagada ao sair do teste.
+struct Pasta(PathBuf);
+
+impl Drop for Pasta {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Acervo mínimo com o item `ambientcg/Carv` (o mesmo molde de `tests/materiais_do_acervo_insercao.rs`).
+fn acervo_de_teste(nome: &str) -> (Pasta, Acervos) {
+    let raiz = std::env::temp_dir().join(format!(
+        "axiordos-chapa-livre-{}-{nome}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&raiz);
+    fs::create_dir_all(raiz.join("materiais")).unwrap();
+    fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+    fs::write(
+        raiz.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        raiz.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let arquivos = [
+        ("materiais/Carv_cor.png", "cor", b"cor-carvalho".as_slice()),
+        ("materiais/Carv_relevo.png", "relevo", b"relevo-carvalho"),
+        (
+            "materiais/Carv_rugosidade.png",
+            "rugosidade",
+            b"rugosidade-carvalho",
+        ),
+    ];
+    let mut registros = Vec::new();
+    for (caminho, papel, bytes) in arquivos {
+        fs::write(raiz.join(caminho), bytes).unwrap();
+        registros.push(serde_json::json!({
+            "caminho": caminho,
+            "papel": papel,
+            "sha256": acervo::sha256_hex(bytes),
+            "bytes": bytes.len(),
+        }));
+    }
+    let manifesto = serde_json::json!({
+        "formato": 1,
+        "versao": "acervo-v1",
+        "itens": [{
+            "id": "ambientcg/Carv",
+            "revisao": 1,
+            "nome": "Carvalho de teste",
+            "categoria": "madeira",
+            "fonte": "ambientCG",
+            "url": "https://ambientcg.com/view?id=Carv",
+            "autor": "ambientCG",
+            "licenca": "CC0-1.0",
+            "obtido_em": "2026-12-05",
+            "arquivos": registros,
+            "tamanho_mm": [2750.0, 1850.0],
+            "alterado": "sem alteração"
+        }]
+    });
+    fs::write(
+        raiz.join("acervo.json"),
+        serde_json::to_vec(&manifesto).unwrap(),
+    )
+    .unwrap();
+    let acervo = Acervos::abrir_um(&raiz).expect("abre o acervo de teste");
+    (Pasta(raiz), acervo)
+}
+
+/// Chapa de 18 mm com origem no acervo `ambientcg/Carv` (nome e código = `codigo`).
+fn chapa_do_acervo(codigo: &str) -> Material {
+    Material {
+        aparencia: Some(AparenciaMaterial {
+            acervo: Some(OrigemAcervo {
+                id: "ambientcg/Carv".into(),
+                revisao: 1,
+                licenca: "CC0-1.0".into(),
+            }),
+            tamanho_mm: Some([2750.0, 1850.0]),
+            ..AparenciaMaterial::default()
+        }),
+        ..chapa(codigo, codigo, 18, false)
+    }
+}
+
+#[test]
+fn escolher_do_catalogo_com_acervo_recusado_por_furo_nao_deixa_recurso_nem_material() {
+    let (_pasta, acervo) = acervo_de_teste("recusa-por-furo");
+    let mut carvalho = chapa_do_acervo("CARV");
+    if let TipoMaterial::Chapa { espessura, .. } = &mut carvalho.tipo {
+        *espessura = mm(25);
+    }
+    let cat = CatalogoDaEmpresa {
+        materiais: vec![carvalho],
+        ..CatalogoDaEmpresa::default()
+    };
+    let furo = Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(50),
+        y: mm(50),
+        diametro: mm(8),
+        profundidade: mm(10),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let (mut s, _, chapas, _) = cenario(
+        vec![chapa_mat("Branco 18", "BR18", 18, false)],
+        vec![Peca {
+            usinagens: vec![furo],
+            ..peca("Lateral", 0, 18, Veio::Indiferente)
+        }],
+    );
+    s.definir_acervo(Some(Arc::new(acervo)));
+    let materiais_antes = s.projeto().materiais().iter().count();
+    let recursos_antes = s.projeto().recursos().len();
+    let origem = OrigemDaOpcao::Catalogo("CARV".into());
+    assert!(
+        s.escolher_material_da_chapa_livre(&origem, Some(&cat))
+            .is_err()
+    );
+    assert_eq!(
+        s.projeto().materiais().iter().count(),
+        materiais_antes,
+        "a cópia não fica"
+    );
+    assert_eq!(
+        s.projeto().recursos().len(),
+        recursos_antes,
+        "os recursos do acervo não ficam"
+    );
+    // As imagens em memória não encolhem (ver `imagens_dos_materiais`): o que conta é o projeto não ganhar
+    // recurso nem material.
+    assert_eq!(codigo_do_material_da_chapa(&s, chapas[0]), "BR18");
+}
+
+#[test]
+fn fita_a_definir_nao_entra_nas_opcoes_do_projeto_nem_do_catalogo() {
+    let cat = CatalogoDaEmpresa {
+        materiais: vec![fita_com(
+            "Fita a definir do catálogo",
+            CODIGO_A_DEFINIR_DESENHO,
+            None,
+        )],
+        ..CatalogoDaEmpresa::default()
+    };
+    let (s, _, _, _) = cenario(
+        vec![
+            chapa_mat("Branco 18", "BR18", 18, false),
+            fita_com("Fita branca", "FB", Some("BR18")),
+            fita_com("Fita a definir", CODIGO_A_DEFINIR_DESENHO, None),
+        ],
+        vec![peca("Lateral", 0, 18, Veio::Indiferente)],
+    );
+    let painel = s.chapa_livre_do_painel(Some(&cat)).expect("painel");
+    let nomes: Vec<&str> = painel
+        .opcoes_de_fita
+        .iter()
+        .map(|(_, n)| n.as_str())
+        .collect();
+    assert_eq!(nomes, vec!["Fita branca"], "só a fita de verdade é opção");
 }

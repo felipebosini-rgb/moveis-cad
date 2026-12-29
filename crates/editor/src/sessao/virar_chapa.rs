@@ -306,19 +306,7 @@ impl Sessao {
         self.atualizar_malhas_livres();
         self.selecao.selecionar_so(Item::Movel(movel));
 
-        let n = marcadas.len();
-        let mut mensagem = if n == 1 {
-            "1 peça virou chapa.".to_string()
-        } else {
-            format!("{n} peças viraram chapa.")
-        };
-        let k = conversao.provisorias();
-        if k > 0 {
-            mensagem.push_str(&format!(
-                " {k} com material a definir: escolha o material antes do corte."
-            ));
-        }
-        self.mensagem = mensagem;
+        self.mensagem = mensagem_da_conversao(marcadas.len(), conversao.provisorias(), &avisos);
         Ok(ResultadoDaConversao {
             movel,
             chapas,
@@ -331,6 +319,26 @@ impl Sessao {
 /// A frase de recusa do núcleo, com " Nada foi alterado." no fim.
 fn recusa(frase: &str) -> ErroVirarChapa {
     ErroVirarChapa::Recusado(format!("{frase} Nada foi alterado."))
+}
+
+/// A mensagem do passo "Virar chapa": quantas peças viraram, quantas ficaram com material a definir e, no fim, os
+/// avisos do acervo (um espaço antes de cada um), para não sumirem da tela.
+fn mensagem_da_conversao(n: usize, k: usize, avisos: &[String]) -> String {
+    let mut mensagem = if n == 1 {
+        "1 peça virou chapa.".to_string()
+    } else {
+        format!("{n} peças viraram chapa.")
+    };
+    if k > 0 {
+        mensagem.push_str(&format!(
+            " {k} com material a definir: escolha o material antes do corte."
+        ));
+    }
+    for aviso in avisos {
+        mensagem.push(' ');
+        mensagem.push_str(aviso);
+    }
+    mensagem
 }
 
 /// Tira `alvos` de `m`, do jeito da gravação. As curvas das arestas alvo saem antes: `apagar` estende cada aresta à

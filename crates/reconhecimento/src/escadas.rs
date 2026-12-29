@@ -63,6 +63,89 @@ fn dist(a: PontoPlanta, b: PontoPlanta) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
+/// Candidatos de degrau com ângulo a até 1 grau de `ang_i`, pela volta em 180° também. Os três
+/// trechos não se sobrepõem. A conferência exata (`diff_angulo_graus`) continua em
+/// `DegrausParalelos::montar`.
+fn candidatos_na_faixa(
+    candidatos: &[(usize, f64, f64)],
+    ang_i: f64,
+) -> impl Iterator<Item = &(usize, f64, f64)> {
+    let antes = candidatos.partition_point(|c| c.1 <= ang_i - 179.0);
+    let ini_meio = candidatos.partition_point(|c| c.1 < ang_i - 1.0);
+    let fim_meio = candidatos.partition_point(|c| c.1 <= ang_i + 1.0);
+    let depois = candidatos.partition_point(|c| c.1 < ang_i + 179.0);
+    candidatos[..antes]
+        .iter()
+        .chain(candidatos[ini_meio..fim_meio].iter())
+        .chain(candidatos[depois..].iter())
+}
+
+/// Degraus paralelos a um ângulo de referência: `(proj_u, proj_v, j, comp_j)` de cada candidato
+/// com ângulo a até `TOL_ANGULO_GRAUS`, ordenados por `proj_u` e depois por `j`. `proj_u` e
+/// `proj_v` são medidos na direção do ângulo de referência. Não depende de `usados`: quem usa
+/// confere isso item a item.
+struct DegrausParalelos {
+    angulo_bits: u64,
+    itens: Vec<(f64, f64, usize, f64)>,
+}
+
+impl DegrausParalelos {
+    fn montar(
+        segmentos: &[SegmentoExtraido],
+        candidatos: &[(usize, f64, f64)],
+        ang_i: f64,
+    ) -> Self {
+        let rad = ang_i.to_radians();
+        let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
+        let v = (-rad.sin(), rad.cos()); // direção perpendicular (ao longo do lance)
+        let mut itens: Vec<(f64, f64, usize, f64)> = Vec::new();
+        for &(j, ang_j, comp_j) in candidatos_na_faixa(candidatos, ang_i) {
+            if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
+                continue;
+            }
+            let mj = ponto_medio(&segmentos[j]);
+            let proj_u_j = mj.x * u.0 + mj.y * u.1;
+            let proj_v_j = mj.x * v.0 + mj.y * v.1;
+            itens.push((proj_u_j, proj_v_j, j, comp_j));
+        }
+        itens.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        Self {
+            angulo_bits: ang_i.to_bits(),
+            itens,
+        }
+    }
+}
+
+/// Grupo do degrau `i`, na ordem de `itens`: `(j, proj_v_j, comp_j)` dos candidatos não usados,
+/// com comprimento a até `TOL_COMP_MM` de `comp_i` e `proj_u` a até 30 mm de `proj_u_i`. Medida
+/// não finita não entra: NaN não passa por `<= 30.0`, como antes.
+fn grupo_de_degraus(
+    itens: &[(f64, f64, usize, f64)],
+    usados: &[bool],
+    proj_u_i: f64,
+    comp_i: f64,
+) -> Vec<(usize, f64, f64)> {
+    let mut grupo = Vec::new();
+    if !proj_u_i.is_finite() {
+        return grupo;
+    }
+    // Folga de 1 mm além dos 30 mm: a conferência exata é a de baixo.
+    let ini = itens.partition_point(|it| it.0.total_cmp(&(proj_u_i - 31.0)).is_lt());
+    let fim = itens.partition_point(|it| it.0.total_cmp(&(proj_u_i + 31.0)).is_le());
+    for &(proj_u_j, proj_v_j, j, comp_j) in &itens[ini..fim] {
+        if usados[j] {
+            continue;
+        }
+        if (comp_i - comp_j).abs() > TOL_COMP_MM {
+            continue;
+        }
+        if (proj_u_j - proj_u_i).abs() <= 30.0 {
+            grupo.push((j, proj_v_j, comp_j));
+        }
+    }
+    grupo
+}
+
 fn tem_pista_de_escada(
     preparado: &DesenhoPreparado,
     lance: &LanceDetectado,
@@ -245,6 +328,8 @@ pub fn reconhecer_escadas(
     });
 
     let mut lances: Vec<LanceDetectado> = Vec::new();
+    // Os candidatos vêm ordenados por ângulo: a lista de paralelos só é refeita quando ele muda.
+    let mut paralelos: Option<DegrausParalelos> = None;
 
     for &(i, ang_i, comp_i) in &candidatos {
         if usados[i] {
@@ -252,30 +337,17 @@ pub fn reconhecer_escadas(
         }
         let rad = ang_i.to_radians();
         let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
-        let v = (-rad.sin(), rad.cos()); // direção perpendicular (ao longo do lance)
 
         let mi = ponto_medio(&preparado.segmentos[i]);
         let proj_u_i = mi.x * u.0 + mi.y * u.1;
 
-        // Reúne todos os segmentos paralelos, de mesmo comprimento e alinhados na direção u (±30 mm).
-        let mut grupo: Vec<(usize, f64, f64)> = Vec::new();
-        for &(j, ang_j, comp_j) in &candidatos {
-            if usados[j] {
-                continue;
-            }
-            if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
-                continue;
-            }
-            if (comp_i - comp_j).abs() > TOL_COMP_MM {
-                continue;
-            }
-            let mj = ponto_medio(&preparado.segmentos[j]);
-            let proj_u_j = mj.x * u.0 + mj.y * u.1;
-            if (proj_u_j - proj_u_i).abs() <= 30.0 {
-                let proj_v_j = mj.x * v.0 + mj.y * v.1;
-                grupo.push((j, proj_v_j, comp_j));
-            }
-        }
+        // Reúne os segmentos paralelos, de mesmo comprimento e alinhados na direção u (±30 mm).
+        let do_angulo = match paralelos.take() {
+            Some(p) if p.angulo_bits == ang_i.to_bits() => p,
+            _ => DegrausParalelos::montar(&preparado.segmentos, &candidatos, ang_i),
+        };
+        let mut grupo = grupo_de_degraus(&do_angulo.itens, &usados, proj_u_i, comp_i);
+        paralelos = Some(do_angulo);
         if grupo.len() < 4 {
             continue;
         }
@@ -480,4 +552,164 @@ pub fn reconhecer_escadas(
         pa.x.total_cmp(&pb.x).then(pa.y.total_cmp(&pb.y))
     });
     saida
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Gerador congruencial de semente fixa: o sorteio tem de sair igual em toda rodada.
+    struct Sorteio(u64);
+
+    impl Sorteio {
+        fn prox(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn ate(&mut self, n: u64) -> u64 {
+            self.prox() % n
+        }
+    }
+
+    const ANGULOS_SORTEADOS: [f64; 9] = [0.0, 0.2, 0.5, 0.7, 45.0, 90.0, 179.4, 179.6, 179.9];
+
+    /// Desenho de 60 segmentos: ângulo, comprimento (600..=3000 em passos de 2 mm), posição (passos
+    /// de 10 mm numa área de 3 m) e um terço marcado como usado.
+    fn desenho_sorteado(sorteio: &mut Sorteio) -> (Vec<SegmentoExtraido>, Vec<bool>) {
+        let mut segmentos = Vec::new();
+        let mut usados = Vec::new();
+        for _ in 0..60 {
+            let ang = ANGULOS_SORTEADOS[sorteio.ate(ANGULOS_SORTEADOS.len() as u64) as usize];
+            let comp = (800 + 2 * sorteio.ate(11)) as f64;
+            // A posição sorteada é a do ponto médio; início e fim saem dele, meio comprimento para
+            // cada lado na direção do ângulo.
+            let x = (10 * sorteio.ate(30)) as f64;
+            let y = (10 * sorteio.ate(30)) as f64;
+            let rad = ang.to_radians();
+            let (dx, dy) = (0.5 * comp * rad.cos(), 0.5 * comp * rad.sin());
+            segmentos.push(SegmentoExtraido {
+                inicio: PontoPlanta::novo(x - dx, y - dy),
+                fim: PontoPlanta::novo(x + dx, y + dy),
+                camada: String::new(),
+                classe: ClasseCamada::Desconhecida,
+                refs: Vec::new(),
+                de_hachura: false,
+            });
+            usados.push(sorteio.ate(3) == 0);
+        }
+        (segmentos, usados)
+    }
+
+    /// Projeção do ponto médio do degrau `i` na direção do ângulo `ang_i`.
+    fn proj_u_do_degrau(segmentos: &[SegmentoExtraido], i: usize, ang_i: f64) -> f64 {
+        let rad = ang_i.to_radians();
+        let mi = ponto_medio(&segmentos[i]);
+        mi.x * rad.cos() + mi.y * rad.sin()
+    }
+
+    /// Laço de antes: compara o degrau `i` com todos os candidatos. Só para conferir
+    /// `grupo_de_degraus`.
+    fn grupo_comparando_tudo(
+        segmentos: &[SegmentoExtraido],
+        candidatos: &[(usize, f64, f64)],
+        usados: &[bool],
+        i: usize,
+        ang_i: f64,
+        comp_i: f64,
+    ) -> Vec<(usize, f64, f64)> {
+        let rad = ang_i.to_radians();
+        let u = (rad.cos(), rad.sin());
+        let v = (-rad.sin(), rad.cos());
+        let mi = ponto_medio(&segmentos[i]);
+        let proj_u_i = mi.x * u.0 + mi.y * u.1;
+        let mut grupo = Vec::new();
+        for &(j, ang_j, comp_j) in candidatos {
+            if usados[j] {
+                continue;
+            }
+            if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
+                continue;
+            }
+            if (comp_i - comp_j).abs() > TOL_COMP_MM {
+                continue;
+            }
+            let mj = ponto_medio(&segmentos[j]);
+            let proj_u_j = mj.x * u.0 + mj.y * u.1;
+            if (proj_u_j - proj_u_i).abs() <= 30.0 {
+                let proj_v_j = mj.x * v.0 + mj.y * v.1;
+                grupo.push((j, proj_v_j, comp_j));
+            }
+        }
+        grupo
+    }
+
+    #[test]
+    fn grupo_por_indice_e_igual_ao_grupo_que_compara_tudo() {
+        let mut sorteio = Sorteio(20_261_229);
+        let mut grupos_com_dois_ou_mais = 0usize;
+        let mut grupos_que_cruzam_a_volta = 0usize;
+        for _ in 0..200 {
+            let (segmentos, usados) = desenho_sorteado(&mut sorteio);
+            let mut candidatos: Vec<(usize, f64, f64)> = segmentos
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    (
+                        i,
+                        angulo_normalizado_graus(s.inicio, s.fim),
+                        s.comprimento(),
+                    )
+                })
+                .collect();
+            candidatos.sort_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then(a.2.total_cmp(&b.2))
+                    .then(a.0.cmp(&b.0))
+            });
+            for &(i, ang_i, comp_i) in &candidatos {
+                let mut antigo =
+                    grupo_comparando_tudo(&segmentos, &candidatos, &usados, i, ang_i, comp_i);
+                let paralelos = DegrausParalelos::montar(&segmentos, &candidatos, ang_i);
+                let proj_u_i = proj_u_do_degrau(&segmentos, i, ang_i);
+                let mut novo = grupo_de_degraus(&paralelos.itens, &usados, proj_u_i, comp_i);
+                antigo.sort_by_key(|g| g.0);
+                novo.sort_by_key(|g| g.0);
+
+                assert_eq!(antigo.len(), novo.len(), "tamanho do grupo do degrau {i}");
+                for (a, b) in antigo.iter().zip(&novo) {
+                    assert_eq!(a.0, b.0, "índice no grupo do degrau {i}");
+                    assert_eq!(
+                        a.1.to_bits(),
+                        b.1.to_bits(),
+                        "proj_v no grupo do degrau {i}"
+                    );
+                    assert_eq!(a.2.to_bits(), b.2.to_bits(), "comp no grupo do degrau {i}");
+                }
+                if antigo.len() >= 2 {
+                    grupos_com_dois_ou_mais += 1;
+                    // Algum item do outro lado da volta: diferença direta dos ângulos acima de 90°.
+                    let cruza_a_volta = antigo.iter().any(|g| {
+                        let ang_j =
+                            angulo_normalizado_graus(segmentos[g.0].inicio, segmentos[g.0].fim);
+                        (ang_i - ang_j).abs() > 90.0
+                    });
+                    if cruza_a_volta {
+                        grupos_que_cruzam_a_volta += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            grupos_com_dois_ou_mais >= 1000,
+            "só {grupos_com_dois_ou_mais} grupos com 2 itens ou mais: o sorteio não exercitou o laço"
+        );
+        assert!(
+            grupos_que_cruzam_a_volta >= 100,
+            "só {grupos_que_cruzam_a_volta} grupos com item do outro lado da volta em 180°"
+        );
+    }
 }

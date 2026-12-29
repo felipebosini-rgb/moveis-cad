@@ -33,6 +33,11 @@
 //! mesma regra, [`orientacoes_que_cabem`]; aqui só se defende com [`ErroPlano::NaoCabe`]. Medida
 //! de corte zero ou negativa é o `FB001`; aqui, [`ErroPlano::MedidaInvalida`].
 //!
+//! Depois desse plano, o segundo cálculo ([`crate::segundo_plano`], com a biblioteca `bin-packing`)
+//! calcula outro arranjo das mesmas peças, e o plano usa o novo só se gastar **menos chapas** e passar
+//! na conferência. No empate fica o de hoje. Se o novo falhar, fica o de hoje e a informação vai no
+//! `Plano`. O `por_material` e os aproveitamentos usam o arranjo escolhido.
+//!
 //! Coordenadas: origem no canto inferior esquerdo da **área útil** (dentro do refilo), `x` ao
 //! longo do comprimento da chapa e `y` ao longo da largura.
 
@@ -40,8 +45,10 @@ use std::fmt;
 
 use modelo::{Id, Material, Medida, Projeto, TipoMaterial, Veio};
 
+use crate::conferencia_do_plano::{Regras, Separacao};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
+use crate::segundo_plano::{melhorar, texto};
 
 /// Uma peça posicionada numa chapa do plano.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -659,6 +666,7 @@ pub fn planejar(
 
     let mut chapas = Vec::new();
     let mut por_material = Vec::new();
+    let mut informacoes: Vec<String> = Vec::new();
     for (material, esp, indices) in grupos {
         let primeira = &pecas[indices[0]];
         let Some(TipoMaterial::Chapa {
@@ -695,6 +703,20 @@ pub fn planejar(
         let distribuicao = arranjo.map_err(|k| ErroPlano::NaoCabe {
             numero: pecas[indices[k]].numero.clone(),
         })?;
+        let regras = Regras {
+            util_c,
+            util_l,
+            espaco: serra,
+            separacao: if nesting.is_some() {
+                Separacao::Fresa
+            } else {
+                Separacao::Serra
+            },
+        };
+        let (distribuicao, motivo) = melhorar(&regras, &itens, distribuicao);
+        if let Some(motivo) = motivo {
+            informacoes.push(texto(&motivo, &nome_de(material), medida(i64::from(esp))));
+        }
         let nome_material = nome_de(material);
         let area_util = i128::from(util_c) * i128::from(util_l);
         let mut area_do_material: i128 = 0;
@@ -760,7 +782,7 @@ pub fn planejar(
         chapas,
         por_material,
         aproveitamento_total: razao(area_pecas, area_util),
-        informacoes: Vec::new(),
+        informacoes,
     })
 }
 

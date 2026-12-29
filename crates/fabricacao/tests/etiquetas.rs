@@ -1207,3 +1207,35 @@ fn borda_inclinada_sai_na_etiqueta_com_o_comprimento() {
         d.textos
     );
 }
+
+#[test]
+fn recorte_em_l_no_croqui_tem_fita_so_no_trecho_da_borda_que_sobrou() {
+    // Peça de 762 x 560 mm com o canto de baixo à esquerda recortado (400 x 400 mm): um L, com 6
+    // trechos. A fita está na borda de baixo (C1), que só fica na peça de x = 400 a 762 mm.
+    let mut p = peca("A-01-01", "Base");
+    p.fitas.c1 = fita();
+    p.usinagens = vec![Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(0.0), mm(0.0)),
+            Ponto2::novo(mm(400.0), mm(0.0)),
+            Ponto2::novo(mm(400.0), mm(400.0)),
+            Ponto2::novo(mm(0.0), mm(400.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    }];
+    let d = desenho(&gerar(&perfil(), &[p], false), 0);
+    assert!(d.tem_texto("Com recorte: ver desenho"), "{:?}", d.textos);
+    let c = d.croqui();
+    let escala = c.largura / 762.0;
+    // O contorno do L: 6 trechos em traço 0,4; a fita (traço 2) só no trecho de baixo que sobrou.
+    let finos = d.tracos.iter().filter(|t| perto(t.0, 0.4)).count();
+    let grossos: Vec<_> = d.tracos.iter().filter(|t| perto(t.0, 2.0)).collect();
+    assert_eq!(finos, 5, "{:?}", d.tracos);
+    assert_eq!(grossos.len(), 1, "{:?}", d.tracos);
+    let (_, x1, y1, x2, y2) = *grossos[0];
+    assert!(perto(x1, c.x + 400.0 * escala), "{x1}");
+    assert!(perto(x2, c.x + c.largura), "{x2}");
+    // C1 (a base) fica embaixo do croqui, como em `croqui_c1_fica_embaixo_e_l1_a_esquerda`.
+    assert!(perto(y1, c.y) && perto(y2, c.y), "{y1} {y2} {}", c.y);
+}

@@ -467,7 +467,7 @@ pub fn gerar_corte(
     };
     // As fatias de nó das paredes de outro ambiente vão para a desenhada de menor índice do nó.
     let desenhadas_donas =
-        super::no_de_paredes::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
+        modelo::juncao::no::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
     let desenhadas: Vec<&ParedeGeo> = desenhadas_donas.iter().collect();
     let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
     let comp = dist(a, b);

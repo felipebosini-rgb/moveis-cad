@@ -18,6 +18,9 @@
 //!   passo só); [`Projeto::aplicar`] reaplica um registro (refazer, recuperação,
 //!   sincronização).
 //!
+//! - A junção de paredes (faces, esquadria, encosto e nó de três paredes) fica em [`juncao`]: a
+//!   planta do `cad2d` e o 3D usam a mesma conta.
+//!
 //! # Medidas e eixos
 //!
 //! - Medida de chapa e de usinagem: [`Medida`], inteiro em micrômetros, gravado em mm
@@ -68,6 +71,7 @@ mod erro;
 mod geometria;
 mod historico;
 mod id;
+pub mod juncao;
 mod livre;
 mod malha;
 mod medida;

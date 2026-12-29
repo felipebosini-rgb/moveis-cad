@@ -64,7 +64,7 @@ pub fn grade_no_poligono(
             .map(|(a, b)| a.1 + (x - a.0) * (b.1 - a.1) / (b.0 - a.0))
             .collect();
         ys.sort_by(|p, q| p.total_cmp(q));
-        for par in ys.chunks_exact(2) {
+        for par in ys.as_chunks::<2>().0 {
             if par[1] - par[0] > 1e-9 {
                 saida.push(((x, par[0]), (x, par[1])));
             }
@@ -79,7 +79,7 @@ pub fn grade_no_poligono(
             .map(|(a, b)| a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1))
             .collect();
         xs.sort_by(|p, q| p.total_cmp(q));
-        for par in xs.chunks_exact(2) {
+        for par in xs.as_chunks::<2>().0 {
             if par[1] - par[0] > 1e-9 {
                 saida.push(((par[0], y), (par[1], y)));
             }

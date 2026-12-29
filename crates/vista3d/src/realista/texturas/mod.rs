@@ -296,7 +296,11 @@ pub fn foto_para_gpu(
     let rugosidade_absoluta = rugosidade.is_some();
     if let Some(mapa) = rugosidade {
         let r = self::imagem::reamostrar_com(&mapa, lado, lado, self::imagem::Codificacao::Dados);
-        for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
+        for (p, m) in cor
+            .dados
+            .chunks_mut(4)
+            .zip(r.dados.as_chunks::<4>().0.iter())
+        {
             // Tons de cinza: o canal vermelho é a rugosidade, sem conversão.
             p[3] = m[0];
         }

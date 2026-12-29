@@ -4,7 +4,7 @@ Programa de projeto de móveis planejados e ambientes, em Rust: 3D, planta 2D, l
 
 ## Rodar
 
-Precisa do Rust 1.97. No Linux, também de `libfontconfig1-dev` e `pkg-config`.
+Precisa do Rust 1.100. No Linux, também de `libfontconfig1-dev` e `pkg-config`.
 
 ```bash
 cargo run --release -p app

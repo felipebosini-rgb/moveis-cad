@@ -180,7 +180,9 @@ fn vista_3d(
 fn gravar(img: &ImagemCor, pasta: &Path, nome: &str) {
     let rgb: Vec<u8> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut textos = textos_padrao();

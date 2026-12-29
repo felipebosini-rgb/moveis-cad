@@ -480,8 +480,8 @@ fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
     for _ in 0..quantidade {
         let tipo = sorteio_de(&mut r, 5);
         let mut o = dentro(&mut r);
-        let d: [f32; 3];
-        match tipo {
+
+        let d: [f32; 3] = match tipo {
             0 => {
                 let v = vertices[sorteio_de(&mut r, vertices.len())];
                 let w = [v[0] - o[0], v[1] - o[1], v[2] - o[2]];
@@ -489,7 +489,7 @@ fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
                 if c < 1e-3 {
                     continue;
                 }
-                d = [w[0] / c, w[1] / c, w[2] / c];
+                [w[0] / c, w[1] / c, w[2] / c]
             }
             1 | 2 => {
                 let p = vertices[sorteio_de(&mut r, vertices.len())];
@@ -499,7 +499,7 @@ fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
                     let e2 = (e + 1 + sorteio_de(&mut r, 2)) % 3;
                     o[e2] = p[e2];
                 }
-                d = eixos[sorteio_de(&mut r, eixos.len())];
+                eixos[sorteio_de(&mut r, eixos.len())]
             }
             3 => {
                 o = vertices[sorteio_de(&mut r, vertices.len())];
@@ -509,10 +509,10 @@ fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
                     r.entre(-1.0, 1.0) as f32,
                 ];
                 let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
-                d = [v[0] / c, v[1] / c, v[2] / c];
+                [v[0] / c, v[1] / c, v[2] / c]
             }
-            _ => d = eixos[sorteio_de(&mut r, eixos.len())],
-        }
+            _ => eixos[sorteio_de(&mut r, eixos.len())],
+        };
         raios.push(Raio {
             o,
             d,

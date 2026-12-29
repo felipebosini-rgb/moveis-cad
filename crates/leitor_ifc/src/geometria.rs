@@ -552,7 +552,7 @@ fn juntar(
     // Primeira passada: a caixa do elemento, em f64.
     let mut caixa: Option<Caixa> = None;
     for parte in partes {
-        for v in parte.positions.chunks_exact(3) {
+        for v in parte.positions.as_chunks::<3>().0 {
             if let Some(p) = ponto(parte, v) {
                 caixa = Some(Caixa::uniao(
                     caixa,
@@ -574,7 +574,7 @@ fn juntar(
     for parte in partes {
         // Para cada vértice da parte: o índice novo, ou None se ele foi descartado.
         let mut novo: Vec<Option<u32>> = Vec::with_capacity(parte.positions.len() / 3);
-        for (i, v) in parte.positions.chunks_exact(3).enumerate() {
+        for (i, v) in parte.positions.as_chunks::<3>().0.iter().enumerate() {
             let Some(p) = ponto(parte, v) else {
                 novo.push(None);
                 continue;
@@ -587,7 +587,7 @@ fn juntar(
                 None => normais.extend_from_slice(&[0.0, 0.0, 0.0]),
             }
         }
-        for t in parte.indices.chunks_exact(3) {
+        for t in parte.indices.as_chunks::<3>().0 {
             let mapeados = [t[0], t[1], t[2]].map(|i| novo.get(i as usize).copied().flatten());
             if let [Some(a), Some(b), Some(c)] = mapeados {
                 indices.extend_from_slice(&[a, b, c]);

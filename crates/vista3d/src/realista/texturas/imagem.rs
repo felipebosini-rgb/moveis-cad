@@ -134,7 +134,7 @@ pub fn decodificar_com(bytes: &[u8], cod: Codificacao) -> Result<ImagemRgba8, Er
     let a = ((altura as f32 * f).round() as u32).clamp(1, LADO_MAXIMO_IMAGEM);
     // RGB e RGBA 8 bits são lidos direto (sem cópia); outros formatos (cinza, 16 bits) passam por
     // uma conversão que só acontece em imagens que já são pequenas ou raras.
-    let com_transparencia = |raw: &[u8]| raw.chunks_exact(4).any(|p| p[3] < 255);
+    let com_transparencia = |raw: &[u8]| raw.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
     Ok(match img {
         image::DynamicImage::ImageRgb8(i) => {
             reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a), cod)

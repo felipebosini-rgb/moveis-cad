@@ -32,10 +32,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar Rust 1.97
+      - name: Instalar Rust 1.100
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
 
       - name: Dependências de sistema
         run: |
@@ -114,11 +114,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar Rust 1.97
+      - name: Instalar Rust 1.100
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
 
       - name: Cache do build do Cycles
         uses: actions/cache@v4

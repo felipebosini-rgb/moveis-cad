@@ -231,7 +231,9 @@ fn todos_os_modos_desenham_e_o_contorno_aparece_so_na_selecao() {
         assert_eq!(&img.dados[0..3], &[236, 238, 242], "{modo:?}");
         assert!(
             img.dados
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0..3] != [236, 238, 242]),
             "{modo:?}"
         );
@@ -254,7 +256,9 @@ fn todos_os_modos_desenham_e_o_contorno_aparece_so_na_selecao() {
     let sem = sem_selecao.unwrap();
     let laranja = com
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] > 240 && (120..160).contains(&p[1]) && p[2] < 40)
         .count();
     assert!(laranja > 20, "contorno ausente: {laranja} pixels laranja");
@@ -377,7 +381,9 @@ fn contorno_funciona_com_mais_de_mil_objetos() {
     let img = r.ler_imagem_cor().unwrap();
     let laranja = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0] > 240 && (120..160).contains(&p[1]) && p[2] < 40)
         .count();
     assert!(laranja > 20, "contorno ausente: {laranja}");
@@ -793,7 +799,11 @@ fn modos_antigos_continuam_com_fundo_proprio_e_maquete_aceita_o_fundo_creme() {
         let img = desenhar_maquete(&mut r, &camera, variante, 200, 100);
         assert_eq!(pixel(&img, 0, 0), FUNDO_MAQUETE, "{variante:?}");
         assert!(
-            img.dados.chunks_exact(4).any(|p| p[0..3] != FUNDO_MAQUETE),
+            img.dados
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0..3] != FUNDO_MAQUETE),
             "{variante:?} em branco"
         );
     }
@@ -913,7 +923,9 @@ fn miniatura_320_por_240_em_maquete_colorida_com_o_fundo_de_miniatura() {
     assert_eq!(pixel(&img, 0, 0), FUNDO_MINIATURA);
     let objeto = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[0..3] != FUNDO_MINIATURA)
         .count();
     assert!(objeto > 3000, "o móvel quase não aparece: {objeto} pixels");
@@ -932,7 +944,9 @@ fn miniatura_320_por_240_em_maquete_colorida_com_o_fundo_de_miniatura() {
     assert!(
         vazio
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0..3] == FUNDO_MINIATURA)
     );
 }

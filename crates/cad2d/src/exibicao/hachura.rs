@@ -1117,12 +1117,12 @@ fn tracos_da_hachura(
             let t0k = ur.x * (lp.base.x + k as f64 * lp.deslocamento.x)
                 + ur.y * (lp.base.y + k as f64 * lp.deslocamento.y);
             let mut partes: Vec<(f64, f64)> = Vec::new();
-            for par in ts.chunks_exact(2) {
+            for par in ts.as_chunks::<2>().0 {
                 // O trecho dentro do contorno sem os pedaços em que a reta corre sobre a borda
                 // (esses não são desenhados, como o AutoCAD).
                 partes.clear();
                 partes.push((par[0], par[1]));
-                for c in sobre.chunks_exact(2) {
+                for c in sobre.as_chunks::<2>().0 {
                     let (s0, s1) = (c[0].min(c[1]), c[0].max(c[1]));
                     let mut novas: Vec<(f64, f64)> = Vec::with_capacity(partes.len() + 1);
                     for &(a, b) in &partes {

@@ -220,7 +220,7 @@ fn ponto_interno(c: &[PontoPlanta]) -> Option<PontoPlanta> {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for par in xs.chunks_exact(2) {
+        for par in xs.as_chunks::<2>().0 {
             let largura = par[1] - par[0];
             if largura > 0.0 && melhor.is_none_or(|(ml, _)| largura > ml) {
                 melhor = Some((largura, PontoPlanta::novo((par[0] + par[1]) / 2.0, y)));

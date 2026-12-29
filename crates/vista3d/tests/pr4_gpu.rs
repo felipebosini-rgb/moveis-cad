@@ -87,7 +87,7 @@ fn desenhar(
 
 fn luminancia_media(img: &ImagemCor) -> f64 {
     let mut soma = 0.0;
-    for p in img.dados.chunks_exact(4) {
+    for p in img.dados.as_chunks::<4>().0 {
         soma += 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
     }
     soma / (img.dados.len() / 4) as f64 / 255.0
@@ -98,7 +98,13 @@ fn diferenca_media(a: &ImagemCor, b: &ImagemCor) -> f64 {
     assert_eq!(a.dados.len(), b.dados.len());
     let mut soma = 0u64;
     let mut n = 0u64;
-    for (pa, pb) in a.dados.chunks_exact(4).zip(b.dados.chunks_exact(4)) {
+    for (pa, pb) in a
+        .dados
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.dados.as_chunks::<4>().0.iter())
+    {
         for k in 0..3 {
             soma += u64::from(pa[k].abs_diff(pb[k]));
             n += 1;

@@ -1400,7 +1400,7 @@ fn caixa_da_malha(m: &MalhaLida, inv: &Transf) -> Result<Option<Caixa>, String> 
 /// A malha no sistema interno, triângulo a triângulo. `None` sem triângulo.
 fn solido_da_malha(m: &MalhaLida, classe: String, inv: &Transf) -> Result<Option<Solido>, String> {
     let mut triangulos = Vec::with_capacity(m.triangulos());
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let v = [t[0], t[1], t[2]].map(|i| inv.aplicar(m.ponto_mm(i as usize)));
         conferir_finitos(v.as_flattened())?;
         triangulos.push(v);

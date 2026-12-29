@@ -188,7 +188,13 @@ fn diferenca_de_imagem(a: &ImagemCor, b: &ImagemCor, limiar: u8) -> (f64, f64) {
     let n_pixels = (a.largura as usize) * (a.altura as usize);
     let mut soma = 0u64;
     let mut divergentes = 0usize;
-    for (pa, pb) in a.dados.chunks_exact(4).zip(b.dados.chunks_exact(4)) {
+    for (pa, pb) in a
+        .dados
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.dados.as_chunks::<4>().0.iter())
+    {
         let mut max_c = 0u8;
         for k in 0..3 {
             let d = pa[k].abs_diff(pb[k]);
@@ -1162,8 +1168,10 @@ fn imagem_realista(
 /// Quantos pixels diferem em mais de `limiar` em algum canal de cor.
 fn pixels_diferentes(a: &ImagemCor, b: &ImagemCor, limiar: u8) -> usize {
     a.dados
-        .chunks_exact(4)
-        .zip(b.dados.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.dados.as_chunks::<4>().0.iter())
         .filter(|(pa, pb)| (0..3).any(|k| pa[k].abs_diff(pb[k]) > limiar))
         .count()
 }
@@ -1311,7 +1319,7 @@ fn quantos_diferem<T: PartialEq>(a: &[T], b: &[T]) -> usize {
 /// A imagem é só o fundo: todos os pixels iguais ao primeiro.
 fn so_fundo(img: &ImagemCor) -> bool {
     let primeiro = &img.dados[0..4];
-    img.dados.chunks_exact(4).all(|p| p == primeiro)
+    img.dados.as_chunks::<4>().0.iter().all(|p| p == primeiro)
 }
 
 #[test]

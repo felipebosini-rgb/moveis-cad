@@ -1,8 +1,8 @@
-//! A folha do croqui (T1, PR 5a): o `<svg>` em tela cheia, a planta do nível, a tinta da caneta e a barra
-//! (nível, desfazer, refazer, ajustar, "Desenhar com o dedo", espessura, salvar). Os eventos do navegador
-//! viram `Acao`s da máquina de `crate::croqui_tela`; o que a folha faz com cada ação (converter a tinta,
-//! criar as paredes com `editar`, mexer na câmera) fica aqui. A regra do que vira parede está em
-//! `croqui::criar`, e a da entrada em `croqui_tela::Entrada`.
+//! A folha do croqui (T1, PR 5a): o `<svg>` em tela cheia, a planta do nível e a tinta da caneta. A barra
+//! (nível, desfazer, refazer, ajustar, "Desenhar com o dedo", espessura, salvar) mora em `barra.rs`.
+//! Os eventos do navegador viram `Acao`s da máquina de `crate::croqui_tela`; o que a folha faz com cada
+//! ação (converter a tinta, criar as paredes com `editar`, mexer na câmera) fica aqui. A regra do que vira
+//! parede está em `croqui::criar`, e a da entrada em `croqui_tela::Entrada`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -13,7 +13,6 @@ use croqui::itens::{Item, ModeloDeAbertura};
 use croqui::medidas::{Alvo, Cota, Previa, Situacao, Trava};
 use js_sys::{Array, Function, Reflect};
 use leptos::prelude::*;
-use leptos::reactive::owner::LocalStorage;
 use modelo::{Abertura, Fase, Id, LadoPorta, Nivel, Parede, PontoPlanta, Projeto};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -21,12 +20,10 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
-use super::painel::{
-    Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, botoes_da_parede_nova, painel_view,
-};
+use super::barra;
+use super::painel::{Acao as AcaoDoPainel, Painel, Quando, painel_view};
 use crate::croqui_tela::{
-    self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, OpcaoDeNivel, Quadro,
-    Tela, Tipo,
+    self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, Quadro, Tela, Tipo,
 };
 use crate::gesto::Ponto;
 
@@ -408,80 +405,19 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
 
     // A faixa fica dentro da caixa da folha (posição absoluta): mostrar um aviso não empurra a folha. Só a
     // falha tem "×", e só esse botão recebe toque.
-    let t_salvar_id = id;
-
     view! {
         <section class="croqui-secao">
-            <div class="croqui-barra">
-                {move || {
-                    let _ = rev.get();
-                    let atual = s.nivel.get();
-                    let opcoes = abas::ler(ctx, id, |p, _| ct::opcoes_de_nivel(p)).unwrap_or_default();
-                    (opcoes.len() > 1).then(|| seletor_de_nivel(ctx, id, s, tela, opcoes, atual, painel, provisorio))
-                }}
-                {barra_de_ferramentas(
-                    ferramenta,
-                    Rc::new(move |f: Ferramenta| {
-                        painel.set(None);
-                        ferramenta.set(f);
-                    }),
-                )}
-                {botao_desfazer(
-                    ctx,
-                    id,
-                    rev,
-                    Signal::derive(|| false),
-                    StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))),
-                )}
-                {botao_refazer(ctx, id, rev)}
-                <button
-                    class="botao secundario"
-                    on:click=move |_| ajustar(ctx, id, s, tela.get_untracked(), provisorio)
-                >
-                    "Ajustar"
-                </button>
-                <button
-                    class="botao secundario"
-                    aria-pressed=move || if s.dedo.get() { "true" } else { "false" }
-                    aria-label="Desenhar com o dedo"
-                    title="Desenhar com o dedo"
-                    on:click=move |_| {
-                        s.dedo.update(|ligado| *ligado = !*ligado);
-                        s.dedo_manual.set(true);
-                    }
-                >
-                    "Dedo"
-                </button>
-                {move || {
-                    let quando = quando.get_value();
-                    let (espessura, altura) = (s.espessura.get(), s.altura.get());
-                    painel.with(|p| botoes_da_parede_nova(&quando, p.as_ref(), espessura, altura))
-                }}
-                {move || {
-                    let quando = quando.get_value();
-                    let aberto = painel.with(|p| matches!(p, Some(Painel::Ajuda)));
-                    view! {
-                        <button
-                            type="button"
-                            class="botao secundario ajuda-botao"
-                            aria-pressed=if aberto { "true" } else { "false" }
-                            aria-label="Como desenhar"
-                            title="Como desenhar"
-                            on:click=move |_| quando(AcaoDoPainel::AbrirAjuda)
-                        >
-                            "?"
-                        </button>
-                    }
-                }}
-                {botao_salvar(
-                    ctx,
-                    t_salvar_id,
-                    rev,
-                    StoredValue::new_local(Rc::new(move || {
-                        let _ = abas::salvar_id(ctx, t_salvar_id);
-                    }) as Rc<dyn Fn()>),
-                )}
-            </div>
+            {barra::barra_do_croqui(barra::PecasDaBarra {
+                ctx,
+                id,
+                s,
+                rev,
+                tela,
+                ferramenta,
+                painel,
+                provisorio,
+                quando,
+            })}
             <div class="folha-caixa">
                 <div class="faixas-folha">
                     {faixa_da_falha(ctx, id, s)}
@@ -690,86 +626,6 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     .into_any()
 }
 
-/// O botão "Desfazer" da barra. `ao_clicar` é o que o clique faz: a folha desfaz; a vista da parede desfaz até o
-/// topo que ela guardou (ver `VistaDaParede`). O botão fica habilitado sempre que o projeto tem o que desfazer.
-/// Com `previa` (o "Móvel novo" da vista está aberto), ele fica habilitado mesmo sem passo, com o nome "Desfazer móvel
-/// novo": o clique só tira a prévia (quem o faz é `ao_clicar`).
-pub(super) fn botao_desfazer(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    previa: Signal<bool>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let com_previa = previa.get();
-        let desfazer = abas::nome_do_desfazer(ctx, id);
-        let rotulo = if com_previa {
-            "Desfazer móvel novo".to_owned()
-        } else {
-            desfazer
-                .as_ref()
-                .map(|nome| format!("Desfazer {nome}"))
-                .unwrap_or_else(|| "Desfazer".to_owned())
-        };
-        view! {
-            <button
-                class="botao secundario"
-                disabled=desfazer.is_none() && !com_previa
-                aria-label=rotulo
-                on:click=move |_| ao_clicar.with_value(|acao| acao())
-            >
-                "Desfazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Refazer" da barra (o mesmo na folha e na vista da parede).
-pub(super) fn botao_refazer(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let refazer = abas::nome_do_refazer(ctx, id);
-        let rotulo = refazer
-            .as_ref()
-            .map(|nome| format!("Refazer {nome}"))
-            .unwrap_or_else(|| "Refazer".to_owned());
-        view! {
-            <button
-                class="botao secundario"
-                disabled=refazer.is_none()
-                aria-label=rotulo
-                on:click=move |_| abas::refazer(ctx, id)
-            >
-                "Refazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Salvar" (ou "Salvar alterações", com alteração pendente). Some em só leitura.
-/// `ao_clicar` é o que ele faz: a folha da planta passa `abas::salvar_id`; a vista passa a regra
-/// dela (com medida digitada, não salva).
-pub(super) fn botao_salvar(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let pendentes = abas::alteracoes_pendentes(ctx, id);
-        (!abas::somente_leitura(ctx, id)).then(|| {
-            view! {
-                <button class="botao" on:click=move |_| ao_clicar.with_value(|acao| acao())>
-                    {if pendentes { "Salvar alterações" } else { "Salvar" }}
-                </button>
-            }
-        })
-    }
-}
-
 /// A falha da faixa, com o "×" (fica até o "×" ou até um salvar que dê certo). Igual na folha e na vista.
 pub(super) fn faixa_da_falha(ctx: Ctx, id: u64, s: CroquiSinais) -> impl IntoView {
     move || {
@@ -791,56 +647,8 @@ pub(super) fn faixa_da_falha(ctx: Ctx, id: u64, s: CroquiSinais) -> impl IntoVie
     }
 }
 
-/// O seletor de nível (só com mais de um nível ou com "Sem nível").
-#[allow(clippy::too_many_arguments)]
-fn seletor_de_nivel(
-    ctx: Ctx,
-    id: u64,
-    s: CroquiSinais,
-    tela: RwSignal<Tela>,
-    opcoes: Vec<OpcaoDeNivel>,
-    atual: Option<modelo::Id<modelo::Nivel>>,
-    painel: RwSignal<Option<Painel>>,
-    provisorio: Id<Nivel>,
-) -> AnyView {
-    let posicoes: Vec<Option<modelo::Id<modelo::Nivel>>> = opcoes.iter().map(|o| o.nivel).collect();
-    view! {
-        <label class="rotulo-campo rotulo-curto">
-            "Nível"
-            <select
-                class="campo"
-                on:change=move |ev| {
-                    let Ok(indice) = event_target_value(&ev).parse::<usize>() else {
-                        return;
-                    };
-                    let Some(nivel) = posicoes.get(indice).copied() else {
-                        return;
-                    };
-                    // Trocar de nível fecha o painel: ele mostrava o nível de antes.
-                    painel.set(None);
-                    s.nivel.set(nivel);
-                    ajustar(ctx, id, s, tela.get_untracked(), provisorio);
-                }
-            >
-                {opcoes
-                    .iter()
-                    .enumerate()
-                    .map(|(indice, opcao)| {
-                        view! {
-                            <option value=indice.to_string() selected=opcao.nivel == atual>
-                                {opcao.nome.clone()}
-                            </option>
-                        }
-                    })
-                    .collect_view()}
-            </select>
-        </label>
-    }
-    .into_any()
-}
-
 /// "Ajustar": a câmera enquadra as paredes do nível, os arcos das portas e as cotas (ou 8 x 6 m, sem paredes).
-fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>) {
+pub(super) fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>) {
     let nivel = s.nivel.get_untracked();
     let efetivo = abas::ler(ctx, id, |p, _| {
         nivel.or_else(|| p.vista().nivel_mais_baixo())

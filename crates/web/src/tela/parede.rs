@@ -26,6 +26,7 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, PreviaGuardada};
+use super::barra;
 use super::folha::{self, Medida};
 use super::painel::{Acao as AcaoDoPainel, Quando};
 use super::painel_da_parede::painel_da_parede_view;
@@ -3172,7 +3173,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                         .into_any()
                     }
                 }}
-                {folha::botao_desfazer(
+                {barra::botao_desfazer(
                     ctx,
                     id,
                     rev,
@@ -3187,14 +3188,14 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                         desfazer_na_vista(ctx, id, s)
                     })),
                 )}
-                // O "Refazer" é da folha (`folha::botao_refazer`), sem gancho: a captura limpa a faixa antes.
+                // O "Refazer" é o da barra (`barra::botao_refazer`), sem gancho: a captura limpa a faixa antes.
                 <span style="display: contents" on:click:capture=move |_| vista_do_painel.limpar_faixa()>
-                    {folha::botao_refazer(ctx, id, rev)}
+                    {barra::botao_refazer(ctx, id, rev)}
                 </span>
                 <button class="botao secundario" on:click=move |_| ajustar()>
                     "Ajustar"
                 </button>
-                {folha::botao_salvar(ctx, id, rev, salvar)}
+                {barra::botao_salvar(ctx, id, rev, salvar)}
             </div>
             <div class="folha-caixa">
                 <div class="faixas-folha">

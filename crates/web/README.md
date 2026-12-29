@@ -373,7 +373,7 @@ e no pé-direito, nada acontece. A frase some na próxima ação do painel e qua
 - `src/vista_3d.rs`: a vista 3D (T0-c2): o `vista3d` desenha com WebGPU numa textura e um passe copia para o `<canvas>`. Só no alvo do navegador (wasm). A cena é leve: chapas e obra, sem decorações importadas, sombreado com arestas (sem Realista nem luz indireta).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
-- `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
+- `src/tela/folha.rs`: a folha do croqui (svg, pointer events, dica e faixa de avisos). `src/tela/barra.rs`: a barra dela (nível, ferramentas, desfazer, refazer, salvar). `testes/croqui.mjs`: o teste de navegador do croqui.
 - `src/passagem.rs`: a passagem do croqui para a parede de frente, só a conta (sem tela e sem `web_sys`): as poses, os `d` dos traços, a `matrix` do piso (`texto_da_matriz`, com precisão para 50 m) e os toques que a camada engole. Testada no Linux.
 - `src/tela/passagem.rs`: a camada da passagem sobre a folha (a ida e a volta): o relógio do quadro, as caixas medidas no DOM e os ouvintes da janela. `testes/parede.mjs`, bloco 40, é o teste de navegador dela.
 - `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `src/ponto_da_parede.rs`: o painel de um ponto de instalação na vista (P3), sem tela. `testes/parede.mjs`: o teste de navegador da vista.

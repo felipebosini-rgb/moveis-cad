@@ -8,6 +8,7 @@
 //! (o CSS está em `index.html`), para a página não rolar nem dar zoom enquanto se desenha.
 
 mod abas;
+mod barra;
 mod faixa;
 mod folha;
 mod painel;

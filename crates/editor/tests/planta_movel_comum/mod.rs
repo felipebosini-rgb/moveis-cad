@@ -8,14 +8,11 @@ use cad2d::vistas::Escopo;
 use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use editor::planta::{ModoAlternavel, OpcaoDeVista, QueMostrar, TeclaDeComando};
-use editor::selecao::ModoSelecao;
-use editor::{Item, Modificadores, PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{Modificadores, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Abertura, Ambiente, Fase, Id, IdQualquer, ItemFerragem, LadoReferencia, Material, Medida,
-    Movel, Nivel, Parede, Ponto2D, PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
-    Transformacao,
+    Ambiente, Fase, Id, IdQualquer, ItemFerragem, LadoReferencia, Material, Medida, Movel, Nivel,
+    Parede, Ponto2D, PontoPlanta, Projeto, RegraFuracao, TipoMaterial, Transformacao,
 };
-
 
 /// Tolerância (mm) das contas de posição.
 pub const TOL: f64 = 0.01;

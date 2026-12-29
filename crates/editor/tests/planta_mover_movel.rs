@@ -4,17 +4,11 @@
 //! da parede de baixo) e a lateral em x = 75. A montagem da planta é a de `planta_mover_ponto.rs`; o
 //! catálogo e o pedido são os de `planta_esc_movel.rs`.
 
-use cad2d::vistas::Escopo;
-use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
-use editor::planta::{ModoAlternavel, OpcaoDeVista, QueMostrar, TeclaDeComando};
+use editor::planta::TeclaDeComando;
 use editor::selecao::ModoSelecao;
-use editor::{Item, Modificadores, PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{
-    Abertura, Ambiente, Fase, Id, IdQualquer, ItemFerragem, LadoReferencia, Material, Medida,
-    Movel, Nivel, Parede, Ponto2D, PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
-    Transformacao,
-};
+use editor::{Item, Modificadores, PontoDePartida, Sessao};
+use modelo::{Abertura, Fase, Id, IdQualquer, Movel, Ponto2D, TipoAbertura};
 
 mod planta_movel_comum;
 use planta_movel_comum::*;
@@ -279,14 +273,27 @@ fn girado_90_graus_cola_na_parede_do_lado() {
     );
 }
 
-/// 3b. Girado 0,6 grau não cola na parede de baixo, a 12 mm: a tolerância de paralelismo é 0,5 grau.
+/// 3b. Girado 180,6 graus, com as costas a 12 mm da parede de baixo: não cola. A tolerância de
+///    paralelismo é 0,5 grau, e 0,6 grau fica de fora. (Com 0,6 grau as costas olhavam para o outro
+///    lado e o teste não media nada.)
 #[test]
 fn girado_06_grau_nao_cola_na_parede_de_baixo() {
     let mut c = cena();
-    girar(&mut c.s, c.balcao, 0.6);
+    girar(&mut c.s, c.balcao, 180.6);
     let ((_, _), (y0, _)) = caixa_do_movel(&c.s, c.balcao);
     mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, 100.0 + 87.0 - y0));
     assert_eq!(vinculo(&c.s, c.balcao), None, "{}", mensagens(&c.s));
+}
+
+/// Controle da 3b: girado 180,4 graus (0,4 grau, dentro da tolerância), com as costas a 12 mm da
+///    parede de baixo, cola nela e o vínculo é `sul`.
+#[test]
+fn girado_04_grau_cola_na_parede_de_baixo() {
+    let mut c = cena();
+    girar(&mut c.s, c.balcao, 180.4);
+    let ((_, _), (y0, _)) = caixa_do_movel(&c.s, c.balcao);
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, 100.0 + 87.0 - y0));
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul), "{}", mensagens(&c.s));
 }
 
 /// 4. Balcão em L: todas as chapas andam 500 em X e nada em Y (digitado, então não cola).
@@ -496,5 +503,125 @@ fn movel_e_porta_de_outra_parede_andam_juntos() {
     assert!(
         perto((posicao_depois - posicao_antes).abs(), 500.0),
         "a porta anda 500 ao longo da parede: {posicao_antes} -> {posicao_depois}"
+    );
+}
+
+/// 2b. Parede de baixo e balcão selecionados juntos, pelo mouse, com as costas a 8 mm da face (y = 83,
+///    vínculo mantido). `M`, clique (100,100), clique (100,-200): a parede e o móvel andam 300 uma vez
+///    e a costa vai a -217. Sem a regra "a parede do móvel está entre as movidas", o móvel colaria na
+///    face que andou (-225) e daria -225 em vez de -217.
+#[test]
+fn parede_e_movel_juntos_pelo_mouse_nao_colam() {
+    let mut c = cena();
+    let (sul, balcao) = (c.sul, c.balcao);
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("costas a 8 mm da face", |tx| {
+            tx.alterar(balcao, |mv: &mut Movel| mv.posicao.translacao[1] += 8.0)
+        })
+    })
+    .expect("o móvel anda 8 mm");
+    let antes = translacao(&c.s, balcao)[1];
+    c.s.planta_com(|_, m| {
+        if let Some(sel) = m.selecao_do_modelo.as_deref_mut() {
+            sel.combinar([Item::Parede(sul), Item::Movel(balcao)], ModoSelecao::Somar);
+        }
+    });
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, -200.0));
+    let depois = translacao(&c.s, balcao)[1];
+    assert!(
+        perto(depois, antes - 300.0),
+        "anda 300 uma vez: {antes} -> {depois}: {}",
+        mensagens(&c.s)
+    );
+    let ((_, _), (y1, _)) = caixa_do_movel(&c.s, balcao);
+    assert!(perto(y1, -217.0), "costas em -217 ({y1})");
+    assert_eq!(vinculo(&c.s, balcao), Some(sul), "{}", mensagens(&c.s));
+}
+
+/// 3. As mensagens do `M` de encostar. Pelo mouse, sem trocar de parede, a linha diz só a contagem.
+///    Digitado, avisa que o móvel não está mais encostado. Pelo mouse de volta, avisa que encostou.
+#[test]
+fn mensagens_de_encostar_e_desencostar() {
+    let mut c = cena();
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (600.0, 112.0));
+    let m1 = mensagens(&c.s);
+    assert!(m1.contains("1 objeto(s) do modelo alterado(s)."), "{m1}");
+    assert!(
+        !m1.contains("encostou na parede.") && !m1.contains("não está mais encostado"),
+        "{m1}"
+    );
+
+    linhas(&mut c.s, &["M", "0,0", "@500,12"]);
+    let m2 = mensagens(&c.s);
+    assert!(
+        m2.contains("não está mais encostado: ele sai da elevação da parede."),
+        "{m2}"
+    );
+    assert_eq!(vinculo(&c.s, c.balcao), None, "{m2}");
+
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, 88.0));
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul), "{}", mensagens(&c.s));
+    assert!(
+        mensagens(&c.s).contains("encostou na parede."),
+        "{}",
+        mensagens(&c.s)
+    );
+}
+
+/// 5. Entrada dinâmica travada: com as costas a 12 mm da parede de baixo, `M`, `0,0`, o mouse vai
+///    para +X, `500` digitado e `Enter` trava o comprimento. O clique marca a direção. O balcão anda
+///    exatamente 500 e não cola, porque a distância foi digitada.
+#[test]
+fn entrada_dinamica_travada_anda_500_e_nao_cola() {
+    let mut c = cena();
+    let balcao = c.balcao;
+    c.s.aplicar_no_projeto(|pr| {
+        pr.transacao("costas a 12 mm da face", |tx| {
+            tx.alterar(balcao, |mv: &mut Movel| mv.posicao.translacao[1] += 12.0)
+        })
+    })
+    .expect("o móvel anda 12 mm");
+    let ((x0, _), _) = caixa_do_movel(&c.s, balcao);
+    linhas(&mut c.s, &["M", "0,0"]);
+    c.s.planta_com(|p, m| {
+        let cursor = p.visao().para_tela(Ponto2D::novo(600.0, 0.0));
+        p.mover_mouse(m, cursor, Modificadores::NENHUM);
+    });
+    c.s.planta_com(|p, m| {
+        for ch in "500".chars() {
+            p.digitar_na_dinamica(ch);
+        }
+        p.tecla(m, TeclaDeComando::Enter);
+    });
+    clicar(&mut c.s, 600.0, 0.0);
+    let ((x1, _), (y1, _)) = caixa_do_movel(&c.s, balcao);
+    assert!(perto(x1, x0 + 500.0), "X {x1}: {}", mensagens(&c.s));
+    assert!(perto(y1, 87.0), "não cola: costa em 87 ({y1})");
+    assert_eq!(vinculo(&c.s, balcao), None, "{}", mensagens(&c.s));
+}
+
+/// 6. Só móvel, pelo mouse, e ele colou de volta na mesma parede (posição igual, `d` diferente de
+///    zero): a linha diz que já está encostado, e não "0 objeto(s)". Com `d` zero, a linha segue como
+///    antes: "0 objeto(s) do modelo alterado(s)."
+#[test]
+fn movel_que_colou_de_volta_diz_que_ja_esta_encostado() {
+    let mut c = cena();
+    let t0 = translacao(&c.s, c.balcao);
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, 112.0));
+    let m = mensagens(&c.s);
+    assert!(
+        m.contains("O móvel já está encostado; para afastar menos de 20 mm, digite a distância."),
+        "{m}"
+    );
+    assert!(!m.contains("0 objeto(s)"), "{m}");
+    assert_eq!(translacao(&c.s, c.balcao), t0, "{m}");
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul), "{m}");
+
+    let mut c = cena();
+    mover_com_o_mouse(&mut c.s, (100.0, 100.0), (100.0, 100.0));
+    assert!(
+        mensagens(&c.s).contains("0 objeto(s) do modelo alterado(s)."),
+        "{}",
+        mensagens(&c.s)
     );
 }

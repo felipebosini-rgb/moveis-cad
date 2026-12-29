@@ -168,8 +168,9 @@ pub struct Planta {
     consumiu_selecao: bool,
     ultimo_verbo: Option<Verbo>,
     ultimo_ponto: Option<Ponto2D>,
-    /// Se o último ponto do comando veio digitado (`@`, coordenada, distância ou Enter), e não do
-    /// mouse. Um móvel movido por ponto digitado não cola na parede (`mover_movel`).
+    /// Se o último ponto do comando veio digitado (`@`, coordenada ou distância), e não do mouse. O
+    /// `Enter` no segundo ponto mantém o modo do primeiro. Um móvel movido por ponto digitado não
+    /// cola na parede (`mover_movel`).
     ponto_digitado: bool,
     cursor: Option<Ponto2D>,
     cursor_px: Option<PontoDaTela>,

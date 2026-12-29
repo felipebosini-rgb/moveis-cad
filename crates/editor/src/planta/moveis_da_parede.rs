@@ -167,11 +167,21 @@ fn decidir(
         });
     }
     if let Some(&perp) = m.encostado_em.and_then(|p| paredes.levadas.get(&p)) {
-        return levada(projeto, plano, id, m, perp);
+        if let Some(destino) = levada(projeto, plano, id, m, perp) {
+            return destino;
+        }
+        // Cabe e o vetor não tem perpendicular: o móvel segue para o passo 3.
+        return passo_3(projeto, paredes, id, m);
     }
     if let Some(destino) = passo_2(projeto, plano, id, m) {
         return destino;
     }
+    passo_3(projeto, paredes, id, m)
+}
+
+/// Passo 3: o móvel fica onde está; o aviso diz que ele encostava numa parede que andou, se algum
+/// lado da caixa dele ainda fica de frente para ela.
+fn passo_3(projeto: &Projeto, paredes: &ParedesMexidas<'_>, id: Id<Movel>, m: &Movel) -> Destino {
     let aviso = encostava_na_parede_movida(projeto, &paredes.de_frente, id, m).then(|| {
         format!(
             "O móvel «{}» encostava na parede movida e ficou onde estava: confira.",
@@ -183,21 +193,27 @@ fn decidir(
 
 /// Parede levada inteira (D3c): o móvel encostado nela anda `perp` e segue encostado. Antes, confere
 /// se cabe: com as costas somadas de `perp` contra a parede nova; se não cabe e na antiga cabia, ele
-/// fica onde está, perde o encosto e sai o aviso de que não cabe mais. Com `perp` menor que 1e-6,
-/// só essa conferência.
-fn levada(projeto: &Projeto, plano: &Plano, id: Id<Movel>, m: &Movel, perp: (f64, f64)) -> Destino {
+/// fica onde está, perde o encosto e sai o aviso de que não cabe mais. Com `perp` menor que 1e-6 e
+/// o móvel cabendo, devolve `None`: o móvel segue para o passo 3 (aviso de encosto, se houver).
+fn levada(
+    projeto: &Projeto,
+    plano: &Plano,
+    id: Id<Movel>,
+    m: &Movel,
+    perp: (f64, f64),
+) -> Option<Destino> {
     let Some(pid) = m.encostado_em else {
-        return Destino::Fica(None);
+        return Some(Destino::Fica(None));
     };
     let (Some(&(ini, fim)), Some(antiga), Some(faixas)) = (
         plano.paredes.get(&pid),
         projeto.paredes().obter(pid),
         faixas_do_movel(projeto, id),
     ) else {
-        return Destino::Fica(None);
+        return Some(Destino::Fica(None));
     };
     let (Some(du), Some(dn)) = (direcao(antiga.inicio, antiga.fim), direcao(ini, fim)) else {
-        return Destino::Fica(None);
+        return Some(Destino::Fica(None));
     };
     let costas = costas_do_movel(m, &faixas);
     let andadas = (andado(costas.0, perp), andado(costas.1, perp));
@@ -209,18 +225,18 @@ fn levada(projeto: &Projeto, plano: &Plano, id: Id<Movel>, m: &Movel, perp: (f64
         comprimento(antiga.inicio, antiga.fim),
     );
     if fora_nova && !fora_antiga {
-        return sem_espaco(m);
+        return Some(sem_espaco(m));
     }
     if perp.0.hypot(perp.1) < MINIMO_MM {
-        return Destino::Fica(None);
+        return None;
     }
     let mut posicao = m.posicao;
     posicao.translacao[0] += perp.0;
     posicao.translacao[1] += perp.1;
-    Destino::Anda(MovelMovido {
+    Some(Destino::Anda(MovelMovido {
         posicao,
         encostado_em: m.encostado_em,
-    })
+    }))
 }
 
 /// Passo 2: a parede em que o móvel encosta está no plano e não andou por inteiro. `None` quando ela

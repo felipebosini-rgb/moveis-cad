@@ -645,3 +645,100 @@ fn movel_de_outro_ambiente_do_outro_lado_da_parede_fica_e_avisa() {
         "{msgs}"
     );
 }
+
+/// D: trocar o lado de referência da parede de baixo (Centro -> Esquerdo) pela função pública da
+/// sessão (`editar_parede`) anda o eixo dela 75 mm na normal, mas o balcão encostado não anda e segue
+/// com o mesmo vínculo (a face física fica onde está).
+#[test]
+fn trocar_o_lado_de_referencia_da_parede_de_baixo_nao_mexe_no_balcao() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    let mut w =
+        c.s.propriedades_da_parede(c.sul)
+            .expect("a parede de baixo");
+    w.lado_referencia = modelo::LadoReferencia::Esquerdo;
+    c.s.editar_parede(c.sul, w)
+        .expect("troca o lado de referência");
+
+    let (ini, _) = cantos(&c.s, c.sul);
+    assert!(perto(ini.1.abs(), 75.0), "o eixo anda 75 mm: {ini:?}");
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+}
+
+/// Os textos do quadro da planta, como a tela os mostra (rótulos e números das cotas).
+fn textos_da_planta(s: &mut Sessao) -> Vec<String> {
+    let q = s.planta_com(|p, m| p.quadro(m));
+    q.desenho
+        .primitivas
+        .iter()
+        .filter_map(|p| match &p.forma {
+            cad2d::exibicao::FormaPrimitiva::Texto(t) => Some(t.texto.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Algum texto do quadro é o número `valor` (mm), com até 1 mm de folga.
+fn medida_perto(textos: &[String], valor: f64) -> bool {
+    textos
+        .iter()
+        .any(|t| t.parse::<f64>().is_ok_and(|n| (n - valor).abs() <= 1.0))
+}
+
+/// H (D2): cota linear `DLI` do canto da frente do balcão, que não encosta em nada, ao canto da
+/// parede de baixo. O valor que a cota mostra antes é o número do quadro; com o balcão andando
+/// `@500,0` (a frente se aproxima do canto da parede em 500 mm), o valor muda para esse menos 500.
+#[test]
+fn cota_linear_no_canto_da_frente_do_balcao_muda_500_quando_o_balcao_anda_500() {
+    let mut c = cena();
+    // A cena desliga as capturas; a de ponta volta para o clique pegar o canto.
+    c.s.planta_com(|p, m| {
+        if !p.modo_ligado(editor::planta::ModoAlternavel::Captura) {
+            p.tecla(m, TeclaDeComando::F3);
+        }
+    });
+    // A caixa do balcão é ((xmin, xmax), (ymin, ymax)); a frente fica em y máximo.
+    let ((_, x1), (_, y1)) = caixa_do_movel(&c.s, c.balcao);
+    let fim = cantos(&c.s, c.sul).1;
+
+    linhas(&mut c.s, &["DLI"]);
+    clicar(&mut c.s, x1, y1);
+    clicar(&mut c.s, fim.0, fim.1);
+    clicar(&mut c.s, 2000.0, 900.0);
+    c.s.selecionar_objeto_a_definir(modelo::IdQualquer::de(c.balcao))
+        .expect("seleciona o balcão");
+    let antes = textos_da_planta(&mut c.s);
+    let valor = antes
+        .iter()
+        .find_map(|t| t.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("a cota devia mostrar um número: {antes:?}"));
+
+    linhas(&mut c.s, &["M", "0,0", "@500,0"]);
+    let depois = textos_da_planta(&mut c.s);
+    assert!(
+        medida_perto(&depois, valor - 500.0),
+        "a cota devia passar de {valor:.0} para {:.0}: {depois:?}",
+        valor - 500.0
+    );
+}
+
+/// Balcão no canto da origem (cena padrão), paredes da esquerda e da direita selecionadas, `M`,
+/// `0,0`, `@-300,0`: as duas andam o mesmo vetor, então a de baixo é levada inteira, mas o vetor é
+/// paralelo a ela (perpendicular zero). O balcão cabe e fica parado com o vínculo; como encosta na
+/// parede da esquerda, que andou, ele recebe o aviso de que encostava na parede movida.
+#[test]
+fn parede_da_esquerda_e_da_direita_com_300_para_fora_deixa_o_balcao_do_canto_parado_e_avisa() {
+    let mut c = cena();
+    let antes = translacao(&c.s, c.balcao);
+    esquerda_e_direita(&mut c);
+    linhas(&mut c.s, &["M", "0,0", "@-300,0"]);
+
+    assert_eq!(translacao(&c.s, c.balcao), antes);
+    assert_eq!(vinculo(&c.s, c.balcao), Some(c.sul));
+    let msgs = mensagens(&c.s);
+    assert!(
+        msgs.contains("encostava na parede movida e ficou onde estava: confira."),
+        "{msgs}"
+    );
+}

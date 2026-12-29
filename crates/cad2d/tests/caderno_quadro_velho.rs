@@ -687,8 +687,8 @@ fn desenho_da_folha_do_movel(p: &Projeto, movel: Id<Movel>) -> Option<Id<Desenho
         .map(|(id, _)| id)
 }
 
-/// A1 (a6b, item 1): folha editada à mão que cita móvel apagado não faz o índice velho. Antes da correção,
-/// esta regra falha: a pendência `apagado_em_editada` virava `MovelMudou` e o índice ficava velho à toa.
+/// A1 (a6b, item 1): folha editada à mão que cita móvel apagado não faz o índice velho. A pendência
+/// `apagado_em_editada` não vira `MovelMudou`; senão o índice ficaria velho à toa.
 #[test]
 fn folha_editada_que_cita_movel_apagado_nao_faz_o_indice_velho() {
     let mut casa = casa_d7::montar_casa_d7_completa();

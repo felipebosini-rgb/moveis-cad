@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::desenho;
-use modelo_livre::juntar::ErroJuntar;
+use modelo_livre::juntar::{ErroJuntar, chamadas_da_nova, zerar_chamadas_da_nova};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::transformar;
@@ -17,7 +17,7 @@ use sketchcraft::model::Id;
 #[path = "comum/nos_dois_caminhos.rs"]
 mod nos_dois_caminhos;
 
-use nos_dois_caminhos::juntar;
+use nos_dois_caminhos::{juntar, juntar_ate_com_a_nova};
 
 /// Lado do cubinho (m): todo lado e toda posição do sorteio é múltiplo dele.
 const PASSO_M: f64 = 0.05;
@@ -593,6 +593,10 @@ fn area_da_uniao(m: &ModeloLivre, faces: &BTreeSet<Id>) -> f64 {
         .sum()
 }
 
+/// Pares de S4 (uma união em cada ordem) que a conta nova junta e a de hoje não: um par, duas ordens. Mais que isso
+/// quer dizer que a conta de hoje piorou e a nova escondeu.
+const PELA_NOVA_MAX: usize = 2;
+
 /// S4: a segunda caixa girada, levada ao lugar. Sem grade: se o juntar uniu, a ordem trocada dá o mesmo volume, a menos
 /// da tolerância do `juntar` (25 µm na união, `25e-6 × área ÷ 3`), e a peça é fechada; se recusou, o modelo fica igual.
 #[test]
@@ -600,6 +604,8 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
     let mut r = Sorte::nova(SEMENTE_S4);
     let inicio = Instant::now();
     let (mut pares, mut oks, mut asimetricos) = (0usize, 0usize, 0usize);
+    // uniões Ok que só a conta nova juntou (a de hoje recusou), contadas por ordem
+    let mut pela_nova = 0usize;
     let mut maior_diferenca = 0.0f64;
     let mut recusas: BTreeMap<String, usize> = BTreeMap::new();
     while pares < PARES {
@@ -620,8 +626,16 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
         let antes_ba = fotografia(&ba);
         let alvos_ab = [primeira(&ab, ga), primeira(&ab, gb)];
         let alvos_ba = [primeira(&ba, gb), primeira(&ba, ga)];
-        let r_ab = juntar(&mut ab, &alvos_ab, Some(Duration::from_secs(5)));
-        let r_ba = juntar(&mut ba, &alvos_ba, Some(Duration::from_secs(5)));
+        zerar_chamadas_da_nova();
+        let r_ab = juntar_ate_com_a_nova(&mut ab, &alvos_ab, Some(Duration::from_secs(5)));
+        if r_ab.is_ok() && chamadas_da_nova() > 0 {
+            pela_nova += 1;
+        }
+        zerar_chamadas_da_nova();
+        let r_ba = juntar_ate_com_a_nova(&mut ba, &alvos_ba, Some(Duration::from_secs(5)));
+        if r_ba.is_ok() && chamadas_da_nova() > 0 {
+            pela_nova += 1;
+        }
         match (r_ab, r_ba) {
             (Ok(j1), Ok(j2)) => {
                 assert!(
@@ -676,9 +690,16 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
         }
     }
     eprintln!(
-        "S4: semente {SEMENTE_S4:#x}, pares {pares}, Ok {oks}, maior diferença entre as ordens {maior_diferenca:e} m³, ordem assimétrica {asimetricos}, recusas {recusas:?}, tempo {:.1} s",
+        "S4: semente {SEMENTE_S4:#x}, pares {pares}, Ok {oks}, maior diferença entre as ordens {maior_diferenca:e} m³, ordem assimétrica {asimetricos}, pela conta nova {pela_nova}, recusas {recusas:?}, tempo {:.1} s",
         inicio.elapsed().as_secs_f64()
     );
+    // com o caminho escolhido à mão pela variável, a contagem não é a do programa: não confere
+    if std::env::var_os("AXIORDOS_JUNTAR_CAMINHO").is_none() {
+        assert!(
+            pela_nova <= PELA_NOVA_MAX,
+            "S4: {pela_nova} uniões só a conta nova juntou (máximo {PELA_NOVA_MAX}): a conta de hoje piorou e a nova escondeu"
+        );
+    }
 }
 
 /// S4: monta a caixa B em (0;0;0), gira (Z depois de X, se `tomba`) e leva ao canto `b.o`; depois monta a caixa A.

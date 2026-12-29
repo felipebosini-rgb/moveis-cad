@@ -180,6 +180,33 @@ impl PecaFabricacao {
             .iter()
             .any(|u| matches!(u, Usinagem::Recorte { contorno, .. } if contorno.len() >= 3))
     }
+
+    /// Se todo recorte da peça é chanfro: cada um tem exatamente uma aresta que não está sobre um
+    /// lado da chapa de corte (o canto diagonal). O recorte curvo e o furo que atravessa têm mais de
+    /// uma, então não são chanfro. Sem recorte, vale verdadeiro (não há nada a omitir).
+    pub fn so_tem_chanfro(&self) -> bool {
+        let (cw, ch) = (
+            i64::from(self.comprimento_corte.um()),
+            i64::from(self.largura_corte.um()),
+        );
+        self.usinagens.iter().all(|u| match u {
+            Usinagem::Recorte { contorno, .. } if contorno.len() >= 3 => {
+                let fora_do_lado = (0..contorno.len())
+                    .filter(|&i| {
+                        let a = &contorno[i];
+                        let b = &contorno[(i + 1) % contorno.len()];
+                        let (ax, ay) = (i64::from(a.x.um()), i64::from(a.y.um()));
+                        let (bx, by) = (i64::from(b.x.um()), i64::from(b.y.um()));
+                        let no_mesmo_lado = (ax == bx && (ax == 0 || ax == cw))
+                            || (ay == by && (ay == 0 || ay == ch));
+                        !no_mesmo_lado
+                    })
+                    .count();
+                fora_do_lado == 1
+            }
+            _ => true,
+        })
+    }
 }
 
 /// Limite de espessura a partir do qual a fita desconta, para um móvel. `None` = nunca desconta.

@@ -305,16 +305,29 @@ fn trajetorias_do_projeto_da_peca_a_passam_a_403_mm() {
         1,
         "um contorno: os recortes de canto são parte da linha"
     );
-    conferir_raio(&pontos_no_fundo(contornos[0]), c, 403.0, 0.06);
+    let (no_raio, aproximacao, saida) =
+        conferir_raio(&pontos_no_fundo(contornos[0]), c, 403.0, 0.06);
+    assert!(
+        no_raio >= 216,
+        "o contorno tem 216 pontos no arco (4 x 54 lados): {no_raio} a 403 mm"
+    );
+    assert!(
+        aproximacao <= 10 && saida <= 10,
+        "aproximação {aproximacao} e saída {saida} pontos fora do raio: no máximo 10 cada"
+    );
     let furos: Vec<&Operacao> = operacoes(&t)
         .into_iter()
         .filter(|o| o.tipo == TipoDeOperacao::Recorte)
         .collect();
     assert_eq!(furos.len(), 1, "um recorte interno: o furo de 100 mm");
-    let (no_raio, _, _) = conferir_raio(&pontos_no_fundo(furos[0]), c, 47.0, 0.06);
+    let (no_raio, aproximacao, saida) = conferir_raio(&pontos_no_fundo(furos[0]), c, 47.0, 0.06);
     assert!(
         no_raio >= 72,
         "o furo tem 72 lados: {no_raio} pontos a 47 mm no fundo"
+    );
+    assert!(
+        aproximacao <= 10 && saida <= 10,
+        "furo: aproximação {aproximacao} e saída {saida} pontos fora do raio: no máximo 10 cada"
     );
 }
 

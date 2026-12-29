@@ -1914,3 +1914,143 @@ fn fb025_avisa_o_recorte_sem_coluna_de_observacao_e_nao_repete_a_peca_com_borda(
             .all(|v| !v.mensagem.contains("o aviso de recorte"))
     );
 }
+
+/// Projeto de roupeiro com arremate mais uma chapa de teste de 800 x 800 com as `usinagens` dela.
+/// Devolve o projeto e o número da peça da chapa nova.
+fn projeto_com_chapa_de_teste(usinagens: Vec<Usinagem>) -> (Projeto, String) {
+    let mut proj = roupeiro_com_arremate();
+    let mut id_chapa = None;
+    proj.transacao("chapa de teste com recorte", |tx| {
+        let movel = tx.inserir_movel(Movel {
+            proximo_numero_peca: 1,
+            ambiente: cc::id(cc::AMBIENTE),
+            nome: "Teste".into(),
+            posicao: Transformacao::identidade(),
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            bancada: None,
+        });
+        id_chapa = Some(tx.inserir(Chapa {
+            numero: 0,
+            movel,
+            nome: Some("Teste".into()),
+            origem: Origem::Manual,
+            papel: Papel::Base,
+            comprimento: mm(800.0),
+            largura: mm(800.0),
+            espessura: mm(18.0),
+            material: cc::id(cc::MDF18),
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens,
+            posicao: Transformacao::identidade(),
+            etiquetas: vec![],
+        }));
+        tx.numerar_moveis_sem_numero();
+        Ok(())
+    })
+    .expect("chapa de teste");
+    let id = id_chapa.expect("a chapa de teste");
+    let numero = pecas_do_projeto(&proj, &perfil_de_teste())
+        .into_iter()
+        .find(|p| p.chapa == id)
+        .expect("a peça da chapa de teste")
+        .numero;
+    (proj, numero)
+}
+
+/// Canto diagonal (chanfro) de 100 mm com fita na aresta cortada.
+fn chanfro_com_fita() -> Usinagem {
+    Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(0.0), mm(0.0)),
+            Ponto2::novo(mm(100.0), mm(0.0)),
+            Ponto2::novo(mm(0.0), mm(100.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: Some(cc::id(cc::FITA)),
+    }
+}
+
+/// Canto da chapa de 800 x 800 que sai do disco de raio 400 centrado no meio (400, 400): o canto, e
+/// 8 pontos do arco de `ini` a `fim` graus (o arco começa no meio de uma borda e acaba no meio da
+/// outra). Com fita na aresta curva.
+fn canto_do_disco_com_fita(canto: (f64, f64), ini: f64, fim: f64) -> Usinagem {
+    let mut contorno = vec![Ponto2::novo(mm(canto.0), mm(canto.1))];
+    for k in 0..=8 {
+        let g = (ini + (fim - ini) * f64::from(k) / 8.0).to_radians();
+        let um = |v: f64| (v * 1000.0).round() / 1000.0;
+        contorno.push(Ponto2::novo(
+            mm(um(400.0 + 400.0 * g.cos())),
+            mm(um(400.0 + 400.0 * g.sin())),
+        ));
+    }
+    Usinagem::Recorte {
+        contorno,
+        origem: OrigemUsinagem::Manual,
+        fita: Some(cc::id(cc::FITA)),
+    }
+}
+
+/// Números que o aviso de recorte do FB025 lista. Com `com_borda`, a lista leva a coluna
+/// BordaInclinada; sem ela, só a de comprimento.
+fn numeros_do_aviso_de_recorte(proj: &Projeto, com_borda: bool) -> Vec<String> {
+    let mut perfil = perfil_de_teste();
+    perfil.lista.colunas = vec![col(CampoColuna::Comprimento, "Comprimento")];
+    if com_borda {
+        perfil
+            .lista
+            .colunas
+            .push(col(CampoColuna::BordaInclinada, "Borda inclinada"));
+    }
+    achados(proj, &perfil, "FB025")
+        .iter()
+        .filter(|v| v.mensagem.contains("o aviso de recorte"))
+        .flat_map(|v| numeros_do_aviso(&v.mensagem))
+        .collect()
+}
+
+#[test]
+fn fb025_disco_com_fita_so_sai_no_recorte_quando_a_lista_nao_leva_a_borda() {
+    // O disco tem quatro arcos com fita: não é só chanfro. Sem a coluna BordaInclinada, a borda
+    // dele já o cita e o recorte não o repete; com ela, a lista não leva a borda e o recorte avisa.
+    let disco = vec![
+        canto_do_disco_com_fita((0.0, 0.0), 180.0, 270.0),
+        canto_do_disco_com_fita((800.0, 0.0), 270.0, 360.0),
+        canto_do_disco_com_fita((800.0, 800.0), 0.0, 90.0),
+        canto_do_disco_com_fita((0.0, 800.0), 90.0, 180.0),
+    ];
+    let (proj, numero) = projeto_com_chapa_de_teste(disco);
+    assert!(numeros_do_aviso_de_recorte(&proj, false).is_empty());
+    assert_eq!(numeros_do_aviso_de_recorte(&proj, true), vec![numero]);
+}
+
+#[test]
+fn fb025_canto_diagonal_com_fita_nunca_repete_no_recorte() {
+    // Só um chanfro com fita: a borda inclinada o cobre, com ou sem a coluna BordaInclinada.
+    let (proj, _) = projeto_com_chapa_de_teste(vec![chanfro_com_fita()]);
+    assert!(numeros_do_aviso_de_recorte(&proj, false).is_empty());
+    assert!(numeros_do_aviso_de_recorte(&proj, true).is_empty());
+}
+
+#[test]
+fn fb025_peca_com_chanfro_e_furo_so_sai_no_recorte_quando_a_lista_nao_leva_a_borda() {
+    // O chanfro com fita, mais um furo que atravessa (recorte interno de 4 arestas): o furo não é
+    // chanfro. Sem a coluna BordaInclinada a borda já cita a peça; com ela, o recorte avisa.
+    let furo = Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(300.0), mm(300.0)),
+            Ponto2::novo(mm(400.0), mm(300.0)),
+            Ponto2::novo(mm(400.0), mm(400.0)),
+            Ponto2::novo(mm(300.0), mm(400.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    };
+    let (proj, numero) = projeto_com_chapa_de_teste(vec![chanfro_com_fita(), furo]);
+    assert!(numeros_do_aviso_de_recorte(&proj, false).is_empty());
+    assert_eq!(numeros_do_aviso_de_recorte(&proj, true), vec![numero]);
+}

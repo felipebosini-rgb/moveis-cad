@@ -1182,8 +1182,8 @@ fn fb018(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
 
 /// `FB025`: a lista não leva um dado que a peça tem. São quatro: a borda inclinada (canto diagonal
 /// com fita), a observação do arremate (sobra para recorte em obra), o aviso de recorte (peça que não
-/// é um retângulo, sem a coluna de observação; não repete a peça com borda inclinada, que já é avisada
-/// pela borda) e o veio na largura, que sem a coluna `Veio`
+/// é um retângulo, sem a coluna de observação; não repete a peça que só tem canto diagonal com fita,
+/// o `so_tem_chanfro`, que a borda já avisa) e o veio na largura, que sem a coluna `Veio`
 /// e com o primeiro lado no comprimento não aparece na lista (o fornecedor pode cortar com o veio
 /// atravessado). Um aviso por dado e por exportação (não por peça), com os números das peças (até
 /// dez, depois "e mais N"). Só com a lista ligada: sem ela não há lista que perca o dado.
@@ -1218,15 +1218,21 @@ fn fb025(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut V
             .map(|p| p.numero.as_str())
             .collect()
     };
-    // Sem a coluna de observação, a peça com recorte perde o aviso "com recorte: ver desenho". A peça
-    // com borda inclinada fica de fora: ou a lista já leva a borda dela pelas colunas, ou o achado da
-    // borda já a cita; nos dois casos o fornecedor já é avisado da peça.
+    // Sem a coluna de observação, a peça com recorte perde o aviso "com recorte: ver desenho". Ficam
+    // de fora a peça já citada no achado da borda inclinada e a que tem borda inclinada e só recorte
+    // chanfro (o canto diagonal): a borda a cobre. Com a coluna BordaInclinada, a lista não leva a
+    // borda, então o disco com fita e a peça com chanfro e furo saem aqui (o recorte curvo e o furo
+    // não são chanfro).
     let com_recorte: Vec<&str> = if tem(CampoColuna::Observacao) {
         Vec::new()
     } else {
         pecas
             .iter()
-            .filter(|p| p.tem_recorte() && p.bordas_inclinadas.is_empty())
+            .filter(|p| {
+                let citada_na_borda = com_borda.contains(&p.numero.as_str());
+                let so_chanfro = !p.bordas_inclinadas.is_empty() && p.so_tem_chanfro();
+                p.tem_recorte() && !citada_na_borda && !so_chanfro
+            })
             .map(|p| p.numero.as_str())
             .collect()
     };

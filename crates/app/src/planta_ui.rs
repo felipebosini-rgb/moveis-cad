@@ -533,6 +533,14 @@ pub fn precisa_refazer_a_tela(na_tela: Option<&ChaveDaSelecao>, sessao: &Sessao)
 pub struct EstadoDaPlanta {
     /// O renderizador 2D, criado quando o Slint entrega o dispositivo (e solto ao desfazer).
     pub render: Option<Renderizador2D>,
+    /// A faixa dos eletrodutos como a janela a mostra (E6c); `None` até a primeira vez.
+    pub faixa_dos_eletrodutos: Option<crate::eletrodutos_ui::FaixaDosEletrodutos>,
+    /// Cache de "há eletroduto apagado" (ver `eletrodutos_ui::CacheDosApagados`).
+    pub apagados: crate::eletrodutos_ui::CacheDosApagados,
+    /// Os avisos da elétrica do nível em exibição, com cache (E6d; ver `avisos_da_eletrica_ui`).
+    pub avisos: crate::avisos_da_eletrica_ui::CacheDosAvisos,
+    /// A lista do diálogo "Avisos da elétrica" como foi aberta (a foto); `None` com o diálogo fechado.
+    pub lista_aberta: Option<Vec<editor::AvisoDaEletrica>>,
     conversor: ConversorDeQuadro,
     /// A planta precisa de um quadro novo (mouse, roda, seletor, redimensionamento).
     pub suja: bool,

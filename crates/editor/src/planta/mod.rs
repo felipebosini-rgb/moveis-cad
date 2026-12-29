@@ -47,6 +47,7 @@ pub mod comanda;
 pub mod desenho2d;
 pub mod ferramentas;
 pub mod instalacoes;
+pub mod ligar;
 pub mod linha;
 pub mod maquina;
 pub mod modos;
@@ -61,6 +62,7 @@ pub mod vista;
 mod alcas;
 mod comandos;
 pub(crate) mod construcao;
+mod curva_do_eletroduto;
 mod entrada;
 mod moveis_da_parede;
 mod mover_movel;
@@ -140,6 +142,20 @@ enum Gesto {
         arrastou: bool,
         escopo: Escopo,
     },
+    /// Apertado sobre o meio do arco do eletroduto selecionado: vira arrasto da flecha (E6a).
+    /// `valor` é o eletroduto como estava; `a` e `b` os pontos em planta.
+    MeioDoEletroduto {
+        eletroduto: Id<modelo::Eletroduto>,
+        valor: modelo::Eletroduto,
+        a: modelo::PontoPlanta,
+        b: modelo::PontoPlanta,
+        inicio_px: PontoDaTela,
+        /// O ponto do desenho apertado: a curva mede a partir dele (o zoom não o move).
+        inicio: Ponto2D,
+        atual: Ponto2D,
+        arrastou: bool,
+        escopo: Escopo,
+    },
 }
 
 /// O quanto o mouse precisa andar, em pixels, para o clique virar arrasto.
@@ -208,6 +224,8 @@ pub struct Planta {
     instalacoes: InstalacoesNaPlanta,
     /// A comanda em curso (E5b): existe só com o comando Comanda ativo.
     comanda: Option<comanda::ComandaEmCurso>,
+    /// O Ligar em curso (E6b): existe só com o comando Ligar ativo.
+    ligar: Option<ligar::LigarEmCurso>,
 }
 
 impl Default for Planta {
@@ -217,6 +235,17 @@ impl Default for Planta {
 }
 
 impl Planta {
+    /// Diz uma mensagem na linha de comando (a tela usa para avisar). Com um comando ativo, o pedido
+    /// dele fica como está: a mensagem não o troca.
+    pub fn dizer(&mut self, texto: &str) {
+        self.linha.info(texto);
+    }
+
+    /// Diz uma mensagem de erro na linha de comando, como `dizer`.
+    pub fn dizer_erro(&mut self, texto: &str) {
+        self.linha.erro(texto);
+    }
+
     pub fn nova() -> Self {
         let mut p = Planta {
             visao: Visao::default(),
@@ -259,6 +288,7 @@ impl Planta {
             area_de_enquadramento: None,
             instalacoes: InstalacoesNaPlanta::default(),
             comanda: None,
+            ligar: None,
             niveis_que_sumiram: Vec::new(),
         };
         p.dizer_onde_esta("Planta");

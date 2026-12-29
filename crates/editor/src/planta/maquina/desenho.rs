@@ -68,6 +68,7 @@ impl Maquina {
         use NomeDoComando as N;
         match self.verbo {
             super::Verbo::Parede | super::Verbo::Abertura => self.previa_construcao(cursor),
+            super::Verbo::Ligar => self.previa_ligar(cursor),
             super::Verbo::Cad(N::Linha) => {
                 let mut v: Vec<Segmento> = self.pts.windows(2).map(|w| (w[0], w[1])).collect();
                 if let Some(u) = self.pts.last() {

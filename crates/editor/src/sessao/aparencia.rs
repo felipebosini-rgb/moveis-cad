@@ -520,6 +520,7 @@ impl Sessao {
                 | Item::Abertura(_)
                 | Item::Escada(_)
                 | Item::Ponto(_)
+                | Item::Eletroduto(_)
                 | Item::Cobertura(_) => return None,
             }
         }

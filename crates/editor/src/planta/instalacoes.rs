@@ -79,6 +79,35 @@ impl Planta {
         self.instalacoes.em_vigor(projeto)
     }
 
+    /// A família e o nível dos eletrodutos que a planta mostra agora, para a tela sugerir e ligar.
+    /// `None` fora da planta gerada, em "Só símbolos" e em "Hidráulica" (não tem eletroduto).
+    pub fn nivel_e_familia_dos_eletrodutos(
+        &self,
+        projeto: &modelo::Projeto,
+    ) -> Option<(Option<modelo::Id<modelo::Nivel>>, modelo::FamiliaDoPonto)> {
+        if !self.e_planta_gerada() {
+            return None;
+        }
+        let familia = match self.instalacoes(projeto) {
+            InstalacoesNaPlanta::Luz => modelo::FamiliaDoPonto::Luz,
+            InstalacoesNaPlanta::Forca => modelo::FamiliaDoPonto::Forca,
+            InstalacoesNaPlanta::DadosETv => modelo::FamiliaDoPonto::Dados,
+            InstalacoesNaPlanta::SoSimbolos | InstalacoesNaPlanta::Hidraulica => return None,
+        };
+        // Sem nível no escopo (ou ambiente sem nível), vale o nível mais baixo, como `nivel_do_ponto`.
+        let mais_baixo = || projeto.vista().nivel_mais_baixo();
+        let nivel = match self.escopo_da_tela()? {
+            cad2d::vistas::Escopo::Nivel(Some(n)) => Some(n),
+            cad2d::vistas::Escopo::Nivel(None) => mais_baixo(),
+            cad2d::vistas::Escopo::Ambiente(a) => {
+                projeto.ambientes().obter(a)?.nivel.or_else(mais_baixo)
+            }
+            // O prédio inteiro não tem um nível para sugerir.
+            cad2d::vistas::Escopo::Predio => return None,
+        };
+        Some((nivel, familia))
+    }
+
     /// Troca o que a planta mostra dos pontos. Guarda a escolha; a tela segue a opção em vigor
     /// ([`InstalacoesNaPlanta::em_vigor`]). Se a opção em vigor não muda, a tela não muda: não tira nada
     /// da seleção. Não enquadra nem cria passo de desfazer.
@@ -86,15 +115,14 @@ impl Planta {
         let antes = self.instalacoes(&*mundo.projeto);
         self.instalacoes = i;
         let depois = self.instalacoes(&*mundo.projeto);
+        self.conferir_primeiro_do_ligar(&*mundo.projeto);
         if antes == depois {
             return;
         }
-        let (Some(conteudo), Some(selecao)) =
-            (depois.conteudo(), mundo.selecao_do_modelo.as_deref_mut())
-        else {
+        let Some(selecao) = mundo.selecao_do_modelo.as_deref_mut() else {
             return;
         };
-        tirar_pontos_que_a_opcao_nao_mostra(selecao, &*mundo.projeto, conteudo);
+        tirar_pontos_que_a_opcao_nao_mostra(selecao, &*mundo.projeto, depois.conteudo());
     }
 }
 
@@ -103,14 +131,38 @@ impl Planta {
 pub(crate) fn tirar_pontos_que_a_opcao_nao_mostra(
     selecao: &mut Selecao,
     projeto: &Projeto,
-    conteudo: ConteudoDaPlanta,
+    conteudo: Option<ConteudoDaPlanta>,
 ) {
     let dados_em_folha = projeto.meta().dados_e_tv_em_folha_propria;
     selecao.manter_so(|item| match item {
         Item::Ponto(id) => projeto
             .pontos()
             .obter(id)
-            .is_none_or(|p| conteudo.mostra_ponto(p.tipo, dados_em_folha)),
+            .is_none_or(|p| conteudo.is_none_or(|c| c.mostra_ponto(p.tipo, dados_em_folha))),
+        Item::Eletroduto(id) => eletroduto_mostrado(projeto, id, conteudo, dados_em_folha),
         _ => true,
     });
+}
+
+/// O eletroduto fica na seleção se existe, não está recusado e a opção mostra os dois pontos dele.
+/// Em "Só símbolos" (sem conteúdo) nenhum fica.
+fn eletroduto_mostrado(
+    projeto: &Projeto,
+    id: modelo::Id<modelo::Eletroduto>,
+    conteudo: Option<ConteudoDaPlanta>,
+    dados_em_folha: bool,
+) -> bool {
+    let (Some(e), Some(c)) = (projeto.eletrodutos().obter(id), conteudo) else {
+        return false;
+    };
+    if e.estado == modelo::EstadoDoEletroduto::Recusado {
+        return false;
+    }
+    let mostra = |p: modelo::Id<modelo::Ponto>| {
+        projeto
+            .pontos()
+            .obter(p)
+            .is_some_and(|ponto| c.mostra_ponto(ponto.tipo, dados_em_folha))
+    };
+    mostra(e.a) && mostra(e.b)
 }

@@ -7,11 +7,21 @@ use std::collections::BTreeSet;
 
 use modelo::{
     Eletroduto, Erro, EstadoDoEletroduto, FamiliaDoPonto, Fase, Id, Nivel, PercursoDoEletroduto,
-    Ponto, PontoPlanta, Projeto, TipoDePonto, flecha_padrao, nivel_do_ponto, podem_ser_ligados,
+    Ponto, PontoPlanta, Projeto, TipoDePonto, Tx, flecha_padrao, nivel_do_ponto, podem_ser_ligados,
     posicao_do_ponto_em_planta, sugerir_eletrodutos,
 };
 
 use super::Sessao;
+use crate::selecao::Item;
+
+/// Grava a flecha nova de um eletroduto dentro de uma transação: ele vira `Manual`. Quem chama
+/// decide o nome do passo de desfazer (E6a: a planta grava pelo mesmo caminho).
+pub(crate) fn gravar_flecha(tx: &mut Tx<'_>, id: Id<Eletroduto>, flecha: f64) -> Result<(), Erro> {
+    tx.alterar(id, |e| {
+        e.flecha = flecha;
+        e.estado = EstadoDoEletroduto::Manual;
+    })
+}
 
 const SOMENTE_LEITURA: &str = "O projeto está aberto somente para leitura.";
 const NAO_EXISTE: &str = "Esse eletroduto não existe mais.";
@@ -64,6 +74,62 @@ fn distancia(p: PontoPlanta, q: PontoPlanta) -> f64 {
 
 fn mesmo_par(e: &Eletroduto, a: Id<Ponto>, b: Id<Ponto>) -> bool {
     (e.a == a && e.b == b) || (e.a == b && e.b == a)
+}
+
+/// A conta de `ligar_pontos`, sem gravar e sem tela (E6b: a planta usa a mesma). Devolve o id do
+/// eletroduto recusado a reaproveitar, se houver, e o eletroduto novo: `Teto`, `Manual` e a flecha
+/// padrão do comprimento. Erro: a mensagem para quem chamou; nada muda.
+pub(crate) fn preparar_ligacao(
+    projeto: &Projeto,
+    a: Id<Ponto>,
+    b: Id<Ponto>,
+) -> Result<(Option<Id<Eletroduto>>, Eletroduto), String> {
+    if a == b {
+        return Err("Escolha dois pontos diferentes.".into());
+    }
+    let (Some(pa), Some(pb)) = (projeto.pontos().obter(a), projeto.pontos().obter(b)) else {
+        return Err(PONTO_NAO_EXISTE.into());
+    };
+    if !podem_ser_ligados(pa.tipo, pb.tipo) {
+        return Err(format!(
+            "{} e {} não se ligam por eletroduto.",
+            pa.tipo.nome(),
+            pb.tipo.nome()
+        ));
+    }
+    if nivel_do_ponto(projeto, pa) != nivel_do_ponto(projeto, pb) {
+        return Err("Os dois pontos precisam estar no mesmo nível.".into());
+    }
+    let existente = projeto
+        .eletrodutos()
+        .iter()
+        .find(|(_, e)| mesmo_par(e, a, b))
+        .map(|(id, e)| (id, e.estado));
+    let recusado = match existente {
+        Some((_, EstadoDoEletroduto::Sugerido | EstadoDoEletroduto::Manual)) => {
+            return Err("Esses pontos já estão ligados.".into());
+        }
+        Some((id, _)) => Some(id),
+        None => None,
+    };
+    let (Some(qa), Some(qb)) = (
+        posicao_do_ponto_em_planta(projeto, pa),
+        posicao_do_ponto_em_planta(projeto, pb),
+    ) else {
+        return Err("Esse ponto não tem posição na planta.".into());
+    };
+    let d = distancia(qa, qb);
+    if d < 1.0 {
+        return Err("Os dois pontos estão no mesmo lugar.".into());
+    }
+    let novo = Eletroduto {
+        a,
+        b,
+        percurso: PercursoDoEletroduto::Teto,
+        flecha: flecha_padrao(d),
+        estado: EstadoDoEletroduto::Manual,
+    };
+    Ok((recusado, novo))
 }
 
 /// O eletroduto é do nível e da família: uma ponta, pelo menos, está no nível; e cada ponta que não
@@ -419,8 +485,22 @@ impl Sessao {
                 })
             })?;
         }
+        self.limpar_eletrodutos_da_selecao();
         self.mensagem = resumo.mensagem();
         Ok(resumo)
+    }
+
+    /// Há eletroduto apagado (`Recusado`) no nível e na família? A tela usa para habilitar "Esquecer apagados".
+    pub fn ha_eletrodutos_apagados(
+        &self,
+        nivel: Option<Id<Nivel>>,
+        familia: FamiliaDoPonto,
+    ) -> bool {
+        let projeto = self.projeto();
+        projeto.eletrodutos().iter().any(|(_, e)| {
+            e.estado == EstadoDoEletroduto::Recusado
+                && do_nivel_e_familia(projeto, e, nivel, familia)
+        })
     }
 
     /// Tira de vez os eletrodutos apagados (`Recusado`) do nível e da família. Devolve quantos saíram.
@@ -466,56 +546,7 @@ impl Sessao {
     /// (`Recusado`) vira `Manual` no mesmo registro, com o sentido, a flecha e o percurso novos.
     pub fn ligar_pontos(&mut self, a: Id<Ponto>, b: Id<Ponto>) -> Result<Id<Eletroduto>, String> {
         self.recusa_se_somente_leitura()?;
-        if a == b {
-            return Err("Escolha dois pontos diferentes.".into());
-        }
-        let (recusado, flecha) = {
-            let projeto = self.projeto();
-            let (Some(pa), Some(pb)) = (projeto.pontos().obter(a), projeto.pontos().obter(b))
-            else {
-                return Err(PONTO_NAO_EXISTE.into());
-            };
-            if !podem_ser_ligados(pa.tipo, pb.tipo) {
-                return Err(format!(
-                    "{} e {} não se ligam por eletroduto.",
-                    pa.tipo.nome(),
-                    pb.tipo.nome()
-                ));
-            }
-            if nivel_do_ponto(projeto, pa) != nivel_do_ponto(projeto, pb) {
-                return Err("Os dois pontos precisam estar no mesmo nível.".into());
-            }
-            let existente = projeto
-                .eletrodutos()
-                .iter()
-                .find(|(_, e)| mesmo_par(e, a, b))
-                .map(|(id, e)| (id, e.estado));
-            let recusado = match existente {
-                Some((_, EstadoDoEletroduto::Sugerido | EstadoDoEletroduto::Manual)) => {
-                    return Err("Esses pontos já estão ligados.".into());
-                }
-                Some((id, _)) => Some(id),
-                None => None,
-            };
-            let (Some(qa), Some(qb)) = (
-                posicao_do_ponto_em_planta(projeto, pa),
-                posicao_do_ponto_em_planta(projeto, pb),
-            ) else {
-                return Err("Esse ponto não tem posição na planta.".into());
-            };
-            let d = distancia(qa, qb);
-            if d < 1.0 {
-                return Err("Os dois pontos estão no mesmo lugar.".into());
-            }
-            (recusado, flecha_padrao(d))
-        };
-        let novo = Eletroduto {
-            a,
-            b,
-            percurso: PercursoDoEletroduto::Teto,
-            flecha,
-            estado: EstadoDoEletroduto::Manual,
-        };
+        let (recusado, novo) = preparar_ligacao(self.projeto(), a, b)?;
         let id = self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Ligar pontos", |tx| match recusado {
                 Some(id) => {
@@ -542,10 +573,7 @@ impl Sessao {
         }
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Mudar flecha do eletroduto", |tx| {
-                tx.alterar(id, |e| {
-                    e.flecha = flecha;
-                    e.estado = EstadoDoEletroduto::Manual;
-                })
+                gravar_flecha(tx, id, flecha)
             })
         })?;
         self.mensagem = "Curva mudada.".into();
@@ -578,6 +606,19 @@ impl Sessao {
         Ok(())
     }
 
+    /// Tira da seleção do modelo os eletrodutos que não existem mais ou estão recusados (depois de
+    /// sugerir ou apagar, o eletroduto pode ter saído do projeto).
+    fn limpar_eletrodutos_da_selecao(&mut self) {
+        let projeto = &self.projeto;
+        self.selecao.manter_so(|item| match item {
+            Item::Eletroduto(id) => projeto
+                .eletrodutos()
+                .obter(id)
+                .is_some_and(|e| e.estado != EstadoDoEletroduto::Recusado),
+            _ => true,
+        });
+    }
+
     /// Apaga eletrodutos: eles viram `Recusado`, e a sugestão não os propõe de novo.
     pub fn apagar_eletrodutos(&mut self, ids: &[Id<Eletroduto>]) -> Result<(), String> {
         self.recusa_se_somente_leitura()?;
@@ -594,6 +635,7 @@ impl Sessao {
                 Ok::<_, Erro>(())
             })
         })?;
+        self.limpar_eletrodutos_da_selecao();
         self.mensagem = format!(
             "{}.",
             contagem(quantos, "eletroduto apagado", "eletrodutos apagados")

@@ -1,0 +1,136 @@
+// O diálogo "Avisos da elétrica" (E6d): a lista dos avisos do nível em exibição. A lista é a foto do
+// momento em que abriu; a tela a refaz quando o projeto muda (`atualizar`). Tocar numa linha com ponto
+// ou eletroduto leva a ele e fecha o diálogo; a linha sem item não reage. Esc e "Fechar" também fecham.
+// O diálogo sai em `principal.slint`, com os outros diálogos (por cima da tela, atrás da pergunta de salvar).
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct LinhaAvisoUi {
+    texto: string,
+    // A linha menor com o lugar (tipo e cômodo, ou os dois tipos do eletroduto); vazia quando não há.
+    onde: string,
+    tocavel: bool,
+}
+
+export global AvisosDaEletricaUi {
+    in property <bool> aberta: false;
+    in property <[LinhaAvisoUi]> linhas;
+    // Onde fica o botão "Fechar" na janela: o diálogo escreve; os testes leem para clicar nele.
+    in-out property <length> fechar-x-direita: 0px;
+    in-out property <length> fechar-y: 0px;
+    in-out property <length> fechar-altura: 0px;
+    // Onde fica o título do diálogo na janela (o topo do conteúdo): o teste confere que cabe no cartão.
+    in-out property <length> titulo-y: 0px;
+    callback fechar();
+    callback tocar(int);
+}
+
+export component PainelAvisosDaEletrica inherits Dialogo {
+    largura: 520px;
+    altura: 480px;
+    // O teclado entra no diálogo quando ele abre, para o Esc chegar a ele.
+    // Sem altura própria, o FocusScope deixava o conteúdo centralizado e metade saía do cartão. Ele ocupa
+    // o cartão inteiro (a altura útil) e o layout enche o FocusScope.
+    escopo := FocusScope {
+        horizontal-stretch: 1;
+        height: root.altura-util;
+        init => {
+            self.focus();
+        }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                AvisosDaEletricaUi.fechar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            spacing: 8px;
+            Text {
+                init => {
+                    AvisosDaEletricaUi.titulo-y = self.absolute-position.y;
+                }
+                changed absolute-position => {
+                    AvisosDaEletricaUi.titulo-y = self.absolute-position.y;
+                }
+                text: "Avisos da elétrica";
+                font-size: 18px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "Estes avisos não impedem o PDF.";
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    padding-right: 12px;
+                    alignment: start;
+                    if AvisosDaEletricaUi.linhas.length == 0: Text {
+                        text: "Nenhum aviso.";
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                    }
+                    for linha[i] in AvisosDaEletricaUi.linhas: Rectangle {
+                        height: linha-conteudo.preferred-height;
+                        background: linha-toque.has-hover && linha.tocavel ? #15434d14 : transparent;
+                        linha-conteudo := VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: linha.texto;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            if linha.onde != "": Text {
+                                text: linha.onde;
+                                font-size: 12px;
+                                color: Paleta.rotulo;
+                                wrap: word-wrap;
+                            }
+                        }
+                        // Sem item (o aviso "Nível sem quadro"), a linha não reage nem muda o cursor.
+                        linha-toque := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            enabled: linha.tocavel;
+                            mouse-cursor: linha.tocavel ? pointer : default;
+                            accessible-role: button;
+                            accessible-enabled: linha.tocavel;
+                            accessible-label: linha.texto;
+                            clicked => {
+                                AvisosDaEletricaUi.tocar(i);
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                init => {
+                    AvisosDaEletricaUi.fechar-x-direita = self.absolute-position.x + self.width;
+                    AvisosDaEletricaUi.fechar-y = self.absolute-position.y;
+                    AvisosDaEletricaUi.fechar-altura = self.height;
+                }
+                changed absolute-position => {
+                    AvisosDaEletricaUi.fechar-x-direita = self.absolute-position.x + self.width;
+                    AvisosDaEletricaUi.fechar-y = self.absolute-position.y;
+                }
+                fechar-botao := Botao {
+                    texto: "Fechar";
+                    clicado => {
+                        AvisosDaEletricaUi.fechar();
+                    }
+                }
+            }
+        }
+    }
+}

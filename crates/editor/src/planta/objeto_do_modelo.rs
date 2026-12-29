@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use cad2d::comandos::{Comando, NomeDoComando};
 use cad2d::vistas::Escopo;
 use modelo::{
-    Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Movel, Nivel, Parede, Ponto, Ponto2D,
-    PontoPlanta, Projeto, Tx, ponto_no_poligono,
+    Abertura, ApoioDoPonto, Eletroduto, Entidade2D, EstadoDoEletroduto, Id, LadoReferencia, Movel,
+    Nivel, Parede, Ponto, Ponto2D, PontoPlanta, Projeto, Tx, ponto_no_poligono,
 };
 
 use super::maquina::limites;
@@ -854,6 +854,33 @@ fn sem_os_que_a_parede_leva(projeto: &Projeto, itens: Vec<Item>) -> Vec<Item> {
         .collect()
 }
 
+/// Frase da regra 4 (E6a): M, S, copiar e girar não mexem no eletroduto, que acompanha os pontos.
+const MSG_ACOMPANHA_ELETRODUTO: &str =
+    "O eletroduto acompanha os pontos. Para mudar a curva, arraste o meio dele.";
+
+/// O eletroduto sai na cascata (E6a) se um dos dois pontos dele está em `itens`, ou a parede de um
+/// deles. Ele não é marcado antes: o modelo o tira junto com o ponto.
+fn eletroduto_sai_na_cascata(
+    projeto: &Projeto,
+    eletroduto: Id<Eletroduto>,
+    itens: &[Item],
+) -> bool {
+    let Some(e) = projeto.eletrodutos().obter(eletroduto) else {
+        return false;
+    };
+    [e.a, e.b].into_iter().any(|ponto| {
+        let parede_do_ponto = projeto.pontos().obter(ponto).and_then(|pt| match pt.apoio {
+            ApoioDoPonto::Parede { parede, .. } => Some(parede),
+            _ => None,
+        });
+        itens.iter().any(|i| match i {
+            Item::Ponto(p) => *p == ponto,
+            Item::Parede(w) => parede_do_ponto == Some(*w),
+            _ => false,
+        })
+    })
+}
+
 /// Apaga um objeto na transação. A parede leva as aberturas e os pontos apoiados nela (cascata do
 /// modelo), e solta os móveis encostados.
 fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
@@ -866,6 +893,9 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Laje(l) => tx.remover(l).map(|_| ()),
         Item::Escada(e) => tx.remover(e).map(|_| ()),
         Item::Ponto(p) => tx.remover_ponto_em_cascata(p),
+        Item::Eletroduto(e) => tx
+            .alterar(e, |x| x.estado = EstadoDoEletroduto::Recusado)
+            .map(|_| ()),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
         Item::Decoracao(d) => crate::sessao::apagar_eletro_no_tx(tx, d),
         Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),
@@ -923,6 +953,7 @@ fn nome_do_tipo(item: Item) -> &'static str {
         Item::Laje(_) => "laje",
         Item::Escada(_) => "escada",
         Item::Ponto(_) => "ponto",
+        Item::Eletroduto(_) => "eletroduto",
         Item::Cobertura(_) => "cobertura",
         Item::Decoracao(_) => "eletrodoméstico",
         Item::ModeloLivre(_) => "modelo livre",
@@ -965,6 +996,18 @@ impl Planta {
         verbo: NomeDoComando,
     ) -> Option<String> {
         let itens = self.itens_apagaveis_visiveis(mundo);
+        if itens.is_empty()
+            && matches!(
+                verbo,
+                NomeDoComando::Copiar
+                    | NomeDoComando::Girar
+                    | NomeDoComando::Mover
+                    | NomeDoComando::Esticar
+            )
+            && !self.eletrodutos_visiveis(mundo).is_empty()
+        {
+            return Some(MSG_ACOMPANHA_ELETRODUTO.to_owned());
+        }
         let primeiro = *itens.first()?;
         let so_eletros = itens.iter().all(|i| matches!(i, Item::Decoracao(_)));
         let com_eletro = itens.iter().any(|i| matches!(i, Item::Decoracao(_)));
@@ -1012,11 +1055,48 @@ impl Planta {
         }
     }
 
+    /// Os eletrodutos da seleção que a planta está mostrando agora (E6a). Apagar um marca `Recusado`.
+    pub(super) fn eletrodutos_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
+        let itens: Vec<Item> = mundo
+            .selecao_do_modelo
+            .as_deref()
+            .map(|s| {
+                s.itens()
+                    .filter(|i| matches!(i, Item::Eletroduto(_)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if itens.is_empty() || !self.e_planta_gerada() {
+            return Vec::new();
+        }
+        self.garantir_caches(mundo);
+        let Some((_, v)) = self.cache_gerada.as_ref() else {
+            return Vec::new();
+        };
+        itens
+            .into_iter()
+            .filter(|i| {
+                i.uuid_do_modelo()
+                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+            })
+            .collect()
+    }
+
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não
     /// havia nenhum (aí quem chama segue com o desenho livre).
     pub(super) fn apagar_objetos_do_modelo(&mut self, mundo: &mut Mundo<'_>) -> bool {
         let visiveis = self.itens_apagaveis_visiveis(mundo);
-        let itens = sem_os_que_a_parede_leva(mundo.projeto, visiveis);
+        let eletros = self.eletrodutos_visiveis(mundo);
+        // O eletroduto que sai na cascata do ponto (ou da parede dele) não é marcado antes (E6a).
+        let fora_da_cascata: Vec<Item> = eletros
+            .into_iter()
+            .filter(|i| match i {
+                Item::Eletroduto(e) => !eletroduto_sai_na_cascata(mundo.projeto, *e, &visiveis),
+                _ => true,
+            })
+            .collect();
+        let mut itens = sem_os_que_a_parede_leva(mundo.projeto, visiveis.clone());
+        itens.extend(fora_da_cascata);
         if itens.is_empty() {
             return false;
         }
@@ -1191,9 +1271,19 @@ impl Planta {
             Comando::Esticar { ids, .. } => (ids, "Esticar"),
             _ => return false,
         };
-        let Some(itens) = self.itens_das_entidades(mundo, ids) else {
+        let Some(todos) = self.itens_das_entidades(mundo, ids) else {
             return false;
         };
+        // O eletroduto não entra no M/S (regra 4): se a seleção era só dele, a frase diz por que.
+        let havia_eletroduto = todos.iter().any(|i| matches!(i, Item::Eletroduto(_)));
+        let itens: Vec<Item> = todos
+            .into_iter()
+            .filter(|i| !matches!(i, Item::Eletroduto(_)))
+            .collect();
+        if itens.is_empty() && havia_eletroduto {
+            self.linha.erro(MSG_ACOMPANHA_ELETRODUTO.to_owned());
+            return true;
+        }
         let so_movel = itens.iter().all(|i| matches!(i, Item::Movel(_)));
         let resultado = match comando {
             Comando::Mover { de, para, .. } => {

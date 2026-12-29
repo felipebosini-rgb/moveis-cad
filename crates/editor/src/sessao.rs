@@ -2759,7 +2759,7 @@ impl Sessao {
                     }))
                 }
                 // A vista 3D não tem estes objetos como alvo de seleção: nada a destacar.
-                Item::Escada(_) | Item::Ponto(_) | Item::Cobertura(_) => {}
+                Item::Escada(_) | Item::Ponto(_) | Item::Eletroduto(_) | Item::Cobertura(_) => {}
             }
         }
         ids.sort_unstable();
@@ -3647,6 +3647,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
@@ -3708,6 +3712,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
@@ -3728,13 +3736,12 @@ impl Sessao {
     pub fn sincronizar_planta(&mut self) {
         self.planta_com(|p, m| p.sincronizar(m));
         self.versao_vista_pela_planta = self.versao_do_projeto;
-        if let Some(conteudo) = self.planta.instalacoes(&self.projeto).conteudo() {
-            crate::planta::instalacoes::tirar_pontos_que_a_opcao_nao_mostra(
-                &mut self.selecao,
-                &self.projeto,
-                conteudo,
-            );
-        }
+        let conteudo = self.planta.instalacoes(&self.projeto).conteudo();
+        crate::planta::instalacoes::tirar_pontos_que_a_opcao_nao_mostra(
+            &mut self.selecao,
+            &self.projeto,
+            conteudo,
+        );
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
@@ -3826,6 +3833,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();

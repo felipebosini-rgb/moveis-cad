@@ -497,6 +497,41 @@ impl Maquina {
         }
     }
 
+    // ------------------------------------------------------------------ LIGAR (E6b)
+
+    /// O pedido do Ligar: o primeiro clique pede o primeiro ponto; com ele guardado, pede o segundo.
+    pub(super) fn pergunta_ligar(&self, ctx: &ContextoDaMaquina<'_>) -> Pergunta {
+        let texto = match ctx.ligar.and_then(|l| l.primeiro) {
+            Some(_) => "Clique no segundo ponto",
+            None => "Clique no primeiro ponto",
+        };
+        Pergunta::nova(
+            Pedido::novo(TipoDePedido::Ponto, texto),
+            ModoDePedido::Ponto { base: None },
+        )
+    }
+
+    pub(super) fn avancar_ligar(&mut self, ev: Evento, _ctx: &ContextoDaMaquina<'_>) -> Saida {
+        match ev {
+            Evento::Ponto { ponto, .. } => Saida::com(Acao::Ligar(ponto)),
+            Evento::Enter => Saida::terminar(),
+            _ => Saida::aviso("Clique num ponto de instalação."),
+        }
+    }
+
+    /// O rastro do Ligar: do primeiro ponto (guardado em `pts`) até o cursor.
+    pub(super) fn previa_ligar(&self, cursor: Ponto2D) -> Vec<super::Segmento> {
+        self.pts
+            .first()
+            .map(|a| vec![(*a, cursor)])
+            .unwrap_or_default()
+    }
+
+    /// Guarda (ou tira) onde está o primeiro ponto do Ligar, para a prévia. Quem chama é a `Planta`.
+    pub fn definir_primeiro_do_ligar(&mut self, posicao: Option<Ponto2D>) {
+        self.pts = posicao.into_iter().collect();
+    }
+
     // ------------------------------------------------------------------ respostas das opções
 
     pub(super) fn responder_parametro(

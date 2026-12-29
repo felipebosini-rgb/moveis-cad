@@ -102,18 +102,20 @@ impl Pendente {
     }
 }
 
-/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel e escada 1;
-/// parede e viga 2 (S3: a viga é estrutura acima, na classe da parede; empatadas, vale a de cima, que é
-/// a viga, desenhada depois da parede); laje 3. `item_do_modelo` só devolve laje nessa classe: forro,
-/// piso, cômodo e cota não viram `Item`.
+/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel, escada e
+/// decoração 1; eletroduto 2 (E6a: no lugar onde o arco encosta no símbolo, o ponto ganha); parede e
+/// viga 3 (S3: a viga é estrutura acima, na classe da parede; empatadas, vale a de cima, que é a viga,
+/// desenhada depois da parede); laje 4. `item_do_modelo` só devolve laje nessa classe: forro, piso,
+/// cômodo e cota não viram `Item`.
 fn classe_de_selecao(item: &Item) -> u8 {
     match item {
         Item::Abertura(_) => 0,
         Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) | Item::Decoracao(_) => {
             1
         }
-        Item::Parede(_) | Item::Viga(_) => 2,
-        _ => 3,
+        Item::Eletroduto(_) => 2,
+        Item::Parede(_) | Item::Viga(_) => 3,
+        _ => 4,
     }
 }
 
@@ -231,13 +233,13 @@ impl Planta {
             .filter_map(|uuid| item_do_modelo(mundo.projeto, uuid))
             .collect();
         // R3: a classe mais forte ganha (`classe_de_selecao`; empatados, o de cima, pelo `min_by_key`
-        // estável). Se só sobra laje ou superfície (classe 3), vale o corpo da parede e, por fim, o
+        // estável). Se só sobra laje ou superfície (classe 4), vale o corpo da parede e, por fim, o
         // primeiro item da lista.
         if let Some(item) = itens
             .iter()
             .copied()
             .min_by_key(classe_de_selecao)
-            .filter(|item| classe_de_selecao(item) < 3)
+            .filter(|item| classe_de_selecao(item) < 4)
         {
             return Some(item);
         }
@@ -287,7 +289,7 @@ impl Planta {
         };
         uuids
             .iter()
-            // O eletroduto e outros objetos sem `ObjetoDoModelo` não são selecionáveis: não entram.
+            // Só entram os itens do modelo (o eletroduto entra, E6a); os objetos sem `ObjetoDoModelo` não.
             .filter(|u| item_do_modelo(mundo.projeto, **u).is_some())
             .filter_map(|u| v.objetos.entidades.get(u))
             .flat_map(|es| es.iter().copied())

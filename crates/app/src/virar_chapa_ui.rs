@@ -385,10 +385,7 @@ impl EstadoDeVirarChapa {
             return false;
         };
         match sessao.virar_chapa(conversao, destino, catalogo) {
-            Ok(resultado) => {
-                if !resultado.avisos.is_empty() {
-                    sessao.definir_mensagem(resultado.avisos.join(" "));
-                }
+            Ok(_) => {
                 self.fechar();
                 true
             }

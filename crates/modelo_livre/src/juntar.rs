@@ -24,7 +24,9 @@ use sketchcraft::model::{Edge, Group, Id, Material, Model, Vertex};
 use crate::alvos::AlvoRef;
 #[cfg(feature = "casos")]
 use crate::caminho::conta_chamada_da_nova;
-use crate::caminho::{Conta, caminho, chama_a_nova, conta_nova, falha_na_cor};
+use crate::caminho::{
+    Conta, caminho, chama_a_nova, conta_nova, conta_segunda_sem_cor, falha_na_cor,
+};
 use crate::celulas;
 use crate::fresta::ha_fresta;
 use crate::grupos::GruposDoUsuario;
@@ -42,6 +44,8 @@ pub use crate::caminho::com_caminho;
 pub use crate::caminho::com_falha_na_cor;
 #[cfg(feature = "casos")]
 pub use crate::caminho::{chamadas_da_nova, zerar_chamadas_da_nova};
+#[cfg(feature = "casos")]
+pub use crate::caminho::{segundas_sem_cor, zerar_segundas_sem_cor};
 
 /// Quantas peças o Juntar aceita de cada vez.
 pub const MAXIMO_DE_PECAS: usize = 80;
@@ -793,6 +797,7 @@ fn unir(
     };
     match primeira {
         Err(erro) if segunda_existe && erro_da_cor(&erro) => {
+            conta_segunda_sem_cor();
             unir_uma_vez(modelo, refs, prazo, inicio, conta, false)
         }
         resultado => resultado,

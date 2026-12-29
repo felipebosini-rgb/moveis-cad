@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use glam::{DQuat, DVec3};
 use modelo_livre::desenho;
-use modelo_livre::juntar::{Caminho, ErroJuntar, Juntado, com_caminho, com_falha_na_cor, juntar};
+use modelo_livre::juntar::{
+    Caminho, ErroJuntar, Juntado, com_caminho, com_falha_na_cor, juntar, segundas_sem_cor,
+    zerar_segundas_sem_cor,
+};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::{AlvoRef, ErroLivre, ModeloLivre};
@@ -29,9 +32,13 @@ const PRAZO: Duration = Duration::from_secs(5);
 /// Folga de volume (m³) da regra geral.
 const FOLGA_M3: f64 = 1e-9;
 
-/// Une pelos alvos, com o `caminho` e o prazo.
+/// Une pelos alvos, com o `caminho` e o prazo: `SoNova` sem prazo (o tempo não é o assunto); os outros com `PRAZO`.
 fn junta(caminho: Caminho, m: &mut ModeloLivre, alvos: &[AlvoRef]) -> Result<Juntado, ErroJuntar> {
-    com_caminho(caminho, || juntar(m, alvos, Some(PRAZO)))
+    let prazo = match caminho {
+        Caminho::SoNova => None,
+        _ => Some(PRAZO),
+    };
+    com_caminho(caminho, || juntar(m, alvos, prazo))
 }
 
 /// Confere uma união Ok: o volume (m³) contra `esperado`, com a `folga` (m³), e a peça fechada.
@@ -339,7 +346,7 @@ fn euler_das_chapas_furadas() {
 #[test]
 #[cfg_attr(
     debug_assertions,
-    ignore = "rodada diária: em debug a união passa do prazo de 5 s"
+    ignore = "rodada diária: em debug a união demora demais (o teste roda sem prazo)"
 )]
 fn euler_das_chapas_com_cem_furos() {
     let (mut m, grupos) = duas_chapas_com_furos(10);
@@ -884,6 +891,7 @@ fn chapa_e_cilindro_em_cima(
 /// se encostam).
 #[test]
 fn chapa_azul_com_cilindro_vermelho_passa_pela_segunda_tentativa() {
+    zerar_segundas_sem_cor();
     let lados = if cfg!(debug_assertions) { 32 } else { 96 };
     let pecas = chapa_e_cilindro_em_cima(lados, "azul", "vermelho");
     let esperado = v1(&pecas[0]) + v1(&pecas[1]);
@@ -892,11 +900,17 @@ fn chapa_azul_com_cilindro_vermelho_passa_pela_segunda_tentativa() {
         panic!("com a primeira tentativa com cor recusada, a segunda tinha de dar Ok: `{erro}`")
     });
     confere_ok(&m, &j, esperado, FOLGA_M3);
+    assert_eq!(
+        segundas_sem_cor(),
+        1,
+        "a segunda tentativa, sem cor, tinha de rodar uma vez"
+    );
 }
 
 /// Com uma cor só (azul nas duas peças), o gancho não muda nada: a primeira tentativa já dá Ok, e a segunda não existe.
 #[test]
 fn com_uma_cor_so_o_gancho_nao_muda_nada() {
+    zerar_segundas_sem_cor();
     let lados = if cfg!(debug_assertions) { 32 } else { 96 };
     let pecas = chapa_e_cilindro_em_cima(lados, "azul", "azul");
     let esperado = v1(&pecas[0]) + v1(&pecas[1]);
@@ -905,6 +919,11 @@ fn com_uma_cor_so_o_gancho_nao_muda_nada() {
         panic!("com uma cor só, o gancho não tinha de recusar nada: `{erro}`")
     });
     confere_ok(&m, &j, esperado, FOLGA_M3);
+    assert_eq!(
+        segundas_sem_cor(),
+        0,
+        "com uma cor só, não tinha de haver segunda tentativa"
+    );
 }
 
 /// Tampo de 0,6 × 0,4 × 0,018 m com quatro pés rentes: cilindros de raio 0,02 m, a 0,06 m dos cantos, de z = −0,3 m a

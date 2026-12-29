@@ -132,6 +132,34 @@ pub(crate) fn conta_chamada_da_nova() {
     CHAMADAS_DA_NOVA.with(|c| c.set(c.get() + 1));
 }
 
+#[cfg(feature = "casos")]
+thread_local! {
+    /// Quantas vezes a segunda tentativa, sem a cor, rodou nesta thread (só os testes).
+    static SEGUNDAS_SEM_COR: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Zera o contador de segundas tentativas sem cor desta thread (só os testes).
+#[cfg(feature = "casos")]
+pub fn zerar_segundas_sem_cor() {
+    SEGUNDAS_SEM_COR.with(|c| c.set(0));
+}
+
+/// Quantas vezes a segunda tentativa, sem a cor, rodou nesta thread desde o último zerar (só os testes).
+#[cfg(feature = "casos")]
+pub fn segundas_sem_cor() -> u32 {
+    SEGUNDAS_SEM_COR.with(|c| c.get())
+}
+
+/// Conta uma segunda tentativa sem a cor nesta thread (só os testes).
+#[cfg(feature = "casos")]
+pub(crate) fn conta_segunda_sem_cor() {
+    SEGUNDAS_SEM_COR.with(|c| c.set(c.get() + 1));
+}
+
+/// No programa, a segunda tentativa sem a cor não é contada.
+#[cfg(not(feature = "casos"))]
+pub(crate) fn conta_segunda_sem_cor() {}
+
 /// A conta nova, ou a de hoje no wasm (onde a nova não existe).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn conta_nova() -> Conta {

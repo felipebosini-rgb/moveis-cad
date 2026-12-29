@@ -410,11 +410,11 @@ fn confere_duas_chapas_com_furos(por_lado: usize) {
     );
 }
 
-/// Cem furos nas duas chapas (dez por lado). Só release: em debug passa do prazo.
+/// Cem furos nas duas chapas (dez por lado). Só release: em debug a união demora demais (o teste roda sem prazo).
 #[test]
 #[cfg_attr(
     debug_assertions,
-    ignore = "rodada diária: em debug a união passa do prazo de 5 s"
+    ignore = "rodada diária: em debug a união demora demais (o teste roda sem prazo)"
 )]
 fn cem_furos_nas_duas_chapas() {
     confere_duas_chapas_com_furos(10);

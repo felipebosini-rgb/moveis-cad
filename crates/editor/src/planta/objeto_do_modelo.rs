@@ -1185,6 +1185,7 @@ impl Planta {
         let Some(itens) = self.itens_das_entidades(mundo, ids) else {
             return false;
         };
+        let so_movel = itens.iter().all(|i| matches!(i, Item::Movel(_)));
         let resultado = match comando {
             Comando::Mover { de, para, .. } => {
                 let d = (para.x - de.x, para.y - de.y);
@@ -1195,22 +1196,32 @@ impl Planta {
                 };
                 planejar_mover(mundo.projeto, &itens, d, como).and_then(|plano| {
                     let n = aplicar_plano(mundo, &plano, &format!("{nome} objeto do modelo"))?;
-                    Ok((n, plano.avisos))
+                    // Só móvel, do mouse, nada gravado e o pedido andava: ele colou de volta na mesma parede.
+                    let colou_de_volta =
+                        n == 0 && so_movel && como == ComoVeioOPonto::Mouse && d != (0.0, 0.0);
+                    Ok((n, plano.avisos, colou_de_volta))
                 })
             }
             Comando::Esticar { base, destino, .. } => {
                 planejar_esticar(mundo.projeto, &itens, *base, *destino).and_then(|plano| {
                     let n = aplicar_plano(mundo, &plano, &format!("{nome} parede"))?;
-                    Ok((n, plano.avisos))
+                    Ok((n, plano.avisos, false))
                 })
             }
             _ => return false,
         };
         match resultado {
-            Ok((n, avisos)) => {
+            Ok((n, avisos, colou_de_volta)) => {
                 self.mudancas += 1;
-                self.linha
-                    .info(format!("{n} objeto(s) do modelo alterado(s)."));
+                if colou_de_volta {
+                    self.linha.info(
+                        "O móvel já está encostado; para afastar menos de 20 mm, digite a distância."
+                            .to_owned(),
+                    );
+                } else {
+                    self.linha
+                        .info(format!("{n} objeto(s) do modelo alterado(s)."));
+                }
                 for a in avisos {
                     self.linha.aviso(a);
                 }

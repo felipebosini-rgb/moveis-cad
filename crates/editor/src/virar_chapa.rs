@@ -71,6 +71,9 @@ pub struct Conversao {
     objeto: Id<ObjetoLivre>,
     geometria: GeometriaLivre,
     linhas: Vec<LinhaDeConversao>,
+    /// Sobra no desenho mesmo com todas as peças que servem marcadas (face, aresta ou instância que não é de nenhuma
+    /// peça convertida, ou peça de fora da escolha). Conta uma vez, no preparo, pelo mesmo caminho da gravação.
+    sobra_solta: bool,
 }
 
 /// Para onde vai a peça virada em chapa: um móvel novo, ou um móvel livre do mesmo ambiente que já existe.
@@ -130,12 +133,20 @@ impl Conversao {
         objeto: Id<ObjetoLivre>,
         geometria: GeometriaLivre,
         linhas: Vec<LinhaDeConversao>,
+        sobra_solta: bool,
     ) -> Self {
         Conversao {
             objeto,
             geometria,
             linhas,
+            sobra_solta,
         }
+    }
+
+    /// Se o desenho fica com algo depois da conversão: uma linha não marcada (ela continua no desenho), ou sobra solta
+    /// que nenhuma marcação tira. `false` é o caso em que o objeto sai do projeto.
+    pub fn sobra_no_desenho(&self) -> bool {
+        self.sobra_solta || self.que_ficam() > 0
     }
 
     pub fn objeto(&self) -> Id<ObjetoLivre> {

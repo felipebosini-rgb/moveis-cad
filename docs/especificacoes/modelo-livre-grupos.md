@@ -31,6 +31,7 @@ Como o clique e as ferramentas do modelo livre tratam os grupos. O código da re
 | Desagrupar | Desfaz o grupo. | Tira do grupo só as peças escolhidas. | Não se aplica. |
 | Pintar | Pinta as faces do grupo que ainda não têm material, inclusive o que está oculto nele; Shift, todas. | Pinta a face; Shift, a peça inteira. | Recusa, com aviso. |
 | Trena | Como sempre. | Como sempre. | Como sempre. |
+| Virar chapa | O clique escolhe o grupo inteiro, e o comando pega todas as peças dele. Sem escolha, pega o desenho inteiro. | Pega só as peças das faces escolhidas. Sem escolha, pega o desenho inteiro. | Não pega peça do grupo. Clicar fora fecha o grupo e escolhe o que está fora; com Ctrl ou Shift, o clique de fora não muda a escolha. |
 
 No Pintar, Alt copia o material da face para o balde em qualquer caso, e o modelo não muda. Detalhes em `modelo-livre-pintar.md`.
 

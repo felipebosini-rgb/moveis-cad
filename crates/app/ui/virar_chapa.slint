@@ -27,6 +27,9 @@ export global VirarChapaUi {
     in property <string> material;
     in property <bool> pode-trocar: false;
     in property <bool> pode-girar: false;
+    // A caixa "Arredondar curvas" da linha escolhida: só aparece quando a linha tem versão arredondada.
+    in property <bool> tem-arredondar: false;
+    in property <bool> arredondar: false;
     in property <string> avisos;
     // O motivo da peça travada escolhida, inteiro (vazio nas outras).
     in property <string> motivo;
@@ -42,6 +45,7 @@ export global VirarChapaUi {
     callback marcar-todas(bool);
     callback selecionar(int);
     callback girar();
+    callback alternar-arredondar();
     callback ciclar-material(int);
     callback ciclar-destino(int);
     callback confirmar();
@@ -266,6 +270,30 @@ export component TelaVirarChapa inherits Rectangle {
                                 altura: 32px;
                                 habilitado: VirarChapaUi.pode-girar;
                                 clicado => { VirarChapaUi.girar(); }
+                            }
+                        }
+                        // A caixa de arredondar, abaixo do material: a linha inteira alterna a caixa.
+                        if VirarChapaUi.tem-arredondar: Rectangle {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                CaixaVirar {
+                                    marcada: VirarChapaUi.arredondar;
+                                    travada: false;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: "Arredondar curvas";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { VirarChapaUi.alternar-arredondar(); }
                             }
                         }
                     }

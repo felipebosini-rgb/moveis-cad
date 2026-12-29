@@ -17,10 +17,12 @@
 
 pub mod agrupar;
 pub mod alvos;
+pub mod arcos;
 pub mod arvore;
 #[cfg(feature = "casos")]
 pub mod casos;
 mod celulas;
+pub mod contorno_da_placa;
 pub mod desenho;
 pub mod geometria;
 pub mod grupos;
@@ -31,6 +33,7 @@ mod paralelo;
 pub mod peca_fechada;
 pub mod pintar;
 pub mod placa;
+mod placa_curva;
 pub mod puxar;
 pub mod seguro;
 pub mod transformar;

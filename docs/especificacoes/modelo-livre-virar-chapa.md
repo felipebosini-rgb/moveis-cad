@@ -1,6 +1,6 @@
 # Virar chapa
 
-Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só serve a peça que é uma placa retangular de espessura constante. O resto continua no desenho, com o motivo.
+Converte as peças de um modelo livre em chapas de um móvel, num passo só. Serve a peça de espessura constante cujo contorno é um retângulo, ou um retângulo com recortes (L, canto cortado a 45 graus, furo que atravessa). O resto continua no desenho, com o motivo.
 
 ## Onde fica e quando liga
 
@@ -12,8 +12,8 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 ## O que vira chapa
 
 - Peça é um conjunto de faces ligadas entre si. Face sozinha não é peça e não aparece na janela. Componente aparece, sempre travado.
-- Serve a peça de espessura constante, com bordas a 90 graus e contorno retangular, que está visível e não está em grupo bloqueado.
-- Fica no desenho, travada, com o motivo escrito. Os principais: "é um componente do desenho"; "está oculta"; "está bloqueada"; "não é uma peça fechada" (falta face, ou ela se toca só por linha); "não tem espessura constante" (rebaixo, degrau ou vazio; se são duas peças grudadas, agrupe cada uma); "tem borda que não está a 90 graus"; "o contorno não é um retângulo" (uma peça em L, por exemplo).
+- Serve a peça de espessura constante, com bordas a 90 graus e contorno retangular ou com recortes, que está visível e não está em grupo bloqueado.
+- Fica no desenho, travada, com o motivo escrito. Os principais: "é um componente do desenho"; "está oculta"; "está bloqueada"; "não é uma peça fechada" (falta face, ou ela se toca só por linha); "não tem espessura constante" (rebaixo, degrau ou vazio; se são duas peças grudadas, agrupe cada uma); "tem borda que não está a 90 graus"; "o contorno se toca ou se cruza em algum ponto" (um recorte que não passa na conta do contorno).
 - Também continuam no desenho: linhas soltas, faces soltas e as peças de fora da escolha. Uma linha sai com a peça só se as duas pontas estão numa peça convertida, no mesmo grupo, e ela não é lado de face que fica.
 
 ## Medidas e veio
@@ -38,8 +38,13 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 ## Destino e resultado
 
 - Destino: "Móvel novo", com o nome, o ambiente, a posição e as etiquetas do desenho; ou um móvel livre do mesmo ambiente, sem receita, em ordem de número. Um móvel existente mantém posição e número.
-- Cada chapa leva o nome da peça e nasce sem fita e sem usinagem.
+- Cada chapa leva o nome da peça e nasce sem fita. A usinagem que nasce é só o recorte da peça, um `Usinagem::Recorte` por sobra ou furo, em micrômetros, sem fita. Trocar material ou girar o veio não muda os recortes.
 - Ao terminar, só o móvel fica selecionado. A mensagem diz quantas peças viraram chapa e quantas estão com material a definir.
+
+## Peça recortada
+
+- O que vira chapa inclui a peça em L, o canto cortado a 45 graus e o furo que atravessa. Exemplo: L de 600 × 400 × 18 com entalhe de 200 × 150 no canto vira chapa de 600 × 400 com um recorte. A janela diz "Sai de um retângulo de 600 × 400 mm com 1 recorte." (com dois ou mais, "com N recortes"), antes dos outros avisos. A face do desenho (210.000 mm²) é a chapa menos o recorte.
+- Na lista de peças, a linha ganha "com recorte: ver desenho", depois do arremate da sobra, se houver. Na etiqueta, sai a linha "Com recorte: ver desenho", depois do nome, quando a etiqueta a mostra.
 
 ## Sobra no desenho
 
@@ -52,9 +57,19 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 - Sem peça na escolha, a janela não abre, e a frase aparece no rodapé. Sem linha marcada, o botão "Virar chapa" fica apagado.
 - Desenho mudado desde a abertura da janela, ou móvel escolhido que não recebe as peças: o projeto fica como estava, e a janela mostra a frase.
 
+## Curvas
+
+- Arco é a sequência de 5 lados ou mais no mesmo círculo, com passo de até 15 graus entre um lado e o seguinte. Cada lado do arco é dividido em partes iguais até o desvio da corda ser de até 0,05 mm, e os pontos ficam no círculo.
+- Por que arredondar: um tampo de 800 mm com 24 lados fica 3,4 mm para dentro do círculo no meio de cada lado. A versão arredondada leva a curva do desenho até a chapa.
+- A caixa "Arredondar curvas" aparece na linha escolhida, abaixo do material e do giro, só quando a peça tem versão arredondada. Vem marcada. Desmarcada, a chapa sai com os lados do desenho e a janela diz "As curvas saem com os lados do desenho.". Marcar de novo volta à versão arredondada.
+- A medida é a da curva. A versão arredondada mede 800 × 800 sempre. A versão com lados retos depende de onde caem os vértices: o disco de 800 mm com vértice nos quatro eixos (0, 90, 180 e 270 graus) mede 800 × 800; girado 7,5 graus, mede 793,2 × 793,2. Muda o número de pontos dos recortes (24 lados na facetada, 55 pontos por arco de canto na arredondada).
+- Arco cortado por uma reta: as pontas ficam onde o desenho as pôs. Num tampo de 800 mm com 24 lados, a corda fica até 3,4 mm para dentro da curva, e a curva chega nessas pontas sem degrau.
+- Octógono fica octógono: sem arco, a peça não tem a caixa.
+- Elipse e curva que não é arco de círculo: a chapa sai com os lados do desenho e a janela diz "Parte da curva sai com os lados do desenho.". Não há caixa.
+- Peça com arco e elipse: a caixa aparece, por causa do arco. Marcada, a janela diz "Parte da curva sai com os lados do desenho.". Desmarcada, ela diz só "As curvas saem com os lados do desenho.", sem o aviso da elipse.
+
 ## Limites
 
-- Só retângulo por enquanto. Peça em L, ou de contorno que não é retângulo, fica no desenho.
 - Não cria ferragem. A fita se põe depois, pelo painel "Chapa livre" (ver "Depois de virar chapa").
 
 ## Depois de virar chapa
@@ -80,4 +95,4 @@ Converte as peças de um modelo livre em chapas de um móvel, num passo só. Só
 - `crates/editor/src/chapa_livre.rs` e `crates/editor/src/sessao/chapa_livre.rs`: painel da chapa livre (material, veio, fita).
 - `crates/editor/src/sessao/realce_da_borda.rs`: a face da borda acesa na 3D.
 - `crates/app/src/chapa_livre_ui.rs` e `crates/app/ui/chapa_livre.slint`: painel da chapa livre na tela.
-- Testes: `crates/editor/tests/virar_chapa.rs`, `virar_chapa_gravar.rs` e `virar_chapa_realce.rs`; `crates/editor/tests/chapa_livre.rs`.
+- Testes: `crates/editor/tests/virar_chapa_recorte.rs` (recorte: L, canto a 45 graus, furo, desfazer, gravar e abrir, verificação, área, troca de material, veio, espessura 18,04 e vértices a 0,002 mm), `crates/fabricacao/tests/peca_redonda.rs` (a peça B em L: contorno, DXF de corte, G-code, verificação e a lista com "com recorte: ver desenho"). `crates/editor/tests/virar_chapa.rs`, `virar_chapa_gravar.rs` e `virar_chapa_realce.rs`; `crates/editor/tests/chapa_livre.rs`.

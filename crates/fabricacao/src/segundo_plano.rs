@@ -70,6 +70,11 @@ fn melhorar_com(
     if hoje.len() <= minimo_de_chapas(regras, itens) {
         return (hoje, None);
     }
+    // A biblioteca não aceita duas folgas no menor lado útil. Não é defeito do plano (a frase de falha
+    // mandaria enviar ao suporte): fica o de hoje, sem motivo.
+    if 2 * regras.espaco >= regras.util_c.min(regras.util_l) {
+        return (hoje, None);
+    }
     if itens.len() > MAX_PECAS || medidas_diferentes(itens) > MAX_MEDIDAS {
         return (hoje, Some(Motivo::GrandeDemais));
     }
@@ -232,13 +237,14 @@ pub(crate) fn texto(motivo: &Motivo, material: &str, espessura: Medida) -> Strin
             "{material} {espessura}: pedido grande demais para o segundo cálculo do plano de corte (mais de {MAX_MEDIDAS} medidas diferentes ou de {MAX_PECAS} peças). O plano saiu só pelo cálculo de sempre."
         ),
         Motivo::Falhou(falha) => {
+            // O detalhe (`Falha`) fica para teste e `Debug`; a frase não leva a mensagem da biblioteca.
             let causa = match falha {
-                Falha::Erro(e) => format!("erro: {e}"),
-                Falha::Invalido(defeito) => format!("resultado inválido: {defeito}"),
-                Falha::Panico => "parou no meio".to_owned(),
+                Falha::Erro(_) => "erro da biblioteca",
+                Falha::Invalido(_) => "resultado recusado na conferência",
+                Falha::Panico => "parou no meio",
             };
             format!(
-                "{material} {espessura}: o segundo cálculo do plano de corte falhou ({causa}) e valeu o cálculo de sempre, que está certo. Envie este projeto ao suporte."
+                "{material} {espessura}: o segundo cálculo do plano de corte falhou ({causa}) e valeu o cálculo de sempre. Envie este projeto ao suporte."
             )
         }
     }
@@ -532,6 +538,66 @@ mod testes {
         );
     }
 
+    // h. Área útil estreita: a biblioteca não aceita duas folgas no menor lado, então não calcula.
+
+    #[test]
+    fn duas_folgas_no_menor_lado_nao_calculam() {
+        // Útil de 120 mm de largura e espaço de 62 mm: 2 x 62 >= 120. Não calcula e fica o de hoje, sem motivo.
+        let itens = [peca(100 * MM, 100 * MM), peca(100 * MM, 100 * MM)];
+        let hoje = uma_por_chapa(2);
+        let estreita = Regras {
+            util_c: UC,
+            util_l: 120 * MM,
+            espaco: 62 * MM,
+            separacao: Separacao::Serra,
+        };
+        let (escolhido, motivo) = melhorar_com(&estreita, &itens, hoje.clone(), |_, _| {
+            panic!("não devia calcular")
+        });
+        assert_eq!(escolhido, hoje);
+        assert_eq!(motivo, None);
+    }
+
+    #[test]
+    fn um_mm_a_mais_no_menor_lado_calcula() {
+        // Útil de 121 mm de largura e espaço de 60 mm: 2 x 60 < 121. Calcula (a chamada dada por fora dá erro).
+        let itens = [peca(100 * MM, 100 * MM), peca(100 * MM, 100 * MM)];
+        let hoje = uma_por_chapa(2);
+        let larga = Regras {
+            util_c: UC,
+            util_l: 121 * MM,
+            espaco: 60 * MM,
+            separacao: Separacao::Serra,
+        };
+        let (escolhido, motivo) = melhorar_com(&larga, &itens, hoje.clone(), |_, _| {
+            Err("de teste".to_owned())
+        });
+        assert_eq!(escolhido, hoje);
+        assert_eq!(
+            motivo,
+            Some(Motivo::Falhou(Falha::Erro("de teste".to_owned())))
+        );
+    }
+
+    #[test]
+    fn espaco_zero_a_biblioteca_calcula_e_passa_na_conferencia() {
+        let mut g = Sorteio(0x1234567);
+        let itens = pedido(&mut g, 2, 0);
+        for separacao in [Separacao::Serra, Separacao::Fresa] {
+            let regras = Regras {
+                util_c: UC,
+                util_l: UL,
+                espaco: 0,
+                separacao,
+            };
+            let arranjo = calcular(&regras, &itens).expect("calcula");
+            assert!(
+                conferir_arranjo(&regras, &itens, &arranjo).is_ok(),
+                "{separacao:?}"
+            );
+        }
+    }
+
     // b. A biblioteca de verdade, nos 24 pedidos.
 
     #[test]
@@ -613,6 +679,11 @@ mod testes {
             let arranjo = calcular(&regras, &itens).expect("calcula");
             let colocadas: Vec<&Colocada> = arranjo.iter().flatten().collect();
             assert_eq!(colocadas.len(), itens.len());
+            let quadrada = colocadas
+                .iter()
+                .find(|c| c.item == 3)
+                .expect("a quadrada livre");
+            assert!(!quadrada.girada, "a quadrada livre não gira");
             for c in colocadas {
                 let it = itens[c.item];
                 let (w, h) = if c.girada {
@@ -639,7 +710,7 @@ mod testes {
         );
         assert_eq!(
             texto(&Motivo::Falhou(Falha::Erro("de teste".into())), "MDF", esp),
-            "MDF 18 mm: o segundo cálculo do plano de corte falhou (erro: de teste) e valeu o cálculo de sempre, que está certo. Envie este projeto ao suporte."
+            "MDF 18 mm: o segundo cálculo do plano de corte falhou (erro da biblioteca) e valeu o cálculo de sempre. Envie este projeto ao suporte."
         );
         assert_eq!(
             texto(
@@ -650,11 +721,11 @@ mod testes {
                 "MDF",
                 esp
             ),
-            "MDF 18 mm: o segundo cálculo do plano de corte falhou (resultado inválido: as peças 0 e 1 estão mais perto que o espaço da serra ou da fresa) e valeu o cálculo de sempre, que está certo. Envie este projeto ao suporte."
+            "MDF 18 mm: o segundo cálculo do plano de corte falhou (resultado recusado na conferência) e valeu o cálculo de sempre. Envie este projeto ao suporte."
         );
         assert_eq!(
             texto(&Motivo::Falhou(Falha::Panico), "MDF", esp),
-            "MDF 18 mm: o segundo cálculo do plano de corte falhou (parou no meio) e valeu o cálculo de sempre, que está certo. Envie este projeto ao suporte."
+            "MDF 18 mm: o segundo cálculo do plano de corte falhou (parou no meio) e valeu o cálculo de sempre. Envie este projeto ao suporte."
         );
     }
 
@@ -758,5 +829,53 @@ mod testes {
             .map(|c| (c.x, c.y, c.w, c.h))
             .collect();
         assert_eq!(obtido, ARRANJO_GUARDADO.to_vec());
+    }
+
+    // d2. Arranjo esperado guardado na fresa: o pedido 8 (15 peças, tipo 2). A serra não ganha nele; a
+    // fresa faz 2 chapas e o de hoje faz 3. Com outra semente, ou com guilhotina na fresa, o arranjo muda.
+
+    const CHAPAS_GUARDADAS_FRESA: usize = 2;
+    const ARRANJO_GUARDADO_FRESA: [(i64, i64, i64, i64); 15] = [
+        (0, 0, 2100000, 450000),
+        (0, 458000, 2100000, 450000),
+        (0, 916000, 2097000, 525500),
+        (0, 1449500, 943000, 330000),
+        (951000, 1449500, 720000, 350000),
+        (1679000, 1449500, 720000, 350000),
+        (2108000, 0, 450000, 1027000),
+        (0, 0, 350000, 943000),
+        (0, 1035000, 2097000, 525500),
+        (358000, 0, 450000, 1027000),
+        (816000, 0, 350000, 943000),
+        (1174000, 0, 717000, 483500),
+        (1174000, 491500, 1027000, 430000),
+        (1899000, 0, 717000, 483500),
+        (2209000, 491500, 430000, 1027000),
+    ];
+
+    #[test]
+    fn arranjo_guardado_fresa_com_semente_1() {
+        let mut g = Sorteio(0x1234567);
+        let mut itens = Vec::new();
+        for c in 0..=8i64 {
+            itens = pedido(&mut g, [2, 4, 8, 14][(c % 4) as usize], c % 3);
+        }
+        let regras = regras_da_fresa();
+        let hoje = de_hoje(&regras, &itens);
+        let arranjo = calcular(&regras, &itens).expect("calcula");
+        assert!(
+            arranjo.len() < hoje.len(),
+            "{} chapas, o de hoje dá {}",
+            arranjo.len(),
+            hoje.len()
+        );
+        assert!(conferir_arranjo(&regras, &itens, &arranjo).is_ok());
+        assert_eq!(arranjo.len(), CHAPAS_GUARDADAS_FRESA);
+        let obtido: Vec<(i64, i64, i64, i64)> = arranjo
+            .iter()
+            .flatten()
+            .map(|c| (c.x, c.y, c.w, c.h))
+            .collect();
+        assert_eq!(obtido, ARRANJO_GUARDADO_FRESA.to_vec());
     }
 }

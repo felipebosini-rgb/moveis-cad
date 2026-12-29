@@ -2,7 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use fabricacao::conferencia_do_plano::conferir_plano;
+use fabricacao::conferencia_do_plano::{DefeitoDoPlano, conferir_plano};
+use fabricacao::perfil::ConfigNesting;
 use fabricacao::{pecas_do_projeto, perfis_de_fabrica, planejar};
 use modelo::{
     Ambiente, Chapa, Material, Medida, Movel, Origem, Papel, Projeto, TipoMaterial, Transformacao,
@@ -122,6 +123,14 @@ fn a_biblioteca_economiza_e_o_plano_passa_na_conferencia() {
     conferir_plano(&plano, &pecas).expect("o plano passa na conferência");
 }
 
+/// Chapas do cálculo de sempre para o pedido de 3.960 peças abaixo: 380. Medido com o segundo cálculo
+/// desligado (os limites de `MAX_PECAS` e `MAX_MEDIDAS` trocados só para a medição, depois devolvidos).
+const CHAPAS_DE_HOJE: usize = 380;
+
+/// Chapas do cálculo de sempre para `projeto_sorteado(1, 60)` com a fresa de 6 mm e folga de 2 mm: 6.
+/// Medido com o segundo cálculo desligado, como `CHAPAS_DE_HOJE`.
+const CHAPAS_DE_HOJE_FRESA: usize = 6;
+
 /// Seis módulos de 660 peças cada, com medidas repetidas: 3.960 peças e poucas medidas.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "rodada diária: mede velocidade em release")]
@@ -148,5 +157,45 @@ fn tres_mil_novecentas_e_sessenta_pecas_em_ate_tres_segundos() {
     let tempo = inicio.elapsed();
     eprintln!("TEMPO_K {tempo:?} chapas={}", plano.chapas.len());
     assert!(tempo <= Duration::from_secs(3), "{tempo:?}");
+    assert!(plano.informacoes.is_empty(), "{:?}", plano.informacoes);
+    // Menos chapas que o cálculo de sempre: sem o segundo cálculo, este teste falha.
+    assert!(
+        plano.chapas.len() < CHAPAS_DE_HOJE,
+        "{} chapas, o de sempre dá {CHAPAS_DE_HOJE}",
+        plano.chapas.len()
+    );
     conferir_plano(&plano, &lista).expect("o plano passa na conferência");
+}
+
+/// A fresa de 6 mm com folga de 2 mm (`plano.nesting`) pela porta pública: o pedido de 60 peças
+/// sorteado (semente 1), que o segundo cálculo deixa com menos chapas que o de sempre.
+#[test]
+fn fresa_pela_porta_publica_gasta_menos_chapas() {
+    let p = projeto_sorteado(1, 60);
+    let mut perfil = perfis_de_fabrica().remove(0);
+    perfil.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: Some(mm(6.0)),
+        folga: mm(2.0),
+    });
+    let pecas = pecas_do_projeto(&p, &perfil);
+    let plano = planejar(&p, &perfil, &pecas).expect("plano");
+    assert!(
+        plano.chapas.len() < CHAPAS_DE_HOJE_FRESA,
+        "{} chapas, o de sempre dá {CHAPAS_DE_HOJE_FRESA}",
+        plano.chapas.len()
+    );
+    assert!(plano.informacoes.is_empty(), "{:?}", plano.informacoes);
+    conferir_plano(&plano, &pecas).expect("o plano passa na conferência");
+    // O arranjo da fresa é livre: se saísse como serra, cairia numa chapa sem corte de ponta a ponta.
+    // A cópia com a serra de 8 mm e sem nesting tem de ser recusada por isso.
+    let mut copia = plano.clone();
+    copia.nesting = None;
+    copia.serra = mm(8.0);
+    assert!(
+        matches!(
+            conferir_plano(&copia, &pecas),
+            Err(DefeitoDoPlano::SemCorteDePontaAPonta { .. })
+        ),
+        "o arranjo da fresa não pode sair como serra"
+    );
 }

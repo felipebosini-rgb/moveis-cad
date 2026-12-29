@@ -115,8 +115,8 @@ pub(crate) fn opcoes_da_versao_limpa() -> Opcoes {
 
 /// Tamanho da chapa inteira dos materiais provisórios (proposta do programador, por ser o
 /// tamanho comercial mais comum: 2750 × 1850 mm).
-const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
-const LARGURA_DA_CHAPA_PROVISORIA_MM: i32 = 1850;
+pub(crate) const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
+pub(crate) const LARGURA_DA_CHAPA_PROVISORIA_MM: i32 = 1850;
 
 /// Quantas linhas paralelas de veio a prévia desenha em cada face grande de uma chapa.
 const LINHAS_DE_VEIO: usize = 5;

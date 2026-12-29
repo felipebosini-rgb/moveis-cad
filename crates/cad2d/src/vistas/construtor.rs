@@ -49,6 +49,10 @@ pub mod camadas {
 /// Nome do estilo de cota das vistas.
 pub const ESTILO_DE_COTA: &str = "AX-COTA";
 
+/// O estilo das cotas à mão no desenho livre da planta (sem vista): a mesma letra e as mesmas setas
+/// das cotas automáticas, na escala padrão (ver [`preparar_cota_livre`](super::preparar_cota_livre)).
+pub const ESTILO_DE_COTA_LIVRE: &str = "AX-COTA-LIVRE";
+
 /// Nome do tipo de linha tracejado das vistas.
 pub const TRACEJADO: &str = "DASHED";
 /// Nome do tipo de linha de eixo das vistas.
@@ -128,7 +132,8 @@ impl<'a> Construtor<'a> {
             c.espessura = espessura;
             doc.camadas.push(c);
         }
-        doc.estilos_cota.push(estilo_de_cota(p.escala_valida()));
+        doc.estilos_cota
+            .push(estilo_de_cota(ESTILO_DE_COTA, p.escala_valida()));
         Construtor {
             doc,
             avisos: Vec::new(),
@@ -526,11 +531,11 @@ pub(crate) enum Padrao {
     Concreto { espacamento: f64 },
 }
 
-/// O estilo de cota das vistas: o padrão do programa em mm de papel (setas e texto de 2,5 mm),
-/// `DIMSCALE` igual à escala, setas cheias (o desenho de tique, DIMTSZ, o programa ainda não faz) e
-/// números inteiros em mm.
-pub(crate) fn estilo_de_cota(escala: f64) -> EstiloCota {
-    let mut e = EstiloCota::padrao(ESTILO_DE_COTA);
+/// Um estilo de cota `nome` das vistas: o padrão do programa em mm de papel (setas e texto de 2,5
+/// mm), `DIMSCALE` igual à escala, setas cheias (o desenho de tique, DIMTSZ, o programa ainda não
+/// faz) e números inteiros em mm.
+pub(crate) fn estilo_de_cota(nome: &str, escala: f64) -> EstiloCota {
+    let mut e = EstiloCota::padrao(nome);
     e.definir(40, format!("{escala}")); // DIMSCALE
     e.definir(271, "0"); // DIMDEC: milímetros inteiros
     e

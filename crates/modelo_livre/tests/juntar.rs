@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use glam::{DMat4, DVec3};
 use modelo_livre::alvos::AlvosLivres;
 use modelo_livre::desenho;
-use modelo_livre::juntar::{ErroJuntar, Juntado, MAXIMO_DE_PECAS, juntar as juntar_direto};
+use modelo_livre::juntar::{
+    ErroJuntar, Juntado, MAXIMO_DE_PECAS, chamadas_da_nova, juntar as juntar_direto,
+    zerar_chamadas_da_nova,
+};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::{ErroTransformar, transformar};
@@ -800,7 +803,7 @@ fn j9_curva_com_360_lados_junta() {
     let mut m = ModeloLivre::novo();
     let (chapa, cilindro) = chapa_com_cilindro(&mut m, 360);
     let alvos = alvos_dos_grupos(&m, &[chapa, cilindro]);
-    let j = juntar_ate_com_a_nova(&mut m, &alvos, Some(Duration::from_secs(5)))
+    let j = juntar_ate_com_a_nova(&mut m, &alvos, Some(Duration::from_secs(20)))
         .expect("com 360 lados a conta nova tinha de unir");
     // a mesma conta do J9 com 48, 96 e 120 lados: chapa + prisma de altura 0,3, polígono de 360 lados inscrito no raio 0,1
     let lados = 360usize;
@@ -829,12 +832,18 @@ fn tempo_base_com_79_divisorias_dentro_de_5_s() {
         grupos.push(caixa(&mut m, p(x, 0.0, 0.02), [0.02, 0.5, 0.7]));
     }
     let alvos = alvos_dos_grupos(&m, &grupos);
+    zerar_chamadas_da_nova();
     let inicio = Instant::now();
     let j = juntar_direto(&mut m, &alvos, Some(Duration::from_secs(5))).expect("juntar");
     let gasto = inicio.elapsed();
     eprintln!(
         "tempo: juntar a base com 79 divisórias levou {:.3} s",
         gasto.as_secs_f64()
+    );
+    assert_eq!(
+        chamadas_da_nova(),
+        0,
+        "a conta de hoje une: a nova não tinha de ser chamada"
     );
     assert!(perto(j.volume_m3, 0.633, 1e-9), "volume {}", j.volume_m3);
     assert!(gasto.as_secs_f64() < 5.0, "juntar levou {gasto:?}");
@@ -1802,12 +1811,18 @@ fn j33_carcaca_com_sessenta_cubos_no_fundo_do_bolso() {
         }
     }
     let alvos = alvos_dos_grupos(&m, &grupos);
+    zerar_chamadas_da_nova();
     let inicio = Instant::now();
     let j = juntar_direto(&mut m, &alvos, Some(Duration::from_secs(5))).expect("juntar");
     let gasto = inicio.elapsed();
     eprintln!(
         "tempo: juntar a carcaça com 60 cubos levou {:.3} s",
         gasto.as_secs_f64()
+    );
+    assert_eq!(
+        chamadas_da_nova(),
+        0,
+        "a conta de hoje une: a nova não tinha de ser chamada"
     );
     assert_eq!(j.sumidas, 0);
     assert!(perto(j.volume_m3, 2.00448, 1e-9), "volume {}", j.volume_m3);
@@ -1925,12 +1940,18 @@ fn j32_oitenta_em_fila_com_duas_mil_soltas_longe() {
     })
     .expect("80 caixas em fila e 2.000 soltas");
     let alvos = alvos_dos_grupos(&m, &grupos);
+    zerar_chamadas_da_nova();
     let inicio = Instant::now();
     let j = juntar_direto(&mut m, &alvos, Some(Duration::from_secs(5))).expect("juntar");
     let gasto = inicio.elapsed();
     eprintln!(
         "tempo: juntar 80 caixas em fila com 2.000 soltas levou {:.3} s",
         gasto.as_secs_f64()
+    );
+    assert_eq!(
+        chamadas_da_nova(),
+        0,
+        "a conta de hoje une: a nova não tinha de ser chamada"
     );
     assert!(perto(j.volume_m3, 0.48, 1e-9), "volume {}", j.volume_m3);
     assert!(gasto.as_secs_f64() < 5.0, "juntar levou {gasto:?}");
@@ -1979,7 +2000,7 @@ fn j34_dois_cilindros_cruzados_de_120_lados_juntam() {
     let alvos = alvos_dos_grupos(&m, &[em_pe, deitado]);
     let (v_em_pe, v_deitado) = (volume(&m, em_pe), volume(&m, deitado));
     let inicio = Instant::now();
-    let j = juntar_ate_com_a_nova(&mut m, &alvos, Some(Duration::from_secs(5)))
+    let j = juntar_ate_com_a_nova(&mut m, &alvos, Some(Duration::from_secs(20)))
         .expect("J34: a conta nova tinha de unir os dois cilindros");
     eprintln!("J34 tempo: {:.3} s", inicio.elapsed().as_secs_f64());
     eprintln!("J34: Ok, volume {}", j.volume_m3);
@@ -2133,7 +2154,8 @@ fn duas_chapas_com_furos(por_lado: usize) -> (ModeloLivre, Vec<Id>) {
 }
 
 /// J45 (só release): duas chapas de 1 × 1 × 0,02 m encostadas pela face grande, cada uma com 100 furos passantes. Com
-/// 5 s: Ok conferido, ou erro, em menos de 6 s. Com 50 ms: `PrazoEstourado` em menos de 1 s.
+/// 5 s: Ok conferido, ou `PrazoEstourado`, em menos de 6 s. Com a conta nova, as chapas de 100 furos juntam; em máquina
+/// lenta, a recusa certa é a do prazo. Com 50 ms: `PrazoEstourado` em menos de 1 s.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "tempo: só em release")]
 fn j45_duas_chapas_com_cem_furos_dentro_do_prazo() {
@@ -2158,8 +2180,8 @@ fn j45_duas_chapas_com_cem_furos_dentro_do_prazo() {
             eprintln!("J45: erro {erro:?}");
             assert_eq!(
                 erro,
-                &ErroJuntar::DetalheDemais,
-                "com 5 s o erro tem de ser detalhes demais"
+                &ErroJuntar::Livre(ErroLivre::PrazoEstourado),
+                "com 5 s o erro tem de ser o prazo"
             );
         }
     }

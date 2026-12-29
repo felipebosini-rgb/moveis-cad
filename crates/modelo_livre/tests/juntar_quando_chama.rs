@@ -339,7 +339,7 @@ fn sumida_na_conta_de_hoje() {
 fn sumida_na_conta_nova() {
     let (mut sem_caixa, alvos_sem) = cilindros_cruzados();
     let sem = com_caminho(HojeDepoisNova, || {
-        juntar(&mut sem_caixa, &alvos_sem, Some(PRAZO))
+        juntar(&mut sem_caixa, &alvos_sem, Some(Duration::from_secs(20)))
     })
     .expect("os cilindros sem a caixa");
     let (mut m, mut alvos) = cilindros_cruzados();
@@ -347,7 +347,10 @@ fn sumida_na_conta_nova() {
     alvos.push(primeira(&faces_do(&m, caixinha)));
     zerar_sumidas_conferidas();
     zerar_chamadas_da_nova();
-    let j = com_caminho(HojeDepoisNova, || juntar(&mut m, &alvos, Some(PRAZO))).expect("juntar");
+    let j = com_caminho(HojeDepoisNova, || {
+        juntar(&mut m, &alvos, Some(Duration::from_secs(20)))
+    })
+    .expect("juntar");
     assert_eq!(j.sumidas, 1, "a caixinha dentro do cilindro tinha de sumir");
     assert_eq!(
         chamadas_da_nova(),

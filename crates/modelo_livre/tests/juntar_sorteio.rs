@@ -593,9 +593,9 @@ fn area_da_uniao(m: &ModeloLivre, faces: &BTreeSet<Id>) -> f64 {
         .sum()
 }
 
-/// Pares de S4 (uma união em cada ordem) que a conta nova junta e a de hoje não: um par, duas ordens. Mais que isso
-/// quer dizer que a conta de hoje piorou e a nova escondeu.
-const PELA_NOVA_MAX: usize = 2;
+/// Pares de S4 (uma união em cada ordem) que a conta nova junta e a de hoje não: em release, um par, duas ordens. Mais
+/// que isso quer dizer que a conta de hoje piorou e a nova escondeu. Em debug, o máximo é zero (contrato 5d).
+const PELA_NOVA_MAX: usize = if cfg!(debug_assertions) { 0 } else { 2 };
 
 /// S4: a segunda caixa girada, levada ao lugar. Sem grade: se o juntar uniu, a ordem trocada dá o mesmo volume, a menos
 /// da tolerância do `juntar` (25 µm na união, `25e-6 × área ÷ 3`), e a peça é fechada; se recusou, o modelo fica igual.
@@ -696,7 +696,7 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
     // com o caminho escolhido à mão pela variável, a contagem não é a do programa: não confere
     if std::env::var_os("AXIORDOS_JUNTAR_CAMINHO").is_none() {
         assert!(
-            pela_nova <= PELA_NOVA_MAX,
+            (0..=PELA_NOVA_MAX).contains(&pela_nova),
             "S4: {pela_nova} uniões só a conta nova juntou (máximo {PELA_NOVA_MAX}): a conta de hoje piorou e a nova escondeu"
         );
     }

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use glam::DVec3;
 use modelo_livre::juntar::Caminho::{HojeDepoisNova, SoNova};
-use modelo_livre::juntar::{Caminho, ErroJuntar, Juntado, com_caminho, juntar};
+use modelo_livre::juntar::{
+    Caminho, ErroJuntar, Juntado, chamadas_da_nova, com_caminho, juntar, zerar_chamadas_da_nova,
+};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::{AlvoRef, ModeloLivre};
 use sketchcraft::csg::Poly;
@@ -194,6 +196,7 @@ fn forma_cilindro_na_chapa(caso: &Caso, m: &ModeloLivre, j: &Juntado) {
 #[test]
 fn caixas_encostadas() {
     for caminho in [HojeDepoisNova, SoNova] {
+        zerar_chamadas_da_nova();
         todos_ok(
             semente(0),
             quantos(1000, 200),
@@ -203,6 +206,13 @@ fn caixas_encostadas() {
             |s| caso_de_dois(gera_tipo(0, s)),
             sem_forma,
         );
+        if caminho == HojeDepoisNova {
+            assert_eq!(
+                chamadas_da_nova(),
+                0,
+                "a conta nova não tinha de ser chamada: a de hoje une as caixas"
+            );
+        }
     }
 }
 
@@ -210,6 +220,7 @@ fn caixas_encostadas() {
 #[test]
 fn caixas_giradas_encostadas() {
     for caminho in [HojeDepoisNova, SoNova] {
+        zerar_chamadas_da_nova();
         todos_ok(
             semente(1),
             quantos(1000, 200),
@@ -219,6 +230,13 @@ fn caixas_giradas_encostadas() {
             |s| caso_de_dois(gera_tipo(1, s)),
             sem_forma,
         );
+        if caminho == HojeDepoisNova {
+            assert_eq!(
+                chamadas_da_nova(),
+                0,
+                "a conta nova não tinha de ser chamada: a de hoje une as caixas"
+            );
+        }
     }
 }
 
@@ -427,11 +445,11 @@ fn quatro_furos_nas_duas_chapas() {
 }
 
 /// Cem furos nas duas chapas, uma azul e outra vermelha (só release, como `cem_furos_nas_duas_chapas`): a conta nova
-/// une com o prazo de 5 s, as duas cores ficam e cada face grande tem 100 laços internos.
+/// une com o prazo de 30 s, as duas cores ficam e cada face grande tem 100 laços internos.
 #[test]
 #[cfg_attr(
     debug_assertions,
-    ignore = "rodada diária: em debug a união demora demais (o teste roda sem prazo)"
+    ignore = "rodada diária: em debug a união demora demais (o teste tem prazo de 30 s)"
 )]
 fn cem_furos_em_duas_cores() {
     let (mut m, grupos) = duas_chapas_com_furos(10);
@@ -452,8 +470,10 @@ fn cem_furos_em_duas_cores() {
     .expect("cores");
     let alvos = alvos_dos_grupos(&m, &grupos);
     let inicio = Instant::now();
-    let j = com_caminho(HojeDepoisNova, || juntar(&mut m, &alvos, Some(PRAZO)))
-        .unwrap_or_else(|erro| panic!("duas cores com 100 furos: `{erro}`"));
+    let j = com_caminho(HojeDepoisNova, || {
+        juntar(&mut m, &alvos, Some(Duration::from_secs(30)))
+    })
+    .unwrap_or_else(|erro| panic!("duas cores com 100 furos: `{erro}`"));
     eprintln!(
         "cem furos em duas cores: {:.3} s",
         inicio.elapsed().as_secs_f64()

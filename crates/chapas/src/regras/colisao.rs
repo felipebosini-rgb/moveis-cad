@@ -76,6 +76,9 @@ fn como_furo(u: &Usinagem) -> Option<Circulo> {
 ///   também colidem quando os sólidos se sobrepõem pelo modelo da verificação `CH003`
 ///   (cilindros, caixas e recortes de contorno simples no sistema local da chapa): o motor nunca
 ///   aceita o que ela acusaria.
+///
+/// O motor não compara recorte com ferragem: o recorte não entra em `ocupacao` (em
+/// `motor/ferragens.rs`), só as usinagens da ferragem. Quem o puser ali sobe `VERSAO_MOTOR`.
 pub fn colidem(a: &Usinagem, b: &Usinagem, d: Dimensoes) -> bool {
     colidem_na_face(a, b, d) || crate::verificacao::sobreposicao::usinagens_se_sobrepoem(a, b, d)
 }

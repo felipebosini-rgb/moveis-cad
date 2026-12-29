@@ -59,9 +59,10 @@
 //! `FB009`, `FB014`) a bloqueiam, a etiqueta sai sem furos e com a linha "furação não
 //! liberada" nas peças que têm furo (com ou sem croqui). Furo fora do contorno de corte não se
 //! desenha (não se empurra para a borda): a etiqueta diz "furo fora do contorno". Rasgo,
-//! rebaixo e recorte não se desenham (ficam no DXF), **exceto** o que o perfil manda para a
-//! bancada (face que a máquina não usina, furo de borda sem máquina): isso vai na linha
-//! "Bancada: ..." (o `FB006`).
+//! rasgo e rebaixo não se desenham (ficam no DXF), **exceto** o que o perfil manda para a bancada (face que
+//! a máquina não usina, furo de borda sem máquina): isso vai na linha "Bancada: ..." (o `FB006`).
+//! O recorte sai no croqui como o contorno da peça (a chapa menos os recortes), com a fita grossa
+//! no trecho que a tem.
 
 use std::collections::HashMap;
 
@@ -454,9 +455,11 @@ fn texto_da_bancada(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Option<String>
     (!partes.is_empty()).then(|| format!("Bancada: {}", partes.join(", ")))
 }
 
-/// As linhas de bancada: "Bancada: ..." se a peça tem operação de bancada (essencial). O recorte
-/// não entra na bancada (o `planejar` manda todo recorte ao DXF), então a linha "Com recorte: ver
-/// desenho" é a de `linha_do_recorte`, opcional.
+/// As linhas de bancada e de recorte: "Bancada: ..." se a peça tem operação de bancada (essencial).
+/// O recorte não entra na bancada: o `planejar` manda o recorte ao DXF, exceto o que não tem face
+/// principal (`Motivo::RecorteSemFacePrincipal`, que o DXF omite). A linha "Com recorte: ver
+/// desenho" é a desta função, e é opcional por decisão do gerente: uma etiqueta que não cabe com
+/// ela sai sem ela, e nunca vira erro.
 fn linhas_de_bancada_e_recorte(peca: &PecaFabricacao, ctx: &Contexto<'_>) -> Vec<LinhaDeTexto> {
     let mut linhas = Vec::new();
     if let Some(bancada) = texto_da_bancada(peca, ctx) {
@@ -888,25 +891,36 @@ fn desenhar_contorno_com_recorte(
     t.retangulo(rx, ry, rw, rh);
 
     let mut contornos: Vec<Vec<[i64; 2]>> = vec![vec![[0, 0], [cw, 0], [cw, ch], [0, ch]]];
+    // Arestas dos recortes que levam fita: o trecho do contorno sobre uma delas sai grosso.
+    let mut arestas_com_fita: Vec<([i64; 2], [i64; 2])> = Vec::new();
     for u in &peca.usinagens {
-        let Usinagem::Recorte { contorno, .. } = u else {
+        let Usinagem::Recorte { contorno, fita, .. } = u else {
             continue;
         };
         if contorno.len() >= 3 {
-            contornos.push(
-                contorno
-                    .iter()
-                    .map(|p| [i64::from(p.x.um()), i64::from(p.y.um())])
-                    .collect(),
-            );
+            let pontos: Vec<[i64; 2]> = contorno
+                .iter()
+                .map(|p| [i64::from(p.x.um()), i64::from(p.y.um())])
+                .collect();
+            if fita.is_some() {
+                for i in 0..pontos.len() {
+                    arestas_com_fita.push((pontos[i], pontos[(i + 1) % pontos.len()]));
+                }
+            }
+            contornos.push(pontos);
         }
     }
     let dentro = |d: &[bool]| d[0] && !d[1..].iter().any(|&x| x);
     let um_em_mm = |v: i64| v as f64 / 1000.0;
     t.pagina.largura_do_traco(0.4);
     for (a, b) in linhas_da_regiao(&contornos, dentro) {
-        let com_fita =
-            borda_do_trecho(a, b, cw, ch).is_some_and(|borda| peca.fitas.obter(borda).is_some());
+        // Na borda da chapa vale a fita da borda; no canto diagonal, a do recorte.
+        let com_fita = match borda_do_trecho(a, b, cw, ch) {
+            Some(borda) => peca.fitas.obter(borda).is_some(),
+            None => arestas_com_fita
+                .iter()
+                .any(|&(p, q)| trecho_sobre_aresta(a, b, p, q)),
+        };
         t.pagina.largura_do_traco(if com_fita { 2.0 } else { 0.4 });
         t.linha(
             ponto(um_em_mm(a[0]), um_em_mm(a[1])),
@@ -914,6 +928,24 @@ fn desenhar_contorno_com_recorte(
         );
     }
     t.pagina.largura_do_traco(0.4);
+}
+
+/// Se o trecho `a`-`b` (µm) fica sobre a aresta `p`-`q` do recorte: o meio do trecho está na reta
+/// da aresta e dentro dela. Conta com o dobro das coordenadas (o meio sai inteiro) e em `i128`, que
+/// o produto com coordenadas no limite da `Medida` passa de `i64`. Aresta de comprimento zero não serve.
+fn trecho_sobre_aresta(a: [i64; 2], b: [i64; 2], p: [i64; 2], q: [i64; 2]) -> bool {
+    let m = [
+        i128::from(a[0]) + i128::from(b[0]),
+        i128::from(a[1]) + i128::from(b[1]),
+    ];
+    let p = [2 * i128::from(p[0]), 2 * i128::from(p[1])];
+    let q = [2 * i128::from(q[0]), 2 * i128::from(q[1])];
+    let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+    let (mx, my) = (m[0] - p[0], m[1] - p[1]);
+    let no_comprimento = dx != 0 || dy != 0;
+    let na_reta = dx * my - dy * mx == 0;
+    let dentro = (0..=dx * dx + dy * dy).contains(&(dx * mx + dy * my));
+    no_comprimento && na_reta && dentro
 }
 
 /// A borda da chapa de corte em que um trecho (µm) fica sobre a aresta, se ficar: a da base (`C1`,

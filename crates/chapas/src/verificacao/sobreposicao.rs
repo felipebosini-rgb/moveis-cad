@@ -28,7 +28,8 @@
 //! Dois limites aceitos (decisão do gerente, 29/12/2026):
 //!
 //! - [`modelo::tem_area_comum`] conta como nenhuma a sobreposição de 2 µm ou menos, em largura
-//!   ou em altura, nos contornos. Sobreposição menor que isso não vira achado.
+//!   ou em altura, nos contornos. Sobreposição menor que isso não vira achado. Esse limite é da
+//!   caixa da lasca (a caixa comum dos dois contornos), não da espessura dela.
 //! - Furo de borda (eixo x ou y): o prisma atravessa a espessura toda, então basta a sombra do
 //!   cilindro no plano do contorno, o retângulo [de, até] × [centro ± raio]. Isso supõe o
 //!   centro do furo dentro da espessura. Furo com o centro fora dela não é furo da peça: é o

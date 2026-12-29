@@ -1366,11 +1366,11 @@ fn arco_mm(cx: f64, cy: f64, r: f64, ini: f64, fim: f64, passos: usize) -> Vec<P
         .collect()
 }
 
-#[test]
-fn disco_com_furo_no_croqui_tem_288_trechos_e_nenhuma_fita_fora_da_peca() {
-    // Chapa de 800 x 800 mm com os quatro cantos recortados em quarto de círculo de 400 mm (54 lados
-    // cada) e um furo de 100 mm no centro (72 lados): 216 + 72 = 288 trechos de borda. As quatro
-    // bordas têm fita, mas elas são retas da chapa, que a peça não tem: nenhuma sai grossa.
+/// Disco de raio 400 mm no meio de uma chapa de 800 x 800 mm, com as quatro bordas da chapa com
+/// fita. Cada canto é um recorte: o canto (0, 0), ou o do lado oposto, e 54 lados do arco de 400 mm
+/// centrado no meio (400, 400), de um meio de borda ao meio da outra. O furo é de 100 mm de
+/// diâmetro no centro (72 lados). `fita_do_arco` vai nos quatro recortes dos cantos.
+fn disco_de_teste(fita_do_arco: Option<Id<Material>>) -> PecaFabricacao {
     let mut p = peca("A-01-01", "Disco");
     p.comprimento_corte = mm(800.0);
     p.largura_corte = mm(800.0);
@@ -1380,25 +1380,32 @@ fn disco_com_furo_no_croqui_tem_288_trechos_e_nenhuma_fita_fora_da_peca() {
     p.fitas.l2 = fita();
     let canto = |cx: f64, cy: f64, ini: f64, fim: f64| {
         let mut c = vec![Ponto2::novo(mm(cx), mm(cy))];
-        c.extend(arco_mm(cx, cy, 400.0, ini, fim, 54));
+        c.extend(arco_mm(400.0, 400.0, 400.0, ini, fim, 54));
         Usinagem::Recorte {
             contorno: c,
             origem: OrigemUsinagem::Manual,
-            fita: None,
+            fita: fita_do_arco,
         }
     };
     p.usinagens = vec![
-        canto(0.0, 0.0, 0.0, 90.0),
-        canto(800.0, 0.0, 180.0, 90.0),
-        canto(800.0, 800.0, 270.0, 180.0),
-        canto(0.0, 800.0, 0.0, -90.0),
+        canto(0.0, 0.0, 180.0, 270.0),
+        canto(800.0, 0.0, 270.0, 360.0),
+        canto(800.0, 800.0, 0.0, 90.0),
+        canto(0.0, 800.0, 90.0, 180.0),
         Usinagem::Recorte {
-            contorno: arco_mm(400.0, 400.0, 100.0, 0.0, 360.0, 72),
+            contorno: arco_mm(400.0, 400.0, 50.0, 0.0, 360.0, 72),
             origem: OrigemUsinagem::Manual,
             fita: None,
         },
     ];
-    let d = desenho(&gerar(&perfil(), &[p], false), 0);
+    p
+}
+
+#[test]
+fn disco_no_croqui_tem_288_trechos_e_nenhuma_fita_fora_da_peca() {
+    // Os quatro arcos (4 x 54 = 216) e o furo (72): 288 trechos de borda. As quatro bordas da chapa
+    // têm fita, mas elas são retas da chapa, que o disco não tem: nenhuma sai grossa.
+    let d = desenho(&gerar(&perfil(), &[disco_de_teste(None)], false), 0);
     assert_eq!(
         d.tracos.iter().filter(|t| perto(t.0, 0.4)).count(),
         288,
@@ -1406,4 +1413,56 @@ fn disco_com_furo_no_croqui_tem_288_trechos_e_nenhuma_fita_fora_da_peca() {
         d.tracos.len()
     );
     assert_eq!(d.tracos.iter().filter(|t| perto(t.0, 2.0)).count(), 0);
+}
+
+#[test]
+fn disco_com_fita_nos_quatro_cantos_tem_216_trechos_grossos() {
+    // A fita está nos quatro recortes (os arcos): os 216 trechos dos arcos saem grossos. O furo, sem
+    // fita, continua com 72 trechos finos.
+    let fita_do_arco = Some(id::<Material>(9));
+    let d = desenho(&gerar(&perfil(), &[disco_de_teste(fita_do_arco)], false), 0);
+    assert_eq!(
+        d.tracos.iter().filter(|t| perto(t.0, 2.0)).count(),
+        216,
+        "{:?}",
+        d.tracos.len()
+    );
+    assert_eq!(
+        d.tracos.iter().filter(|t| perto(t.0, 0.4)).count(),
+        72,
+        "{:?}",
+        d.tracos.len()
+    );
+}
+
+#[test]
+fn canto_diagonal_com_fita_no_croqui_tem_a_diagonal_grossa() {
+    // Chapa de 762 x 560 mm com o canto (0, 0) cortado num triângulo de 100 mm de cateto. Só o
+    // recorte leva fita (na diagonal); as bordas da chapa não têm. Cinco trechos: a diagonal grossa
+    // e os quatro da borda finos.
+    let mut p = peca("A-01-01", "Base");
+    p.usinagens = vec![Usinagem::Recorte {
+        contorno: vec![
+            Ponto2::novo(mm(0.0), mm(0.0)),
+            Ponto2::novo(mm(100.0), mm(0.0)),
+            Ponto2::novo(mm(0.0), mm(100.0)),
+        ],
+        origem: OrigemUsinagem::Manual,
+        fita: Some(id::<Material>(9)),
+    }];
+    let d = desenho(&gerar(&perfil(), &[p], false), 0);
+    let c = d.croqui();
+    let escala = c.largura / 762.0;
+    assert_eq!(
+        d.tracos.iter().filter(|t| perto(t.0, 0.4)).count(),
+        4,
+        "{:?}",
+        d.tracos
+    );
+    let grossos: Vec<_> = d.tracos.iter().filter(|t| perto(t.0, 2.0)).collect();
+    assert_eq!(grossos.len(), 1, "{:?}", d.tracos);
+    // A diagonal vai de (100, 0) a (0, 100) mm: 100 mm em x e 100 mm em y no croqui.
+    let (_, x1, y1, x2, y2) = *grossos[0];
+    assert!(perto((x1 - x2).abs(), 100.0 * escala), "{:?}", grossos[0]);
+    assert!(perto((y1 - y2).abs(), 100.0 * escala), "{:?}", grossos[0]);
 }

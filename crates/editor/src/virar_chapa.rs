@@ -17,7 +17,7 @@ use crate::importacao::{
 };
 
 /// Folga (mm) entre a espessura desenhada e a do material para o material servir: 0,05 mm.
-const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
+pub(crate) const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
 
 /// O material que a chapa vai usar.
 #[derive(Clone, Debug, PartialEq)]

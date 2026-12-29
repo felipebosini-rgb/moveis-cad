@@ -5,11 +5,7 @@
 use modelo::{Chapa, Id, Material, Medida, Movel, TipoMaterial, Veio};
 
 use crate::peca::Comum;
-use crate::virar_chapa::texto_da_medida;
-
-/// A folga do virar chapa (`virar_chapa::FOLGA_DA_ESPESSURA_MM`): espessuras a menos disso são a
-/// mesma. Repetida aqui porque a de lá é privada e esta sentada não mexe no `virar_chapa`.
-const FOLGA_DA_ESPESSURA_MM: f64 = 0.05;
+use crate::virar_chapa::{FOLGA_DA_ESPESSURA_MM, texto_da_medida};
 
 /// O que o painel "Chapa livre" mostra para a seleção de chapas de um móvel sem receita.
 pub struct PainelDaChapaLivre {

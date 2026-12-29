@@ -1,13 +1,17 @@
 //! Chapa livre, sentada A (E1): as regras do painel de uma chapa de móvel sem receita. Medidas
 //! inventadas, em milímetros; a tolerância é de 0,001 mm, salvo onde o teste diz outra.
 
+use catalogo::CatalogoDaEmpresa;
 use editor::Sessao;
 use editor::peca::Comum;
 use editor::selecao::ModoSelecao;
+use editor::{ComoEntra, Importacao, PedidoDeInsercao, PontoDePartida};
+use importador::recursos::RecursosEmMemoria;
 use modelo::{
     Ambiente, CODIGO_A_DEFINIR_DESENHO, Chapa, Face, Fitas, Id, Material, Medida, Movel, Origem,
     OrigemUsinagem, Papel, Projeto, TipoMaterial, Transformacao, Usinagem, Veio,
 };
+use modelo::{ItemFerragem, RegraFuracao};
 
 fn mm(n: i32) -> Medida {
     Medida::de_decimos(n * 10)
@@ -398,4 +402,222 @@ fn chapa_com_usinagem_e_espessura_diferente_recusa_o_pedido_todo() {
         mats[0]
     );
     assert!(!s.pode_desfazer());
+}
+
+// ---------------------------------------------------------------- fixtures copiadas de importacao.rs e peca.rs
+const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";
+fn fonte() -> RecursosEmMemoria {
+    RecursosEmMemoria::novo().com("m.mtl", MTL)
+}
+
+/// Monta um OBJ com várias caixas (cada uma com o seu `o`, ou todas no mesmo objeto), todas
+/// com o material `Madeira` e `vt` tais que U cresce ao longo de X nas faces grandes.
+struct Obj {
+    texto: String,
+    vertices: usize,
+    uvs: usize,
+}
+
+impl Obj {
+    fn novo() -> Self {
+        Obj {
+            texto: "mtllib m.mtl\n".to_owned(),
+            vertices: 0,
+            uvs: 0,
+        }
+    }
+
+    fn objeto(mut self, nome: &str) -> Self {
+        self.texto += &format!("o {nome}\nusemtl Madeira\n");
+        self
+    }
+
+    /// Uma caixa `c` × `l` × `e` com o canto em `origem`.
+    fn caixa(mut self, origem: [f64; 3], c: f64, l: f64, e: f64) -> Self {
+        let v = [
+            [0.0, 0.0, 0.0],
+            [c, 0.0, 0.0],
+            [c, l, 0.0],
+            [0.0, l, 0.0],
+            [0.0, 0.0, e],
+            [c, 0.0, e],
+            [c, l, e],
+            [0.0, l, e],
+        ];
+        for p in v {
+            self.texto += &format!(
+                "v {} {} {}\n",
+                origem[0] + p[0],
+                origem[1] + p[1],
+                origem[2] + p[2]
+            );
+        }
+        self.texto += "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n";
+        for f in [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [3, 7, 6, 2],
+            [0, 4, 7, 3],
+            [1, 2, 6, 5],
+        ] {
+            let vs: Vec<String> = f
+                .iter()
+                .map(|&i| format!("{}/{}", self.vertices + i + 1, self.uvs + i % 4 + 1))
+                .collect();
+            self.texto += &format!("f {}\n", vs.join(" "));
+        }
+        self.vertices += 8;
+        self.uvs += 4;
+        self
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.texto.as_bytes()
+    }
+}
+
+fn preparar(s: &mut Sessao, obj: &Obj) -> Importacao {
+    s.preparar_importacao(obj.bytes(), "modelo.obj", &fonte())
+        .expect("prepara")
+}
+
+fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: veio,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn fita(codigo: &str) -> Material {
+    Material {
+        nome: "Fita branca".into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        forma: Default::default(),
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: "ferragem".into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: None,
+    }
+}
+
+fn catalogo() -> CatalogoDaEmpresa {
+    CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", "MDF Branco 18", 18, false),
+            chapa("MDF-B06", "MDF Branco 6", 6, false),
+            chapa("MDF-M18", "MDF Madeirado 18", 18, true),
+            fita("FITA-B"),
+        ],
+        itens: vec![
+            item("MINIFIX", RegraFuracao::minifix()),
+            item("CAVILHA", RegraFuracao::cavilha()),
+            item("SUPORTE", RegraFuracao::suporte_prateleira()),
+            item("DOB-35", RegraFuracao::dobradica_caneco()),
+            item("PUX-128", RegraFuracao::puxador()),
+            item("COR-45", RegraFuracao::corredica_telescopica()),
+            item("PIS-80", RegraFuracao::pistao()),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
+    PedidoDeInsercao {
+        partida,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: Some("MINIFIX".into()),
+        cavilha: Some("CAVILHA".into()),
+        parafuso: None,
+        suporte_prateleira: Some("SUPORTE".into()),
+        dobradica: Some("DOB-35".into()),
+        puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
+        trilho: None,
+        ligacao: None,
+        ferragem_de_canto: None,
+        roldanas: None,
+        larguras: [None; 3],
+    }
+}
+
+/// Uma sessão vazia com um balcão inserido.
+fn com_balcao() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    (s, m, c)
+}
+
+#[test]
+fn peca_de_receita_nao_abre_o_painel_da_chapa_livre() {
+    let (mut s, m, _) = com_balcao();
+    let id = s
+        .projeto()
+        .chapas()
+        .iter()
+        .find(|(_, c)| c.movel == m)
+        .map(|(id, _)| id)
+        .expect("uma chapa do balcão");
+    s.selecionar_chapas(m, &[id], ModoSelecao::Substituir);
+    assert!(s.chapa_livre_do_painel().is_none());
+    assert!(s.pecas_do_painel().is_some());
+}
+
+#[test]
+fn chapa_importada_como_livre_abre_o_painel_com_titulo_e_medidas() {
+    let mut s = Sessao::nova();
+    let obj = Obj::novo()
+        .objeto("Lateral")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0);
+    let i = preparar(&mut s, &obj);
+    let r = s
+        .confirmar_importacao(&i, ComoEntra::ChapasLivres)
+        .expect("importa como chapas livres");
+    let movel = r.movel.expect("móvel livre");
+    s.selecionar_chapas(movel, &r.chapas, ModoSelecao::Substituir);
+    let painel = s.chapa_livre_do_painel().expect("painel da chapa livre");
+    assert_eq!(painel.titulo, "Lateral");
+    assert_eq!(painel.medidas, "600 × 400 × 18 mm");
 }

@@ -72,6 +72,33 @@ No caderno, cada nível tem uma folha por conteúdo que tem ponto nele, nesta or
 
 Ao regenerar o caderno (D8), a "Pontos" automática de uma versão antiga some. A editada, ou com o carimbo mexido à mão, fica junto das novas até o arquiteto apagá-la.
 
+## Sugestão, comandos e avisos (E4)
+
+A sessão tem os comandos abaixo; os botões e a lista na tela ainda não existem (E6). Cada comando que muda o projeto é um passo só de desfazer. Comando sem mudança não cria passo e não altera a barra, com duas exceções: "Nada a esquecer." (esquecer sem apagados) e a contagem de sugerir, que sempre sai.
+
+- **Do nível e da família:** o eletroduto tem uma ponta no nível, e cada ponta que não é quadro é da família. Quadro com quadro vale para todas as famílias.
+- **Sugerir** (`sugerir_eletrodutos`, nível e família): propõe os eletrodutos de Luz ou de Força do nível, pelas regras D10 a D14 do plano. Um `sugerido` atual igual ao novo (mesmo par, mesmo sentido, flecha e percurso) fica com o mesmo identificador; os outros saem; os que faltam entram. `manual` e `recusado` não mudam. A mensagem sai como "12 sugeridos, 3 seus mantidos, 1 apagado respeitado.", com singular e plural. Dados e TV não têm sugestão: "Dados e TV não têm sugestão: ligue os pontos à mão." Hidráulica não tem sugestão: "Hidráulica não tem eletroduto."
+- **Esquecer apagados** (`esquecer_eletrodutos_apagados`, nível e família): tira de vez os `recusado` do nível e da família.
+- **Ligar** (`ligar_pontos`): cria um `manual`, `teto`, com a flecha padrão. Um par apagado vira `manual` no mesmo registro, com sentido, flecha e percurso novos. Recusa com mensagem: pontos iguais, já ligados, tipos que não se ligam, níveis diferentes, ou pontos no mesmo lugar. Os tipos se ligam pelo critério de `podem_ser_ligados`: mesma família, ou um quadro; hidráulico nunca. Dados e TV se ligam entre si e com o quadro. A mensagem usa o nome do tipo, por exemplo "Tomada baixa e Dados não se ligam por eletroduto.".
+- **Mudar flecha e mudar percurso:** viram `manual`. Valor igual não muda nada.
+- **Apagar:** vira `recusado`. Eletroduto apagado não se edita: "Esse eletroduto não existe mais."
+- **Somente leitura** recusa todos esses comandos.
+
+### Avisos da elétrica
+
+`avisos_da_eletrica(projeto, nível)` é uma função pura: uma lista própria, ao lado do botão Sugerir. O nível é opcional; sem nível (`None`), vale para os pontos que não têm nível. **Não entra em "A definir" e nunca impede o PDF.** Ponto a demolir não conta. Cada aviso sai por item, na ordem abaixo e por identificador.
+
+- **Nível sem quadro:** há ponto de Luz, Força ou Dados e nenhum quadro.
+- **Interruptor sem luz ligada:** sem letra, ou "Interruptor sem luz ligada (tecla x)", um por letra que nenhuma luz do nível tem. A luz conta só pela primeira letra, a que o desenho mostra.
+- **Luz sem interruptor:** sem letra, ou com a primeira letra que nenhum interruptor do nível tem.
+- **Ponto sem eletroduto** (regra 4): a família do ponto tem eletroduto no nível quando há algum eletroduto do nível, recusado incluído, com uma ponta que não é quadro e é da família. Quadro com quadro não conta para família nenhuma. Quadro não recebe este aviso. Interruptor sem letra não recebe este aviso: já recebe o dele.
+- **Ligado** (regra 5): o ponto está ligado se há eletroduto não recusado no próprio ponto, ou em ponto da mesma família na mesma posição. Ponto na mesma posição de um quadro conta como ligado. Tomada na vertical de um interruptor ligado continua avisando.
+- **Luz** (regra 6): um eletroduto interruptor–luz só conta para a luz se o interruptor tem outro eletroduto não recusado, e só quando o nível tem quadro. Quadro–S–luz é ligação real; quadro–luz apagado com só S–luz deixa a luz solta e avisa. Sem quadro no nível, S–luz conta para a luz. Para o interruptor, o eletroduto conta sempre.
+- **Dados** (regra 7): sugerir em Força também retira os sugeridos de Dados do nível, que ficaram de uma tomada trocada para dados. Manual e recusado de Dados ficam intactos.
+- **Eletroduto que não aparece** (regra 8): não recusado, e um destes: a ligação não é permitida pelo `podem_ser_ligados`; uma ponta sem posição em planta; níveis diferentes; ou pontos a menos de 1 mm.
+
+Limitação: duas luzes ligadas entre si e isoladas do quadro não geram aviso.
+
 ## Regras que o programa confere
 
 - Potência: de 1 a 100000 W. Fora disso, não grava.
@@ -103,6 +130,6 @@ Exemplos: `LT A DEFINIR a 100 W C1`, `S h=110cm a,b`, `TB h=30cm 600 W C3`. Numa
 Cada item tem a etapa do plano.
 
 - A opção de dados e TV em folha própria não tem tela: hoje muda só pelo arquivo.
-- Sugestão automática de eletrodutos e avisos da elétrica (E4).
+- Botões e lista na tela para sugerir, esquecer, ligar, editar e avisar (E6). Os comandos e os avisos já estão na sessão do `editor`.
 - Telas: potência e letras no painel do ponto, ligar e editar eletroduto, sugerir e esquecer apagados (E5 e E6). Marcar, arrastar e editar o ponto na aba Planta já existem.
 - iPad e ficha do celular abrem e gravam o arquivo novo sem perder nada, mas não marcam quadro, potência, letras nem eletroduto.

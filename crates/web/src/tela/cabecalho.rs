@@ -7,11 +7,12 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use super::abas::{self, Faixa};
+use super::abas::{self, CroquiSinais, Faixa, PedidoDaVista};
 use super::barra::{rotulo_do_desfazer, rotulo_do_refazer};
 use super::faixa;
 use super::icones::{Icone, icone};
 use super::parede::{MSG_ANTES_DE_SALVAR, MSG_CONFIRME_PRIMEIRO};
+use super::passagem;
 use super::{Aba, Ctx, Estado};
 
 /// O cabeçalho da tela: o do celular quando há um projeto na frente e a janela é de celular; o de
@@ -44,16 +45,28 @@ fn cabecalho_de_hoje(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// Até quando, em ms, um toque na seta depois de "Voltar para a planta" ainda é o segundo de um toque duplo.
+const TOQUE_DUPLO_MS: f64 = 500.0;
+
 /// O cabeçalho do celular (uma linha) e, se a lista está aberta, a lista dos projetos abertos com o "Abrir…".
 fn cabecalho_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView {
+    // A hora do último "Voltar para a planta": o segundo toque de um toque duplo cairia em "Projetos", no mesmo lugar.
+    let voltou_em = StoredValue::new(f64::NEG_INFINITY);
     view! {
         <header class="barra barra-celular">
             <h1 class="sr-only">"Axiordos Arq"</h1>
             <button
                 type="button"
                 class="botao-icone projetos-lista"
-                aria-label="Projetos"
-                on:click=move |_| abas::ir_para_lista(ctx)
+                aria-label=move || if parede_de_frente_na_frente(ctx).is_some() { "Voltar para a planta" } else { "Projetos" }
+                on:click=move |_| {
+                    if let Some((_, s)) = parede_de_frente_na_frente(ctx) {
+                        voltou_em.set_value(passagem::agora());
+                        s.pedido_da_vista.set(Some(PedidoDaVista::Voltar));
+                    } else if passagem::agora() - voltou_em.get_value() >= TOQUE_DUPLO_MS {
+                        abas::ir_para_lista(ctx);
+                    }
+                }
             >
                 {icone(Icone::Voltar)}
             </button>
@@ -187,14 +200,21 @@ fn projeto_na_frente(ctx: Ctx) -> Option<u64> {
     })
 }
 
-/// `true` se a parede de frente (a vista de uma parede) está aberta na aba `id`. Ela tem o seu próprio
-/// desfazer e salvar, então o cabeçalho os esconde.
-fn parede_de_frente_aberta(ctx: Ctx, id: u64) -> bool {
-    abas::sinais_do_croqui(ctx, id).is_some_and(|sinais| sinais.detalhe.with(Option::is_some))
+/// A parede de frente que está na tela: a aba da frente está no croqui e tem uma parede aberta. Devolve o id e os
+/// sinais da aba. Em Planta e 3D, a parede guardada não conta (a planta ou a vista 3D é que está na tela).
+fn parede_de_frente_na_frente(ctx: Ctx) -> Option<(u64, CroquiSinais)> {
+    let id = ctx.estado.with(|estado| match estado {
+        Estado::Aberto(visto) if visto.controles.aba.get() == Aba::Croqui => {
+            Some(visto.controles.id)
+        }
+        _ => None,
+    })?;
+    let sinais = abas::sinais_do_croqui(ctx, id)?;
+    sinais.detalhe.with(Option::is_some).then_some((id, sinais))
 }
 
 /// O id da aba da frente quando ela está no croqui e sem parede de frente aberta: é quando o "Desfazer" e o
-/// "Refazer" do celular aparecem. Lê a aba da vista (planta, 3D ou croqui) pelo `Estado`, que é reativo.
+/// "Refazer" do celular agem na folha. Lê a aba da vista (planta, 3D ou croqui) pelo `Estado`, que é reativo.
 fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
     let id = ctx.estado.with(|estado| match estado {
         Estado::Aberto(visto) if visto.controles.aba.get() == Aba::Croqui => {
@@ -202,13 +222,17 @@ fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
         }
         _ => None,
     })?;
-    (!parede_de_frente_aberta(ctx, id)).then_some(id)
+    (abas::sinais_do_croqui(ctx, id).is_some_and(|s| s.detalhe.with(Option::is_none))).then_some(id)
 }
 
-/// O "Desfazer" e o "Refazer" do celular: só no croqui de um projeto aberto, sem parede de frente. Ficam
-/// desligados quando não há passo para desfazer ou refazer.
+/// O "Desfazer" e o "Refazer" do celular: no croqui de um projeto aberto. Com a parede de frente na tela, eles só
+/// pedem à vista (que faz o mesmo que os da barra dela); no croqui sem parede, agem na folha. Ficam desligados quando
+/// não há passo para desfazer ou refazer (o "Desfazer" fica ligado com a prévia do "Móvel novo" aberta).
 fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
     move || {
+        if let Some((id, sinais)) = parede_de_frente_na_frente(ctx) {
+            return Some(botoes_da_parede(ctx, id, sinais).into_any());
+        }
         let id = croqui_na_frente(ctx)?;
         if let Some(revisao) = abas::revisao_da_aba(ctx, id) {
             revisao.track();
@@ -257,18 +281,51 @@ fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// "Desfazer" e "Refazer" com a parede de frente na tela: só pedem à vista. O "Desfazer" fica ligado com a prévia
+/// aberta, mesmo sem passo (ele só a fecha).
+fn botoes_da_parede(ctx: Ctx, id: u64, sinais: CroquiSinais) -> AnyView {
+    if let Some(revisao) = abas::revisao_da_aba(ctx, id) {
+        revisao.track();
+    }
+    let desfazer = abas::nome_do_desfazer(ctx, id);
+    let refazer = abas::nome_do_refazer(ctx, id);
+    let previa = sinais.previa_na_vista.get();
+    view! {
+        <button
+            type="button"
+            class="botao-icone"
+            disabled=desfazer.is_none() && !previa
+            aria-label=rotulo_do_desfazer(desfazer.as_deref(), previa)
+            on:click=move |_| sinais.pedido_da_vista.set(Some(PedidoDaVista::Desfazer))
+        >
+            {icone(Icone::Desfazer)}
+        </button>
+        <button
+            type="button"
+            class="botao-icone"
+            disabled=refazer.is_none()
+            aria-label=rotulo_do_refazer(refazer.as_deref())
+            on:click=move |_| sinais.pedido_da_vista.set(Some(PedidoDaVista::Refazer))
+        >
+            {icone(Icone::Refazer)}
+        </button>
+    }
+    .into_any()
+}
+
 /// `true` se a medida da aba `id` tem um campo mexido no painel da folha (`CroquiSinais::medida_digitada`).
 fn medida_digitada(ctx: Ctx, id: u64) -> bool {
     abas::sinais_do_croqui(ctx, id).is_some_and(|sinais| sinais.medida_digitada.get_untracked())
 }
 
-/// O "Salvar" do celular: só com um projeto aberto, que não seja de só leitura e sem parede de frente. O
-/// texto é sempre "Salvar"; com alteração pendente, a classe é `botao` (e sem, `botao secundario`). Continua
-/// tocável nos dois casos.
+/// O "Salvar" do celular: só com um projeto aberto, que não seja de só leitura. Com a parede de frente na tela, ele
+/// pede à vista (que recusa com medida digitada, dentro do painel); senão, salva como no croqui (`abas::salvar_id`,
+/// com a recusa da folha). O texto é sempre "Salvar"; com alteração pendente, a classe é `botao` (e sem, `botao
+/// secundario`). Continua tocável nos dois casos.
 fn botao_salvar_do_celular(ctx: Ctx) -> impl IntoView {
     move || {
         let id = projeto_na_frente(ctx)?;
-        if abas::somente_leitura(ctx, id) || parede_de_frente_aberta(ctx, id) {
+        if abas::somente_leitura(ctx, id) {
             return None;
         }
         if let Some(revisao) = abas::revisao_da_aba(ctx, id) {
@@ -282,7 +339,9 @@ fn botao_salvar_do_celular(ctx: Ctx) -> impl IntoView {
                     class=if pendentes { "botao botao-salvar" } else { "botao secundario botao-salvar" }
                     aria-label=if pendentes { "Salvar alterações" } else { "Salvar" }
                     on:click=move |_| {
-                        if let Some(id) = ctx.frente.get_untracked() {
+                        if let Some((_, sinais)) = parede_de_frente_na_frente(ctx) {
+                            sinais.pedido_da_vista.set(Some(PedidoDaVista::Salvar));
+                        } else if let Some(id) = ctx.frente.get_untracked() {
                             if medida_digitada(ctx, id) {
                                 abas::avisar_folha(ctx, id, MSG_ANTES_DE_SALVAR.to_owned());
                             } else {

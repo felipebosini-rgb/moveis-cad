@@ -603,7 +603,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                     painel.get().map(|aberto| {
                         // O "Mais" precisa de `ctx` e do id: a folha o desenha aqui, não a `painel_view`.
                         if matches!(aberto, Painel::Mais) {
-                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value());
+                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value(), false);
                         }
                         painel_view(
                             aberto,

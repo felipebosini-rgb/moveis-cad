@@ -129,22 +129,7 @@ fn opcoes_da_ferramenta(pecas: PecasDaBarra) -> AnyView {
         ..
     } = pecas;
     let quando = quando.get_value();
-    let ligar = (!s.dedo.get()).then(|| {
-        view! {
-            <button
-                type="button"
-                class="botao secundario"
-                aria-label="Ligar desenhar com o dedo"
-                on:click=move |_| {
-                    s.dedo.set(true);
-                    s.dedo_manual.set(true);
-                }
-            >
-                "Dedo desligado. Ligar"
-            </button>
-        }
-        .into_any()
-    });
+    let ligar = (!s.dedo.get()).then(|| botao_ligar_o_dedo(s));
     match ferramenta.get() {
         Ferramenta::Parede => {
             let (espessura, altura) = (s.espessura.get(), s.altura.get());
@@ -170,8 +155,28 @@ fn opcoes_da_ferramenta(pecas: PecasDaBarra) -> AnyView {
     }
 }
 
+/// O "Dedo desligado. Ligar" (com "Desenhar com o dedo" desligado): liga o dedo sem abrir o "Mais". A barra de baixo da
+/// parede de frente usa o mesmo botão (`barra_da_parede.rs`).
+pub(super) fn botao_ligar_o_dedo(s: CroquiSinais) -> AnyView {
+    view! {
+        <button
+            type="button"
+            class="botao secundario"
+            aria-label="Ligar desenhar com o dedo"
+            on:click=move |_| {
+                s.dedo.set(true);
+                s.dedo_manual.set(true);
+            }
+        >
+            "Dedo desligado. Ligar"
+        </button>
+    }
+    .into_any()
+}
+
 /// O painel "Mais" do celular: "Ajustar", "Desenhar com o dedo", "Como desenhar", "Exportar", o nome do projeto e o
-/// resumo. A folha o desenha (precisa de `ctx` e do id); cada toque passa por `quando`, como nos outros painéis.
+/// resumo. A folha o desenha (precisa de `ctx` e do id); cada toque passa por `quando`, como nos outros painéis. Na
+/// parede de frente (`na_parede`), não há "Como desenhar": a ajuda é a do croqui.
 pub(super) fn painel_mais(
     ctx: Ctx,
     id: u64,
@@ -179,12 +184,13 @@ pub(super) fn painel_mais(
     quando: &Quando,
     posicao: PosicaoDoPainel,
     rolagem: Rc<Cell<i32>>,
+    na_parede: bool,
 ) -> AnyView {
     let conteudo = view! {
         <div class="painel-mais">
             {linha_do_mais(quando, Some(Icone::Ajustar), "Ajustar", AcaoDoPainel::Ajustar)}
             {botao_do_dedo(quando, s)}
-            {linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda)}
+            {(!na_parede).then(|| linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda))}
             {linha_do_mais(quando, None, "Exportar", AcaoDoPainel::Exportar)}
             {campo_do_nome(ctx, id)}
             {resumo_do_projeto(ctx, id)}
@@ -246,11 +252,12 @@ fn sinal_do_nome(ctx: Ctx, id: u64) -> Option<RwSignal<String>> {
 const NOME_VAZIO: &str = "Dê um nome ao projeto.";
 
 /// "Renomear" e o Enter do campo: renomeia, e se deu certo a faixa da folha diz o nome novo (a falha vai pela
-/// própria `abas::renomear`). Nome vazio não renomeia: a faixa diz `NOME_VAZIO`, e o "Mais" fica aberto.
-fn renomear_pelo_mais(ctx: Ctx, id: u64, nome: RwSignal<String>) {
+/// própria `abas::renomear`). Nome vazio não renomeia: `vazio` mostra `NOME_VAZIO` embaixo do campo (a
+/// faixa da folha ficaria atrás do painel), e o "Mais" fica aberto.
+fn renomear_pelo_mais(ctx: Ctx, id: u64, nome: RwSignal<String>, vazio: RwSignal<bool>) {
     let novo = nome.get_untracked();
     if novo.trim().is_empty() {
-        abas::avisar_folha(ctx, id, NOME_VAZIO.to_owned());
+        vazio.set(true);
         return;
     }
     if abas::renomear_e_dizer(ctx, id, novo.clone()) {
@@ -271,6 +278,7 @@ fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
     if abas::somente_leitura(ctx, id) {
         return "".into_any();
     }
+    let vazio = RwSignal::new(false);
     view! {
         <section class="renomear-do-mais">
             <label class="rotulo-campo">
@@ -280,11 +288,14 @@ fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
                     class="campo"
                     prop:value=move || nome.get()
                     enterkeyhint="done"
-                    on:input=move |ev| nome.set(event_target_value(&ev))
+                    on:input=move |ev| {
+                        vazio.set(false);
+                        nome.set(event_target_value(&ev));
+                    }
                     on:keydown=move |ev: web_sys::KeyboardEvent| {
                         if ev.key() == "Enter" {
                             ev.prevent_default();
-                            renomear_pelo_mais(ctx, id, nome);
+                            renomear_pelo_mais(ctx, id, nome, vazio);
                             if let Some(campo) = ev.target().and_then(|alvo| alvo.dyn_into::<web_sys::HtmlElement>().ok()) {
                                 let _ = campo.blur();
                             }
@@ -292,10 +303,11 @@ fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
                     }
                 />
             </label>
+            {move || vazio.get().then(|| view! { <p class="painel-erro" role="alert">{NOME_VAZIO}</p> })}
             <button
                 type="button"
                 class="botao secundario"
-                on:click=move |_| renomear_pelo_mais(ctx, id, nome)
+                on:click=move |_| renomear_pelo_mais(ctx, id, nome, vazio)
             >
                 "Renomear"
             </button>

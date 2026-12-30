@@ -216,8 +216,6 @@ impl Sessao {
         }
     }
 
-    /// O ponteiro parou: o plano de agora passa a ter o contorno completo na próxima conta. Sem corte ligado, não faz
-    /// nada.
     /// O ponteiro ou a barra parou (150 ms sem atualização). Com a seta ou a barra em curso e o corte ligado, o contorno
     /// completo passa a valer para o plano de agora, e devolve `true` (a vista deve ser redesenhada). Sem arrasto, ou com
     /// o corte desligado, não faz nada e devolve `false`.
@@ -230,6 +228,8 @@ impl Sessao {
         true
     }
 
+    /// O ponteiro parou: o plano de agora passa a ter o contorno completo na próxima conta. Sem corte ligado, não faz
+    /// nada.
     pub fn completar_contorno_do_corte(&mut self) {
         self.contorno_do_corte.completo_em.set(self.corte_3d());
     }

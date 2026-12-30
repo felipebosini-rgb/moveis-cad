@@ -542,8 +542,9 @@ fn medicao() {
     // (v): arrasto pela barra com os 2 milhões cruzando: o contorno leve, só o retângulo.
     todos.mover_corte_pela_barra(true);
     let mut arrastando = Vec::new();
+    // Cotas que ainda não foram medidas: 200 e 201 estão guardadas da parte (i), e o guardado não é leve.
     for k in 0..REPETICOES {
-        todos.definir_altura_corte_3d(200.0 + (k % 2) as f64);
+        todos.definir_altura_corte_3d(202.0 + (k % 2) as f64);
         arrastando.push(tempo_ms(|| {
             let _ = todos.anotacoes();
         }));

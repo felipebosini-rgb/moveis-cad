@@ -10,6 +10,7 @@ use vista3d::matematica::{Caixa3, V3, comprimento, dot, escalar, normalizar, som
 use vista3d::{CameraVista, ModoVista, PlanoDeCorte, Projecao};
 
 use super::{Ferramenta, Sessao};
+use crate::corte_ajustavel::CorteAjustavel;
 
 /// Situação da seta do corte na vista: se ela pega, e por que não pega.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +40,8 @@ pub struct SetaDoCorte {
 /// cotas congelada no começo.
 #[derive(Clone, Copy, Debug)]
 pub struct ArrastoAlcaCorte {
+    /// O corte inteiro do começo: o Esc o restaura (ângulo, giro, âncora e cotas de todas as direções).
+    corte: CorteAjustavel,
     /// O ponto `A` do começo (mm). Fica fixo no arrasto; a seta o acompanha pela cota.
     ponto: V3,
     /// O eixo `e` do começo (unitário).
@@ -114,7 +117,9 @@ fn furo_do_centro(
     (k.is_finite() && k > 0.0).then(|| somar(raio.origem, escalar(f, k)))
 }
 
-/// O `A` com a seta parada: a base, se ela cai na tela; senão, onde o raio do centro da vista fura o plano.
+/// O `A` com a seta parada: a base, se ela cai na tela; senão, onde o raio do centro da vista fura o plano, desde que
+/// o furo caia dentro da caixa da cena com `FOLGA_DO_FURO_MM` de folga em cada eixo. Fora disso, `None`: a ajuda manda
+/// usar a barra.
 fn ponto_parado(
     cam: &CameraVista,
     caixa: &Caixa3,
@@ -127,10 +132,15 @@ fn ponto_parado(
         .projetar(base, largura, altura)
         .is_some_and(|(x, y, _)| (0.0..=largura).contains(&x) && (0.0..=altura).contains(&y));
     if na_tela {
-        Some(base)
-    } else {
-        furo_do_centro(cam, plano, largura, altura)
+        return Some(base);
     }
+    furo_do_centro(cam, plano, largura, altura).filter(|p| dentro_da_caixa_com_folga(caixa, *p))
+}
+
+/// Se o ponto está dentro da caixa, com `FOLGA_DO_FURO_MM` de folga em cada eixo.
+fn dentro_da_caixa_com_folga(caixa: &Caixa3, p: V3) -> bool {
+    (0..3)
+        .all(|i| p[i] >= caixa.min[i] - FOLGA_DO_FURO_MM && p[i] <= caixa.max[i] + FOLGA_DO_FURO_MM)
 }
 
 /// O comprimento L (mm) de cada lado da seta: o que dá `COMPRIMENTO_DA_SETA_PX` na profundidade de `A`. Vale igual
@@ -179,6 +189,29 @@ fn distancia_ao_segmento(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     distancia_px(p, (a.0 + t * v.0, a.1 + t * v.1))
 }
 
+/// Folga (mm) em cada eixo que o furo do centro da vista pode passar da caixa da cena.
+const FOLGA_DO_FURO_MM: f64 = 1000.0;
+
+/// O `t` do ponteiro sobre a seta: onde, ao longo de `e` a partir de `ponto`, fica o ponto mais perto do raio do pixel
+/// `pos`. `None` quando essa conta não vale (eixo para o olho, ponto atrás do olho, não finito).
+fn t_do_ponteiro(
+    cam: &CameraVista,
+    ponto: V3,
+    e: V3,
+    pos: (f64, f64),
+    largura: f64,
+    altura: f64,
+) -> Option<f64> {
+    let raio = cam.raio_do_pixel(pos.0, pos.1, largura, altura)?;
+    t_no_eixo(
+        ponto,
+        e,
+        raio.origem,
+        normalizar(raio.direcao),
+        e_perspectiva(cam),
+    )
+}
+
 impl Sessao {
     /// A seta do corte na tela, em pixels físicos. `None` se o corte está desligado, a vista é a Realista, a cena é
     /// vazia, ou não há ponto `A` à frente do olho.
@@ -191,19 +224,23 @@ impl Sessao {
         self.seta_do_corte().map(|seta| seta.base)
     }
 
-    /// Se o ponteiro está sobre a seta que pega: situação `Livre` e a até `10 × escala` px do segmento
-    /// `ponta_menos`–`ponta_mais`. NaN não pega.
+    /// Se o ponteiro pega a seta: situação `Livre`, a até `10 × escala` px do segmento `ponta_menos`–`ponta_mais`, e a
+    /// conta do `t` vale no raio do ponteiro (com o `A` e o `e` da seta). NaN não pega.
     pub fn sobre_a_seta_do_corte(&mut self, pos: (f64, f64)) -> bool {
-        let Some(seta) = self.seta_do_corte() else {
+        let Some((e, ponto, seta)) = self.seta_com_a() else {
             return false;
         };
+        let perto = distancia_ao_segmento(pos, seta.ponta_menos, seta.ponta_mais)
+            <= TOLERANCIA_DA_SETA_PX * self.escala;
+        let (largura, altura) = self.viewport;
+        let cam = self.camera_vista();
         seta.situacao == SituacaoDaSeta::Livre
-            && distancia_ao_segmento(pos, seta.ponta_menos, seta.ponta_mais)
-                <= TOLERANCIA_DA_SETA_PX * self.escala
+            && perto
+            && t_do_ponteiro(&cam, ponto, e, pos, largura, altura).is_some()
     }
 
-    /// Começa o arrasto se o ponteiro está sobre a seta. Guarda o `A`, o eixo, a cota, o `t` do começo e a faixa de
-    /// cotas. Sem `t` válido no começo, não pega. `true` se pegou.
+    /// Começa o arrasto se o ponteiro pega a seta (ver `sobre_a_seta_do_corte`). Guarda o corte inteiro, o `A`, o eixo,
+    /// a cota, o `t` do começo e a faixa de cotas. `true` se pegou.
     pub fn iniciar_arrasto_alca_corte(&mut self, pos: (f64, f64)) -> bool {
         if !self.sobre_a_seta_do_corte(pos) {
             return false;
@@ -213,72 +250,55 @@ impl Sessao {
         };
         let (largura, altura) = self.viewport;
         let cam = self.camera_vista();
-        let Some(raio) = cam.raio_do_pixel(pos.0, pos.1, largura, altura) else {
-            return false;
-        };
-        let Some(t_inicial) = t_no_eixo(
-            ponto,
-            e,
-            raio.origem,
-            normalizar(raio.direcao),
-            e_perspectiva(&cam),
-        ) else {
+        let Some(t_inicial) = t_do_ponteiro(&cam, ponto, e, pos, largura, altura) else {
             return false;
         };
         let caixa = self.cena().caixa();
         let Some(faixa) = self.corte.faixa_de_cotas(&caixa) else {
             return false;
         };
-        self.arrasto_alca_corte = Some(ArrastoAlcaCorte {
+        self.arrasto_alca_corte = Some(Box::new(ArrastoAlcaCorte {
+            corte: self.corte,
             ponto,
             e,
             cota_inicial: self.corte.cota(),
             t_inicial,
             faixa,
-        });
+        }));
         true
     }
 
     /// Leva a cota ao ponto do eixo mais perto do ponteiro, presa à faixa do começo. `true` só se a cota mudou.
-    /// Quando a conta não vale (ponto atrás do olho, eixo para o olho, não finito), a cota fica no último valor bom.
+    /// Quando a conta não vale (ponto atrás do olho, eixo para o olho, não finito), ou a cota nova é a atual, a cota
+    /// fica e a função devolve `false` sem tocar no corte (`definir_cota` apaga a âncora do giro).
     pub fn atualizar_arrasto_alca_corte(&mut self, pos: (f64, f64)) -> bool {
-        let Some(arrasto) = self.arrasto_alca_corte else {
+        let Some(arrasto) = self.arrasto_alca_corte.as_deref().copied() else {
             return false;
         };
         let (largura, altura) = self.viewport;
         let cam = self.camera_vista();
-        let Some(raio) = cam.raio_do_pixel(pos.0, pos.1, largura, altura) else {
+        let Some(t) = t_do_ponteiro(&cam, arrasto.ponto, arrasto.e, pos, largura, altura) else {
             return false;
         };
-        let Some(t) = t_no_eixo(
-            arrasto.ponto,
-            arrasto.e,
-            raio.origem,
-            normalizar(raio.direcao),
-            e_perspectiva(&cam),
-        ) else {
+        let bruta = arrasto.cota_inicial + (t - arrasto.t_inicial);
+        if !bruta.is_finite() {
             return false;
-        };
+        }
         let (menor, maior) = arrasto.faixa;
-        let nova = (arrasto.cota_inicial + (t - arrasto.t_inicial))
-            .max(menor)
-            .min(maior);
-        if !nova.is_finite() {
+        let nova = bruta.max(menor).min(maior);
+        if nova == self.corte.cota() {
             return false;
         }
-        let antes = self.corte.cota();
-        if !self.corte.definir_cota(nova) {
-            return false;
-        }
-        self.corte.cota() != antes
+        self.corte.definir_cota(nova)
     }
 
-    /// Com arrasto em curso, volta à cota do começo e encerra o arrasto: `true`. Sem arrasto, `false`.
+    /// Com arrasto em curso, volta o corte inteiro ao do começo (cota, giro, âncora) e encerra o arrasto: `true`. Sem
+    /// arrasto, `false`.
     pub fn cancelar_arrasto_alca_corte(&mut self) -> bool {
         let Some(arrasto) = self.arrasto_alca_corte.take() else {
             return false;
         };
-        self.corte.definir_cota(arrasto.cota_inicial);
+        self.corte = arrasto.corte;
         true
     }
 
@@ -303,7 +323,7 @@ impl Sessao {
         let (largura, altura) = self.viewport;
         let escala = self.escala;
         let cam = self.camera_vista();
-        let arrasto = self.arrasto_alca_corte;
+        let arrasto = self.arrasto_alca_corte.as_deref().copied();
         let (e, ponto) = match arrasto {
             Some(arr) => {
                 let deslocamento = self.corte.cota() - arr.cota_inicial;

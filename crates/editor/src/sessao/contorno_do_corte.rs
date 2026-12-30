@@ -163,3 +163,72 @@ impl Sessao {
         linhas
     }
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use vista3d::matematica::subtrair;
+
+    /// Os oito cantos de uma caixa com `z` de `z0` a `z1` e `x`, `y` de 0 a 1000.
+    fn cantos_entre(z0: f64, z1: f64) -> impl Iterator<Item = V3> {
+        [0.0, 1000.0]
+            .into_iter()
+            .flat_map(move |x| [0.0, 1000.0].into_iter().map(move |y| (x, y)))
+            .flat_map(move |(x, y)| [z0, z1].into_iter().map(move |z| [x, y, z]))
+    }
+
+    /// O plano horizontal `z = 0`: fica o que está acima (normal para cima).
+    fn plano_z0() -> PlanoDeCorte {
+        PlanoDeCorte::novo([0.0, 0.0, 1.0], [0.0, 0.0, 0.0]).expect("plano válido")
+    }
+
+    #[test]
+    fn caixa_toda_de_um_lado_nao_cruza() {
+        assert!(
+            !caixa_cruza_o_plano(cantos_entre(10.0, 20.0), &plano_z0()),
+            "toda do lado que fica"
+        );
+        assert!(
+            !caixa_cruza_o_plano(cantos_entre(-20.0, -10.0), &plano_z0()),
+            "toda do lado retirado"
+        );
+    }
+
+    #[test]
+    fn caixa_cruzando_o_plano_cruza() {
+        assert!(caixa_cruza_o_plano(cantos_entre(-10.0, 10.0), &plano_z0()));
+    }
+
+    #[test]
+    fn caixa_encostada_do_lado_que_fica_nao_cruza() {
+        // Um canto exatamente no plano (distância 0) conta como do lado que fica: tudo do mesmo lado.
+        assert!(!caixa_cruza_o_plano(cantos_entre(0.0, 10.0), &plano_z0()));
+    }
+
+    #[test]
+    fn retangulo_tem_5_por_cento_a_mais_com_metade_de_cada_lado() {
+        // Caixa de 1000 × 2000 mm no plano horizontal: u = X, v = Y.
+        let caixa = Caixa3::de_pontos([[0.0, 0.0, 0.0], [1000.0, 2000.0, 500.0]]);
+        let linhas = retangulo_do_plano(&caixa, &plano_z0());
+        assert_eq!(linhas.len(), 4);
+        let lado = |l: &Linha3d| comprimento(subtrair(l.b, l.a));
+        let (u, v) = (lado(&linhas[0]), lado(&linhas[1]));
+        assert!((u - 1050.0).abs() < 1e-6, "lado em u (X): {u}");
+        assert!((v - 2100.0).abs() < 1e-6, "lado em v (Y): {v}");
+    }
+
+    #[test]
+    fn retangulo_tem_no_minimo_100_mm_de_lado() {
+        let caixa = Caixa3::de_pontos([[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]]);
+        let linhas = retangulo_do_plano(&caixa, &plano_z0());
+        for l in &linhas {
+            assert!((comprimento(subtrair(l.b, l.a)) - 100.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn retangulo_de_caixa_vazia_nao_tem_linha() {
+        let caixa = Caixa3::de_pontos(Vec::<V3>::new());
+        assert!(retangulo_do_plano(&caixa, &plano_z0()).is_empty());
+    }
+}

@@ -1,16 +1,19 @@
 //! O contorno guardado do corte, o retângulo do plano e a medição. Girar a câmera não refaz a conta; mudar o plano,
 //! a cena ou a versão da cena refaz. O retângulo fica no plano e contém os cantos da cena. Realista não mostra o
-//! contorno. O corte não muda a seleção nem a fita. A medição roda só em release (ver o `cfg_attr` dela).
+//! contorno. O corte tira do lado retirado o que a seleção e a fita enxergam; o piso sob o bloco retirado continua sendo ponto de fita. A medição roda só em release (ver o `cfg_attr` dela).
 
+use editor::TipoSnap;
 use editor::camera::{TipoProjecao, VistaPronta};
 use editor::exemplo::projeto_de_exemplo;
 use editor::recurso_arquivo::hash_sha256;
+use editor::selecao::Item;
+use editor::sessao::Ferramenta;
 use editor::{DirecaoDoCorte, Sessao};
 use importador::Formato;
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No};
 use importador::escrita_glb::escrever_glb;
-use modelo::{ObjetoMalha, Recurso, Transformacao};
+use modelo::{Id, ObjetoMalha, Recurso, Transformacao};
 use std::collections::BTreeMap;
 use vista3d::ModoVista;
 use vista3d::corte::segmentos_do_corte;
@@ -190,43 +193,123 @@ fn o_recorte_de_objetos_nao_muda_as_linhas_do_corte() {
     }
 }
 
+/// Dois blocos em lados opostos do plano (1 m de cada lado do centro, ao longo do eixo). Sem corte, os dois entram na
+/// seleção por caixa; com o corte, só o que fica; com o lado invertido, só o outro. Na fita, o bloco retirado não é
+/// medido: com o corte ligado, o ponto do snap não é face do bloco retirado (pode ser o piso sob ele).
 #[test]
-fn o_corte_nao_muda_a_selecao_nem_a_fita() {
-    // Mesma sessão e mesma câmera: só o corte muda entre as duas medidas (os ids dos objetos são da sessão).
-    let (l, a) = (1000.0, 700.0);
+fn o_objeto_retirado_nao_e_selecionado_nem_medido() {
+    let (l, alt) = (1000.0, 700.0);
+    let mods = Default::default();
     for (direcao, angulo) in [
         (DirecaoDoCorte::DeFrente, None),
         (DirecaoDoCorte::Inclinado, Some(30.0)),
     ] {
-        let mut s = sessao();
-        s.definir_viewport(l, a);
-        s.definir_projecao(TipoProjecao::Perspectiva);
-        s.definir_vista(VistaPronta::Frente);
-        let mods = Default::default();
-        s.selecionar_caixa((0.0, 0.0), (l, a), mods);
-        let selecao_sem: Vec<_> = s.selecao().itens().collect();
-        let fita_sem = s.fita_mover(l * 0.5, a * 0.5).map(|x| format!("{x:?}"));
+        let e = {
+            let (mut sonda, _) = sessao_com_blocos(2, 10, &|_| [0.0; 3]);
+            sonda.escolher_direcao_do_corte(direcao);
+            if let Some(g) = angulo {
+                assert!(sonda.definir_angulo_do_corte(g, 0.0));
+            }
+            sonda.corte_ajustavel().eixo()
+        };
+        let (mut s, ids) = sessao_com_blocos(2, 4000, &|k| {
+            let sinal = if k == 0 { -1000.0 } else { 1000.0 };
+            [sinal * e[0], sinal * e[1], sinal * e[2]]
+        });
+        // Os índices (0 e 1) dos dois blocos que entram na seleção, pelos ids que o builder devolveu.
+        let dos_blocos = |itens: &[Item]| -> Vec<usize> {
+            (0..2)
+                .filter(|&k| itens.contains(&Item::Decoracao(ids[k])))
+                .collect()
+        };
+        s.definir_viewport(l, alt);
+        s.enquadrar_tudo();
+        s.selecionar_caixa((0.0, 0.0), (l, alt), mods);
+        let sem: Vec<Item> = s.selecao().itens().collect();
+        assert_eq!(
+            dos_blocos(&sem),
+            vec![0, 1],
+            "{direcao:?}: sem corte, os dois blocos devem entrar"
+        );
+
         s.escolher_direcao_do_corte(direcao);
-        if let Some(graus) = angulo {
-            assert!(s.definir_angulo_do_corte(graus, 0.0));
+        if let Some(g) = angulo {
+            assert!(s.definir_angulo_do_corte(g, 0.0));
         }
         s.alternar_corte_3d();
-        s.selecionar_caixa((0.0, 0.0), (l, a), mods);
-        // O corte só tira itens da seleção (o objeto do lado retirado não entra); não põe item novo.
-        let selecao_com: Vec<_> = s.selecao().itens().collect();
-        assert!(
-            selecao_com.iter().all(|i| selecao_sem.contains(i)),
-            "{direcao:?}: o corte pôs na seleção um item que não estava"
-        );
+        plano_no_meio_dos_blocos(&mut s);
+        let plano = s.corte_3d().expect("ligado");
+        let (r, guarda) = {
+            let cena = s.cena();
+            let centro_de = |k: usize| {
+                cena.objetos
+                    .iter()
+                    .find(|o| o.nome == format!("Bloco {k}"))
+                    .expect("bloco na cena")
+                    .caixa
+                    .centro()
+            };
+            let r = (0..2)
+                .find(|&k| plano.distancia(centro_de(k)) < 0.0)
+                .expect("um bloco do lado retirado");
+            (r, 1 - r)
+        };
+        s.selecionar_caixa((0.0, 0.0), (l, alt), mods);
+        let com: Vec<Item> = s.selecao().itens().collect();
         assert_eq!(
-            fita_sem,
-            s.fita_mover(l * 0.5, a * 0.5).map(|x| format!("{x:?}")),
-            "{direcao:?}: o corte mudou a fita"
+            dos_blocos(&com),
+            vec![guarda],
+            "{direcao:?}: com o corte, só o bloco que fica"
         );
+
+        s.inverter_corte_3d();
+        s.selecionar_caixa((0.0, 0.0), (l, alt), mods);
+        let invertido: Vec<Item> = s.selecao().itens().collect();
+        assert_eq!(
+            dos_blocos(&invertido),
+            vec![r],
+            "{direcao:?}: invertido, só o outro lado"
+        );
+        s.inverter_corte_3d();
+
+        // Fita: com o corte ligado, o bloco retirado não é medido (o ponto do snap fica do lado que fica).
+        let centro_r = {
+            let cena = s.cena();
+            cena.objetos
+                .iter()
+                .find(|o| o.nome == format!("Bloco {r}"))
+                .expect("bloco na cena")
+                .caixa
+                .centro()
+        };
+        let p = s
+            .camera_vista()
+            .projetar(centro_r, l, alt)
+            .expect("aparece");
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        s.alternar_corte_3d();
+        let sem_corte = s.fita_mover(p.0, p.1);
+        assert!(
+            sem_corte.is_some_and(
+                |snap| snap.tipo != TipoSnap::Piso && plano.distancia(snap.ponto) < 0.0
+            ),
+            "{direcao:?}: sem corte, a fita tem de pegar o bloco retirado, não o piso"
+        );
+        s.alternar_corte_3d();
+        let com_corte = s.fita_mover(p.0, p.1);
+        // Com o corte, o ponteiro sobre o bloco retirado não acha face, aresta nem vértice dele. O que pode sair é o
+        // piso sob o ponteiro (ele não é objeto da cena e o corte não o retira), ou um ponto do lado que fica.
+        assert!(
+            com_corte.is_none_or(
+                |snap| snap.tipo == TipoSnap::Piso || plano.distancia(snap.ponto) >= -1e-6
+            ),
+            "{direcao:?}: a fita mediu o bloco retirado: {com_corte:?}"
+        );
+        s.definir_ferramenta(Ferramenta::Selecionar);
     }
 }
 
-/// Um bloco de `triangulos` triângulos inclinados (z de 0 a cerca de 2 m), em grade, para o plano cruzar.
+/// Um bloco de `triangulos` triângulos inclinados (z de 0 a cerca de 400 mm), em grade, para o plano cruzar.
 fn cena_do_bloco(triangulos: usize) -> Cena {
     let tris = (0..triangulos)
         .map(|i| {
@@ -287,28 +370,34 @@ fn cena_do_bloco(triangulos: usize) -> Cena {
     }
 }
 
-/// Uma sessão com 500 objetos, cada um de `triangulos_por_objeto` triângulos, deslocado em z por `zoff(k)` mm.
-fn sessao_de_medicao(triangulos_por_objeto: usize, zoff: &dyn Fn(usize) -> f64) -> Sessao {
+/// Uma sessão com `n` blocos de `triangulos` triângulos, cada um na posição `posicao(k)` (mm).
+fn sessao_com_blocos(
+    n: usize,
+    triangulos: usize,
+    posicao: &dyn Fn(usize) -> [f64; 3],
+) -> (Sessao, Vec<Id<ObjetoMalha>>) {
     let mut projeto = projeto_de_exemplo();
-    let glb = escrever_glb(&cena_do_bloco(triangulos_por_objeto)).expect("escrever o GLB");
+    let glb = escrever_glb(&cena_do_bloco(triangulos)).expect("escrever o GLB");
     let hash = hash_sha256(&glb);
     let mut recursos = BTreeMap::new();
     recursos.insert(format!("{hash}.glb"), glb);
     let ambiente = projeto.ambientes().iter().next().expect("ambiente").0;
-    projeto
-        .transacao("Blocos da medição", |tx| {
+    let ids = projeto
+        .transacao("Blocos do corte", |tx| {
             let id_rec = tx.inserir(Recurso {
                 nome_original: "bloco.glb".to_owned(),
                 extensao: "glb".to_owned(),
                 hash: hash.clone(),
             });
-            for k in 0..500 {
-                tx.inserir(ObjetoMalha {
+            let mut ids = Vec::with_capacity(n);
+            for k in 0..n {
+                let p = posicao(k);
+                ids.push(tx.inserir(ObjetoMalha {
                     credito: None,
                     parametrico: None,
                     nome: format!("Bloco {k}"),
                     recurso: id_rec,
-                    posicao: Transformacao::translacao(k as f64 * 500.0, 0.0, zoff(k)),
+                    posicao: Transformacao::translacao(p[0], p[1], p[2]),
                     ambiente,
                     etiquetas: Vec::new(),
                     dicas: None,
@@ -322,14 +411,53 @@ fn sessao_de_medicao(triangulos_por_objeto: usize, zoff: &dyn Fn(usize) -> f64) 
                     recurso_original: None,
                     arquivo_original: None,
                     laudo: None,
-                });
+                }));
             }
-            Ok(())
+            Ok(ids)
         })
-        .expect("transação válida");
+        .expect("transação válida")
+        .0;
     let (sessao, avisos) = Sessao::de_arquivo(projeto, &recursos);
     assert!(avisos.is_empty(), "avisos inesperados: {avisos:?}");
-    sessao
+    (sessao, ids)
+}
+
+/// Põe o plano do corte entre os centros de `Bloco 0` e `Bloco 1`. A cota vem da caixa da cena (que inclui os blocos
+/// e os móveis do exemplo), então não dá para prever onde o plano cai: mede a relação cota e posição ao longo da
+/// normal com duas cotas e põe a cota que cai no meio. Confere que o plano separa os dois.
+fn plano_no_meio_dos_blocos(s: &mut Sessao) {
+    let (c0, c1) = {
+        let cena = s.cena();
+        let centro = |k: usize| {
+            cena.objetos
+                .iter()
+                .find(|o| o.nome == format!("Bloco {k}"))
+                .expect("bloco na cena")
+                .caixa
+                .centro()
+        };
+        (centro(0), centro(1))
+    };
+    let posicao = |s: &Sessao| {
+        let p = s.corte_3d().expect("ligado");
+        (p.normal(), dot(p.normal(), p.ponto()))
+    };
+    assert!(s.definir_posicao_do_corte(0.0));
+    let (normal, a) = posicao(s);
+    assert!(s.definir_posicao_do_corte(1000.0));
+    let inclinacao = (posicao(s).1 - a) / 1000.0;
+    assert!(
+        (inclinacao.abs() - 1.0).abs() < 1e-9,
+        "a cota deve andar 1 mm por mm: {inclinacao}"
+    );
+    let meio = [0, 1, 2].map(|i| (c0[i] + c1[i]) / 2.0);
+    let cota = (dot(normal, meio) - a) / inclinacao;
+    assert!(s.definir_posicao_do_corte(cota));
+    let plano = s.corte_3d().expect("ligado");
+    assert!(
+        plano.distancia(c0) * plano.distancia(c1) < 0.0,
+        "o plano deve separar os dois blocos"
+    );
 }
 
 /// O tempo (ms) de uma chamada.
@@ -353,7 +481,7 @@ fn medicao() {
     const REPETICOES: usize = 20;
 
     // (i) e (iii): os 500 blocos (z de 0 a 398 mm) são cortados pelo plano horizontal de 200 mm.
-    let mut todos = sessao_de_medicao(4000, &|_| 0.0);
+    let (mut todos, _) = sessao_com_blocos(500, 4000, &|k| [k as f64 * 500.0, 0.0, 0.0]);
     let triangulos: usize = todos
         .cena()
         .objetos
@@ -381,8 +509,10 @@ fn medicao() {
     let contas_parado = todos.contas_do_contorno();
     let (med_i, med_iii) = (mediana(mudando), mediana(parado));
 
-    // (ii): só 25 blocos (5%) cruzam; os outros estão 10 m acima do plano.
-    let mut cinco = sessao_de_medicao(4000, &|k| if k < 25 { 0.0 } else { 10_000.0 });
+    // (ii): só 25 blocos (5%) cruzam; os outros 475 estão 10 m abaixo do plano, do lado que fica.
+    let (mut cinco, _) = sessao_com_blocos(500, 4000, &|k| {
+        [k as f64 * 500.0, 0.0, if k < 25 { 0.0 } else { -10_000.0 }]
+    });
     cinco.alternar_corte_3d();
     cinco.definir_altura_corte_3d(200.0);
     let _ = cinco.anotacoes();

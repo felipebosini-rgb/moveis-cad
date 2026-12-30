@@ -803,8 +803,8 @@ pub struct Sessao {
     modo_vista: ModoVista,
     /// O corte 3D (direção, cota, lado e ângulo). Só vista: não entra no modelo.
     corte: CorteAjustavel,
-    /// Arrasto da alça do plano de corte em curso (pixel de início e cota no início).
-    arrasto_alca_corte: Option<ArrastoAlcaCorte>,
+    /// Arrasto da seta do corte em curso. Numa caixa: ele guarda o corte inteiro do começo, e a sessão tem teto de tamanho.
+    arrasto_alca_corte: Option<Box<ArrastoAlcaCorte>>,
     viewport: (f64, f64),
     escala: f64,
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro

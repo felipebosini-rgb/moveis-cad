@@ -816,6 +816,11 @@
         body.celular.com-projeto .painel-croqui .botao.secundario { background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
         body.celular.com-projeto .painel-croqui .botao.secundario[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; }
         body.celular.com-projeto .painel-croqui .botao.botao-perigo { background: #9b2c2c; box-shadow: none; color: #fff; }
+        /* O miolo rola e corta o que passa dele: 3 px de folga para o contorno e a sombra dos botões da beirada. */
+        body.celular.com-projeto .painel-croqui .painel-miolo { margin: -3px; padding: 3px; }
+        /* As escolhas (tipo do ponto, do móvel, lado da porta): cartões brancos, e a escolhida em verde. */
+        body.celular.com-projeto .painel-croqui .escolha { border: 0; border-radius: 12px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); font-family: inherit; font-weight: 500; }
+        body.celular.com-projeto .painel-croqui .escolha[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-weight: 600; }
         body.celular.com-projeto .painel-croqui .painel-acoes .botao { flex: 1 1 auto; }
         body.celular.com-projeto .painel-croqui input[type="checkbox"] { accent-color: #0a5a57; }
         body.celular.com-projeto .painel-croqui .painel-novo { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; border: 2px solid #0a7d75; border-radius: 12px; background: #fff; }

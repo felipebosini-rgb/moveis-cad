@@ -2,7 +2,7 @@
 //! o cursor que muda sobre ela e a frase de ajuda da aba. A regra de pegar e de mover fica no `editor`
 //! (`seta_do_corte.rs`); aqui fica só o que vai para o global `Corte3dUi`.
 
-use editor::{DirecaoDoCorte, Sessao, SituacaoDaSeta};
+use editor::{DirecaoDoCorte, Sessao, SetaDoCorte, SituacaoDaSeta};
 use slint::ComponentHandle;
 
 use crate::{Corte3dUi, Janela};
@@ -82,6 +82,15 @@ pub fn comandos_da_seta(menos: (f64, f64), mais: (f64, f64), realce: bool) -> St
     texto
 }
 
+/// As pontas da seta (`menos`, `mais`) em px lógicos: a seta guarda px físicos, e a vista desenha em lógicos.
+pub fn pontas_logicas(seta: &SetaDoCorte, escala: f64) -> ((f64, f64), (f64, f64)) {
+    let (menos, mais) = (seta.ponta_menos, seta.ponta_mais);
+    (
+        (menos.0 / escala, menos.1 / escala),
+        (mais.0 / escala, mais.1 / escala),
+    )
+}
+
 /// Um número na tela: uma casa decimal, sem "-0".
 fn numero(v: f64) -> String {
     let decimo = (v * 10.0).round() / 10.0;
@@ -127,8 +136,7 @@ pub fn espelhar(app: &Janela, sessao: &mut Sessao, cursor: (f64, f64), sem_botao
     let seta = sessao.seta_do_corte();
     let (visivel, comandos, pega, realce) = match seta {
         Some(seta) => {
-            let menos = (seta.ponta_menos.0 / escala, seta.ponta_menos.1 / escala);
-            let mais = (seta.ponta_mais.0 / escala, seta.ponta_mais.1 / escala);
+            let (menos, mais) = pontas_logicas(&seta, escala);
             let realce = sessao.arrastando_alca_corte()
                 || (sem_botao && sessao.sobre_a_seta_do_corte(cursor));
             let pega = seta.situacao == SituacaoDaSeta::Livre;
@@ -236,6 +244,19 @@ mod testes {
         );
         assert_eq!(ajuda_da_seta(None, true), "Use a barra para mover o corte.");
         assert_eq!(ajuda_da_seta(None, false), "");
+    }
+
+    #[test]
+    fn pontas_logicas_dividem_pela_escala() {
+        let seta = SetaDoCorte {
+            base: (400.0, 40.0),
+            ponta_menos: (200.0, 40.0),
+            ponta_mais: (600.0, 40.0),
+            situacao: SituacaoDaSeta::Livre,
+        };
+        // Escala 2: as pontas físicas 200 e 600 viram 100 e 300 px lógicos.
+        assert_eq!(pontas_logicas(&seta, 2.0), ((100.0, 20.0), (300.0, 20.0)));
+        assert_eq!(pontas_logicas(&seta, 1.0), ((200.0, 40.0), (600.0, 40.0)));
     }
 
     #[test]

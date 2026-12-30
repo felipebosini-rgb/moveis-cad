@@ -552,3 +552,26 @@ fn seta_invisivel_nao_desenha_nem_laranja_nem_cinza() {
     assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, LARANJA));
     assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, CINZA));
 }
+
+#[test]
+fn clique_na_haste_desenhada_chega_a_on_ponteiro() {
+    let (app, _) = tela();
+    let pontos: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let r = pontos.clone();
+        app.on_ponteiro(move |botao, tipo, x, y, _, _, _| {
+            r.borrow_mut().push(format!("{botao}:{tipo}:{x}:{y}"));
+        });
+    }
+    seta_de_teste(&app, true, true);
+    pontos.borrow_mut().clear();
+    let (ox, oy) = ORIGEM_DA_VISTA;
+    clique(&app, (ox + 200) as f32, (oy + 100) as f32);
+    // A coordenada do `ponteiro` é a da vista (o `toque` fica sobre ela): 200 e 100, e o aperto é o tipo 0.
+    let vistos = pontos.borrow().clone();
+    assert_eq!(
+        vistos.first().map(String::as_str),
+        Some("0:0:200:100"),
+        "{vistos:?}"
+    );
+}

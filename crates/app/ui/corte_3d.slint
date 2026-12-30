@@ -1,0 +1,510 @@
+// A aba "Corte 3D" (PR 3 do corte ajustável): a coluna à direita da vista 3D, com a direção, a posição, o ângulo e o
+// lado do corte. A regra fica no `editor`; esta tela só mostra o que o Rust põe em `Corte3dUi` e chama os callbacks.
+// Aberta, a aba tem 240 px; recolhida, uma faixa de 32 px com o nome "Corte 3D".
+
+import { Paleta, Botao, RotuloGrupo } from "estilo.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
+import { VistaCorteUi } from "vista_corte.slint";
+
+export global Corte3dUi {
+    in property <length> largura-aberta: 240px;
+    in property <length> largura-recolhida: 32px;
+    in property <bool> ligado: false;
+    in-out property <bool> aberta: false;
+    in property <int> direcao: 0;
+    in property <string> posicao: "";
+    in property <bool> barra-visivel: false;
+    in property <float> barra-min: 0;
+    in property <float> barra-max: 1;
+    in property <float> barra-valor: 0;
+    in property <string> inclinacao: "";
+    in property <string> giro: "";
+    in property <bool> giro-habilitado: false;
+    in property <bool> invertido: false;
+    in property <string> aviso-realista: "";
+    in property <string> ajuda: "";
+    in property <int> geracao: 0;
+    // O texto digitado e ainda não aplicado: 1 posição, 2 inclinação, 3 giro, 0 nenhum (e o texto).
+    in-out property <int> pendente-de: 0;
+    in-out property <string> pendente-texto: "";
+
+    callback alternar();
+    callback escolher-direcao(int);
+    callback digitar-posicao(string);
+    callback passo-posicao(float);
+    callback arrastar-barra(float);
+    callback soltar-barra();
+    callback digitar-inclinacao(string);
+    callback digitar-giro(string);
+    callback passo-giro(float);
+    callback inverter();
+    callback botao();
+    callback devolver-foco();
+}
+
+// Um campo que mostra o valor do plano e guarda o que a pessoa digitou (o canal `pendente-de`). Enter aplica e devolve o foco
+// à vista 3D; Esc repõe o valor do plano sem aplicar; sair do campo com texto digitado aplica uma vez. Quando o
+// plano repõe o texto (`valor` ou `geracao`), o texto pendente some.
+component CampoDoCorte inherits VerticalLayout {
+    in property <string> rotulo;
+    in property <string> valor;
+    in property <int> geracao;
+    in property <bool> habilitado: true;
+    // Quem é este campo no canal do texto pendente (1 posição, 2 inclinação, 3 giro).
+    in property <int> quem: 0;
+    callback aplicar(string);
+    spacing: 3px;
+    opacity: root.habilitado ? 1 : 0.5;
+
+    // O campo deixa de ter texto pendente (Enter, Esc, reposição do plano, botão ou aplicação).
+    function limpar() {
+        if (Corte3dUi.pendente-de == root.quem) {
+            Corte3dUi.pendente-de = 0;
+        }
+    }
+
+    init => {
+        root.limpar();
+        entrada.text = root.valor;
+    }
+    changed valor => {
+        entrada.text = root.valor;
+        root.limpar();
+    }
+    changed geracao => {
+        entrada.text = root.valor;
+        root.limpar();
+    }
+
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.rotulo;
+    }
+    Rectangle {
+        height: 32px;
+        border-radius: 5px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: Paleta.papel;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            single-line: true;
+            enabled: root.habilitado;
+            edited => {
+                Corte3dUi.pendente-de = root.quem;
+                Corte3dUi.pendente-texto = self.text;
+            }
+            changed has-focus => {
+                if (!self.has-focus && Corte3dUi.pendente-de == root.quem) {
+                    root.limpar();
+                    if (self.text != root.valor) {
+                        root.aplicar(self.text);
+                    }
+                }
+            }
+            key-pressed(ev) => {
+                if (ev.text == Key.Escape) {
+                    root.limpar();
+                    entrada.text = root.valor;
+                    Corte3dUi.devolver-foco();
+                    return accept;
+                }
+                reject
+            }
+            accepted => {
+                root.limpar();
+                root.aplicar(self.text);
+                Corte3dUi.devolver-foco();
+            }
+        }
+    }
+}
+
+// Um dos quatro botões de direção: um cubo com o plano de corte (em laranja) e o nome embaixo.
+component BotaoDeDirecao inherits Rectangle {
+    in property <string> texto;
+    in property <string> plano;
+    in property <bool> ativo: false;
+    callback clicado();
+    height: 62px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+
+    Path {
+        x: (parent.width - 22px) / 2;
+        y: 5px;
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        commands: "M 3 7 L 14 7 L 14 18 L 3 18 Z M 3 7 L 8 2 L 19 2 L 14 7 M 19 2 L 19 13 L 14 18";
+        fill: transparent;
+        stroke: root.ativo ? Paleta.papel : Paleta.petroleo;
+        stroke-width: 1.2px;
+    }
+    Path {
+        x: (parent.width - 22px) / 2;
+        y: 5px;
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        commands: root.plano;
+        fill: Paleta.laranja.with-alpha(0.35);
+        stroke: Paleta.laranja;
+        stroke-width: 1.6px;
+    }
+    Text {
+        y: 32px;
+        width: parent.width;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        horizontal-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// A barra de posição. A bolinha tem 14 px e anda em `largura − 14px`. Apertar sobre a bolinha não move o valor: a
+// folga entre o ponteiro e o centro da bolinha fica guardada, e o arrasto só anda quando o ponteiro anda. Apertar no
+// trilho leva a bolinha ao ponteiro. Só o botão esquerdo arrasta; `cancel` solta como `up`.
+component BarraDoCorte inherits Rectangle {
+    in property <float> fracao: 0;
+    callback arrastar(float);
+    callback soltar();
+    property <bool> arrastando: false;
+    property <bool> andou: false;
+    property <length> inicio-x: 0px;
+    property <length> folga: 0px;
+    height: 22px;
+
+    function fracao-do-ponteiro(x: length) -> float {
+        return max(0.0, min(1.0, (x - 7px) / max(1px, root.width - 14px)));
+    }
+    function centro-da-bolinha() -> length {
+        return 7px + (root.width - 14px) * root.fracao;
+    }
+
+    trilho := Rectangle {
+        x: 0px;
+        y: parent.height / 2 - 3px;
+        width: parent.width;
+        height: 6px;
+        border-radius: 3px;
+        background: Paleta.borda;
+    }
+    marca := Rectangle {
+        x: (parent.width - 14px) * parent.fracao;
+        y: parent.height / 2 - 7px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Paleta.laranja;
+    }
+    arrasto := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.arrastando = true;
+                root.inicio-x = self.mouse-x;
+                root.andou = false;
+                if ((self.mouse-x - root.centro-da-bolinha()) <= 7px && (root.centro-da-bolinha() - self.mouse-x) <= 7px) {
+                    root.folga = self.mouse-x - root.centro-da-bolinha();
+                } else {
+                    root.folga = 0px;
+                    root.andou = true;
+                    root.arrastar(root.fracao-do-ponteiro(self.mouse-x));
+                }
+            }
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (root.arrastando) {
+                    root.arrastando = false;
+                    root.soltar();
+                }
+            }
+        }
+        moved => {
+            if (root.arrastando) {
+                if (self.mouse-x != root.inicio-x) {
+                    root.andou = true;
+                }
+                if (root.andou) {
+                    root.arrastar(root.fracao-do-ponteiro(self.mouse-x - root.folga));
+                }
+            }
+        }
+    }
+}
+
+// A aba inteira: título, chave "Ligado", direção, posição (campo, − e +, barra), inclinação e giro (só no Inclinado),
+// inverter, gerar a vista 2D e a ajuda. O fundo tem um TouchArea que segura o clique e a roda.
+export component AbaCorte3d inherits Rectangle {
+    background: Paleta.papel;
+
+    // Recolhida: a faixa de 32 px com o nome na vertical e a seta de abrir.
+    if Corte3dUi.ligado && !Corte3dUi.aberta: Rectangle {
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                Corte3dUi.pendente-de = 0; Corte3dUi.botao();
+                Corte3dUi.devolver-foco();
+            }
+        }
+        Text {
+            y: 8px;
+            width: parent.width;
+            text: "«";
+            font-size: 16px;
+            font-family: Paleta.sans;
+            color: Paleta.petroleo;
+            horizontal-alignment: center;
+        }
+        Text {
+            x: root.width / 2 - self.width / 2;
+            y: root.height / 2 - self.height / 2;
+            text: "Corte 3D";
+            transform-rotation: -90deg;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+    }
+
+    if Corte3dUi.ligado && Corte3dUi.aberta: Rectangle {
+        TouchArea { }
+
+        ScrollView {
+            width: parent.width;
+            height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+
+            VerticalLayout {
+                x: 12px;
+                y: 0px;
+                alignment: start;
+                width: root.width - 24px;
+                padding-top: 12px;
+                padding-bottom: 16px;
+                spacing: 10px;
+                height: self.preferred-height;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Corte 3D";
+                        font-family: Paleta.titulo;
+                        font-size: 17px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Botao {
+                        altura: 28px;
+                        compacto: true;
+                        texto: "»";
+                        clicado => {
+                            Corte3dUi.pendente-de = 0; Corte3dUi.botao();
+                            Corte3dUi.devolver-foco();
+                        }
+                    }
+                }
+
+                CheckBox {
+                    text: "Ligado";
+                    checked: true;
+                    toggled => {
+                        Corte3dUi.pendente-de = 0;
+                        Corte3dUi.alternar();
+                        Corte3dUi.devolver-foco();
+                    }
+                }
+                if Corte3dUi.aviso-realista != "": Text {
+                    text: Corte3dUi.aviso-realista;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+
+                RotuloGrupo { text: "DIREÇÃO"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    BotaoDeDirecao {
+                        texto: "Deitado";
+                        plano: "M 3 12.5 L 14 12.5 L 19 7.5 L 8 7.5 Z";
+                        ativo: Corte3dUi.direcao == 0;
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.escolher-direcao(0); Corte3dUi.devolver-foco(); }
+                    }
+                    BotaoDeDirecao {
+                        texto: "De frente";
+                        plano: "M 5.5 4.5 L 16.5 4.5 L 16.5 15.5 L 5.5 15.5 Z";
+                        ativo: Corte3dUi.direcao == 1;
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.escolher-direcao(1); Corte3dUi.devolver-foco(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    BotaoDeDirecao {
+                        texto: "De lado";
+                        plano: "M 8.5 7 L 13.5 2 L 13.5 13 L 8.5 18 Z";
+                        ativo: Corte3dUi.direcao == 2;
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.escolher-direcao(2); Corte3dUi.devolver-foco(); }
+                    }
+                    BotaoDeDirecao {
+                        texto: "Inclinado";
+                        plano: "M 3 18 L 14 18 L 19 2 L 8 2 Z";
+                        ativo: Corte3dUi.direcao == 3;
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.escolher-direcao(3); Corte3dUi.devolver-foco(); }
+                    }
+                }
+
+                CampoDoCorte {
+                    quem: 1;
+                    rotulo: Corte3dUi.direcao == 0 ? "Altura (mm)" : "Posição (mm)";
+                    valor: Corte3dUi.posicao;
+                    geracao: Corte3dUi.geracao;
+                    aplicar(texto) => { Corte3dUi.digitar-posicao(texto); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Botao {
+                        altura: 32px;
+                        texto: "−";
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.passo-posicao(-10); Corte3dUi.devolver-foco(); }
+                    }
+                    Botao {
+                        altura: 32px;
+                        texto: "+";
+                        clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.passo-posicao(10); Corte3dUi.devolver-foco(); }
+                    }
+                }
+                if Corte3dUi.barra-visivel: BarraDoCorte {
+                    fracao: Corte3dUi.barra-max > Corte3dUi.barra-min
+                        ? max(0.0, min(1.0, (Corte3dUi.barra-valor - Corte3dUi.barra-min) / (Corte3dUi.barra-max - Corte3dUi.barra-min)))
+                        : 0.0;
+                    arrastar(f) => {
+                        Corte3dUi.arrastar-barra(Corte3dUi.barra-min + f * (Corte3dUi.barra-max - Corte3dUi.barra-min));
+                    }
+                    soltar => {
+                        Corte3dUi.soltar-barra();
+                        Corte3dUi.devolver-foco();
+                    }
+                }
+
+                if Corte3dUi.direcao == 3: VerticalLayout {
+                    spacing: 10px;
+                    CampoDoCorte {
+                        quem: 2;
+                        rotulo: "Inclinação (graus)";
+                        valor: Corte3dUi.inclinacao;
+                        geracao: Corte3dUi.geracao;
+                        aplicar(texto) => { Corte3dUi.digitar-inclinacao(texto); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Botao {
+                            altura: 32px;
+                            texto: "30°";
+                            clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.digitar-inclinacao("30"); Corte3dUi.devolver-foco(); }
+                        }
+                        Botao {
+                            altura: 32px;
+                            texto: "45°";
+                            clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.digitar-inclinacao("45"); Corte3dUi.devolver-foco(); }
+                        }
+                        Botao {
+                            altura: 32px;
+                            texto: "60°";
+                            clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.digitar-inclinacao("60"); Corte3dUi.devolver-foco(); }
+                        }
+                    }
+                    CampoDoCorte {
+                        quem: 3;
+                        rotulo: "Giro (graus)";
+                        valor: Corte3dUi.giro;
+                        geracao: Corte3dUi.geracao;
+                        habilitado: Corte3dUi.giro-habilitado;
+                        aplicar(texto) => { Corte3dUi.digitar-giro(texto); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Botao {
+                            altura: 32px;
+                            texto: "−45°";
+                            habilitado: Corte3dUi.giro-habilitado;
+                            clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.passo-giro(-45); Corte3dUi.devolver-foco(); }
+                        }
+                        Botao {
+                            altura: 32px;
+                            texto: "+45°";
+                            habilitado: Corte3dUi.giro-habilitado;
+                            clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.passo-giro(45); Corte3dUi.devolver-foco(); }
+                        }
+                    }
+                }
+
+                Botao {
+                    altura: 32px;
+                    texto: Corte3dUi.invertido ? "Lado invertido" : "Inverter lado";
+                    ativo: Corte3dUi.invertido;
+                    clicado => { Corte3dUi.pendente-de = 0; Corte3dUi.inverter(); Corte3dUi.devolver-foco(); }
+                }
+                Botao {
+                    altura: 32px;
+                    texto: "Gerar vista 2D";
+                    // O devolver-foco tira o foco do campo: o texto pendente aplica antes de a vista 2D abrir.
+                    clicado => {
+                        if (Corte3dUi.pendente-de == 1) {
+                            Corte3dUi.digitar-posicao(Corte3dUi.pendente-texto);
+                        } else if (Corte3dUi.pendente-de == 2) {
+                            Corte3dUi.digitar-inclinacao(Corte3dUi.pendente-texto);
+                        } else if (Corte3dUi.pendente-de == 3) {
+                            Corte3dUi.digitar-giro(Corte3dUi.pendente-texto);
+                        }
+                        Corte3dUi.pendente-de = 0;
+                        Corte3dUi.devolver-foco();
+                        VistaCorteUi.abrir-tela();
+                    }
+                }
+
+                Text {
+                    text: Corte3dUi.ajuda;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Borda da esquerda, que separa a aba da vista.
+    Rectangle {
+        x: 0px;
+        width: 1px;
+        height: parent.height;
+        background: Paleta.borda;
+    }
+}

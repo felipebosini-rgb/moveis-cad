@@ -33,6 +33,7 @@ pub mod movel_tocado;
 pub mod opfs;
 pub mod orbita;
 pub mod passagem;
+mod pe_do_desenho;
 pub mod peca_tocada;
 pub mod planta;
 pub mod ponto_da_parede;

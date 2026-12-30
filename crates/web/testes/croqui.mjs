@@ -349,6 +349,23 @@ async function fecharMais(pagina) {
   await pagina.waitForSelector('section[aria-label="Mais"]', { state: 'detached', timeout: 5_000 });
 }
 
+// No tablet, o nome, o resumo e o "Exportar" da Planta e do 3D ficam no "Mais" do cabeçalho; no celular, na página.
+// Devolve onde procurar (o painel aberto, ou a página).
+async function abrirMaisDoProjeto(pagina) {
+  if ((await pagina.locator('body.tablet.com-projeto').count()) === 0) return pagina.locator('main.corpo');
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) await pagina.locator('header.barra-celular button.botao-mais').click();
+  await painel.waitFor({ timeout: 20_000 });
+  return painel;
+}
+
+async function fecharMaisDoProjeto(pagina) {
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) return;
+  await painel.getByRole('button', { name: 'Fechar', exact: true }).click();
+  await painel.waitFor({ state: 'detached', timeout: 20_000 });
+}
+
 // "Desenhar com o dedo" fica no "Mais" do celular: liga se estiver desligado, fecha o painel e diz se ficou ligado.
 async function ligarDedoPeloMais(pagina) {
   await abrirMais(pagina);
@@ -482,13 +499,15 @@ function lerZip(bytes) {
 async function exportarProjeto(pagina) {
   const atual = await abaEscolhida(pagina);
   await clicarAba(pagina, 'Planta');
+  const onde = await abrirMaisDoProjeto(pagina);
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
-    pagina.getByRole('button', { name: 'Exportar', exact: true }).click(),
+    onde.getByRole('button', { name: 'Exportar', exact: true }).click(),
   ]);
   const caminho = join(PASTA_TEMP, `exp-${Date.now()}-${Math.random().toString(36).slice(2)}.axarq`);
   await download.saveAs(caminho);
   if (atual) await clicarAba(pagina, atual);
+  if (atual === 'Planta' || atual === '3D') await fecharMaisDoProjeto(pagina);
   return JSON.parse(lerZip(await readFile(caminho))['projeto.json'].toString('utf8'));
 }
 
@@ -2794,31 +2813,36 @@ await bloco('C2 S5: Salvar sem a borda do navegador e com a fonte da barra', asy
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Salvar');
   await salaComDivisoria(pagina, { divisoria: false });
-  // Dois "Salvar": o da barra do croqui (folha) e o da barra do projeto (cabeçalho). Cada um é comparado com um
-  // botão vizinho da mesma barra: a borda sai, e a fonte é a da vizinha.
+  // Um "Salvar" (o da barra do croqui, folha) e um "Exportar" (o do "Mais" da Planta, no tablet; o `.acoes-projeto`
+  // de antes fica escondido). Cada um é comparado com um botão vizinho da mesma barra: a borda sai, e a fonte é a da vizinha.
   const estilos = await pagina.evaluate(() => {
-    const achar = (raiz) => [...raiz.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Salvar'));
-    const info = (salvar, vizinha) => {
-      if (!salvar || !vizinha) return { faltou: true };
-      const s = getComputedStyle(salvar);
-      const v = getComputedStyle(vizinha);
-      return { borda: s.borderTopStyle, fonte: s.fontFamily, tamanho: s.fontSize, fonteVizinha: v.fontFamily, tamanhoVizinha: v.fontSize, vizinha: vizinha.textContent.trim() };
-    };
     const salvar = document.querySelector('header.barra-celular .botao-salvar');
     const nome = document.querySelector('header.barra-celular .nome-do-projeto');
     const folha = salvar && nome
       ? { borda: getComputedStyle(salvar).borderTopColor, fonte: getComputedStyle(salvar).fontFamily, tamanho: getComputedStyle(salvar).fontSize, fonteVizinha: getComputedStyle(nome).fontFamily, tamanhoVizinha: getComputedStyle(nome).fontSize, vizinha: nome.textContent.trim() }
       : { faltou: true };
-    const cabecalho = info(achar(document.querySelector('.acoes-projeto')), [...document.querySelectorAll('.acoes-projeto button')].find((b) => !b.textContent.trim().startsWith('Salvar')));
-    return { folha, cabecalho };
+    return { folha };
   });
-  for (const [nome, e] of [['da barra do croqui', estilos.folha], ['do cabeçalho do projeto', estilos.cabecalho]]) {
-    confere(!e.faltou, `(S5) o Salvar ${nome} existe (${JSON.stringify(e.botoesDaFolha ?? null)})`);
+  // Antes: `.acoes-projeto` (Salvar e o vizinho). Agora: o "Exportar" e o "Renomear" dentro do "Mais" da Planta.
+  await clicarAba(pagina, 'Planta');
+  const onde = await abrirMaisDoProjeto(pagina);
+  estilos.cabecalho = await onde.evaluate((painel) => {
+    const achar = (texto) => [...painel.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(texto));
+    const exportar = achar('Exportar');
+    const renomear = achar('Renomear');
+    if (!exportar || !renomear) return { faltou: true };
+    const s = getComputedStyle(exportar);
+    const v = getComputedStyle(renomear);
+    return { borda: s.borderTopStyle, fonte: s.fontFamily, tamanho: s.fontSize, fonteVizinha: v.fontFamily, tamanhoVizinha: v.fontSize, vizinha: renomear.textContent.trim() };
+  });
+  await fecharMaisDoProjeto(pagina);
+  for (const [nome, e, botao] of [['da barra do croqui', estilos.folha, 'Salvar'], ['do Mais da Planta', estilos.cabecalho, 'Exportar']]) {
+    confere(!e.faltou, `(S5) o ${botao} ${nome} existe`);
     if (e.faltou) continue;
     const semBorda = nome.startsWith('da barra') ? e.borda === 'rgba(0, 0, 0, 0)' || e.borda === 'transparent' : e.borda === 'none';
-    confere(semBorda, `(S5) o Salvar ${nome} sem a borda do navegador (${e.borda})`);
+    confere(semBorda, `(S5) o ${botao} ${nome} sem a borda do navegador (${e.borda})`);
     const tamanhoOk = nome.startsWith('da barra') ? e.tamanho === '16px' : e.tamanho === e.tamanhoVizinha;
-    confere(e.fonte === e.fonteVizinha && tamanhoOk, `(S5) o Salvar ${nome} com a fonte de "${e.vizinha}" (${JSON.stringify(e)})`);
+    confere(e.fonte === e.fonteVizinha && tamanhoOk, `(S5) o ${botao} ${nome} com a fonte de "${e.vizinha}" (${JSON.stringify(e)})`);
   }
 });
 
@@ -5308,7 +5332,14 @@ for (const [largura, altura] of TELAS_DO_IPAD) {
     const antesDaPlanta = await camera(pagina);
     await clicarAba(pagina, 'Planta');
     await pagina.waitForSelector('svg.folha', { state: 'detached', timeout: 10_000 });
-    confere(!(await temNova()), `${rotulo}: a Planta tira a classe "nova" do body`);
+    // Antes: "a Planta tira a classe nova do body". Agora a Planta mantém "nova" e "tablet"; o zoom fica embaixo do
+    // desenho, e o `.acoes-projeto` (Exportar, nome) fica escondido, porque esses botões estão no "Mais".
+    const naPlanta = await pagina.evaluate(() => ({ nova: document.body.classList.contains('nova'), tablet: document.body.classList.contains('tablet') }));
+    confere(naPlanta.nova && naPlanta.tablet, `${rotulo}: a Planta mantém as classes "nova" e "tablet" no body (${JSON.stringify(naPlanta)})`);
+    const zoom = pagina.locator('.zoom-do-pe');
+    confere((await zoom.count()) > 0 && (await zoom.first().isVisible()), `${rotulo}: na Planta, o ".zoom-do-pe" está visível`);
+    const acoes = pagina.locator('.acoes-projeto');
+    confere((await acoes.count()) > 0 && !(await acoes.first().isVisible()), `${rotulo}: na Planta, o ".acoes-projeto" está invisível`);
     await clicarAba(pagina, 'Croqui');
     await pagina.waitForSelector('svg.folha');
     await pagina.waitForTimeout(300);

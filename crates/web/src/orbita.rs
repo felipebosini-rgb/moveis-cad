@@ -82,6 +82,15 @@ impl Orbita {
             deslocamento: [d(self.deslocamento[0]), d(self.deslocamento[1])],
         }
     }
+
+    /// A vista com o zoom vezes `fator`, preso entre os limites (ver `limitada`). O resto fica igual.
+    pub fn com_zoom(self, fator: f64, limite_mm: f64) -> Orbita {
+        Orbita {
+            zoom: self.zoom * fator,
+            ..self
+        }
+        .limitada(limite_mm)
+    }
 }
 
 /// O que o gesto precisa saber da área e da cena para passar de pixels a milímetros.
@@ -291,6 +300,28 @@ mod testes {
             mm_por_px,
             limite_mm: 10_000.0,
         }
+    }
+
+    #[test]
+    fn com_zoom_multiplica_e_prende_nos_limites() {
+        let mais = Orbita::INICIAL.com_zoom(1.25, 1000.0);
+        assert!(perto(mais.zoom, 1.25));
+        assert_eq!(mais.azimute, Orbita::INICIAL.azimute);
+        assert_eq!(mais.elevacao, Orbita::INICIAL.elevacao);
+        assert_eq!(mais.deslocamento, Orbita::INICIAL.deslocamento);
+        let no_maximo = Orbita {
+            zoom: ZOOM_MAXIMO,
+            ..Orbita::INICIAL
+        }
+        .com_zoom(1.25, 1000.0);
+        assert!(perto(no_maximo.zoom, ZOOM_MAXIMO));
+        let no_minimo = Orbita {
+            zoom: ZOOM_MINIMO,
+            ..Orbita::INICIAL
+        }
+        .com_zoom(0.8, 1000.0);
+        assert!(perto(no_minimo.zoom, ZOOM_MINIMO));
+        assert!(perto(Orbita::INICIAL.com_zoom(f64::NAN, 1000.0).zoom, 1.0));
     }
 
     #[test]

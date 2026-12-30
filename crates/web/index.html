@@ -952,7 +952,7 @@
         /* O painel no alto à esquerda não cobre os avisos, que vão para a direita dele (regra de `.painel-em-cima`). */
         body.tablet.com-projeto .folha-caixa:has(> .painel-croqui.painel-esquerda.painel-em-cima) > .faixas-folha { z-index: 6; }
         /* "Guardado só aqui": à esquerda, sob o cabeçalho, sem ocupar altura (a margem de baixo devolve o que ele usa). */
-        body.tablet.com-projeto .rodape { align-self: flex-start; margin: 6px 0 -30px 20px; z-index: 1; pointer-events: none; }
+        body.tablet.com-projeto .rodape { align-self: flex-start; box-sizing: border-box; max-width: calc(50% - 224px); margin: 6px 0 -30px 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; z-index: 1; pointer-events: none; }
         body.tablet.com-projeto .corpo { padding: 12px calc(12px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); gap: 14px; }
         body.tablet.com-projeto .abas { width: 400px; border-radius: 27px; }
         body.tablet.com-projeto .abas .aba { gap: 9px; border-radius: 23px; font-size: 16.5px; }
@@ -996,7 +996,7 @@
         /* Em pé, ou em janela estreita: o "Guardado só aqui" desce para baixo das abas, no centro, e o que vem depois delas (o
            aviso da página, o croqui) começa abaixo dele. */
         @media (orientation: portrait), (max-width: 1003px) {
-            body.tablet.com-projeto .rodape { align-self: center; margin: 70px 0 -94px; }
+            body.tablet.com-projeto .rodape { align-self: center; max-width: calc(100% - 24px); margin: 70px 0 -94px; }
             body.tablet.com-projeto .abas { margin-bottom: 26px; }
         }
         /* Deitado (todo iPad: 1024 px ou mais), o painel tem a própria coluna à direita, do alto da barra até embaixo. */
@@ -1013,6 +1013,62 @@
             body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-nome { font-size: 12px; line-height: 1; }
             body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-valor { padding: 3px 8px; }
         }
+        /* Planta e 3D no tablet: o desenho ocupa a largura toda, a frase e o zoom ficam embaixo dele, e o nome, o resumo e o
+           "Exportar" ficam no "Mais" do cabeçalho (tela/mais_do_projeto.rs). */
+        .pe-do-desenho { display: none; }
+        body.tablet.com-projeto .corpo > :is(.acoes-projeto, .renomear, .resumo, .avisos.so-conversao) { display: none; }
+        body.tablet.com-projeto .corpo > .planta-secao.planta-secao.planta-secao, body.tablet.com-projeto .corpo > .vista3d-com-aviso { display: flex; flex-direction: column; flex: 1 1 0; min-height: 300px; gap: 14px; }
+        body.tablet.com-projeto .vista3d-com-aviso > .planta-secao { min-height: 0; gap: 14px; }
+        body.tablet.com-projeto .vista3d-com-aviso > .aviso { margin: 0; color: var(--tinta-media); font-size: 15px; text-align: center; }
+        body.tablet.com-projeto .planta-secao { position: relative; }
+        body.tablet.com-projeto .planta-secao > .planta-barra { display: none; }
+        body.tablet.com-projeto .planta-secao > .palco { min-height: 0; }
+        /* O nível fica no canto do desenho: a pessoa precisa saber qual está vendo. No 3D, o título repetiria a aba. */
+        body.tablet.com-projeto .planta-secao > .planta-nivel { position: absolute; top: 12px; left: 18px; z-index: 1; color: var(--tinta-media); font-size: 14px; font-weight: 500; pointer-events: none; }
+        body.tablet.com-projeto .vista3d-secao > .planta-nivel { display: none; }
+        body.tablet.com-projeto .pe-do-desenho { display: flex; align-items: center; justify-content: center; gap: 18px; }
+        body.tablet.com-projeto .pe-do-desenho > .frase-do-desenho { display: flex; align-items: center; height: 50px; margin: 0; padding: 0 22px; border-radius: 25px; background: var(--vidro); box-shadow: var(--vidro-sombra); color: var(--tinta-media); font-size: 15px; }
+        /* O painel mede do alto do `.corpo`, que desce quando há um aviso forte: assim não cobre os botões dele. */
+        body.tablet.com-projeto .corpo:has(> .mais-do-projeto) { position: relative; }
+        body.tablet.com-projeto .mais-do-projeto { position: absolute; top: 12px; right: calc(12px + env(safe-area-inset-right)); z-index: 7; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; width: 356px; max-height: calc(100% - 28px); overflow-y: auto; padding: 20px; border-radius: 26px; background: var(--vidro); box-shadow: var(--vidro-sombra), 0 6px 26px #15434d26; }
+        body.tablet.com-projeto .mais-do-projeto > h2 { margin: 0; font-size: 20px; }
+        body.tablet.com-projeto .mais-do-projeto .resumo { padding: 0; background: none; box-shadow: none; }
+        body.tablet.com-projeto .mais-do-projeto .resumo dl { grid-template-columns: 1fr auto; gap: 8px 16px; }
+        body.tablet.com-projeto .mais-do-projeto .resumo .aviso { margin: 12px 0 0; color: var(--tinta-media); font-size: 14px; line-height: 1.4; }
+        body.tablet.com-projeto .mais-do-projeto .campo { box-sizing: border-box; width: 100%; }
+        body.tablet.com-projeto .mais-do-projeto .renomear-do-mais { align-items: stretch; gap: 10px; }
+        /* Janela com menos de 1140 px: o painel desce, para não cobrir as abas. */
+        @media (max-width: 1139px) {
+            body.tablet.com-projeto .mais-do-projeto { top: 76px; max-height: calc(100% - 92px); }
+        }
+        /* Em pé, o "Guardado só aqui" fica embaixo das abas: o painel começa depois dele. */
+        @media (max-width: 1139px) and (orientation: portrait) {
+            body.tablet.com-projeto .mais-do-projeto { top: 100px; max-height: calc(100% - 116px); }
+        }
+        /* Abrindo ou recuperando o projeto não há abas: o "Guardado só aqui" fica na própria linha, e não sobre o texto. */
+        body.tablet.com-projeto:not(:has(.abas)) .rodape { align-self: center; max-width: calc(100% - 24px); margin: 12px 0 0; }
+        body.tablet.com-projeto:not(:has(.abas)) .corpo { box-sizing: border-box; align-self: center; width: min(884px, 100%); }
+        /* A lista de projetos no tablet: a marca numa pílula e o conteúdo no meio, até 860 px. */
+        body.tablet:not(.com-projeto) .barra { min-height: 54px; box-sizing: border-box; margin: 8px 12px 0; padding: 5px 5px 5px 22px; border: 0; border-radius: 27px; background: var(--vidro); box-shadow: var(--vidro-sombra), 0 0 0 1px #9fd4d066; }
+        body.tablet:not(.com-projeto) .barra h1 { color: #0d4f4d; font-size: 21px; white-space: nowrap; }
+        body.tablet:not(.com-projeto) .barra > .botao { min-height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); font-family: inherit; font-size: 16px; font-weight: 600; }
+        body.tablet:not(.com-projeto) .barra:has(> .projetos-abertos) { padding-left: 5px; }
+        body.tablet:not(.com-projeto) .barra :is(.projetos-lista, .projeto-aberto) { border: 0; border-radius: 22px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
+        body.tablet:not(.com-projeto) .barra .projetos-lista[aria-current] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; }
+        body.tablet:not(.com-projeto) .corpo { box-sizing: border-box; align-self: center; width: min(884px, 100%); padding: 26px 12px 16px; gap: 22px; }
+        body.tablet:not(.com-projeto) .inicio { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+        body.tablet:not(.com-projeto) .inicio > p { flex: 1; margin: 0; font-size: 16px; }
+        body.tablet:not(.com-projeto) .inicio > .inicio-acoes { margin: 0; }
+        body.tablet:not(.com-projeto) .corpo > .inicio > .inicio-acoes > .botao.botao { width: auto; min-height: 50px; padding: 0 28px; border-radius: 25px; }
+        /* Com o campo do nome aberto, o texto fica em cima dele. */
+        body.tablet:not(.com-projeto) .inicio:has(.campo) { flex-direction: column; align-items: stretch; }
+        body.tablet:not(.com-projeto) .projeto { padding: 16px 18px; }
+        body.tablet:not(.com-projeto) .projeto .acoes .botao { flex: none; padding: 0 20px; }
+        /* "Apagar" longe do "Exportar" e sem cara de botão comum: não se toca nele sem querer. */
+        body.tablet:not(.com-projeto) .projeto .acoes .botao.apagar { margin-left: 14px; background: transparent; box-shadow: none; color: #9b2c2c; }
+        body.tablet:not(.com-projeto) .projeto .acoes .dica { align-self: center; }
+        body.tablet:not(.com-projeto) .rodape { left: 50%; right: auto; bottom: calc(14px + env(safe-area-inset-bottom)); width: max-content; max-width: calc(100% - 24px); box-sizing: border-box; padding: 4px 18px; border: 0; border-radius: 16px; background: #eaf0f0; color: var(--tinta-media); font-size: 14px; font-weight: 500; transform: translateX(-50%); }
+        body.tablet:not(.com-projeto) .rodape:empty { display: none; }
     </style>
 </head>
 <body>

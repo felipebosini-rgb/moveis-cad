@@ -175,20 +175,20 @@ async function textoDoErroForte(pagina) {
 
 // O resumo existe na aba de planta e na de 3D, mas fica oculto na 3D: confere-se que está na página.
 async function resumoDaTela(pagina) {
-  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
+  await pagina.waitForSelector('main.corpo > .resumo', { state: 'attached', timeout: 30_000 });
   // Na aba 3D não há imagem da planta: só espera a imagem quando ela existe.
   await pagina.waitForFunction(() => {
     const img = document.querySelector('img.planta-img');
     return !img || img.complete;
   }, null, { timeout: 30_000 });
-  const linhas = await pagina.$$eval('.resumo .linha', (els) =>
+  const linhas = await pagina.$$eval('main.corpo > .resumo .linha', (els) =>
     els.map((el) => [el.querySelector('dt')?.textContent ?? '', el.querySelector('dd')?.textContent ?? '']),
   );
   return Object.fromEntries(linhas);
 }
 
 // No celular a lista dos abertos só existe com ela aberta (o botão do nome a abre). As funções que leem a faixa
-// abrem a lista antes. Sem `header.barra-celular` (1180 px) não fazem nada.
+// abrem a lista antes. Sem `header.barra-celular` (a lista de projetos no tablet, que tem a faixa) não fazem nada.
 async function abrirListaDeAbertos(pagina) {
   if (await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false)) return;
   await pagina.locator('button.nome-do-projeto').click();
@@ -201,8 +201,10 @@ async function abrirListaSeCelular(pagina) {
 
 // As abas da faixa, na ordem: o nome-base, se há alteração não salva, e se é a da frente.
 async function abasDaFaixa(pagina) {
+  // No tablet a lista fica por cima da tela: se foi aberta só para ler, fecha de novo. No celular ela empurra a página.
+  const jaAberta = (await pagina.locator('section.lista-de-abertos').count()) > 0;
   await abrirListaSeCelular(pagina);
-  return pagina.$$eval('.projeto-aberto', (els) =>
+  const abas = await pagina.$$eval('.projeto-aberto', (els) =>
     els.map((el) => {
       const nome = el.querySelector('.projeto-aberto-nome');
       const rotulo = nome.getAttribute('aria-label') ?? '';
@@ -213,6 +215,28 @@ async function abasDaFaixa(pagina) {
       };
     }),
   );
+  // Conferir e tocar num passo só: a lista pode fechar sozinha (o projeto da frente mudou) entre um e outro.
+  if (!jaAberta) await pagina.evaluate(() => document.querySelector('body.tablet section.lista-de-abertos') && document.querySelector('button.nome-do-projeto').click());
+  return abas;
+}
+
+// Espera haver `n` projetos abertos. Com um projeto na frente, a lista dos abertos fecha ao trocar de projeto: por isso
+// cada volta a abre de novo (`abasDaFaixa`) em vez de esperar numa lista que pode ter fechado.
+async function esperarAbertos(pagina, n, limiteMs = 60_000) {
+  const fim = Date.now() + limiteMs;
+  while ((await abasDaFaixa(pagina)).length !== n || (await pagina.locator('.resumo').count()) === 0) {
+    if (Date.now() > fim) throw new Error(`não chegou a ${n} projetos abertos`);
+    await pagina.waitForTimeout(100);
+  }
+}
+
+// Espera o projeto `base` sair dos abertos, olhando a lista aberta (fechada, ela não provaria nada).
+async function esperarSemAba(pagina, base, limiteMs = 20_000) {
+  const fim = Date.now() + limiteMs;
+  while ((await abasDaFaixa(pagina)).some((aba) => aba.nome === base)) {
+    if (Date.now() > fim) throw new Error(`"${base}" continua entre os abertos`);
+    await pagina.waitForTimeout(100);
+  }
 }
 
 async function temPendente(pagina, base) {
@@ -227,12 +251,9 @@ function botaoDaAba(pagina, base, pendente = false) {
 
 // Fecha a aba `base` pelo "×" da faixa. Só o "×" solta a posse: "Projetos" não fecha.
 async function fecharAba(pagina, base) {
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).click();
-  await pagina.waitForFunction(
-    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
-    base,
-    { timeout: 20_000 },
-  );
+  await esperarSemAba(pagina, base);
 }
 
 async function irParaLista(pagina) {
@@ -283,10 +304,37 @@ async function esperarListaCom(pagina, nomes) {
   );
 }
 
+// No tablet, o nome, o resumo e o "Exportar" da Planta e do 3D ficam no "Mais" do cabeçalho; no celular, na página.
+// Devolve onde procurar (o painel aberto, ou a página).
+async function abrirMaisDoProjeto(pagina) {
+  if ((await pagina.locator('body.tablet.com-projeto').count()) === 0) return pagina.locator('main.corpo');
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) await pagina.locator('header.barra-celular button.botao-mais').click();
+  await painel.waitFor({ timeout: 20_000 });
+  return painel;
+}
+
+async function fecharMaisDoProjeto(pagina) {
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) return;
+  await painel.getByRole('button', { name: 'Fechar', exact: true }).click();
+  await painel.waitFor({ state: 'detached', timeout: 20_000 });
+}
+
+// Quantos "Renomear" o "Mais" oferece (0 se o projeto está só para leitura).
+async function contarRenomear(pagina) {
+  const onde = await abrirMaisDoProjeto(pagina);
+  const quantos = await onde.getByRole('button', { name: 'Renomear', exact: true }).count();
+  await fecharMaisDoProjeto(pagina);
+  return quantos;
+}
+
 async function renomearEEsperar(pagina, nome) {
-  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
-  await pagina.getByRole('button', { name: 'Renomear', exact: true }).click();
+  const onde = await abrirMaisDoProjeto(pagina);
+  await onde.locator('label.rotulo-campo input.campo').fill(nome);
+  await onde.getByRole('button', { name: 'Renomear', exact: true }).click();
   await esperarRodape(pagina, 'Guardado só aqui');
+  await fecharMaisDoProjeto(pagina);
 }
 
 // Dois dedos afastados na planta: eventos de ponteiro sintéticos no palco (o CDP não entregava o toque
@@ -315,9 +363,11 @@ async function pinca(pagina) {
 // "Abrir os 2" abre um projeto depois do outro: o resumo da sala já aparece com o quarto ainda abrindo, e uma gravação que
 // para nessa hora derruba a abertura dele. Espera o quarto abrir e volta para a sala.
 async function esperarOsDois(pagina) {
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await esperarAbaAtual(pagina, 'quarto');
   await resumoDaTela(pagina);
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala').click();
   await esperarAbaAtual(pagina, 'sala');
   await resumoDaTela(pagina);
@@ -325,8 +375,10 @@ async function esperarOsDois(pagina) {
 
 // Renomear com a gravação já parada: a alteração fica só na memória (o rodapé não volta a "Guardado").
 async function renomearSemEsperar(pagina, nome) {
-  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
-  await pagina.getByRole('button', { name: 'Renomear', exact: true }).click();
+  const onde = await abrirMaisDoProjeto(pagina);
+  await onde.locator('label.rotulo-campo input.campo').fill(nome);
+  await onde.getByRole('button', { name: 'Renomear', exact: true }).click();
+  await fecharMaisDoProjeto(pagina);
 }
 
 // O transform da lâmina da planta: a vista (zoom e posição) dela.
@@ -389,7 +441,11 @@ const navegador = await chromium.launch({ headless: true, args: ARGS_WEBGPU });
 const errosGerais = [];
 
 // Um bloco por contexto: cada um começa com o OPFS vazio.
+// AXIORDOS_SO: roda só os blocos cujo nome começa por ele (sem ele, todos).
+const SO = process.env.AXIORDOS_SO ?? '';
+
 async function bloco(nome, corpo, { largura = 1180, altura = 820 } = {}) {
+  if (!nome.startsWith(SO)) return;
   const contexto = await novoContexto(navegador, largura, altura);
   const erros = [];
   try {
@@ -440,9 +496,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere(true, 'os 2 bons estão na lista (o ruim não entrou)');
 
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
-    timeout: 60_000,
-  });
+  await esperarAbertos(pagina, 2);
   let abas = await abasDaFaixa(pagina);
   confere(JSON.stringify(abas.map((a) => a.nome)) === '["sala","quarto"]', `"Abrir os 2": duas abas na ordem da escolha (${abas.map((a) => a.nome).join(', ')})`);
   confere(abas[0].atual && !abas[1].atual, 'a primeira aberta fica na frente');
@@ -458,6 +512,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere(vistaDaSala !== antesDaPinca, 'a pinça amplia a planta de sala');
 
   // Ir a quarto: sala continua aberta, com a alteração.
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   abas = await abasDaFaixa(pagina);
@@ -465,6 +520,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere(abas.find((a) => a.nome === 'sala').pendente, 'trocar para quarto: sala segue com a alteração');
 
   // Voltar a sala: o nome novo, o "•", e a planta na vista de antes.
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala', true).click();
   const resumoSala = await resumoDaTela(pagina);
   confere(resumoSala['Projeto'] === 'Sala Nova', `voltar a sala: a alteração continua (${resumoSala['Projeto']})`);
@@ -475,10 +531,12 @@ await bloco('varios e abas', async (contexto, erros) => {
   await pagina.getByRole('tab', { name: '3D', exact: true }).click();
   await pagina.waitForFunction(() => (window.__dispositivos ?? []).length >= 1, null, { timeout: 90_000 });
   confere(true, 'a vista 3D de sala montou a cena (dispositivo de GPU)');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   await pagina.waitForFunction(() => (window.__dispositivos ?? []).some((d) => d.__motivo === 'destroyed'), null, { timeout: 30_000 });
   confere(true, 'sair da aba 3D de sala solta a cena (a GPU é destruída)');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala', true).click();
   await resumoDaTela(pagina);
   confere(
@@ -488,7 +546,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   await pagina.getByRole('tab', { name: 'Planta', exact: true }).click();
 
   // "Projetos" vai à lista e não fecha nenhuma aba.
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaLista(pagina);
   await esperarLista(pagina);
   abas = await abasDaFaixa(pagina);
   confere(abas.length === 2, '"Projetos" não fecha as abas (continuam 2)');
@@ -496,6 +554,7 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere((await linhaSala.getByRole('button', { name: 'Ir para o projeto', exact: true }).count()) === 1, 'na lista, o aberto diz "Ir para o projeto"');
 
   // Fechar com pendência: Cancelar deixa a aba, e a pergunta diz o nome.
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
   await pagina.waitForSelector('.confirmar-fechar', { timeout: 10_000 });
   const pergunta = await pagina.locator('.confirmar-fechar p').first().innerText();
@@ -506,11 +565,10 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere((await abasDaFaixa(pagina)).some((a) => a.nome === 'sala' && a.pendente), 'Cancelar: sala segue aberta, com a alteração');
 
   // Salvar e fechar: a aba fecha, e o salvo volta ao abrir.
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
   await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
-  await pagina.waitForFunction(() => ![...document.querySelectorAll('.projeto-aberto-nome')].some((n) => n.getAttribute('aria-label')?.startsWith('sala')), null, {
-    timeout: 30_000,
-  });
+  await esperarSemAba(pagina, 'sala', 30_000);
   confere(true, 'Salvar e fechar: a aba de sala sai');
   // A lista reordena depois da gravação: espera "sala" ser a primeira linha antes de abrir.
   await irParaLista(pagina);
@@ -520,16 +578,14 @@ await bloco('varios e abas', async (contexto, erros) => {
   confere(reaberta['Projeto'] === 'Sala Nova', `Salvar e fechar: o salvo volta ao abrir (${reaberta['Projeto']})`);
 
   // Fechar sem salvar: reabrir oferece a recuperação; "Voltar à lista" fecha a aba de novo.
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   await renomearEEsperar(pagina, 'Quarto Novo');
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
   await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar sem salvar', exact: true }).click();
-  await pagina.waitForFunction(
-    () => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === 'Fechar quarto'),
-    null,
-    { timeout: 30_000 },
-  );
+  await esperarSemAba(pagina, 'quarto', 30_000);
   await abrirDaLista(pagina, 'quarto');
   await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
   const titulo = await pagina.locator('section.recuperacao h2').innerText();
@@ -565,7 +621,7 @@ await bloco('teto e já aberto', async (contexto, erros) => {
   // Abrir o que já está aberto só traz a aba para a frente; "Apagar" fica desligado com a dica.
   const linhaUm = await linhaDe(pagina, 'um');
   await linhaUm.getByRole('button', { name: 'Ir para o projeto', exact: true }).click();
-  await pagina.waitForSelector('.resumo', { timeout: 30_000 });
+  await pagina.waitForSelector('main.corpo > .resumo', { state: 'attached', timeout: 30_000 });
   confere((await abasDaFaixa(pagina)).find((a) => a.nome === 'um').atual, 'abrir o já aberto só traz a aba para a frente');
   confere((await abasDaFaixa(pagina)).length === 5, 'abrir o já aberto não cria aba');
   await irParaLista(pagina);
@@ -583,7 +639,7 @@ await bloco('teto e já aberto', async (contexto, erros) => {
     botao.click();
     botao.click();
   });
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 5, null, { timeout: 60_000 });
+  await esperarAbertos(pagina, 5);
   await irParaLista(pagina);
   const depois = await abasDaFaixa(pagina);
   confere(depois.filter((a) => a.nome === 'seis').length === 1, `dois toques em "Abrir" não abrem duas vezes (${depois.map((a) => a.nome).join(', ')})`);
@@ -603,7 +659,7 @@ await bloco('outra janela', async (contexto, erros) => {
   const b = await paginaNova(contexto, erros);
   await abrirDaLista(b, 'sala');
   await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 30_000 });
-  confere((await b.locator('button:has-text("Renomear")').count()) === 0, 'outra janela: a aba de trás aparece só para leitura');
+  confere((await contarRenomear(b)) === 0, 'outra janela: a aba de trás aparece só para leitura');
 
   // A de trás fecha na janela A (sem alteração): a frente segue com quarto.
   await fecharAba(a, 'sala');
@@ -612,8 +668,8 @@ await bloco('outra janela', async (contexto, erros) => {
   // B fecha a aba só de leitura e abre de novo: agora ganha a posse de escrita.
   await fecharAba(b, 'sala');
   await abrirDaLista(b, 'sala');
-  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
-  confere((await b.locator('button:has-text("Renomear")').count()) === 1, 'depois que a de trás fecha, a outra janela escreve (Renomear)');
+  await b.waitForSelector('header.barra-celular button.botao-salvar', { timeout: 30_000 });
+  confere((await contarRenomear(b)) === 1, 'depois que a de trás fecha, a outra janela escreve (Renomear)');
 }, {});
 
 // 4. Gravação parada com dois projetos pendentes: um botão de exportar por projeto.
@@ -622,15 +678,14 @@ await bloco('gravacao parada', async (contexto, erros) => {
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
-    timeout: 60_000,
-  });
+  await esperarAbertos(pagina, 2);
   await esperarOsDois(pagina);
 
   // "Abrir os 2" deixa sala na frente. A gravação para na alteração dela; depois quarto também fica só na memória.
   await testeDoWorker(pagina, { falharProxima: 1 });
   await renomearSemEsperar(pagina, 'Sala Falha');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   await renomearSemEsperar(pagina, 'Quarto Falha');
@@ -685,7 +740,7 @@ await bloco('fechar durante a abertura', async (contexto, erros) => {
   const b = await paginaNova(contexto, erros);
   await abrirDaLista(b, 'sala');
   await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 60_000 });
-  confere((await b.locator('button:has-text("Renomear")').count()) === 0, 'segunda janela vê sala só para leitura');
+  confere((await contarRenomear(b)) === 0, 'segunda janela vê sala só para leitura');
   await fecharAba(b, 'sala');
 
   // Fechar durante a abertura sem reabrir: a posse volta e é solta, e a base fica livre para a outra janela.
@@ -693,8 +748,8 @@ await bloco('fechar durante a abertura', async (contexto, erros) => {
   await fecharAba(a, 'quarto');
   await a.waitForTimeout(6_000);
   await abrirDaLista(b, 'quarto');
-  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
-  confere((await b.locator('button:has-text("Renomear")').count()) === 1, 'depois de a abertura que fechou soltar a posse, a outra janela escreve em quarto');
+  await b.waitForSelector('header.barra-celular button.botao-salvar', { timeout: 30_000 });
+  confere((await contarRenomear(b)) === 1, 'depois de a abertura que fechou soltar a posse, a outra janela escreve em quarto');
 }, {});
 
 // 6. A abertura que não rouba a frente (o usuário trocou para a lista enquanto abria), e a falha de abertura
@@ -705,7 +760,7 @@ await bloco('abertura: frente e falhas', async (contexto, erros) => {
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaLista(pagina);
   await esperarLista(pagina);
   // As duas posses (3 s cada, segurada pelo teste) terminam depois; a lista segue na frente.
   await pagina.waitForTimeout(8_000);
@@ -736,9 +791,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
-    timeout: 60_000,
-  });
+  await esperarAbertos(pagina, 2);
   await esperarOsDois(pagina);
 
   // Salvar, trocar de aba, falhar: a sala (de trás) fica só na memória, e o botão de exportar é dela.
@@ -747,6 +800,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
   await testeDoWorker(pagina, { falharProxima: 1 });
   await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
   const botoes = await pagina.locator('.erro-forte button', { hasText: 'Exportar' }).allInnerTexts();
@@ -759,6 +813,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
   confere(download.suggestedFilename() === 'sala.axarq', `o botão da aba de trás entrega o sala.axarq (${download.suggestedFilename()})`);
 
   // A pergunta de fechar com a gravação parada é a de "só na memória".
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
   await pagina.waitForSelector('.confirmar-fechar', { timeout: 10_000 });
   const pergunta = await pagina.locator('.confirmar-fechar p').first().innerText();
@@ -777,6 +832,7 @@ await bloco('salvar e fechar que falha', async (contexto, erros) => {
   await resumoDaTela(pagina);
   await renomearEEsperar(pagina, 'Sala Tres');
   await testeDoWorker(pagina, { falharProxima: 1 });
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
   await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
   await pagina.waitForFunction(() => document.body.innerText.includes('não foi fechado'), null, { timeout: 30_000 });
@@ -795,20 +851,23 @@ await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES), arquivo('quarto.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
-    timeout: 60_000,
-  });
+  await esperarAbertos(pagina, 2);
 
-  // Rascunho: escrever o nome sem apertar "Renomear", trocar de aba e voltar.
-  await pagina.locator('label.rotulo-campo input.campo').fill('Rascunho do nome');
+  // Rascunho: escrever o nome no "Mais" sem apertar "Renomear", trocar de aba (o painel fecha) e reabrir o "Mais".
+  const onde = await abrirMaisDoProjeto(pagina);
+  await onde.locator('label.rotulo-campo input.campo').fill('Rascunho do nome');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala', false).click();
   await resumoDaTela(pagina);
+  const reaberto = await abrirMaisDoProjeto(pagina);
   confere(
-    (await pagina.locator('label.rotulo-campo input.campo').inputValue()) === 'Rascunho do nome',
-    'o rascunho do nome sobrevive a trocar de aba',
+    (await reaberto.locator('label.rotulo-campo input.campo').inputValue()) === 'Rascunho do nome',
+    'o rascunho do nome sobrevive a trocar de aba (conferido reabrindo o "Mais")',
   );
+  await fecharMaisDoProjeto(pagina);
 
   // Órbita 3D: gira, sai para quarto, volta: a imagem volta igual à girada (e diferente da inicial).
   await pagina.getByRole('tab', { name: '3D', exact: true }).click();
@@ -824,8 +883,10 @@ await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
   await pagina.mouse.up();
   await pagina.waitForTimeout(1_500);
   await guardarCaptura(pagina, 'girada');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto').click();
   await resumoDaTela(pagina);
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala', false).click();
   await resumoDaTela(pagina);
   await pagina.waitForTimeout(1_500);
@@ -834,11 +895,12 @@ await bloco('rascunho, órbita e homônimo', async (contexto, erros) => {
   const voltou = await diferencaEntre(pagina, 'girada', 'volta');
   confere(girou > 0.02, `o gesto de órbita muda a imagem (${(girou * 100).toFixed(1)}%)`);
   confere(voltou < 0.01, `a órbita 3D volta igual ao trocar de aba (diferença ${(voltou * 100).toFixed(2)}%)`);
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala', false).click();
   await pagina.getByRole('tab', { name: 'Planta', exact: true }).click();
 
   // Homônimo: importar "sala" com a sala aberta guarda com outro nome, e diz isso.
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaLista(pagina);
   await esperarLista(pagina);
   await pagina.setInputFiles('input[type=file]', [arquivo('sala.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("sala-2")', { timeout: 60_000 });
@@ -860,7 +922,7 @@ await bloco('outra janela escreve', async (contexto, erros) => {
   await fecharAba(a, 'sala');
   await fecharAba(b, 'sala');
   await abrirDaLista(b, 'sala');
-  await b.waitForSelector('button:has-text("Renomear")', { timeout: 30_000 });
+  await b.waitForSelector('header.barra-celular button.botao-salvar', { timeout: 30_000 });
   await renomearEEsperar(b, 'Vinda B');
   await b.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
   await esperarRodape(b, 'Guardado só aqui');
@@ -882,6 +944,7 @@ await bloco('fechar esperando o aparelho', async (contexto, erros) => {
   await testeDoWorker(pagina, { atrasoMs: 2500 });
   await renomearSemEsperar(pagina, 'Sala Um');
   await pagina.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar sala', exact: true }).click();
   await pagina.waitForFunction(() => document.querySelector('.confirmar-fechar')?.textContent.includes('Fechando “sala”'), null, { timeout: 5_000 });
   confere(true, '× com o aparelho ainda confirmando: a aba mostra "Fechando “sala”…" (espera, sem perguntar)');
@@ -897,9 +960,7 @@ await bloco('fechar esperando o aparelho', async (contexto, erros) => {
   confere((await resumoDaTela(pagina))['Projeto'] === 'Sala Dois', 'nada se perde: a tela segue com o nome novo');
   // Salvar e fechar: o salvo (com as duas alterações) volta ao abrir.
   await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Salvar e fechar', exact: true }).click();
-  await pagina.waitForFunction(() => ![...document.querySelectorAll('.projeto-aberto-nome')].some((n) => n.getAttribute('aria-label')?.startsWith('sala')), null, {
-    timeout: 60_000,
-  });
+  await esperarSemAba(pagina, 'sala', 60_000);
   await abrirDaLista(pagina, 'sala');
   confere((await resumoDaTela(pagina))['Projeto'] === 'Sala Dois', 'Salvar e fechar depois da espera: o nome novo volta ao abrir');
 }, {});
@@ -912,14 +973,14 @@ await bloco('abrir os N: lista desligada e falha na frente', async (contexto, er
   await pagina.waitForSelector('p[role="status"]:has-text("2 projetos guardados neste aparelho.")', { timeout: 60_000 });
   await testeDoWorker(pagina, { atrasoPosseMs: 4000, falharPosse: 1 });
   await pagina.getByRole('button', { name: 'Abrir os 2', exact: true }).click();
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaLista(pagina);
   await esperarLista(pagina);
   const linhaQuarto = await linhaDe(pagina, 'quarto');
   confere(await linhaQuarto.getByRole('button', { name: 'Apagar', exact: true }).isDisabled(), 'Abrir os 2 em andamento: Apagar de quarto (ainda na fila) fica desligado');
   confere(await linhaQuarto.getByRole('button', { name: 'Abrir', exact: true }).isDisabled(), 'Abrir os 2 em andamento: Abrir de quarto fica desligado');
 
   await pagina.waitForSelector('[role="alert"]:has-text("Não foi possível abrir “sala”")', { timeout: 60_000 });
-  await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 1 && !!document.querySelector('.resumo'), null, { timeout: 60_000 });
+  await esperarAbertos(pagina, 1);
   const abas = await abasDaFaixa(pagina);
   confere(
     abas.length === 1 && abas[0].nome === 'quarto' && abas[0].atual,
@@ -944,19 +1005,22 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
   await abrirDaLista(pagina, 'quarto');
   await resumoDaTela(pagina);
   await renomearEEsperar(pagina, 'Quarto Novo');
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
   await pagina.locator('.confirmar-fechar').getByRole('button', { name: 'Fechar sem salvar', exact: true }).click();
-  await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar quarto"]'), null, { timeout: 30_000 });
+  await esperarSemAba(pagina, 'quarto', 30_000);
   // Ordem da faixa: quarto (recuperação), depois sala. A recuperação de quarto é a aba de onde se toca.
   await abrirDaLista(pagina, 'quarto');
   await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
   await abrirDaLista(pagina, 'sala');
   await resumoDaTela(pagina);
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto', true).click();
   await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
   confere(true, 'a recuperação de quarto está na frente');
 
-  // Importa um terceiro com a recuperação na frente: o aviso da importação aparece nessa tela.
+  // Importa um terceiro com a recuperação na frente: o aviso da importação aparece nessa tela. O "Abrir…" fica na lista dos abertos.
+  await abrirListaSeCelular(pagina);
   await pagina.setInputFiles('input[type=file]', [arquivo('extra.axarq', EXEMPLO_BYTES)]);
   await pagina.waitForSelector('p[role="status"]:has-text("Projeto “extra” guardado neste aparelho.")', { timeout: 60_000 });
   confere((await pagina.locator('section.recuperacao').count()) === 1, 'com a importação, a recuperação segue na frente');
@@ -972,14 +1036,17 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
 
   // Gravação parada por uma alteração de sala. Com quarto na recuperação, "×" fecha na hora (não espera o aparelho).
   await testeDoWorker(pagina, { falharProxima: 1 });
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'sala').click();
   await resumoDaTela(pagina);
   await renomearSemEsperar(pagina, 'Sala Falha');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
+  await abrirListaSeCelular(pagina);
   await botaoDaAba(pagina, 'quarto', true).click();
   await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  await abrirListaSeCelular(pagina);
   await pagina.getByRole('button', { name: 'Fechar quarto', exact: true }).click();
-  await pagina.waitForFunction(() => !document.querySelector('button.projeto-aberto-fechar[aria-label="Fechar quarto"]'), null, { timeout: 5_000 });
+  await esperarSemAba(pagina, 'quarto', 5_000);
   confere((await pagina.locator('.confirmar-fechar').count()) === 0 && !(await pagina.innerText('body')).includes('não foi fechado'), 'com a gravação parada, fechar a recuperação fecha na hora (sem espera, sem erro)');
 }, {});
 
@@ -1200,7 +1267,11 @@ for (const largura of [375, 393, 430]) {
   }, { largura });
 }
 
-// 15. Barra em 1180 px: a mesma faixa, numa linha só (os itens na mesma linha, e a altura da barra registrada).
+// 15. Barra em 1180 px. (a) Na lista, com os três abertos: os itens numa linha, a barra até 72 px e os "×" inteiros na
+//     tela. (b) Com um projeto na frente: a barra de uma linha até 72 px, a lista dos abertos em coluna com os três, e
+//     o "×" de cada um inteiro na tela e tocável.
+const naTela = (m) => m.xs.filter((x) => !(x.esq >= -0.5 && x.dir <= m.tela + 0.5)).map((x) => x.rotulo);
+const emColuna = (m) => m.itens.length > 0 && m.itens.every((it, i) => i === 0 || it.topo >= m.itens[i - 1].base - 0.5);
 await bloco('barra em 1180', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await pagina.setInputFiles('input[type=file]', [
@@ -1212,12 +1283,26 @@ await bloco('barra em 1180', async (contexto, erros) => {
   await abrirDaLista(pagina, 'sala');
   await abrirDaLista(pagina, 'quarto');
   await abrirDaLista(pagina, NOME_LONGO);
+  await irParaLista(pagina);
+  await pagina.waitForTimeout(400);
+  const naLista = await medidasDaBarra(pagina);
+  console.log(`  medida 1180: na lista com três, barra ${arred(naLista.cabecalho.altura)} px, itens numa linha: ${naLista.itensNumaLinha}`);
+  confere(naLista.itensNumaLinha === true, '1180 px, na lista com três abertos: os itens da faixa numa linha só');
+  confere(naLista.cabecalho.altura <= 72.5, `1180 px, na lista com três abertos: a barra numa linha (${arred(naLista.cabecalho.altura)} px, até 72)`);
+  confere(naLista.xs.length === 3 && naTela(naLista).length === 0, `1180 px, na lista com três abertos: os três "×" inteiros na tela (fora: ${naTela(naLista).join(', ') || 'nenhum'})`);
+  confere(naLista.rolagemHorizontal <= 0 && naLista.rolagemDaJanela === 0, '1180 px, na lista com três abertos: a página não rola na horizontal');
+
+  // (b) Com um projeto na frente (o último aberto): a lista dos abertos (aberta pelo nome) em coluna.
+  await abrirDaLista(pagina, NOME_LONGO);
   await resumoDaTela(pagina);
-  const m = await medidasDaBarra(pagina);
-  console.log(`  medida 1180: três projetos, barra ${arred(m.cabecalho.altura)} px, itens numa linha: ${m.itensNumaLinha}`);
-  confere(m.itensNumaLinha === true, `1180 px, três projetos: os itens da faixa numa linha só`);
-  confere(m.cabecalho.altura <= 72.5, `1180 px, três projetos: a barra numa linha (${arred(m.cabecalho.altura)} px, até 72)`);
-  confereBarra(m, '1180 px, três projetos');
+  const comUm = await medidasDaBarra(pagina);
+  console.log(`  medida 1180: com um na frente, barra ${arred(comUm.cabecalho.altura)} px, itens em coluna: ${emColuna(comUm)}`);
+  confereBarra(comUm, '1180 px, com um projeto na frente');
+  confere(comUm.cabecalho.altura <= 72.5, `1180 px, com um projeto na frente: a barra de uma linha até 72 px (${arred(comUm.cabecalho.altura)} px)`);
+  confere(comUm.itens.length === 3 && emColuna(comUm), '1180 px, com um projeto na frente: a lista dos abertos em coluna, com os três');
+  confere(comUm.xs.length === 3 && naTela(comUm).length === 0, `1180 px, com um projeto na frente: o "×" de cada um inteiro na tela (fora: ${naTela(comUm).join(', ') || 'nenhum'})`);
+  const semToque = comUm.xs.filter((x) => !x.tocoNoProprio).map((x) => x.rotulo);
+  confere(comUm.xs.length === 3 && semToque.length === 0, `1180 px, com um projeto na frente: o toque no centro de cada "×" acha o próprio botão${semToque.length ? ' (não acha: ' + semToque.join(', ') + ')' : ''}`);
   await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, 'barra-1180-tres.png') });
 }, { largura: 1180 });
 
@@ -1298,6 +1383,7 @@ for (const largura of [375, 1180]) {
     await abrirDaLista(pagina, NOME_LONGO);
     await resumoDaTela(pagina);
     await renomearSemEsperar(pagina, `${NOME_LONGO}-revisado`);
+    await abrirListaSeCelular(pagina);
     await pagina.waitForFunction(
       () => document.querySelector('.projeto-aberto.atual .projeto-aberto-nome')?.getAttribute('aria-label')?.includes('alterações não salvas'),
       null,
@@ -1319,20 +1405,20 @@ for (const largura of [375, 1180]) {
     confere(bolinha?.texto === `${NOME_LONGO} •`, `${largura} px, nome longo pendente: o texto do botão é "nome •" (${JSON.stringify(bolinha?.texto)})`);
     confere(bolinha?.rotulo === `${NOME_LONGO}, alterações não salvas`, `${largura} px, nome longo pendente: o rótulo de acessibilidade não mudou`);
     confere(bolinha?.reticencias === true, `${largura} px, nome longo pendente: o nome corta com reticências`);
-    if (largura === 375) {
+    {
       const noCabecalho = await bolinhaDo(pagina, 'header.barra button.nome-do-projeto');
-      confere(noCabecalho !== null && noCabecalho.largura > 0, '375 px, nome longo pendente, no cabeçalho: o "•" está no botão do nome');
+      confere(noCabecalho !== null && noCabecalho.largura > 0, `${largura} px, nome longo pendente, no cabeçalho: o "•" está no botão do nome`);
       confere(
         noCabecalho !== null &&
           noCabecalho.esq >= noCabecalho.botaoEsq - 0.5 &&
           noCabecalho.dir <= noCabecalho.botaoDir + 0.5 &&
           noCabecalho.topo >= noCabecalho.botaoTopo - 0.5 &&
           noCabecalho.base <= noCabecalho.botaoBase + 0.5,
-        '375 px, nome longo pendente, no cabeçalho: o retângulo do "•" inteiro dentro do botão do nome',
+        `${largura} px, nome longo pendente, no cabeçalho: o retângulo do "•" inteiro dentro do botão do nome`,
       );
-      confere(noCabecalho?.texto === `${NOME_LONGO} •`, `375 px, nome longo pendente, no cabeçalho: o texto do botão é "nome •" (${JSON.stringify(noCabecalho?.texto)})`);
-      confere(noCabecalho?.rotulo === `Projetos abertos: ${NOME_LONGO}, alterações não salvas`, '375 px, nome longo pendente, no cabeçalho: o rótulo é "Projetos abertos: nome, alterações não salvas"');
-      confere(noCabecalho?.reticencias === true, '375 px, nome longo pendente, no cabeçalho: o nome corta com reticências');
+      confere(noCabecalho?.texto === `${NOME_LONGO} •`, `${largura} px, nome longo pendente, no cabeçalho: o texto do botão é "nome •" (${JSON.stringify(noCabecalho?.texto)})`);
+      confere(noCabecalho?.rotulo === `Projetos abertos: ${NOME_LONGO}, alterações não salvas`, `${largura} px, nome longo pendente, no cabeçalho: o rótulo é "Projetos abertos: nome, alterações não salvas"`);
+      confere(noCabecalho?.reticencias === true, `${largura} px, nome longo pendente, no cabeçalho: o nome corta com reticências`);
     }
     await pagina.locator('header.barra').screenshot({ path: join(CAPTURAS, `barra-${largura}-longo-pendente.png`) });
 
@@ -1342,6 +1428,13 @@ for (const largura of [375, 1180]) {
     if (largura === 375) confereCelular(medidas, '375 px, nome longo pendente');
     if (largura === 1180) {
       confere(medidas.cabecalho.altura <= 72.5, `1180 px, nome longo pendente: a barra segue com 72 px (${arred(medidas.cabecalho.altura)} px)`);
+    }
+    if (largura === 1180) {
+      const colunaEmLista = emColuna(medidas) && medidas.itens.length === 1;
+      confere(colunaEmLista, '1180 px, nome longo pendente: a lista dos abertos (aberta) em coluna, com o projeto');
+      confere(medidas.xs.length === 1 && naTela(medidas).length === 0, `1180 px, nome longo pendente: os "×" inteiros na tela (fora: ${naTela(medidas).join(', ') || 'nenhum'})`);
+      const tocoFora = medidas.xs.filter((x) => !x.tocoNoProprio).map((x) => x.rotulo);
+      confere(medidas.xs.length === 1 && tocoFora.length === 0, `1180 px, nome longo pendente: o toque no centro de cada "×" acha o próprio botão${tocoFora.length ? ' (não acha: ' + tocoFora.join(', ') + ')' : ''}`);
     }
     if (largura === 375) {
       const seletores = await pagina.evaluate(() => {

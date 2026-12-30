@@ -57,6 +57,26 @@ impl Vista {
             y: prender(self.y, altura, zoom),
         }
     }
+
+    /// A vista com o zoom vezes `fator` (preso entre os limites), e o ponto da planta que está no centro da
+    /// área continua no centro. `largura` e `altura` são da área, em pixels. Zoom que não serve (NaN, zero ou
+    /// negativo) parte de `AJUSTADA`.
+    pub fn com_zoom_no_centro(self, fator: f64, largura: f64, altura: f64) -> Vista {
+        let antiga = if self.zoom.is_finite() && self.zoom > 0.0 {
+            self
+        } else {
+            Vista::AJUSTADA
+        };
+        let nova_zoom = (antiga.zoom * fator).clamp(ZOOM_MINIMO, ZOOM_MAXIMO);
+        let (cx, cy) = (largura / 2.0, altura / 2.0);
+        let escala = nova_zoom / antiga.zoom;
+        Vista {
+            zoom: nova_zoom,
+            x: cx - (cx - antiga.x) * escala,
+            y: cy - (cy - antiga.y) * escala,
+        }
+        .limitada(largura, altura)
+    }
 }
 
 /// O deslocamento `d` (x ou y) prendido para que `zoom * tamanho` cubra `tamanho`: vai de
@@ -303,6 +323,58 @@ mod testes {
         let v = g.mover(1, p(-30.0, 0.0), 1000.0, 1000.0).expect("arrasto");
         assert!(perto(v.zoom, no_pinca.zoom));
         assert!(perto(v.x, no_pinca.x - 30.0));
+    }
+
+    #[test]
+    fn zoom_no_centro_a_partir_da_ajustada_dobra_e_volta() {
+        let dobrada = Vista::AJUSTADA.com_zoom_no_centro(2.0, 1000.0, 500.0);
+        assert!(perto(dobrada.zoom, 2.0));
+        assert!(perto(dobrada.x, -500.0));
+        assert!(perto(dobrada.y, -250.0));
+        let volta = dobrada.com_zoom_no_centro(0.5, 1000.0, 500.0);
+        assert!(perto(volta.zoom, ZOOM_MINIMO));
+        assert!(perto(volta.x, 0.0));
+        assert!(perto(volta.y, 0.0));
+    }
+
+    #[test]
+    fn zoom_no_centro_mantem_o_centro_da_area() {
+        let vista = Vista {
+            zoom: 2.0,
+            x: -300.0,
+            y: -100.0,
+        };
+        let v = vista.com_zoom_no_centro(1.25, 1000.0, 500.0);
+        assert!(perto(v.zoom, 2.5));
+        assert!(perto(v.x, -500.0));
+        assert!(perto(v.y, -187.5));
+    }
+
+    #[test]
+    fn zoom_no_centro_no_maximo_nao_passa_e_nao_desloca() {
+        let no_maximo = Vista {
+            zoom: ZOOM_MAXIMO,
+            x: -300.0,
+            y: -100.0,
+        };
+        let v = no_maximo.com_zoom_no_centro(1.25, 1000.0, 500.0);
+        assert!(perto(v.zoom, ZOOM_MAXIMO));
+        assert!(perto(v.x, -300.0));
+        assert!(perto(v.y, -100.0));
+    }
+
+    #[test]
+    fn zoom_no_centro_no_minimo_com_afastar_volta_a_ajustada() {
+        let v = Vista::AJUSTADA.com_zoom_no_centro(0.8, 1000.0, 500.0);
+        assert!(perto(v.zoom, ZOOM_MINIMO));
+        assert!(perto(v.x, 0.0));
+        assert!(perto(v.y, 0.0));
+    }
+
+    #[test]
+    fn zoom_no_centro_com_area_zero_nao_da_nan() {
+        let v = Vista::AJUSTADA.com_zoom_no_centro(2.0, 0.0, 0.0);
+        assert!(v.zoom.is_finite() && v.x.is_finite() && v.y.is_finite());
     }
 
     #[test]

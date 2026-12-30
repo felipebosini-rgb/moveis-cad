@@ -24,6 +24,9 @@ pub(super) enum Icone {
     Croqui,
     Planta,
     Tres,
+    Afastar,
+    Aproximar,
+    Dedo,
 }
 
 impl Icone {
@@ -49,6 +52,15 @@ impl Icone {
             Icone::Croqui => "M4 20l1-4L16.5 4.5l3 3L8 19zM14.5 6.5l3 3",
             Icone::Planta => "M4 4h16v16H4zM4 12h7M11 9v6M14 4v5M14 14h6",
             Icone::Tres => "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
+            Icone::Afastar => {
+                "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13zM15.2 15.2L21 21M7.5 10.5h6"
+            }
+            Icone::Aproximar => {
+                "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13zM15.2 15.2L21 21M7.5 10.5h6M10.5 7.5v6"
+            }
+            Icone::Dedo => {
+                "M9 21l-4-6a1.5 1.5 0 0 1 2.4-1.8L9 15V5a1.5 1.5 0 0 1 3 0v6l5 1.2a2.5 2.5 0 0 1 2 2.6L18.5 21z"
+            }
         }
     }
 }

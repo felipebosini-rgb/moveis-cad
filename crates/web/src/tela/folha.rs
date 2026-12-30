@@ -23,6 +23,7 @@ use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
 use super::barra;
 use super::celular;
 use super::painel::{Acao as AcaoDoPainel, Painel, Quando, painel_view};
+use super::tablet;
 use crate::croqui_tela::{
     self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, Quadro, Tela, Tipo,
 };
@@ -328,6 +329,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     };
     // Guardado num `StoredValue` local: as closures reativas da view não podem carregar um `Rc` direto.
     let quando = StoredValue::new_local(quando);
+    // O "Mais" do cabeçalho do tablet pede a este painel (ver `tablet::ouvir_o_mais`).
+    tablet::ouvir_o_mais(s, painel, quando);
     // O mesmo para o botão "Era parede" da faixa, que precisa do trabalho da folha.
     let era = StoredValue::new_local(trabalho.clone());
     // O mesmo para o botão do contador de medidas ("Faltam N medidas"), que abre a próxima que falta.
@@ -622,7 +625,12 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                     painel.get().map(|aberto| {
                         // O "Mais" precisa de `ctx` e do id: a folha o desenha aqui, não a `painel_view`.
                         if matches!(aberto, Painel::Mais) {
-                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value(), false);
+                            let onde = if ctx.celular.get() {
+                                celular::OndeEstaOMais::Croqui
+                            } else {
+                                celular::OndeEstaOMais::Tablet
+                            };
+                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value(), onde);
                         }
                         painel_view(
                             aberto,
@@ -1879,9 +1887,10 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
                 return;
             }
             zerar_rolagem(t);
+            // No tablet, o "Mais" abre no alto, à direita (o cabeçalho fica em cima).
             t.posicao.set(ct::PosicaoDoPainel {
                 esquerda: false,
-                em_cima: false,
+                em_cima: !t.ctx.celular.get_untracked(),
             });
             t.painel.update(|p| {
                 *p = if matches!(p, Some(Painel::Mais)) {

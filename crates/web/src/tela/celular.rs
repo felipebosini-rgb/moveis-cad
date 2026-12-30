@@ -2,7 +2,9 @@
 //! só olha a classe). O `App` chama `acompanhar` uma vez; daí em diante, o `<body>` ganha as classes `celular` (a
 //! janela é de celular) e `com-projeto` (há uma aba na frente), e o CSS do cabeçalho do celular vale só
 //! com as duas (ver `cabecalho.rs` e o `index.html`). Também aqui: a barra de baixo do croqui no celular
-//! (`barra_do_celular`) e o painel "Mais" (`painel_mais`).
+//! (`barra_do_celular`) e o painel "Mais" (`painel_mais`). Desde a etapa 4a, o `<body>` ganha também `nova` (a tela
+//! nova vale: sempre no celular, e no tablet com o croqui na tela) e `tablet` (a tela nova fora do celular). Com as
+//! duas classes, o CSS do celular e o do tablet são o mesmo `body.nova` (ver `tablet.rs`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,6 +21,7 @@ use super::painel::{
     Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, botao, botoes_da_parede_nova,
     moldura,
 };
+use super::tablet;
 use crate::croqui_tela::{Ferramenta, PosicaoDoPainel};
 use crate::resumo::Resumo;
 
@@ -41,9 +44,10 @@ fn janela_e_celular() -> bool {
     false
 }
 
-/// Põe ou tira as classes `celular` e `com-projeto` do `<body>`.
+/// Põe ou tira as classes `celular`, `com-projeto`, `nova` e `tablet` do `<body>`. `nova` é a tela nova (ver
+/// `tablet::tela_nova`); `tablet` é a tela nova fora do celular.
 #[cfg(target_arch = "wasm32")]
-fn marcar_o_corpo(celular: bool, com_projeto: bool) {
+fn marcar_o_corpo(celular: bool, com_projeto: bool, nova: bool) {
     let corpo = web_sys::window()
         .and_then(|janela| janela.document())
         .and_then(|documento| documento.body());
@@ -53,11 +57,13 @@ fn marcar_o_corpo(celular: bool, com_projeto: bool) {
     let classes = corpo.class_list();
     let _ = classes.toggle_with_force("celular", celular);
     let _ = classes.toggle_with_force("com-projeto", com_projeto);
+    let _ = classes.toggle_with_force("nova", nova);
+    let _ = classes.toggle_with_force("tablet", nova && !celular);
 }
 
 /// Fora do navegador não há `<body>` para marcar.
 #[cfg(not(target_arch = "wasm32"))]
-fn marcar_o_corpo(_celular: bool, _com_projeto: bool) {}
+fn marcar_o_corpo(_celular: bool, _com_projeto: bool, _nova: bool) {}
 
 /// Escuta o `resize` da janela (girar o aparelho dispara o evento) e repete a conta.
 #[cfg(target_arch = "wasm32")]
@@ -81,7 +87,11 @@ pub(super) fn acompanhar(ctx: Ctx) {
     conferir();
     ouvir_redimensionar(conferir);
     Effect::new(move |_| {
-        marcar_o_corpo(ctx.celular.get(), ctx.frente.get().is_some());
+        marcar_o_corpo(
+            ctx.celular.get(),
+            ctx.frente.get().is_some(),
+            tablet::tela_nova(ctx),
+        );
     });
 }
 
@@ -96,8 +106,8 @@ pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
     } = pecas;
     view! {
         <div class="croqui-barra barra-de-baixo">
-            {nivel_da_barra(pecas, true)}
-            <div class="opcoes-da-ferramenta">{move || opcoes_da_ferramenta(pecas)}</div>
+            {nivel_da_barra(pecas)}
+            <div class="opcoes-da-ferramenta">{move || opcoes_da_ferramenta(pecas, true)}</div>
             <div class="ferramentas-de-baixo">
                 {barra_de_ferramentas(ferramenta, escolher_ferramenta(painel, ferramenta), true)}
                 <button
@@ -119,8 +129,9 @@ pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
 
 /// A faixa de opções da ferramenta da vez (em pé, sempre 46 px, na página). Parede: os dois botões da parede nova. Porta,
 /// Janela e Vão: o aviso de fora da parede. Apagar: a frase do apagar. Com o dedo desligado, o "Ligar" (na Parede,
-/// ao lado de Espessura e Altura; nas outras, no lugar da frase).
-fn opcoes_da_ferramenta(pecas: PecasDaBarra) -> AnyView {
+/// ao lado de Espessura e Altura; nas outras, no lugar da frase). `com_ligar` é `false` no tablet, onde o "Dedo" já
+/// está na barra do lado: então o "Ligar" nunca aparece.
+pub(super) fn opcoes_da_ferramenta(pecas: PecasDaBarra, com_ligar: bool) -> AnyView {
     let PecasDaBarra {
         painel,
         s,
@@ -129,7 +140,7 @@ fn opcoes_da_ferramenta(pecas: PecasDaBarra) -> AnyView {
         ..
     } = pecas;
     let quando = quando.get_value();
-    let ligar = (!s.dedo.get()).then(|| botao_ligar_o_dedo(s));
+    let ligar = (com_ligar && !s.dedo.get()).then(|| botao_ligar_o_dedo(s));
     match ferramenta.get() {
         Ferramenta::Parede => {
             let (espessura, altura) = (s.espessura.get(), s.altura.get());
@@ -174,9 +185,19 @@ pub(super) fn botao_ligar_o_dedo(s: CroquiSinais) -> AnyView {
     .into_any()
 }
 
-/// O painel "Mais" do celular: "Ajustar", "Desenhar com o dedo", "Como desenhar", "Exportar", o nome do projeto e o
-/// resumo. A folha o desenha (precisa de `ctx` e do id); cada toque passa por `quando`, como nos outros painéis. Na
-/// parede de frente (`na_parede`), não há "Como desenhar": a ajuda é a do croqui.
+/// Onde o painel "Mais" está: no croqui do celular, na parede de frente, ou no cabeçalho do tablet (`Tablet`), onde
+/// "Ajustar" e "Desenhar com o dedo" já estão na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OndeEstaOMais {
+    Croqui,
+    Parede,
+    Tablet,
+}
+
+/// O painel "Mais": "Ajustar", "Desenhar com o dedo", "Como desenhar", "Exportar", o nome do projeto e o resumo. A
+/// folha o desenha (precisa de `ctx` e do id); cada toque passa por `quando`, como nos outros painéis. Na parede de
+/// frente (`Parede`), não há "Como desenhar": a ajuda é a do croqui. No tablet (`Tablet`), não há "Ajustar" nem
+/// "Desenhar com o dedo", que estão na tela.
 pub(super) fn painel_mais(
     ctx: Ctx,
     id: u64,
@@ -184,13 +205,15 @@ pub(super) fn painel_mais(
     quando: &Quando,
     posicao: PosicaoDoPainel,
     rolagem: Rc<Cell<i32>>,
-    na_parede: bool,
+    onde: OndeEstaOMais,
 ) -> AnyView {
     let conteudo = view! {
         <div class="painel-mais">
-            {linha_do_mais(quando, Some(Icone::Ajustar), "Ajustar", AcaoDoPainel::Ajustar)}
-            {botao_do_dedo(quando, s)}
-            {(!na_parede).then(|| linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda))}
+            {(onde != OndeEstaOMais::Tablet)
+                .then(|| linha_do_mais(quando, Some(Icone::Ajustar), "Ajustar", AcaoDoPainel::Ajustar))}
+            {(onde != OndeEstaOMais::Tablet).then(|| botao_do_dedo(quando, s))}
+            {(onde != OndeEstaOMais::Parede)
+                .then(|| linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda))}
             {linha_do_mais(quando, None, "Exportar", AcaoDoPainel::Exportar)}
             {campo_do_nome(ctx, id)}
             {resumo_do_projeto(ctx, id)}

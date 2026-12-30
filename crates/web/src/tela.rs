@@ -19,6 +19,7 @@ mod painel;
 mod painel_da_parede;
 mod parede;
 mod passagem;
+mod tablet;
 
 use std::cell::RefCell;
 use std::rc::Rc;

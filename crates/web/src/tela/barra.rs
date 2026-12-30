@@ -1,6 +1,8 @@
-//! A barra do croqui (T1, PR 5a; etapa 2a): nível, ferramentas, desfazer, refazer, ajustar, "Desenhar com o dedo",
-//! parede nova, ajuda e salvar. A folha (`folha.rs`) entrega as peças; cada ação vira a regra de `abas.rs`, e o
-//! "Ajustar" chama `folha::ajustar`. No celular a barra de baixo é de `celular.rs` (etapa 2c).
+//! A barra do croqui (T1, PR 5a; etapa 2a; etapa 4a): o seletor de nível, as ferramentas, "Desenhar com o dedo",
+//! o "Ajustar", o desfazer, o refazer e o salvar. A folha (`folha.rs`) entrega as peças; cada ação vira a regra de
+//! `abas.rs`, e o "Ajustar" chama `folha::ajustar`. No celular a barra de baixo é de `celular.rs`; no tablet e no
+//! computador, a barra do lado e a do pé são de `tablet.rs`. O desfazer, o refazer e o salvar da barra são usados
+//! pela parede de frente (`barra_da_parede.rs`).
 
 use std::rc::Rc;
 
@@ -12,9 +14,8 @@ use super::Ctx;
 use super::abas::{self, CroquiSinais};
 use super::celular;
 use super::folha;
-use super::painel::{
-    Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, botoes_da_parede_nova,
-};
+use super::painel::{Painel, Quando};
+use super::tablet;
 use crate::croqui_tela::{self as ct, Ferramenta, OpcaoDeNivel, Tela};
 
 /// A frase do "Apagar" fora da parede (a faixa de opções do celular e o toque na folha).
@@ -34,101 +35,22 @@ pub(super) struct PecasDaBarra {
     pub(super) quando: StoredValue<Quando, LocalStorage>,
 }
 
-/// A barra do croqui: no celular, a barra de baixo (`celular::barra_do_celular`); no resto, a de sempre. Reage a
-/// `ctx.celular`, então girar o aparelho troca uma pela outra sem perder o que está na folha.
+/// A barra do croqui: no celular, a barra de baixo (`celular::barra_do_celular`); no tablet e no computador, a barra
+/// do lado e a do pé (`tablet::barra_do_tablet`). Reage a `ctx.celular`, então girar o aparelho troca uma pela outra
+/// sem perder o que está na folha.
 pub(super) fn barra_do_croqui(pecas: PecasDaBarra) -> impl IntoView {
     move || {
         if pecas.ctx.celular.get() {
             celular::barra_do_celular(pecas).into_any()
         } else {
-            barra_de_hoje(pecas).into_any()
+            tablet::barra_do_tablet(pecas).into_any()
         }
     }
 }
 
-/// A barra de sempre (tablet e computador), como estava antes do celular.
-fn barra_de_hoje(pecas: PecasDaBarra) -> impl IntoView {
-    let PecasDaBarra {
-        ctx,
-        id,
-        s,
-        rev,
-        tela,
-        ferramenta,
-        painel,
-        provisorio,
-        quando,
-    } = pecas;
-    view! {
-        <div class="croqui-barra">
-            {nivel_da_barra(pecas, false)}
-            {barra_de_ferramentas(
-                ferramenta,
-                escolher_ferramenta(painel, ferramenta),
-                false,
-            )}
-            {botao_desfazer(
-                ctx,
-                id,
-                rev,
-                Signal::derive(|| false),
-                StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))),
-            )}
-            {botao_refazer(ctx, id, rev)}
-            <button
-                class="botao secundario"
-                on:click=move |_| folha::ajustar(ctx, id, s, tela.get_untracked(), provisorio)
-            >
-                "Ajustar"
-            </button>
-            <button
-                class="botao secundario"
-                aria-pressed=move || if s.dedo.get() { "true" } else { "false" }
-                aria-label="Desenhar com o dedo"
-                title="Desenhar com o dedo"
-                on:click=move |_| {
-                    s.dedo.update(|ligado| *ligado = !*ligado);
-                    s.dedo_manual.set(true);
-                }
-            >
-                "Dedo"
-            </button>
-            {move || {
-                let quando = quando.get_value();
-                let (espessura, altura) = (s.espessura.get(), s.altura.get());
-                painel.with(|p| botoes_da_parede_nova(&quando, p.as_ref(), espessura, altura))
-            }}
-            {move || {
-                let quando = quando.get_value();
-                let aberto = painel.with(|p| matches!(p, Some(Painel::Ajuda)));
-                view! {
-                    <button
-                        type="button"
-                        class="botao secundario ajuda-botao"
-                        aria-pressed=if aberto { "true" } else { "false" }
-                        aria-label="Como desenhar"
-                        title="Como desenhar"
-                        on:click=move |_| quando(AcaoDoPainel::AbrirAjuda)
-                    >
-                        "?"
-                    </button>
-                }
-            }}
-            {botao_salvar(
-                ctx,
-                id,
-                rev,
-                StoredValue::new_local(Rc::new(move || {
-                    let _ = abas::salvar_id(ctx, id);
-                }) as Rc<dyn Fn()>),
-            )}
-        </div>
-    }
-}
-
-/// O seletor de nível, só com mais de um nível (ou com "Sem nível"). `no_desenho`: no celular ele flutua no canto de
-/// baixo à direita do desenho (CSS `.nivel-no-desenho`); na barra de sempre não tem o embrulho.
-pub(super) fn nivel_da_barra(pecas: PecasDaBarra, no_desenho: bool) -> impl IntoView {
+/// O seletor de nível, só com mais de um nível (ou com "Sem nível"). Ele flutua no canto de baixo à direita do
+/// desenho (CSS `.nivel-no-desenho`), no celular e no tablet.
+pub(super) fn nivel_da_barra(pecas: PecasDaBarra) -> impl IntoView {
     let PecasDaBarra {
         ctx,
         id,
@@ -145,11 +67,7 @@ pub(super) fn nivel_da_barra(pecas: PecasDaBarra, no_desenho: bool) -> impl Into
         let opcoes = abas::ler(ctx, id, |p, _| ct::opcoes_de_nivel(p)).unwrap_or_default();
         (opcoes.len() > 1).then(|| {
             let seletor = seletor_de_nivel(ctx, id, s, tela, opcoes, atual, painel, provisorio);
-            if no_desenho {
-                view! { <div class="nivel-no-desenho">{seletor}</div> }.into_any()
-            } else {
-                seletor
-            }
+            view! { <div class="nivel-no-desenho">{seletor}</div> }.into_any()
         })
     }
 }

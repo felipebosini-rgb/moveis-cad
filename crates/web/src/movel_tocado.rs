@@ -671,7 +671,7 @@ pub fn cotas_do_movel(
         .map(|&(campo, de, ate, _)| recuo_de(campo, de, ate))
         .fold(0.0_f64, f64::max);
     let sai_da_vista = ponto(0.0, y_horizontal).y
-        - ct::DESLOCAMENTO_DA_COTA_PX
+        - ct::DESLOCAMENTO_NA_PAREDE_PX
         - recuo_de_fora
         - ct::ALTURA_DO_VALOR_PX / 2.0
         < 0.0;
@@ -788,7 +788,7 @@ fn cota_pronta(
     // Altura e do piso são as verticais; as outras, horizontais.
     let vertical = matches!(campo, CampoDoMovel::Altura | CampoDoMovel::DoPiso);
     let valor = ct::texto_do_valor(valor_mm, false);
-    let g = ct::geometria_da_cota(linha.0, linha.1, normal);
+    let g = ct::geometria_da_cota_na_parede(linha.0, linha.1, normal);
     let (texto, angulo) = texto_da_cota(linha, &g, valor_mm, vertical, normal, recuo_px);
     CotaDoMovel {
         movel,

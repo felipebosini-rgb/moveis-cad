@@ -49,6 +49,7 @@ use crate::relogio::RelogioNavegador;
 use crate::resumo::Resumo;
 
 use abas::Faixa;
+use icones::{Icone, icone};
 
 /// O que a tela mostra agora.
 #[derive(Clone, Debug)]
@@ -1241,6 +1242,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 aria-selected=move || marca(aba.get() == Aba::Croqui)
                 on:click=move |_| abas::mudar_aba(ctx, id, Aba::Croqui)
             >
+                {icone(Icone::Croqui)}
                 "Croqui"
             </button>
             <button
@@ -1254,6 +1256,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                     }
                 }
             >
+                {icone(Icone::Planta)}
                 "Planta"
             </button>
             <button
@@ -1267,6 +1270,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                     }
                 }
             >
+                {icone(Icone::Tres)}
                 "3D"
             </button>
         </nav>

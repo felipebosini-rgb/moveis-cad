@@ -1,5 +1,5 @@
 //! O cabeçalho da tela. Fora do celular, ou sem projeto na frente, é a barra de sempre (o título, a faixa
-//! dos projetos abertos e o "Abrir…"). No celular, com um projeto na frente, é uma linha de 52 px: voltar,
+//! dos projetos abertos e o "Abrir…"). No celular, com um projeto na frente, é uma linha de 48 px: voltar,
 //! o nome do projeto (que abre a lista dos abertos), desfazer, refazer e Salvar. A lista é a faixa em
 //! coluna, com o "Abrir…" embaixo. O CSS do celular vale só com as classes `celular` e `com-projeto` no
 //! `<body>` (ver `celular.rs`).

@@ -808,7 +808,7 @@ pub(super) fn botoes_da_parede_nova(
     let quando_altura = Rc::clone(quando);
     // O nome em cima e o valor embaixo (CSS `.botao-medida`): a barra cabe numa linha no iPad deitado.
     let valor_da_altura = match altura {
-        Some(h) => ct::texto_do_valor(h, false),
+        Some(h) => format!("{} mm", ct::texto_do_valor(h, false)),
         None => "do nível".to_owned(),
     };
     view! {
@@ -820,7 +820,7 @@ pub(super) fn botoes_da_parede_nova(
             on:click=move |_| quando_espessura(Acao::AbrirEspessuraNova)
         >
             <span class="medida-nome">"Espessura"</span>
-            <span class="medida-valor">{ct::texto_do_valor(espessura, false)}</span>
+            <span class="medida-valor">{format!("{} mm", ct::texto_do_valor(espessura, false))}</span>
         </button>
         <button
             type="button"

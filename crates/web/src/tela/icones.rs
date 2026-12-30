@@ -3,7 +3,8 @@
 
 use leptos::prelude::*;
 
-/// Qual ícone. Todos têm uso: a barra e o painel "Mais" do celular (`celular.rs`) e o cabeçalho.
+/// Qual ícone. Todos têm uso: a barra, o painel "Mais" do celular (`celular.rs`), o cabeçalho e as abas
+/// do projeto (`tela.rs`, só aparecem no celular).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Icone {
     Voltar,
@@ -20,6 +21,9 @@ pub(super) enum Icone {
     Ponto,
     Movel,
     OutroLado,
+    Croqui,
+    Planta,
+    Tres,
 }
 
 impl Icone {
@@ -30,8 +34,8 @@ impl Icone {
             Icone::Seta => "M6 9l6 6 6-6",
             Icone::Desfazer => "M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H9",
             Icone::Refazer => "M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h5",
-            Icone::Parede => "M3 7h18v10H3zM3 12h18M9 7v5M15 12v5",
-            Icone::Porta => "M6 21V3h12v18M3 21h18M14 12v1",
+            Icone::Parede => "M3 6h18v12H3zM12 6v12",
+            Icone::Porta => "M9 3.5v17l7 1.5V2zM9 5H6v14h3M13.5 11.5v1.5",
             Icone::Janela => "M4 4h16v16H4zM12 4v16M4 12h16",
             Icone::Vao => "M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4",
             Icone::Apagar => "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
@@ -42,6 +46,9 @@ impl Icone {
             }
             Icone::Movel => "M4 3h16v18H4zM12 3v18M9.5 12h.01M14.5 12h.01",
             Icone::OutroLado => "M4 8h14l-4-4M20 16H6l4 4",
+            Icone::Croqui => "M4 20l1-4L16.5 4.5l3 3L8 19zM14.5 6.5l3 3",
+            Icone::Planta => "M4 4h16v16H4zM4 12h7M11 9v6M14 4v5M14 14h6",
+            Icone::Tres => "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
         }
     }
 }

@@ -987,6 +987,8 @@ await bloco('recuperação com aviso e toque', async (contexto, erros) => {
 // do "×" acha o próprio botão, as linhas em que os itens da faixa estão, e a rolagem da página.
 async function medidasDaBarra(pagina) {
   await abrirListaSeCelular(pagina);
+  // Renomear rola a página até o campo, embaixo da planta: a barra se mede com a página no alto.
+  await pagina.evaluate(() => window.scrollTo(0, 0));
   return pagina.evaluate(() => {
     const caixa = (el) => {
       if (!el) return null;
@@ -1004,7 +1006,7 @@ async function medidasDaBarra(pagina) {
     // Numa linha = todos os itens se cruzam na vertical (itens de alturas diferentes não têm o mesmo topo).
     const caixas = faixa ? [...faixa.children].map((el) => el.getBoundingClientRect()) : [];
     const numaLinha = caixas.length > 0 && Math.max(...caixas.map((b) => b.top)) < Math.min(...caixas.map((b) => b.bottom));
-    // Só no celular (cabeçalho de 52 px e lista em coluna): os botões do cabeçalho, cada item e cada "×" da lista.
+    // Só no celular (cabeçalho de 48 px e lista em coluna): os botões do cabeçalho, cada item e cada "×" da lista.
     const botoesDoCabecalho = [...document.querySelectorAll('header.barra button')]
       .map((el) => ({ el, b: el.getBoundingClientRect() }))
       .filter(({ b }) => b.width > 0 && b.height > 0)
@@ -1059,12 +1061,12 @@ function confereBarra(m, rotulo) {
   confere(m.rolagemHorizontal <= 0 && m.rolagemDaJanela === 0, `${rotulo}: a página não rola na horizontal (rolagem ${m.rolagemHorizontal}, janela ${m.rolagemDaJanela})`);
 }
 
-// No celular: os botões do cabeçalho com 44 x 44 ou mais e nenhum cobrindo outro; a altura do cabeçalho (52 px);
+// No celular: os botões do cabeçalho com 44 x 44 ou mais e nenhum cobrindo outro; a altura do cabeçalho (48 px);
 // um projeto por linha, sem um cobrir o outro; o "×" de todos os projetos inteiro na tela, com o toque no centro
 // achando o próprio botão; a lista sem rolagem lateral.
 function confereCelular(m, rotulo) {
   const alturaCab = m.cabecalho?.altura ?? 0;
-  confere(Math.abs(alturaCab - 52) <= 0.5, `${rotulo}: o cabeçalho tem 52 px (${arred(alturaCab)} px)`);
+  confere(Math.abs(alturaCab - 48) <= 0.5, `${rotulo}: o cabeçalho tem 48 px (${arred(alturaCab)} px)`);
   const botoes = m.botoesDoCabecalho;
   const pequenos = botoes.filter((b) => b.larg < 44 - 0.01 || b.alt < 44 - 0.01).map((b) => `${b.rotulo} ${arred(b.larg)} x ${arred(b.alt)}`);
   confere(botoes.length > 0 && pequenos.length === 0, `${rotulo}: os botões do cabeçalho têm 44 x 44 ou mais (${pequenos.length ? 'pequenos: ' + pequenos.join(', ') : botoes.length + ' botões'})`);
@@ -1105,7 +1107,7 @@ async function tocarFechar(pagina, base) {
 
 const NOME_LONGO = 'cozinha-com-ilha-e-despensa-de-granito-importado';
 
-// 14. Barra no celular: com 375, 393 e 430 px, o cabeçalho tem 52 px numa linha só (voltar, nome do projeto, desfazer,
+// 14. Barra no celular: com 375, 393 e 430 px, o cabeçalho tem 48 px numa linha só (voltar, nome do projeto, desfazer,
 //     refazer e Salvar). A lista dos abertos (aberta pelo nome) mostra um projeto por linha, com o "×" de cada um
 //     inteiro na tela e com o toque achando o botão. Um projeto; um nome longo (com reticências na lista e no nome do
 //     cabeçalho); três projetos com a troca para o último e a volta ao primeiro. Sem projeto aberto, a barra não ganha

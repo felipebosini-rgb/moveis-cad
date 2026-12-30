@@ -85,7 +85,7 @@ pub(super) fn acompanhar(ctx: Ctx) {
     });
 }
 
-/// A barra de baixo do croqui no celular: a faixa de opções (48 px) e, embaixo, as seis colunas (Parede, Porta,
+/// A barra de baixo do croqui no celular: a faixa de opções (46 px) e, embaixo, as seis colunas (Parede, Porta,
 /// Janela, Vão, Apagar e Mais). O seletor de nível flutua sobre o desenho.
 pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
     let PecasDaBarra {
@@ -117,7 +117,7 @@ pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
     }
 }
 
-/// A faixa de opções da ferramenta da vez (sempre 48 px, na página). Parede: os dois botões da parede nova. Porta,
+/// A faixa de opções da ferramenta da vez (em pé, sempre 46 px, na página). Parede: os dois botões da parede nova. Porta,
 /// Janela e Vão: o aviso de fora da parede. Apagar: a frase do apagar. Com o dedo desligado, o "Ligar" (na Parede,
 /// ao lado de Espessura e Altura; nas outras, no lugar da frase).
 fn opcoes_da_ferramenta(pecas: PecasDaBarra) -> AnyView {

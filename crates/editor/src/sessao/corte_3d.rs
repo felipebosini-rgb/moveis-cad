@@ -5,7 +5,8 @@
 use vista3d::PlanoDeCorte;
 use vista3d::matematica::{Caixa3, V3};
 
-use super::{Sessao, seta_da_alca};
+use super::Sessao;
+use super::seta_do_corte::base_da_alca;
 use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
 
 /// O que o painel do corte mostra, tirado da sessão. A posição e a faixa são contadas a partir do menor ponto da
@@ -108,6 +109,6 @@ impl Sessao {
         let e = self.corte.eixo();
         let c = self.corte.cota_na(caixa);
         let plano = PlanoDeCorte::novo(e, [e[0] * c, e[1] * c, e[2] * c])?;
-        Some(seta_da_alca(caixa, &plano).0)
+        Some(base_da_alca(caixa, &plano))
     }
 }

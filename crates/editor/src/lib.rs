@@ -78,6 +78,7 @@ pub mod referencia_planta;
 pub mod selecao;
 pub mod sessao;
 pub use sessao::{Balde, MaterialParaPintar};
+pub use sessao::{SetaDoCorte, SituacaoDaSeta};
 pub mod simplificacao_bloco;
 mod vaos_largos;
 pub mod virar_chapa;

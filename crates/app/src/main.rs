@@ -65,6 +65,8 @@ mod dados_projeto_ui;
 mod decoracao_ui;
 #[cfg(test)]
 mod dialogo_na_frente_teste;
+#[cfg(test)]
+mod dialogos_rolagem_teste;
 mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;

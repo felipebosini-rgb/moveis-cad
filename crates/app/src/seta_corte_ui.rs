@@ -91,6 +91,81 @@ pub fn pontas_logicas(seta: &SetaDoCorte, escala: f64) -> ((f64, f64), (f64, f64
     )
 }
 
+/// Comprimento e meia largura das pontas do arco (px lógicos), normais e com realce.
+const PONTA_DO_ARCO: f64 = 12.0;
+const MEIA_PONTA_DO_ARCO: f64 = 6.0;
+const PONTA_DO_ARCO_REALCE: f64 = 15.0;
+const MEIA_PONTA_DO_ARCO_REALCE: f64 = 7.5;
+
+/// Os pontos do arco (px físicos) em px lógicos.
+pub fn pontos_logicos(pontos: &[(f64, f64)], escala: f64) -> Vec<(f64, f64)> {
+    pontos
+        .iter()
+        .map(|p| (p.0 / escala, p.1 / escala))
+        .collect()
+}
+
+/// Os comandos SVG do arco de girar, em px lógicos: "M x y L x y ..." pelos pontos dados, sem Z. Menos de 2 pontos ou
+/// coordenada não finita devolve texto vazio.
+pub fn comandos_do_arco(pontos: &[(f64, f64)]) -> String {
+    if pontos.len() < 2 || !todos_finitos(pontos) {
+        return String::new();
+    }
+    let mut texto = format!("M {}", par(pontos[0]));
+    for ponto in &pontos[1..] {
+        texto.push_str(" L ");
+        texto.push_str(&par(*ponto));
+    }
+    texto
+}
+
+/// As duas pontas do arco em px lógicos: um triângulo fechado em cada extremidade, apontando para fora ao longo do
+/// último segmento (e do primeiro, ao contrário). Comprimento 12 e meia largura 6; com realce, 15 e 7,5. A ponta do
+/// triângulo fica `comprimento` além do extremo. Menos de 2 pontos, coordenada não finita ou dois pontos iguais nas
+/// pontas (sem direção) devolvem texto vazio.
+pub fn pontas_do_arco(pontos: &[(f64, f64)], realce: bool) -> String {
+    if pontos.len() < 2 || !todos_finitos(pontos) {
+        return String::new();
+    }
+    let (comprimento, meia) = if realce {
+        (PONTA_DO_ARCO_REALCE, MEIA_PONTA_DO_ARCO_REALCE)
+    } else {
+        (PONTA_DO_ARCO, MEIA_PONTA_DO_ARCO)
+    };
+    let n = pontos.len();
+    let fim = triangulo_na_ponta(pontos[n - 2], pontos[n - 1], comprimento, meia);
+    let inicio = triangulo_na_ponta(pontos[1], pontos[0], comprimento, meia);
+    match (fim, inicio) {
+        (Some(fim), Some(inicio)) => format!("{fim} {inicio}"),
+        _ => String::new(),
+    }
+}
+
+/// O triângulo fechado na ponta `ponta`, vindo de `antes` (o ponto vizinho): a base em volta de `ponta`, com meia
+/// largura `meia`, e a ponta `comprimento` além dela, no sentido de `antes` para `ponta`. `None` sem direção.
+fn triangulo_na_ponta(
+    antes: (f64, f64),
+    ponta: (f64, f64),
+    comprimento: f64,
+    meia: f64,
+) -> Option<String> {
+    let (dx, dy) = (ponta.0 - antes.0, ponta.1 - antes.1);
+    let tamanho = dx.hypot(dy);
+    let (ux, uy) = (dx / tamanho, dy / tamanho);
+    if !(ux.is_finite() && uy.is_finite()) {
+        return None;
+    }
+    let (nx, ny) = (-uy, ux);
+    let b1 = (ponta.0 + nx * meia, ponta.1 + ny * meia);
+    let b2 = (ponta.0 - nx * meia, ponta.1 - ny * meia);
+    let t = (ponta.0 + ux * comprimento, ponta.1 + uy * comprimento);
+    Some(format!("M {} L {} L {} Z", par(b1), par(t), par(b2)))
+}
+
+fn todos_finitos(pontos: &[(f64, f64)]) -> bool {
+    pontos.iter().all(|p| p.0.is_finite() && p.1.is_finite())
+}
+
 /// Um número na tela: uma casa decimal, sem "-0".
 fn numero(v: f64) -> String {
     let decimo = (v * 10.0).round() / 10.0;
@@ -105,10 +180,21 @@ fn par(ponto: (f64, f64)) -> String {
     format!("{} {}", numero(ponto.0), numero(ponto.1))
 }
 
-/// A frase de ajuda da seta. Pega: a dica de arrastar; não pega: o motivo; sem seta: a barra, se a barra estiver na
-/// tela, ou nada.
-pub fn ajuda_da_seta(situacao: Option<SituacaoDaSeta>, tem_barra: bool) -> &'static str {
+/// A frase de ajuda da seta. Girando o arco: a dica do Ctrl. Pega: a dica de arrastar (com o arco, a dica de girar
+/// também); não pega: o motivo; sem seta: a barra, se a barra estiver na tela, ou nada.
+pub fn ajuda_da_seta(
+    situacao: Option<SituacaoDaSeta>,
+    tem_barra: bool,
+    arco_pega: bool,
+    arrastando_arco: bool,
+) -> &'static str {
+    if arrastando_arco {
+        return "Segure Ctrl para girar de 1 em 1 grau.";
+    }
     match situacao {
+        Some(SituacaoDaSeta::Livre) if arco_pega => {
+            "Arraste a seta laranja para mover o corte e o arco para girar."
+        }
         Some(SituacaoDaSeta::Livre) => "Arraste a seta laranja para mover o corte.",
         Some(SituacaoDaSeta::EixoParaOOlho) => {
             "Gire a vista para arrastar o corte, ou use a barra."
@@ -134,22 +220,51 @@ fn juntar(frase: &str, base: &str) -> String {
 pub fn espelhar(app: &Janela, sessao: &mut Sessao, cursor: (f64, f64), sem_botao: bool) {
     let escala = sessao.escala();
     let seta = sessao.seta_do_corte();
+    let arco = sessao.arco_do_corte();
+    let arrastando_arco = sessao.arrastando_arco_corte();
     let (visivel, comandos, pega, realce) = match seta {
         Some(seta) => {
             let (menos, mais) = pontas_logicas(&seta, escala);
-            let realce = sessao.arrastando_alca_corte()
+            // Arrastando o arco, a seta não realça: o realce é de quem está em curso.
+            let realce = (sessao.arrastando_alca_corte() && !arrastando_arco)
                 || (sem_botao && sessao.sobre_a_seta_do_corte(cursor));
             let pega = seta.situacao == SituacaoDaSeta::Livre;
             (true, comandos_da_seta(menos, mais, realce), pega, realce)
         }
         None => (false, String::new(), false, false),
     };
+    let arco_pega = arco.as_ref().is_some_and(|a| a.pega);
+    let arco_visivel = arco.is_some();
+    let (arco_comandos, arco_pontas, arco_realce) = match &arco {
+        Some(a) => {
+            let pontos = pontos_logicos(&a.pontos, escala);
+            let realce = arrastando_arco || (sem_botao && sessao.sobre_o_arco_do_corte(cursor));
+            (
+                comandos_do_arco(&pontos),
+                pontas_do_arco(&pontos, realce),
+                realce,
+            )
+        }
+        None => (String::new(), String::new(), false),
+    };
+    // O giro durante o arrasto do arco, na posição do ponteiro (px lógicos). Fora dele, nada.
+    let (arco_angulo, angulo_x, angulo_y) = if arrastando_arco {
+        let giro = crate::corte_3d::formatar_angulo(sessao.corte_ajustavel().giro());
+        (format!("{giro}°"), cursor.0 / escala, cursor.1 / escala)
+    } else {
+        (String::new(), 0.0, 0.0)
+    };
     let realista = crate::indice_do_modo(sessao.modo_vista()) == 7;
     let editando = sessao.edicao_do_movel().is_some();
     let deitado = sessao.corte_ajustavel().direcao() == DirecaoDoCorte::Deitado;
     let base = crate::corte_3d::ajuda(realista, editando, deitado);
     let tem_barra = sessao.corte_ajustavel().ligado() && sessao.painel_do_corte().faixa.is_some();
-    let frase = ajuda_da_seta(seta.map(|seta| seta.situacao), tem_barra);
+    let frase = ajuda_da_seta(
+        seta.map(|seta| seta.situacao),
+        tem_barra,
+        arco_pega,
+        arrastando_arco,
+    );
     let ajuda = if realista {
         String::new()
     } else {
@@ -160,6 +275,14 @@ pub fn espelhar(app: &Janela, sessao: &mut Sessao, cursor: (f64, f64), sem_botao
     ui.set_seta_comandos(comandos.into());
     ui.set_seta_pega(pega);
     ui.set_seta_realce(realce);
+    ui.set_arco_visivel(arco_visivel);
+    ui.set_arco_comandos(arco_comandos.into());
+    ui.set_arco_pontas(arco_pontas.into());
+    ui.set_arco_pega(arco_pega);
+    ui.set_arco_realce(arco_realce);
+    ui.set_arco_angulo(arco_angulo.into());
+    ui.set_arco_angulo_x(angulo_x as f32);
+    ui.set_arco_angulo_y(angulo_y as f32);
     ui.set_ajuda(ajuda.into());
 }
 
@@ -231,19 +354,74 @@ mod testes {
     #[test]
     fn ajuda_da_seta_tem_os_cinco_casos() {
         assert_eq!(
-            ajuda_da_seta(Some(SituacaoDaSeta::Livre), false),
+            ajuda_da_seta(Some(SituacaoDaSeta::Livre), false, false, false),
             "Arraste a seta laranja para mover o corte."
         );
         assert_eq!(
-            ajuda_da_seta(Some(SituacaoDaSeta::EixoParaOOlho), true),
+            ajuda_da_seta(Some(SituacaoDaSeta::EixoParaOOlho), true, false, false),
             "Gire a vista para arrastar o corte, ou use a barra."
         );
         assert_eq!(
-            ajuda_da_seta(Some(SituacaoDaSeta::OutraFerramenta), false),
+            ajuda_da_seta(Some(SituacaoDaSeta::OutraFerramenta), false, false, false),
             "Escolha Selecionar para arrastar o corte."
         );
-        assert_eq!(ajuda_da_seta(None, true), "Use a barra para mover o corte.");
-        assert_eq!(ajuda_da_seta(None, false), "");
+        assert_eq!(
+            ajuda_da_seta(None, true, false, false),
+            "Use a barra para mover o corte."
+        );
+        assert_eq!(ajuda_da_seta(None, false, false, false), "");
+    }
+
+    #[test]
+    fn ajuda_do_arco_pega_e_girando() {
+        // Seta livre com o arco pegando: a frase junta a seta e o arco.
+        assert_eq!(
+            ajuda_da_seta(Some(SituacaoDaSeta::Livre), false, true, false),
+            "Arraste a seta laranja para mover o corte e o arco para girar."
+        );
+        // Durante o arrasto do arco, a dica do Ctrl (com ou sem a barra).
+        assert_eq!(
+            ajuda_da_seta(Some(SituacaoDaSeta::Livre), true, true, true),
+            "Segure Ctrl para girar de 1 em 1 grau."
+        );
+    }
+
+    #[test]
+    fn comandos_do_arco_em_l_sem_z() {
+        assert_eq!(
+            comandos_do_arco(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]),
+            "M 0.0 0.0 L 10.0 0.0 L 10.0 10.0"
+        );
+    }
+
+    #[test]
+    fn pontas_do_arco_apontam_para_fora() {
+        // Reta de (0,0) a (20,0): o fim aponta para +x, o começo para −x. Base de meia largura 6 no fim.
+        let reta = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)];
+        assert_eq!(
+            pontas_do_arco(&reta, false),
+            "M 20.0 6.0 L 32.0 0.0 L 20.0 -6.0 Z M 0.0 -6.0 L -12.0 0.0 L 0.0 6.0 Z"
+        );
+        // Com realce: comprimento 15 e meia largura 7,5.
+        assert_eq!(
+            pontas_do_arco(&reta, true),
+            "M 20.0 7.5 L 35.0 0.0 L 20.0 -7.5 Z M 0.0 -7.5 L -15.0 0.0 L 0.0 7.5 Z"
+        );
+    }
+
+    #[test]
+    fn arco_vazio_nao_finito_ou_sem_direcao_devolve_texto_vazio() {
+        assert_eq!(comandos_do_arco(&[]), "");
+        assert_eq!(comandos_do_arco(&[(1.0, 1.0)]), "");
+        assert_eq!(comandos_do_arco(&[(f64::NAN, 0.0), (1.0, 1.0)]), "");
+        assert_eq!(pontas_do_arco(&[], false), "");
+        assert_eq!(pontas_do_arco(&[(1.0, 1.0)], true), "");
+        assert_eq!(
+            pontas_do_arco(&[(0.0, 0.0), (f64::INFINITY, 0.0)], false),
+            ""
+        );
+        // Dois pontos iguais nas pontas: não há direção para a ponta.
+        assert_eq!(pontas_do_arco(&[(5.0, 5.0), (5.0, 5.0)], false), "");
     }
 
     #[test]

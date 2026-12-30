@@ -180,6 +180,7 @@ impl Sessao {
         self.arrasto_do_corte = None;
         self.corte = arrasto.corte;
         self.contorno_do_corte.zerar_leve();
+        self.contorno_do_corte.soltar_a_barra();
         true
     }
 

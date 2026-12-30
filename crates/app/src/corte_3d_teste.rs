@@ -568,6 +568,58 @@ fn seta_invisivel_nao_desenha_nem_laranja_nem_cinza() {
     assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, CINZA));
 }
 
+/// Põe o arco de teste na vista: um traço horizontal de (100, 200) a (300, 200), com as pontas, visível, pega ou não.
+fn arco_de_teste(app: &Janela, pega: bool) {
+    let g = app.global::<Corte3dUi>();
+    let pontos = [(100.0, 200.0), (200.0, 200.0), (300.0, 200.0)];
+    g.set_arco_comandos(crate::seta_corte_ui::comandos_do_arco(&pontos).into());
+    g.set_arco_pontas(crate::seta_corte_ui::pontas_do_arco(&pontos, false).into());
+    g.set_arco_visivel(true);
+    g.set_arco_pega(pega);
+    assentar(app);
+}
+
+/// Há um pixel da cor numa área de 3 × 3 px em volta do ponto (`x`, `y`, px lógicos da vista).
+fn tem_cor_na_vista(app: &Janela, x: i32, y: i32, cor: (u8, u8, u8)) -> bool {
+    let (ox, oy) = ORIGEM_DA_VISTA;
+    let x = (ox as i32 + x) as u32;
+    let y = (oy as i32 + y) as u32;
+    regiao(app, x - 1, x + 2, y - 1, y + 2).contains(&cor)
+}
+
+#[test]
+fn arco_pega_e_laranja_no_traco_e_cinza_sem_pega() {
+    let (app, _) = tela();
+    arco_de_teste(&app, true);
+    assert!(tem_cor_na_vista(&app, 200, 200, LARANJA), "no traço");
+    assert!(tem_cor_na_vista(&app, 305, 200, LARANJA), "na ponta");
+    // A 20 px do traço não há cor de arco: prova que o viewbox não estica o desenho.
+    assert!(!tem_cor_na_vista(&app, 200, 180, LARANJA));
+    assert!(!tem_cor_na_vista(&app, 200, 180, CINZA));
+    arco_de_teste(&app, false);
+    assert!(tem_cor_na_vista(&app, 200, 200, CINZA), "sem pega: cinza");
+    assert!(!tem_cor_na_vista(&app, 200, 200, LARANJA));
+}
+
+#[test]
+fn rotulo_do_giro_aparece_so_com_texto() {
+    let (app, _) = tela();
+    arco_de_teste(&app, true);
+    let g = app.global::<Corte3dUi>();
+    g.set_arco_angulo_x(200.0);
+    g.set_arco_angulo_y(200.0);
+    // O rótulo fica a 16 px à direita e 28 px acima do ponteiro, na faixa 216..290 e 174..190 da vista.
+    let (ox, oy) = ORIGEM_DA_VISTA;
+    let area = |app: &Janela| regiao(app, ox + 216, ox + 290, oy + 174, oy + 190);
+    g.set_arco_angulo("".into());
+    assentar(&app);
+    let sem_texto = area(&app);
+    g.set_arco_angulo("30°".into());
+    assentar(&app);
+    let com_texto = area(&app);
+    assert_ne!(sem_texto, com_texto, "o rótulo devia aparecer com texto");
+}
+
 #[test]
 fn clique_na_haste_desenhada_chega_a_on_ponteiro() {
     let (app, _) = tela();

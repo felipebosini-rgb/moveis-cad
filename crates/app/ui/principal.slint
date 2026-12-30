@@ -2196,6 +2196,31 @@ export component Janela inherits Window {
                     }
 
 
+                    if Corte3dUi.arco-visivel : Path {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: self.width / 1px;
+                        viewbox-height: self.height / 1px;
+                        commands: Corte3dUi.arco-comandos;
+                        stroke: Corte3dUi.arco-pega ? #ff8a00 : #8a8a8a;
+                        stroke-width: Corte3dUi.arco-realce ? 5px : 3px;
+                    }
+                    if Corte3dUi.arco-visivel : Path {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: self.width / 1px;
+                        viewbox-height: self.height / 1px;
+                        commands: Corte3dUi.arco-pontas;
+                        fill: Corte3dUi.arco-pega ? #ff8a00 : #8a8a8a;
+                    }
                     if Corte3dUi.seta-visivel : Path {
                         x: 0px;
                         y: 0px;
@@ -2209,6 +2234,11 @@ export component Janela inherits Window {
                         fill: Corte3dUi.seta-pega ? #ff8a00 : #8a8a8a;
                         stroke: #ffffff;
                         stroke-width: 1px;
+                    }
+                    if Corte3dUi.arco-angulo != "" : RotuloSobreAVista {
+                        x: Corte3dUi.arco-angulo-x + 16px;
+                        y: Corte3dUi.arco-angulo-y - 28px;
+                        texto: Corte3dUi.arco-angulo;
                     }
                     if root.livre-marca-visivel : Rectangle {
                         x: root.livre-marca-x;
@@ -2258,7 +2288,7 @@ export component Janela inherits Window {
                             }
                         }
                         toque := TouchArea {
-                            mouse-cursor: Corte3dUi.seta-realce ? MouseCursor.move
+                            mouse-cursor: Corte3dUi.seta-realce || Corte3dUi.arco-realce ? MouseCursor.move
                                 : root.ferramenta-id == "fita" ? MouseCursor.crosshair
                                 : root.ferramenta-id == "orbitar" ? MouseCursor.grab
                                 : root.ferramenta-id == "panoramica" ? MouseCursor.move

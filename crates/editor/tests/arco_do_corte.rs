@@ -615,6 +615,25 @@ fn arrastar_alca_com_ctrl_gira_o_arco_de_1_em_1() {
     s.soltar_alca_do_corte();
 }
 
+/// O Esc com o arco solta a barra, como o Esc com a seta: sem arrasto e sem barra, o ponteiro parado não completa o
+/// contorno.
+#[test]
+fn cancelar_pelo_arco_solta_a_barra() {
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    let c = centro(&s);
+    let meio = arco(&mut s).pontos[10];
+    let r = raio_do_arco(&mut s, c, 0.0, meio);
+    s.mover_corte_pela_barra(true);
+    assert!(s.pegar_alca_do_corte(meio));
+    let p = projeta(&mut s, c, r, 30.0).expect("projeta");
+    assert!(s.arrastar_alca_do_corte(p, false));
+    assert!(s.cancelar_alca_do_corte());
+    assert!(
+        !s.completar_se_parou(),
+        "a barra ficou apertada depois do Esc com o arco"
+    );
+}
+
 /// Cena de `n` blocos iguais no mesmo lugar, cada um de `triangulos` triângulos (como em `contorno_do_corte.rs`).
 fn sessao_com_blocos(n: usize, triangulos: usize) -> Sessao {
     let mut projeto = projeto_de_exemplo();

@@ -14,8 +14,9 @@ use crate::gesto::Ponto;
 
 /// Zoom mínimo: a vista mostra o dobro do que cabe no "Ajustar".
 pub const ZOOM_MINIMO: f64 = 0.5;
-/// Zoom máximo: 16 vezes o "Ajustar", o bastante para conferir uma cota ou um encontro de perto.
-pub const ZOOM_MAXIMO: f64 = 16.0;
+/// Zoom máximo: 1000 vezes o "Ajustar". Antes era 16, e o zoom parava de perto. Como no SketchUp,
+/// que não tem teto de zoom, dá para chegar a uma cota ou a um encontro de perto.
+pub const ZOOM_MAXIMO: f64 = 1000.0;
 /// Radianos por pixel de arrasto de um dedo (um arrasto de ~600 px dá uma volta quase inteira).
 const RADIANOS_POR_PIXEL: f64 = 0.008;
 /// Elevação mínima (4 graus): a câmera fica acima do piso, nunca rasante.
@@ -327,7 +328,7 @@ mod testes {
         assert!(perto(baixo.zoom, ZOOM_MINIMO));
         assert!(perto(baixo.elevacao, ELEVACAO_MINIMA));
         let alto = Orbita {
-            zoom: 500.0,
+            zoom: 5000.0,
             elevacao: 9.0,
             deslocamento: [50_000.0, -50_000.0],
             ..Orbita::INICIAL
@@ -350,7 +351,7 @@ mod testes {
     }
 
     #[test]
-    fn no_zoom_16_centra_qualquer_canto_da_caixa() {
+    fn no_zoom_maximo_centra_qualquer_canto_da_caixa() {
         // Caixa de 5000 x 3600 mm (o cômodo de 3,6 x 3,0 m com paredes de 2,7 m, com folga): o
         // deslocamento que põe um canto no centro da tela é o próprio canto, em milímetros.
         let (meia_u, meia_v) = (2500.0, 1800.0);

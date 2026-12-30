@@ -3,7 +3,7 @@
 //! Nada disso é gravado no projeto nem na configuração.
 
 use vista3d::PlanoDeCorte;
-use vista3d::matematica::{Caixa3, V3};
+use vista3d::matematica::V3;
 
 use super::{Sessao, seta_da_alca};
 use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
@@ -32,13 +32,16 @@ impl Sessao {
         &self.corte
     }
 
-    /// Cota (mm) do plano horizontal de corte, a que vale quando ele é ligado.
+    /// Cota (mm) do Deitado, o horizontal de corte. Fica guardada mesmo com o corte desligado ou com outra direção
+    /// ativa. Enquanto a cota do Deitado não foi escolhida, vale 1500.
     pub fn altura_corte_3d(&self) -> f64 {
         self.corte.altura()
     }
 
-    /// Liga ou desliga o corte na direção atual, com a cota guardada.
+    /// Liga ou desliga o corte na direção atual, com a cota guardada. Ligar com a caixa da cena. Desligar ou ligar
+    /// solta o arrasto da alça em curso.
     pub fn alternar_corte_3d(&mut self) {
+        self.arrasto_alca_corte = None;
         if self.corte.ligado() {
             self.corte.desligar();
         } else {
@@ -53,13 +56,16 @@ impl Sessao {
         self.corte.definir_altura(mm)
     }
 
-    /// Troca o lado que fica do plano de corte (o que estava retirado volta, e o que ficava some).
+    /// Troca o lado que fica do plano de corte (o que estava retirado volta, e o que ficava some). Solta o arrasto da
+    /// alça em curso.
     pub fn inverter_corte_3d(&mut self) {
+        self.arrasto_alca_corte = None;
         self.corte.alternar_lado();
     }
 
-    /// Troca a direção do corte. Com o corte desligado, guarda a escolha e não liga.
+    /// Troca a direção do corte. Com o corte desligado, guarda a escolha e não liga. Solta o arrasto da alça em curso.
     pub fn escolher_direcao_do_corte(&mut self, direcao: DirecaoDoCorte) {
+        self.arrasto_alca_corte = None;
         let caixa = self.cena().caixa();
         self.corte.escolher_direcao(direcao, &caixa);
     }
@@ -71,7 +77,7 @@ impl Sessao {
     }
 
     /// Põe o ângulo do Inclinado e gira o plano em volta do ponto dele mais perto do centro da cena. Só vale com o
-    /// Inclinado ativo.
+    /// Inclinado ativo. No primeiro giro, a âncora é esse ponto; nos seguintes, a regra usa a guardada.
     pub fn definir_angulo_do_corte(&mut self, inclinacao: f64, giro: f64) -> bool {
         let Some(ancora) = self.ancora_do_corte() else {
             return false;
@@ -79,7 +85,7 @@ impl Sessao {
         self.corte.definir_angulo(inclinacao, giro, ancora)
     }
 
-    /// O que o painel do corte mostra agora.
+    /// O que o painel do corte mostra agora. Antes de ligar, a posição e a faixa são as que valerão ao ligar.
     pub fn painel_do_corte(&mut self) -> PainelDoCorte {
         let caixa = self.cena().caixa();
         let corte = &self.corte;
@@ -97,10 +103,10 @@ impl Sessao {
     /// O ponto do plano guardado (mesmo com o corte desligado) mais perto do centro da caixa da cena: a âncora do giro.
     /// Com a caixa vazia, é o ponto do próprio plano. `None` só se a normal não for válida.
     fn ancora_do_corte(&mut self) -> Option<V3> {
+        let caixa = self.cena().caixa();
         let e = self.corte.eixo();
-        let c = self.corte.cota();
+        let c = self.corte.cota_na(&caixa);
         let plano = PlanoDeCorte::novo(e, [e[0] * c, e[1] * c, e[2] * c])?;
-        let caixa: Caixa3 = self.cena().caixa();
         if caixa.e_vazia() {
             return Some(plano.ponto());
         }

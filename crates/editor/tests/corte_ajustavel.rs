@@ -1,9 +1,9 @@
 //! O corte 3D ajustável na sessão: ligar, trocar a direção sem perder a posição de cada uma, o painel e a alça.
-//! A regra pura (eixos, cotas, faixa) fica nos testes do próprio `corte_ajustavel.rs`.
+//! A regra pura (eixos, cotas, faixa, âncora do giro) fica nos testes do próprio `corte_ajustavel.rs`.
 
 use editor::exemplo::projeto_de_exemplo;
 use editor::{DirecaoDoCorte, Sessao};
-use modelo::Projeto;
+use modelo::{PortasDaGeladeira, Projeto, TipoParametrico};
 use vista3d::ReferenciaObjeto;
 
 fn sessao() -> Sessao {
@@ -15,6 +15,48 @@ fn uma_chapa(s: &mut Sessao) {
     let cena = s.cena();
     let o = cena.objetos.first().expect("há chapas no exemplo");
     assert!(matches!(o.referencia, ReferenciaObjeto::Chapa { .. }));
+}
+
+/// Um objeto de cena sem catálogo: a geladeira duplex da receita padrão.
+fn geladeira() -> modelo::ObjetoParametrico {
+    objetos::padrao(&TipoParametrico::Geladeira {
+        portas: PortasDaGeladeira::Duplex,
+    })
+}
+
+/// Arrasta a alça `(dx, dy)` px a partir de onde ela está agora e devolve quanto ela andou na tela, `(dx, dy)`.
+fn arrasta_alca(s: &mut Sessao, dx: f64, dy: f64) -> (f64, f64) {
+    let (x, y) = s.alca_do_corte_px().expect("a alça aparece na tela");
+    assert!(
+        s.iniciar_arrasto_alca_corte((x, y)),
+        "a alça não pegou em ({x}, {y})"
+    );
+    assert!(s.atualizar_arrasto_alca_corte((x + dx, y + dy)));
+    s.encerrar_arrasto_alca_corte();
+    let (x2, y2) = s.alca_do_corte_px().expect("a alça continua na tela");
+    (x2 - x, y2 - y)
+}
+
+/// A alça tem de andar para o mesmo lado do ponteiro. Em Deitado, +60 px em y desce a alça na tela: delta y > 0. Em
+/// DeLado, a seta não tem direção fixa na tela (vista Iso): sonda-se +60 px em y, e depois arrasta-se o mesmo
+/// comprimento ao longo do andamento da alça; o produto escalar do andamento com o ponteiro tem de ser positivo.
+fn exige_mesmo_sentido(s: &mut Sessao, deitado: bool, rotulo: &str) {
+    let (bx, by) = arrasta_alca(s, 0.0, 60.0);
+    if deitado {
+        assert!(
+            by > 0.0,
+            "{rotulo}: a alça foi para y = {by} com o ponteiro em +60 px em y"
+        );
+        return;
+    }
+    let n = (bx * bx + by * by).sqrt();
+    assert!(n > 1e-6, "{rotulo}: a sonda não moveu a alça");
+    let (dx, dy) = (bx / n * 60.0, by / n * 60.0);
+    let (ex, ey) = arrasta_alca(s, dx, dy);
+    assert!(
+        ex * dx + ey * dy > 0.0,
+        "{rotulo}: a alça andou ({ex}, {ey}) com o ponteiro em ({dx}, {dy})"
+    );
 }
 
 #[test]
@@ -80,40 +122,79 @@ fn angulo_so_vale_com_o_inclinado_ativo() {
 }
 
 #[test]
-fn arrasto_da_alca_em_delado_segue_a_seta_com_e_sem_inverter() {
+fn arrasto_da_alca_anda_no_sentido_do_ponteiro_em_deitado_e_delado_com_e_sem_inverter() {
     let mut s = sessao();
     uma_chapa(&mut s);
     s.enquadrar_tudo();
     s.alternar_corte_3d();
-    s.escolher_direcao_do_corte(DirecaoDoCorte::DeLado);
-    let (ax, ay) = s.alca_do_corte_px().expect("a alça aparece na tela");
-
-    // Sem inverter: o arrasto move o plano ao longo da normal.
-    let p0 = s.corte_3d().unwrap().ponto();
-    assert!(s.iniciar_arrasto_alca_corte((ax, ay)));
-    assert!(s.atualizar_arrasto_alca_corte((ax, ay + 60.0)));
-    s.encerrar_arrasto_alca_corte();
-    let p1 = s.corte_3d().unwrap().ponto();
-    let andou_normal: [f64; 3] = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-
-    // Invertido: a seta aponta para o outro lado, e o mesmo arrasto leva o plano para o mesmo sentido.
+    exige_mesmo_sentido(&mut s, true, "Deitado normal");
     s.inverter_corte_3d();
-    let (bx, by) = s.alca_do_corte_px().expect("a alça continua na tela");
-    assert!(s.iniciar_arrasto_alca_corte((bx, by)));
-    assert!(s.atualizar_arrasto_alca_corte((bx, by + 60.0)));
-    s.encerrar_arrasto_alca_corte();
-    let p2 = s.corte_3d().unwrap().ponto();
-    let andou_invertido: [f64; 3] = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+    exige_mesmo_sentido(&mut s, true, "Deitado invertido");
+    s.escolher_direcao_do_corte(DirecaoDoCorte::DeLado);
+    exige_mesmo_sentido(&mut s, false, "DeLado invertido");
+    s.inverter_corte_3d();
+    exige_mesmo_sentido(&mut s, false, "DeLado normal");
+}
 
-    let mesmo_sentido: f64 = andou_normal
-        .iter()
-        .zip(andou_invertido)
-        .map(|(a, b)| a * b)
-        .sum();
+#[test]
+fn inverter_escolher_e_alternar_soltam_o_arrasto_em_curso() {
+    let mut s = sessao();
+    uma_chapa(&mut s);
+    s.enquadrar_tudo();
+    s.alternar_corte_3d();
+    let pegar = |s: &mut Sessao| {
+        let (x, y) = s.alca_do_corte_px().expect("a alça aparece na tela");
+        assert!(s.iniciar_arrasto_alca_corte((x, y)));
+        assert!(s.arrastando_alca_corte());
+    };
+    pegar(&mut s);
+    s.inverter_corte_3d();
+    assert!(!s.arrastando_alca_corte());
+    pegar(&mut s);
+    s.escolher_direcao_do_corte(DirecaoDoCorte::DeLado);
+    assert!(!s.arrastando_alca_corte());
+    pegar(&mut s);
+    s.alternar_corte_3d();
+    assert!(!s.arrastando_alca_corte());
+}
+
+#[test]
+fn ligado_numa_cena_vazia_a_cota_nasce_com_a_primeira_caixa() {
+    let mut s = Sessao::nova();
+    assert!(s.cena().caixa().e_vazia());
+    s.escolher_direcao_do_corte(DirecaoDoCorte::DeLado);
+    s.alternar_corte_3d();
+    s.inserir_objeto_parametrico(geladeira(), None)
+        .expect("insere o objeto");
+    let caixa = s.cena().caixa();
+    assert!(!caixa.e_vazia());
+    let plano = s.corte_3d().expect("ligado");
+    // DeLado: o plano passa pelo meio da caixa da cena.
+    assert!(plano.distancia(caixa.centro()).abs() < 1e-6);
+}
+
+#[test]
+fn painel_antes_de_ligar_e_igual_ao_de_depois_numa_cena_de_900() {
+    let mut s = Sessao::nova();
+    let mut receita = geladeira();
+    receita.medida_mm = [600.0, 600.0, 900.0];
+    s.inserir_objeto_parametrico(receita, None)
+        .expect("insere o objeto de 900 mm");
+    let caixa = s.cena().caixa();
     assert!(
-        mesmo_sentido > 0.0,
-        "o plano andou para lados opostos: {andou_normal:?} e {andou_invertido:?}"
+        (caixa.max[2] - caixa.min[2] - 900.0).abs() < 1e-3,
+        "altura {} com min {:?} max {:?}",
+        caixa.max[2] - caixa.min[2],
+        caixa.min,
+        caixa.max
     );
+    let antes = s.painel_do_corte();
+    s.alternar_corte_3d();
+    let depois = s.painel_do_corte();
+    assert_eq!(antes.posicao, depois.posicao);
+    assert_eq!(antes.faixa, depois.faixa);
+    assert!(caixa.min[2].abs() < 1e-3, "a caixa parte do piso");
+    assert!((depois.posicao - 450.0).abs() < 1e-3, "{}", depois.posicao);
 }
 
 #[test]

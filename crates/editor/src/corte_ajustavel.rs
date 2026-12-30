@@ -51,6 +51,9 @@ pub struct CorteAjustavel {
     invertido: bool,
     /// A cota (mm, absoluta ao longo do eixo) de cada direção; `None` até ela ser escolhida.
     cotas: [Option<f64>; 4],
+    /// O ponto (mm, cena) em volta do qual o Inclinado gira. Guardado no primeiro giro e usado nos seguintes, até a
+    /// posição, a cota ou a direção mudarem. Recalcular a âncora a cada giro empurraria o plano para o centro da cena.
+    ancora_do_giro: Option<V3>,
 }
 
 impl Default for CorteAjustavel {
@@ -63,6 +66,7 @@ impl Default for CorteAjustavel {
             inclinado_usado: false,
             invertido: false,
             cotas: [None; 4],
+            ancora_do_giro: None,
         }
     }
 }
@@ -149,6 +153,13 @@ impl CorteAjustavel {
         self.cotas[self.direcao.indice()].unwrap_or_else(|| cota_sem_caixa(self.direcao))
     }
 
+    /// A cota da direção atual com a caixa dada: a guardada ou, se ainda não há, a que valerá ao ligar (ver
+    /// `cota_inicial`). É a que o painel mostra antes de ligar.
+    pub fn cota_na(&self, caixa: &Caixa3) -> f64 {
+        self.cotas[self.direcao.indice()]
+            .unwrap_or_else(|| cota_inicial(self.direcao, self.eixo(), caixa))
+    }
+
     /// A cota do Deitado (a altura do corte horizontal), 1500 enquanto não foi escolhida.
     pub fn altura(&self) -> f64 {
         self.cotas[DirecaoDoCorte::Deitado.indice()].unwrap_or(ALTURA_CORTE_3D_PADRAO)
@@ -191,6 +202,7 @@ impl CorteAjustavel {
         if direcao == self.direcao {
             return;
         }
+        self.ancora_do_giro = None;
         if direcao == DirecaoDoCorte::Inclinado && !self.inclinado_usado {
             self.inclinacao = INCLINACAO_INICIAL;
             self.giro = if self.direcao == DirecaoDoCorte::DeLado {
@@ -204,10 +216,11 @@ impl CorteAjustavel {
         self.garantir_cota(caixa);
     }
 
-    /// Põe a cota inicial na direção atual se ela ainda não tem uma.
-    fn garantir_cota(&mut self, caixa: &Caixa3) {
+    /// Põe a cota inicial na direção atual se ela ainda não tem uma. Com a caixa vazia não grava nada: a cota fica
+    /// sem valor (`cota()` devolve a reserva) até a cena ganhar uma caixa de verdade.
+    pub(crate) fn garantir_cota(&mut self, caixa: &Caixa3) {
         let i = self.direcao.indice();
-        if self.cotas[i].is_none() {
+        if !caixa.e_vazia() && self.cotas[i].is_none() {
             self.cotas[i] = Some(cota_inicial(self.direcao, self.eixo(), caixa));
         }
     }
@@ -218,6 +231,7 @@ impl CorteAjustavel {
             return false;
         }
         self.cotas[self.direcao.indice()] = Some(cota);
+        self.ancora_do_giro = None;
         true
     }
 
@@ -249,6 +263,7 @@ impl CorteAjustavel {
         } else {
             giro_normalizado
         };
+        let ancora = *self.ancora_do_giro.get_or_insert(ancora);
         self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), ancora));
         true
     }
@@ -268,7 +283,7 @@ impl CorteAjustavel {
 
     /// A posição do corte (mm), contada a partir de `inicio` no sentido da seta. Pode passar da caixa.
     pub fn posicao(&self, caixa: &Caixa3) -> f64 {
-        self.cota() - self.inicio(caixa)
+        self.cota_na(caixa) - self.inicio(caixa)
     }
 
     /// Põe o corte na posição `mm` (contada no sentido da seta). Não limita à faixa. Recusa valor que não é finito.
@@ -278,6 +293,7 @@ impl CorteAjustavel {
         }
         let cota = mm + self.inicio(caixa);
         self.cotas[self.direcao.indice()] = Some(cota);
+        self.ancora_do_giro = None;
         true
     }
 
@@ -295,7 +311,7 @@ impl CorteAjustavel {
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
                 (lo.min(v), hi.max(v))
             });
-        let cota = self.cota();
+        let cota = self.cota_na(caixa);
         Some((
             (menor - FOLGA_DA_FAIXA_MM).min(cota),
             (maior + FOLGA_DA_FAIXA_MM).max(cota),
@@ -540,6 +556,123 @@ mod testes {
         assert!(!c.ligado());
         assert!(c.plano().is_none());
         assert_eq!(c.direcao(), DirecaoDoCorte::DeLado);
+    }
+
+    #[test]
+    fn girar_com_a_ancora_guardada_volta_ao_plano_inicial() {
+        // Caixa de 4000 x 3000 x 2700; o Inclinado a 90 graus, na posição 500, girado em volta do centro da caixa.
+        let centro = [2000.0, 1500.0, 1350.0];
+        let mut c = CorteAjustavel::default();
+        c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
+        c.ligar(&caixa());
+        assert!(c.definir_posicao(500.0, &caixa()));
+        assert!(c.definir_angulo(90.0, 0.0, centro));
+        let ancora = c
+            .ancora_do_giro
+            .expect("a âncora do primeiro giro fica guardada");
+        let no_plano =
+            |c: &CorteAjustavel| c.plano().expect("ligado").distancia(ancora).abs() < 1e-6;
+        let cota0 = c.cota();
+        // Um giro de +45 e a volta a 0: a cota volta à inicial, e a âncora passada agora é ignorada.
+        assert!(c.definir_angulo(90.0, 45.0, [9.0, 9.0, 9.0]));
+        assert!(no_plano(&c));
+        assert!(c.definir_angulo(90.0, 0.0, [9.0, 9.0, 9.0]));
+        assert!((c.cota() - cota0).abs() < 1e-6, "{} != {cota0}", c.cota());
+        // Um giro de -45 (que vira 315) e a volta a 0.
+        assert!(c.definir_angulo(90.0, -45.0, [9.0, 9.0, 9.0]));
+        assert!(no_plano(&c));
+        assert!(c.definir_angulo(90.0, 0.0, [9.0, 9.0, 9.0]));
+        assert!((c.cota() - cota0).abs() < 1e-6);
+        // Oito giros de 45 graus dão uma volta inteira.
+        for k in 1..=8 {
+            assert!(c.definir_angulo(90.0, 45.0 * k as f64, [9.0, 9.0, 9.0]));
+            assert!(no_plano(&c), "giro {k} saiu do plano da âncora");
+        }
+        assert!((c.cota() - cota0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_ancora_do_giro_e_nova_depois_de_definir_posicao_e_de_trocar_a_direcao() {
+        let mut c = CorteAjustavel::default();
+        c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
+        c.ligar(&caixa());
+        assert!(c.definir_angulo(90.0, 0.0, [1.0, 2.0, 3.0]));
+        assert_eq!(c.ancora_do_giro, Some([1.0, 2.0, 3.0]));
+        assert!(c.definir_angulo(90.0, 10.0, [9.0, 9.0, 9.0]));
+        assert_eq!(c.ancora_do_giro, Some([1.0, 2.0, 3.0]));
+        assert!(c.definir_posicao(500.0, &caixa()));
+        assert_eq!(c.ancora_do_giro, None);
+        assert!(c.definir_angulo(90.0, 0.0, [4.0, 5.0, 6.0]));
+        assert_eq!(c.ancora_do_giro, Some([4.0, 5.0, 6.0]));
+        c.escolher_direcao(DirecaoDoCorte::DeLado, &caixa());
+        assert_eq!(c.ancora_do_giro, None);
+    }
+
+    #[test]
+    fn cota_na_e_a_mesma_antes_e_depois_de_ligar() {
+        // Cena de 900 mm de altura: o Deitado começa no meio da caixa, 450.
+        let baixa = Caixa3 {
+            min: [0.0, 0.0, 0.0],
+            max: [4000.0, 3000.0, 900.0],
+        };
+        let mut c = CorteAjustavel::default();
+        assert_eq!(c.cota_na(&baixa), 450.0);
+        let antes = (c.posicao(&baixa), c.faixa_de_posicoes(&baixa));
+        assert_eq!(antes.0, 450.0);
+        c.ligar(&baixa);
+        assert_eq!((c.posicao(&baixa), c.faixa_de_posicoes(&baixa)), antes);
+    }
+
+    #[test]
+    fn caixa_vazia_nao_grava_a_cota_e_a_caixa_depois_grava() {
+        let mut c = CorteAjustavel::default();
+        c.escolher_direcao(DirecaoDoCorte::DeFrente, &Caixa3::VAZIA);
+        c.garantir_cota(&Caixa3::VAZIA);
+        assert_eq!(c.cotas[1], None);
+        assert_eq!(c.cota(), 0.0);
+        c.garantir_cota(&caixa());
+        assert_eq!(c.cotas[1], Some(-1500.0));
+    }
+
+    #[test]
+    fn inicio_e_faixa_fora_da_origem_no_inclinado() {
+        // Caixa fora da origem: min (1000, 2000, 100), max (5000, 5000, 2800). Os oito cantos, à mão.
+        let caixa = Caixa3 {
+            min: [1000.0, 2000.0, 100.0],
+            max: [5000.0, 5000.0, 2800.0],
+        };
+        let cantos = [
+            [1000.0, 2000.0, 100.0],
+            [5000.0, 2000.0, 100.0],
+            [5000.0, 5000.0, 100.0],
+            [1000.0, 5000.0, 100.0],
+            [1000.0, 2000.0, 2800.0],
+            [5000.0, 2000.0, 2800.0],
+            [5000.0, 5000.0, 2800.0],
+            [1000.0, 5000.0, 2800.0],
+        ];
+        let centro = [3000.0, 3500.0, 1450.0];
+        let (i, g) = (30.0_f64.to_radians(), 200.0_f64.to_radians());
+        let e = [i.sin() * g.sin(), i.sin() * -g.cos(), i.cos()];
+        let produto = |p: [f64; 3]| e[0] * p[0] + e[1] * p[1] + e[2] * p[2];
+        let menor = cantos
+            .iter()
+            .map(|p| produto(*p))
+            .fold(f64::INFINITY, f64::min);
+        let maior = cantos
+            .iter()
+            .map(|p| produto(*p))
+            .fold(f64::NEG_INFINITY, f64::max);
+
+        let mut c = CorteAjustavel::default();
+        c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa);
+        // A âncora é o centro da caixa: a cota fica dentro da faixa.
+        assert!(c.definir_angulo(30.0, 200.0, centro));
+        assert!((c.inicio(&caixa) - menor).abs() < 1e-6);
+        let (lo, hi) = c.faixa_de_posicoes(&caixa).expect("caixa com ponto");
+        assert!((lo - -50.0).abs() < 1e-6, "{lo}");
+        assert!((hi - (maior - menor + 50.0)).abs() < 1e-6, "{hi}");
+        assert!((c.posicao(&caixa) - (produto(centro) - menor)).abs() < 1e-6);
     }
 
     #[test]

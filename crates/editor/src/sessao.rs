@@ -1755,6 +1755,11 @@ impl Sessao {
                 }
                 None => completa,
             };
+            // Com o corte ligado e a cota ainda sem valor (ligado numa cena vazia), a cota nasce da caixa da cena nova.
+            let caixa = da_vista.caixa();
+            if self.corte.ligado() {
+                self.corte.garantir_cota(&caixa);
+            }
             self.cena = Some(da_vista);
             self.versao_cena += 1;
         }

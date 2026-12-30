@@ -53,6 +53,8 @@ export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
 import { TelaVistaCorte, VistaCorteUi } from "vista_corte.slint";
+import { AbaCorte3d, Corte3dUi } from "corte_3d.slint";
+export { Corte3dUi } from "corte_3d.slint";
 import { TelaSimplificacao, SimplificacaoUi } from "simplificacao.slint";
 import { PainelDeObra, BlocoDeAmbientes, ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi } from "obra.slint";
 
@@ -159,15 +161,14 @@ export component Janela inherits Window {
     // 0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4/5/6 Maquete
     // (colorida, branca, esboço), 7 Realista.
     in property <int> modo-vista;
-    // Corte 3D: ligado, e a cota (mm) do plano horizontal como texto digitado.
+    // Corte 3D ligado: só o menu Exibir lê (o botão "Corte" e a aba leem `Corte3dUi.ligado`).
     in property <bool> corte-ligado;
     in property <bool> mostrar-a-demolir;
     in property <bool> tem-a-demolir;
-    // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432
-    // lógicos (~1755 com o corte 3D ligado). Os limiares (1500 e 1800) têm folga de ~70 e ~45 px
-    // sobre essas medidas; abaixo deles a barra fica compacta.
-    property <bool> barra-compacta: root.width < (root.corte-ligado ? 1800px : 1500px);
-    in property <string> altura-corte-texto: "1500";
+    // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432 lógicos.
+    // O limiar (1500) tem folga de ~70 px sobre essa medida; abaixo dele a barra fica compacta. O corte 3D não
+    // ocupa a barra de cima: ele fica na aba à direita da vista e no botão "Corte" da barra das abas.
+    property <bool> barra-compacta: root.width < 1500px;
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
     in property <string> realista-norte: "0°";
@@ -374,6 +375,9 @@ export component Janela inherits Window {
     in property <[EstruturaUi]> estrutura;
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
+    // A largura que a vista 3D teria sem a aba do corte (a área de vistas, ou metade dela quando partida). Lida pelo
+    // Rust para decidir se a aba abre inteira.
+    out property <int> vista-largura-sem-aba: (area-de-vistas.partida ? area-de-vistas.width / 2 : area-de-vistas.width) / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
     // Edição do móvel: a elevação frontal toma a metade esquerda da área de vistas (no lugar da
     // Planta) e o 3D, a direita. As abas Planta/3D e o Dividir ficam desabilitados.
@@ -476,7 +480,6 @@ export component Janela inherits Window {
     callback alternar-corte();
     callback alternar-mostrar-a-demolir();
     callback inverter-corte();
-    callback definir-altura-corte(string);
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
     callback ajustar-norte(float);
@@ -1108,17 +1111,6 @@ export component Janela inherits Window {
                         Botao { compacto: root.barra-compacta; texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
                         Botao { compacto: root.barra-compacta; texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
                     }
-                    // Corte 3D: com ele ligado, a cota do plano horizontal (mm) digitada aqui.
-                    if root.corte-ligado: HorizontalLayout {
-                        spacing: root.barra-compacta ? 4px : 6px;
-                        RotuloGrupo { text: "CORTE (mm)"; letter-spacing: 0.96px; }
-                        LineEdit {
-                            width: root.barra-compacta ? 72px : 96px;
-                            font-size: 13px;
-                            text: root.altura-corte-texto;
-                            accepted(texto) => { root.definir-altura-corte(texto); }
-                        }
-                    }
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
@@ -1198,6 +1190,24 @@ export component Janela inherits Window {
                     color: Paleta.texto-suave;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                // O botão "Corte": desligado, liga e abre a aba; ligado, abre ou recolhe. Some na Prancha não dividida.
+                if !root.modo-prancha: Rectangle {
+                    width: botao-corte.preferred-width;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        botao-corte := Botao {
+                            altura: 36px;
+                            texto: "Corte";
+                            ativo: Corte3dUi.ligado;
+                            clicado => {
+                                Corte3dUi.pendente-de = 0;
+                                Corte3dUi.botao();
+                                Corte3dUi.devolver-foco();
+                            }
+                        }
+                    }
                 }
                 Rectangle {
                     width: dividir.preferred-width;
@@ -1620,6 +1630,8 @@ export component Janela inherits Window {
                 property <bool> mostra-planta: !root.edicao-ativa && (root.dividida || root.aba-ativa == 0);
                 property <bool> mostra-3d: root.edicao-ativa || root.dividida || root.aba-ativa == 1;
                 property <length> metade: self.partida ? self.width / 2 : self.width;
+                // A aba do corte 3D (à direita da vista 3D): 240 px aberta, 32 px recolhida, 0 sem corte ou sem 3D.
+                property <length> largura-da-aba: (Corte3dUi.ligado && self.mostra-3d) ? (Corte3dUi.aberta ? Corte3dUi.largura-aberta : Corte3dUi.largura-recolhida) : 0px;
 
                 elevacao := TelaElevacao {
                     visible: root.edicao-ativa;
@@ -2158,11 +2170,20 @@ export component Janela inherits Window {
                     }
                 }
 
+                // A aba do corte 3D: encaixada à direita da área, da altura dela. A vista 3D encolhe na largura dela.
+                aba-do-corte := AbaCorte3d {
+                    visible: Corte3dUi.ligado && area-de-vistas.mostra-3d;
+                    x: area-de-vistas.width - self.width;
+                    y: 0px;
+                    width: area-de-vistas.largura-da-aba;
+                    height: parent.height;
+                }
+
                 vista := Rectangle {
                     visible: area-de-vistas.mostra-3d;
                     x: area-de-vistas.partida ? area-de-vistas.metade : 0px;
                     y: 0px;
-                    width: area-de-vistas.mostra-3d ? area-de-vistas.metade : 0px;
+                    width: area-de-vistas.mostra-3d ? max(0px, area-de-vistas.metade - area-de-vistas.largura-da-aba) : 0px;
                     height: parent.height;
                     clip: true;
                     background: #f7f2e9;

@@ -1,0 +1,488 @@
+//! Testes de tela da aba "Corte 3D" (rodada 1 do PR 3). Abrem a `Janela` inteira em 1440x900 com a aba aberta, clicam e
+//! digitam como a pessoa, e gravam o que os callbacks do `Corte3dUi` recebem. O texto que aparece no campo não é lido
+//! daqui: o que se prova é a chamada (quantas vezes, com qual valor e em que ordem). As coordenadas são as da aba na
+//! captura de 1440x900 (coluna de 240 px à direita da vista; campo "Posição" em 1000,483).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use slint::ComponentHandle;
+use slint::platform::Key;
+
+use crate::{Corte3dUi, Janela, VistaCorteUi};
+
+struct Plataforma(std::time::Instant);
+
+impl slint::platform::Platform for Plataforma {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
+
+    fn duration_since_start(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
+}
+
+/// Deixa a tela montar o que falta (os `if` e os `changed`).
+fn assentar(app: &Janela) {
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(1.0, 1.0),
+            });
+    }
+}
+
+fn tecla(app: &Janela, texto: impl Into<slint::SharedString>) {
+    use slint::platform::WindowEvent;
+    let text = texto.into();
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    assentar(app);
+}
+
+fn clique(app: &Janela, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    app.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    app.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    assentar(app);
+}
+
+/// Aperta o botão do mouse sobre (x, y) e não solta. Sem `assentar` depois: ele manda um movimento do ponteiro, e
+/// com o botão apertado o movimento arrasta a barra.
+fn apertar(app: &Janela, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position: slint::LogicalPosition::new(x, y),
+        button: PointerEventButton::Left,
+    });
+}
+
+fn soltar(app: &Janela, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(x, y),
+        button: PointerEventButton::Left,
+    });
+    assentar(app);
+}
+
+/// O registro das chamadas, em ordem.
+type Registro = Rc<RefCell<Vec<String>>>;
+
+/// A janela em 1440x900, com a aba aberta e ligada, na direção De frente, posição 1600 e barra de 0 a 3000.
+fn tela() -> (Janela, Registro) {
+    slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+        .expect("plataforma de teste");
+    let app = Janela::new().expect("janela de teste");
+    app.window()
+        .set_size(slint::LogicalSize::new(1440.0, 900.0));
+    app.show().expect("mostra");
+    app.set_aba_ativa(1);
+    let g = app.global::<Corte3dUi>();
+    g.set_ligado(true);
+    g.set_aberta(true);
+    g.set_direcao(1);
+    // O campo começa vazio: o que se digita não soma ao valor do plano.
+    g.set_posicao("".into());
+    g.set_barra_visivel(true);
+    g.set_barra_min(0.0);
+    g.set_barra_max(3000.0);
+    g.set_barra_valor(1600.0);
+    g.set_ajuda("Escolha a direção e a posição do corte.".into());
+    let registro: Registro = Rc::new(RefCell::new(Vec::new()));
+    {
+        let r = registro.clone();
+        let janela = app.as_weak();
+        g.on_digitar_posicao(move |texto| {
+            r.borrow_mut().push(format!("digitar:{texto}"));
+            // Como o Rust real: o plano repõe o campo (sobe a geração).
+            if let Some(app) = janela.upgrade() {
+                let g = app.global::<Corte3dUi>();
+                g.set_geracao(g.get_geracao() + 1);
+            }
+        });
+    }
+    {
+        let r = registro.clone();
+        g.on_digitar_inclinacao(move |texto| {
+            r.borrow_mut().push(format!("digitar-inclinacao:{texto}"))
+        });
+    }
+    {
+        let r = registro.clone();
+        g.on_digitar_giro(move |texto| r.borrow_mut().push(format!("digitar-giro:{texto}")));
+    }
+    {
+        let r = registro.clone();
+        g.on_passo_posicao(move |d| r.borrow_mut().push(format!("passo:{d}")));
+    }
+    {
+        let r = registro.clone();
+        g.on_arrastar_barra(move |v| r.borrow_mut().push(format!("arrastar:{v}")));
+    }
+    {
+        let r = registro.clone();
+        g.on_soltar_barra(move || r.borrow_mut().push("soltar".into()));
+    }
+    {
+        let r = registro.clone();
+        g.on_alternar(move || r.borrow_mut().push("alternar".into()));
+    }
+    {
+        // Ligação de teste: o Rust real tira o foco da vista pelo `invoke_focar_vista`.
+        let janela = app.as_weak();
+        g.on_devolver_foco(move || {
+            if let Some(app) = janela.upgrade() {
+                app.invoke_focar_vista();
+            }
+        });
+    }
+    {
+        let r = registro.clone();
+        app.global::<VistaCorteUi>()
+            .on_abrir_tela(move || r.borrow_mut().push("abrir".into()));
+    }
+    assentar(&app);
+    (app, registro)
+}
+
+/// O campo "Posição" (o TextInput), e os botões − e + logo abaixo dele.
+const CAMPO_POSICAO: (f32, f32) = (1000.0, 448.0);
+const BOTAO_MAIS: (f32, f32) = (955.0, 489.0);
+/// A chave "Ligado".
+const CHAVE_LIGADO: (f32, f32) = (900.0, 223.0);
+/// A barra de posição (a faixa do meio) e o botão "Gerar vista 2D".
+const BARRA_Y: f32 = 526.0;
+const BARRA_ESQUERDA: f32 = 892.0;
+const BARRA_LARGURA: f32 = 216.0;
+const BOTAO_GERAR: (f32, f32) = (1000.0, 605.0);
+/// O campo do giro, no Inclinado (com a aba a 35 px acima da captura).
+const GIRO: (f32, f32) = (1000.0, 686.0);
+/// Um ponto da vista 3D (fora da aba): tira o foco do campo sem mexer em nada.
+const VISTA: (f32, f32) = (400.0, 665.0);
+
+fn chamadas(registro: &Registro) -> Vec<String> {
+    registro.borrow().clone()
+}
+
+#[test]
+fn enter_no_campo_chama_digitar_uma_vez() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "1");
+    tecla(&app, "5");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    tecla(&app, Key::Return);
+    assert_eq!(chamadas(&registro), vec!["digitar:1500".to_string()]);
+}
+
+#[test]
+fn texto_invalido_vai_ao_rust_que_recusa_e_repoe_pela_geracao() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "a");
+    tecla(&app, "b");
+    tecla(&app, "c");
+    tecla(&app, Key::Return);
+    // O Rust decide: o texto inválido chega como está, e o campo volta quando a geração sobe.
+    assert_eq!(chamadas(&registro), vec!["digitar:abc".to_string()]);
+}
+
+#[test]
+fn esc_repoe_o_campo_sem_chamar_nada() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "9");
+    tecla(&app, Key::Escape);
+    // Esc devolve o foco à vista, que tira o foco do campo: o texto repetido não pode aplicar.
+    clique(&app, VISTA.0, VISTA.1);
+    assert!(chamadas(&registro).is_empty(), "{:?}", chamadas(&registro));
+}
+
+#[test]
+fn desmarcar_ligado_chama_alternar_uma_vez() {
+    let (app, registro) = tela();
+    clique(&app, CHAVE_LIGADO.0, CHAVE_LIGADO.1);
+    assert_eq!(chamadas(&registro), vec!["alternar".to_string()]);
+}
+
+#[test]
+fn sair_do_campo_sem_enter_aplica_uma_vez() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "8");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    clique(&app, VISTA.0, VISTA.1);
+    assert_eq!(chamadas(&registro), vec!["digitar:800".to_string()]);
+}
+
+#[test]
+fn digitar_e_clicar_mais_nao_aplica_o_texto_pendente() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "8");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    clique(&app, BOTAO_MAIS.0, BOTAO_MAIS.1);
+    // O passo vale sobre o plano (1600), e o texto pendente é descartado.
+    assert_eq!(chamadas(&registro), vec!["passo:10".to_string()]);
+}
+
+#[test]
+fn bolinha_na_ponta_esquerda_nao_arrasta_so_solta() {
+    // Valor 0: a bolinha está na ponta esquerda. Apertar nela não manda `arrastar`.
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_barra_valor(0.0);
+    assentar(&app);
+    apertar(&app, BARRA_ESQUERDA + 7.0, BARRA_Y);
+    soltar(&app, BARRA_ESQUERDA + 7.0, BARRA_Y);
+    assert_eq!(chamadas(&registro), vec!["soltar".to_string()]);
+}
+
+#[test]
+fn bolinha_na_ponta_direita_nao_arrasta_so_solta() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_barra_valor(3000.0);
+    assentar(&app);
+    apertar(&app, BARRA_ESQUERDA + BARRA_LARGURA - 7.0, BARRA_Y);
+    soltar(&app, BARRA_ESQUERDA + BARRA_LARGURA - 7.0, BARRA_Y);
+    assert_eq!(chamadas(&registro), vec!["soltar".to_string()]);
+}
+
+#[test]
+fn bolinha_no_centro_com_cinco_pixels_de_folga_nao_arrasta() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_barra_valor(1500.0);
+    assentar(&app);
+    // Centro da bolinha em 1500: 892 + 7 + 202 × 0,5 = 1000. Apertar a +5 px não move o valor.
+    apertar(&app, 1005.0, BARRA_Y);
+    soltar(&app, 1005.0, BARRA_Y);
+    assert_eq!(chamadas(&registro), vec!["soltar".to_string()]);
+}
+
+#[test]
+fn bolinha_com_folga_arrasta_so_quando_o_ponteiro_anda() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_barra_valor(1500.0);
+    assentar(&app);
+    apertar(&app, 1005.0, BARRA_Y);
+    mover(&app, 1025.0, BARRA_Y);
+    soltar(&app, 1025.0, BARRA_Y);
+    let vistos = chamadas(&registro);
+    assert_eq!(vistos.len(), 2, "{vistos:?}");
+    // Centro + 20 px: (133 − 5 − 7) / 202 × 3000 = 1797,03.
+    assert!(
+        (valor_do_arrasto(&vistos[0]) - 1797.03).abs() <= 1.0,
+        "{vistos:?}"
+    );
+    assert_eq!(vistos[1], "soltar");
+}
+
+#[test]
+fn trilho_longe_da_bolinha_leva_a_bolinha_ao_ponteiro() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_barra_valor(1500.0);
+    assentar(&app);
+    // 50 px do começo do trilho, longe da bolinha (centro em 108 px): (50 − 7) / 202 × 3000 = 638,61.
+    apertar(&app, BARRA_ESQUERDA + 50.0, BARRA_Y);
+    soltar(&app, BARRA_ESQUERDA + 50.0, BARRA_Y);
+    let vistos = chamadas(&registro);
+    assert!(
+        (valor_do_arrasto(&vistos[0]) - 638.61).abs() <= 1.0,
+        "{vistos:?}"
+    );
+    assert_eq!(vistos[1], "soltar");
+}
+
+#[test]
+fn soltar_a_barra_devolve_o_foco() {
+    let (app, registro) = tela();
+    let devolucoes = Rc::new(Cell::new(0u32));
+    {
+        let d = devolucoes.clone();
+        app.global::<Corte3dUi>()
+            .on_devolver_foco(move || d.set(d.get() + 1));
+    }
+    app.global::<Corte3dUi>().set_barra_valor(1500.0);
+    assentar(&app);
+    apertar(&app, 1005.0, BARRA_Y);
+    soltar(&app, 1005.0, BARRA_Y);
+    assert_eq!(chamadas(&registro), vec!["soltar".to_string()]);
+    assert_eq!(devolucoes.get(), 1);
+}
+
+#[test]
+fn texto_pendente_nao_sobrevive_a_religar_e_gerar_nao_aplica() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "8");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    clique(&app, CHAVE_LIGADO.0, CHAVE_LIGADO.1);
+    let g = app.global::<Corte3dUi>();
+    g.set_ligado(false);
+    assentar(&app);
+    g.set_ligado(true);
+    assentar(&app);
+    clique(&app, BOTAO_GERAR.0, BOTAO_GERAR.1);
+    let vistos = chamadas(&registro);
+    assert!(
+        !vistos.iter().any(|c| c.starts_with("digitar:")),
+        "{vistos:?}"
+    );
+    assert!(vistos.contains(&"abrir".to_string()), "{vistos:?}");
+}
+
+#[test]
+fn religar_mostra_a_chave_marcada() {
+    let (app, _registro) = tela();
+    let antes = regiao(&app, 885, 1100, 210, 240);
+    clique(&app, CHAVE_LIGADO.0, CHAVE_LIGADO.1);
+    let g = app.global::<Corte3dUi>();
+    g.set_ligado(false);
+    assentar(&app);
+    g.set_ligado(true);
+    assentar(&app);
+    mover(&app, 1.0, 1.0);
+    let depois = regiao(&app, 885, 1100, 210, 240);
+    assert!(antes == depois, "a chave religada não é igual à de antes");
+}
+
+#[test]
+fn campo_volta_ao_valor_do_plano_depois_do_invalido() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_posicao("1600".into());
+    assentar(&app);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "a");
+    tecla(&app, "b");
+    tecla(&app, "c");
+    tecla(&app, Key::Return);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, Key::End);
+    tecla(&app, "5");
+    tecla(&app, Key::Return);
+    // O "abc" entra depois do 1600; o plano repõe o campo, e o End + "5" dá 16005.
+    assert_eq!(
+        chamadas(&registro),
+        vec!["digitar:1600abc".to_string(), "digitar:16005".to_string()]
+    );
+}
+
+#[test]
+fn esc_volta_ao_valor_do_plano() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_posicao("1600".into());
+    assentar(&app);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "9");
+    tecla(&app, Key::Escape);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, Key::End);
+    tecla(&app, "5");
+    tecla(&app, Key::Return);
+    assert_eq!(chamadas(&registro), vec!["digitar:16005".to_string()]);
+}
+
+#[test]
+fn campo_acompanha_o_plano_depois_de_digitar() {
+    let (app, registro) = tela();
+    app.global::<Corte3dUi>().set_posicao("1600".into());
+    assentar(&app);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, Key::End);
+    tecla(&app, "1");
+    tecla(&app, Key::Return);
+    app.global::<Corte3dUi>().set_posicao("1700".into());
+    assentar(&app);
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, Key::End);
+    tecla(&app, "5");
+    tecla(&app, Key::Return);
+    assert_eq!(
+        chamadas(&registro),
+        vec!["digitar:16001".to_string(), "digitar:17005".to_string()]
+    );
+}
+
+#[test]
+fn giro_desabilitado_nao_recebe_digitacao() {
+    let (app, registro) = tela();
+    let g = app.global::<Corte3dUi>();
+    g.set_direcao(3);
+    g.set_giro("0".into());
+    g.set_giro_habilitado(false);
+    assentar(&app);
+    clique(&app, GIRO.0, GIRO.1);
+    tecla(&app, "5");
+    tecla(&app, Key::Return);
+    clique(&app, VISTA.0, VISTA.1);
+    let vistos = chamadas(&registro);
+    assert!(
+        !vistos.iter().any(|c| c.starts_with("digitar-giro")),
+        "{vistos:?}"
+    );
+}
+
+#[test]
+fn digitar_e_clicar_gerar_aplica_antes_de_abrir_a_vista_2d() {
+    let (app, registro) = tela();
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "9");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    clique(&app, BOTAO_GERAR.0, BOTAO_GERAR.1);
+    assert_eq!(
+        chamadas(&registro),
+        vec!["digitar:900".to_string(), "abrir".to_string()]
+    );
+}
+
+/// Ponteiro andando, sem `assentar` (o botão pode estar apertado, e `assentar` manda um movimento a mais).
+fn mover(app: &Janela, x: f32, y: f32) {
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+}
+
+/// O valor (mm) de uma chamada `arrastar:<valor>`.
+fn valor_do_arrasto(chamada: &str) -> f64 {
+    chamada
+        .strip_prefix("arrastar:")
+        .expect("chamada de arrasto")
+        .parse::<f64>()
+        .expect("valor do arrasto")
+}
+
+/// As cores (r, g, b) de uma região da janela, em linhas.
+fn regiao(app: &Janela, x0: u32, x1: u32, y0: u32, y1: u32) -> Vec<(u8, u8, u8)> {
+    for _ in 0..3 {
+        assentar(app);
+        let _ = app.window().take_snapshot();
+    }
+    let foto = app.window().take_snapshot().expect("foto da janela");
+    let largura = foto.width() as usize;
+    let pixels = foto.as_slice();
+    let mut cores = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = pixels[y as usize * largura + x as usize];
+            cores.push((p.r, p.g, p.b));
+        }
+    }
+    cores
+}

@@ -537,7 +537,29 @@ function ferramenta(pagina, nome) {
   return pagina.getByRole('radio', { name: nome, exact: true });
 }
 
+// No iPad a folha ficou mais estreita (1 px vale mais milímetros, e o traço sai 4 mm menor): se os botões de zoom
+// estão na tela (o `.zoom-do-pe`), toca em "Aproximar" UMA vez antes de traçar o retângulo de 4 x 3 m.
+async function aproximarSePreciso(pagina) {
+  if ((await pagina.locator('.zoom-do-pe').count()) > 0) {
+    await pagina.getByRole('button', { name: 'Aproximar', exact: true }).click();
+  }
+}
+
+// Voltar à lista (o "Projetos"): no tablet fica no cabeçalho `header.barra-celular`; fora dele, em `nav.projetos-abertos`.
+async function irParaALista(pagina) {
+  const botoes = pagina.locator('nav.projetos-abertos button.projetos-lista, header.barra-celular button.projetos-lista');
+  const quantos = await botoes.count();
+  for (let i = 0; i < quantos; i += 1) {
+    if (await botoes.nth(i).isVisible()) {
+      await botoes.nth(i).click();
+      break;
+    }
+  }
+  await esperarLista(pagina);
+}
+
 async function salaComDivisoria(pagina, { divisoria = true, tipo = 'pen' } = {}) {
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO, { tipo });
   if (divisoria) await tracar(pagina, DIVISORIA, { id: 2 });
   await ajustar(pagina);
@@ -632,6 +654,7 @@ const POR_DENTRO_DA_PAREDE_DE_BAIXO = [-1850, -1470];
 await bloco('1 parede: detalhar, cotas e aberturas', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Parede-vista');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -695,6 +718,7 @@ await bloco('2 espelho: o mesmo trecho dos dois lados', async (contexto, erros) 
 async function corpo3(contexto, erros) {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Voltar');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -778,6 +802,7 @@ await bloco('3c ver do outro lado mostra o aviso de novo', async (contexto, erro
 await bloco('4 desfazer na vista tem limite', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Limite');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -795,6 +820,7 @@ await bloco('4 desfazer na vista tem limite', async (contexto, erros) => {
 await bloco('5 largura estimada e travada', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Estimada');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -809,11 +835,11 @@ await bloco('5 largura estimada e travada', async (contexto, erros) => {
   await pagina.waitForSelector('svg.folha', { timeout: 5_000 });
   // A cota da parede de baixo (4000 mm, com as décimas do desenho) é a que está mais embaixo na folha.
   let caixa = null;
-  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^(399\d|400\d)$/ }).all()) {
     const b = await texto.boundingBox();
     if (b && (!caixa || b.y > caixa.y)) caixa = b;
   }
-  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  if (!caixa) throw new Error('a cota da parede de baixo (399x ou 400x mm) não está na folha');
   await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
@@ -832,6 +858,7 @@ await bloco('5 largura estimada e travada', async (contexto, erros) => {
 await bloco('6 gestos da vista', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Gestos');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -877,6 +904,7 @@ async function ajustarVista(pagina) {
 await bloco('7 layout nas duas orientações', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Layout');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -1014,6 +1042,7 @@ await bloco('9 parede que saiu do desenho', async (contexto, erros) => {
 await bloco('10 desfazer dentro da vista', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Limite na vista');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await tracar(pagina, SOLTA, { id: 2 });
   await pagina.getByRole('button', { name: /^Desfazer/ }).first().click();
@@ -1076,6 +1105,7 @@ await bloco('11 desfazer dentro da vista, com o outro lado', async (contexto, er
 await bloco('12 a câmera sobrevive a Salvar', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Camera');
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -1321,11 +1351,11 @@ await bloco('16 pelo canto direito', async (contexto, erros) => {
 
   // Depois de conferir a largura na planta (como no bloco 5): trava a medida da parede de baixo.
   let caixa = null;
-  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^(399\d|400\d)$/ }).all()) {
     const b = await texto.boundingBox();
     if (b && (!caixa || b.y > caixa.y)) caixa = b;
   }
-  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  if (!caixa) throw new Error('a cota da parede de baixo (399x ou 400x mm) não está na folha');
   await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
   await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
@@ -3291,6 +3321,7 @@ await bloco('40k obra grande: 200 paredes, até 61 blocos na camada e o tempo re
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Obra grande');
   // A sala de 4 x 3 m e, dentro dela, 200 paredes soltas e separadas (cada traço de 100 mm faz uma parede): 20 colunas por 10 linhas.
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForTimeout(200);
@@ -3306,7 +3337,17 @@ await bloco('40k obra grande: 200 paredes, até 61 blocos na camada e o tempo re
   await pagina.waitForTimeout(300);
   const paredes = await contarParedes(pagina);
   confere(paredes >= 190, `40k. o projeto tem perto de 200 paredes (${paredes})`);
-  await tocarMm(pagina, 50, 0);
+  // Das 200 medidas só cabem umas 40 na folha, e quais ficam depende do id sorteado de cada parede. Um toque num ponto
+  // fixo caía às vezes numa medida. Escolhe a parede mais longe das caixas de texto das medidas.
+  const camObra = await camera(pagina);
+  const caixas = await pagina.$$eval('g.cotas g.cota', (els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.top, r.right, r.bottom]));
+  const folga = (p) => {
+    const [px, py] = naTela(camObra, ...p);
+    return Math.min(...caixas.map(([x0, y0, x1, y1]) => Math.max(x0 - px, px - x1, y0 - py, py - y1)));
+  };
+  const livre = Array.from({ length: 200 }, (_, i) => [-1750 + 180 * (i % 20), -1000 + 200 * Math.floor(i / 20)]).reduce((a, b) => (folga(b) > folga(a) ? b : a));
+  confere(folga(livre) >= 22, `40k. há uma parede longe das medidas (${livre}: ${folga(livre).toFixed(0)} px)`);
+  await tocarMm(pagina, ...livre);
   await pagina.waitForSelector('section[aria-label="Parede"]', { timeout: 5_000 });
   await pagina.waitForTimeout(200);
   // Sem relógio: a ida corre no tempo real. Um `requestAnimationFrame` seguido anota o intervalo entre quadros e, em
@@ -3700,6 +3741,7 @@ await bloco('41c dedo, dois dedos e desligado', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Desenhar movel dedos');
   // A sala é desenhada com o mouse: nenhuma caneta tocou a página até o dedo riscar.
+  await aproximarSePreciso(pagina);
   await tracar(pagina, RETANGULO, { tipo: 'mouse' });
   await ajustar(pagina);
   await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
@@ -5573,11 +5615,11 @@ const BALCAO_NA_PONTA_QUE_A_CORRECAO_CORTA = [[100, 40], [900, 40], [900, 870], 
 // Corrige a largura da parede de baixo digitando `digitos` no "Corrigir medida" (como `travarLargura`, mas com o número).
 async function corrigirLarguraDeBaixo(pagina, digitos) {
   let caixa = null;
-  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+  for (const texto of await pagina.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^(399\d|400\d)$/ }).all()) {
     const b = await texto.boundingBox();
     if (b && (!caixa || b.y > caixa.y)) caixa = b;
   }
-  if (!caixa) throw new Error('a cota da parede de baixo (400x mm) não está na folha');
+  if (!caixa) throw new Error('a cota da parede de baixo (399x ou 400x mm) não está na folha');
   await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
   await digitarNoTeclado(pagina, digitos);
@@ -6810,8 +6852,7 @@ await bloco('47 cor dos botões: nenhum botão visível com a cor do navegador n
   const pagina = await paginaNova(contexto, erros);
   // A lista com um projeto salvo, para os botões de cada linha entrarem na conferência.
   await novoProjeto(pagina, 'Cor lista');
-  await pagina.locator('button:has-text("Projetos")').first().click();
-  await esperarLista(pagina);
+  await irParaALista(pagina);
   await pagina.waitForSelector('article.projeto', { timeout: 10_000 }).catch(() => {});
   confere((await pagina.locator('article.projeto').count()) >= 1, '47. a lista tem o projeto "Cor lista" salvo');
   await conferirCorDosBotoes(pagina, 'lista de projetos com um projeto salvo');
@@ -7631,11 +7672,11 @@ await bloco('47i iPhone, planta: o painel "Corrigir medida" da cota de parede in
   await novoProjeto(planta, 'Iphone corrigir');
   await salaComDivisoria(planta, { divisoria: false });
   let caixa = null;
-  for (const texto of await planta.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^400\d$/ }).all()) {
+  for (const texto of await planta.locator('g.cotas g.cota text.cota-valor').filter({ hasText: /^(399\d|400\d)$/ }).all()) {
     const b = await texto.boundingBox();
     if (b && (!caixa || b.y > caixa.y)) caixa = b;
   }
-  confere(caixa !== null, '47i. a cota da parede de baixo (400x mm) está na planta');
+  confere(caixa !== null, '47i. a cota da parede de baixo (399x ou 400x mm) está na planta');
   if (caixa === null) return;
   await tocarPx(planta, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await planta.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
@@ -8089,7 +8130,7 @@ async function soltarRelogio(pagina) {
 }
 
 // M6b (50): balcão de 800 com divisória e largura maior que a chapa: "Criar ao lado" no lugar da pergunta de dividir. A
-// diferença (2200 mm) vira 1 módulo vazio ao lado; o balcão fica como está. Sala de 4001 do bloco 48 (`balcaoComDivisoria`:
+// diferença (2200 mm) vira 1 módulo vazio ao lado; o balcão fica como está. Sala de 4000 do bloco 48 (`balcaoComDivisoria`:
 // o balcão de 500 a 1300 mm, a divisória a 900 mm).
 const TOTAL_50 = '3000 mm passa da chapa (2750 × 1850 mm).';
 const ESTE_BALCAO_50 = 'Este balcão já tem peças por dentro e fica com 800 mm.';
@@ -8233,11 +8274,16 @@ await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao la
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '50. "Desfazer" devolve o projeto igual ao de antes');
 
   // 3. "Do canto direito" com 100 digitado e largura 3000: a mesma pergunta. Com a distância digitada, o conjunto vai para
-  // ela: "Criar 1 módulo" leva o balcão a 3101 (parede de 4001 mm: 4001 - 100 - 800) e o módulo vazio nasce à esquerda
-  // dele, em 901 (3101 - 2200).
+  // ela: "Criar 1 módulo" leva o balcão a F50 - 100 - 800 (F50 é a medida da parede) e o módulo vazio nasce à
+  // esquerda dele, 2200 mm antes.
   // "Desfazer" devolve o projeto igual. (O caso sem distância digitada é o 3b, logo abaixo.)
   await tocarNaVista(pagina, ...P46_TOQUE_VAO);
   await esperarPainel(pagina);
+  // F50 é a medida da parede, lida ao abrir (como no 43b): conforme a escala da folha, o traço dá 3999 ou 4001.
+  const F50 = (await numeroDoCampo(pagina, 'Do canto esquerdo')) + (await numeroDoCampo(pagina, 'Largura')) + (await numeroDoCampo(pagina, 'Do canto direito'));
+  confere(Math.abs(F50 - 4000) <= 2, `50. a parede tem 4000 mm, com 2 de folga (${F50})`);
+  const balcaoEm50 = F50 - 100 - 800;
+  const vazioEm50 = balcaoEm50 - 2200;
   await campoDoPainel(pagina, 'Do canto direito').click();
   await digitarNoTeclado(pagina, '100');
   await campoDoPainel(pagina, 'Largura').click();
@@ -8254,16 +8300,16 @@ await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao la
   const noCanto = moveisDoProjeto(await exportarProjeto(pagina));
   const balcaoDoCanto = noCanto.find((m) => perto50(largura50(m), 800));
   const novoDoCanto = noCanto.find((m) => perto50(largura50(m), 2200));
-  confere(encosta50(faceEsq50(balcaoDoCanto, balcao), 3101), `50. canto direito: o balcão fica em 3101 (${faceEsq50(balcaoDoCanto, balcao)})`);
-  confere(encosta50(faceEsq50(novoDoCanto, balcao), 901), `50. canto direito: o módulo vazio nasce à esquerda, em 901 (${faceEsq50(novoDoCanto, balcao)})`);
+  confere(encosta50(faceEsq50(balcaoDoCanto, balcao), balcaoEm50), `50. canto direito: o balcão fica em ${balcaoEm50} (${faceEsq50(balcaoDoCanto, balcao)})`);
+  confere(encosta50(faceEsq50(novoDoCanto, balcao), vazioEm50), `50. canto direito: o módulo vazio nasce à esquerda, em ${vazioEm50} (${faceEsq50(novoDoCanto, balcao)})`);
   confere(novoDoCanto !== undefined && ehModuloVazio50(novoDoCanto), '50. canto direito: o módulo novo é vazio (frentes = [], interior livre sem itens, sem bancada)');
   await botaoDaVista(pagina, 'Desfazer').click();
   await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '50. canto direito: "Desfazer" devolve o projeto igual');
 
-  // 3b. Canto direito SEM distância digitada: "Confirmar" com 100 leva o balcão ao canto (3101); depois toca nele, toca
+  // 3b. Canto direito SEM distância digitada: "Confirmar" com 100 leva o balcão ao canto (F50 - 900); depois toca nele, toca
   // "Do canto direito" sem digitar (passa o canto para a direita), digita só a largura 3000 e "Criar 1 módulo". O balcão
-  // tem de ficar igual ao exportado antes (===, número por número) e o módulo vazio encosta à esquerda dele, em 901.
+  // tem de ficar igual ao exportado antes (===, número por número) e o módulo vazio encosta à esquerda dele, em F50 - 3100.
   // "Desfazer" devolve o projeto de antes da criação.
   await tocarNaVista(pagina, ...P46_TOQUE_VAO);
   await esperarPainel(pagina);
@@ -8273,11 +8319,11 @@ await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao la
   await pagina.waitForTimeout(300);
   const noCantoAntes = moveisDoProjeto(await exportarProjeto(pagina));
   const balcaoNoCanto = noCantoAntes.find((m) => perto50(largura50(m), 800));
-  confere(balcaoNoCanto !== undefined && encosta50(faceEsq50(balcaoNoCanto, balcao), 3101), `50. 3b: "Do canto direito" 100 leva o balcão a 3101 (${balcaoNoCanto ? faceEsq50(balcaoNoCanto, balcao) : 'sem balcão'})`);
+  confere(balcaoNoCanto !== undefined && encosta50(faceEsq50(balcaoNoCanto, balcao), balcaoEm50), `50. 3b: "Do canto direito" 100 leva o balcão a ${balcaoEm50} (${balcaoNoCanto ? faceEsq50(balcaoNoCanto, balcao) : 'sem balcão'})`);
   const antesDeCriar = await exportarProjeto(pagina);
-  // O balcão agora vai de 3101 a 3901: o toque no corpo, 200 mm da esquerda dele (3301), como o [700, 400] de antes; 3500 cai
+  // O balcão agora vai de F50 - 900 a F50 - 100: o toque no corpo, 200 mm da esquerda dele, como o [700, 400] de antes; 400 mm cai
   // na divisória, que agora está a 400 mm da esquerda dele.
-  await tocarNaVista(pagina, 3301, 400);
+  await tocarNaVista(pagina, balcaoEm50 + 200, 400);
   await esperarPainel(pagina);
   await campoDoPainel(pagina, 'Do canto direito').click();
   await campoDoPainel(pagina, 'Largura').click();
@@ -8298,7 +8344,7 @@ await bloco('50 balcão com divisória e largura maior que a chapa: "Criar ao la
     balcaoDepois !== undefined && balcaoNoCanto !== undefined && translacaoIgual50(balcaoDepois, balcaoNoCanto),
     `50. 3b: o balcão não sai do lugar: a translação é igual à exportada (${JSON.stringify(balcaoDepois?.posicao?.translacao)} de ${JSON.stringify(balcaoNoCanto?.posicao?.translacao)})`,
   );
-  confere(novoDepois !== undefined && encosta50(faceEsq50(novoDepois, balcao), 901), `50. 3b: o módulo vazio encosta à esquerda do balcão, em 901 (${novoDepois ? faceEsq50(novoDepois, balcao) : 'sem módulo'})`);
+  confere(novoDepois !== undefined && encosta50(faceEsq50(novoDepois, balcao), vazioEm50), `50. 3b: o módulo vazio encosta à esquerda do balcão, em ${vazioEm50} (${novoDepois ? faceEsq50(novoDepois, balcao) : 'sem módulo'})`);
   confere(novoDepois !== undefined && ehModuloVazio50(novoDepois), '50. 3b: o módulo novo é vazio (frentes = [], interior livre sem itens, sem bancada)');
   await botaoDaVista(pagina, 'Desfazer').click();
   await pagina.waitForTimeout(300);

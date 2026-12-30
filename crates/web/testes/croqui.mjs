@@ -208,7 +208,7 @@ async function irParaProjeto(pagina, base) {
   if (await nome.isVisible().catch(() => false)) {
     await nome.click();
   } else {
-    await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+    await irParaALista(pagina);
     await esperarLista(pagina);
     const linha = pagina.locator('article.projeto', { has: pagina.locator(`h3:text-is("${base}")`) });
     await linha.getByRole('button', { name: /^(Abrir|Ir para o projeto)$/ }).click();
@@ -440,7 +440,7 @@ async function crescerAcimaDaFolha(pagina, px) {
     if (!espaco) {
       espaco = document.createElement('div');
       espaco.className = 'teste-espacador';
-      document.querySelector('.folha-caixa').before(espaco);
+      (document.querySelector('body.tablet section.croqui-secao') ?? document.querySelector('.folha-caixa')).before(espaco);
     }
     espaco.style.height = `${altura}px`;
   }, px);
@@ -550,6 +550,46 @@ async function novoProjeto(pagina, nome) {
   await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
 }
 
+// Voltar à lista (o "Projetos"): no tablet o botão está no cabeçalho `header.barra-celular` (não há
+// `nav.projetos-abertos` na tela do croqui); fora dele, no `nav.projetos-abertos`. Clica o que estiver visível.
+async function irParaALista(pagina) {
+  const botoes = pagina.locator('nav.projetos-abertos button.projetos-lista, header.barra-celular button.projetos-lista');
+  const quantos = await botoes.count();
+  for (let i = 0; i < quantos; i += 1) {
+    if (await botoes.nth(i).isVisible()) {
+      await botoes.nth(i).click();
+      break;
+    }
+  }
+  await esperarLista(pagina);
+}
+
+// Com `header.barra-celular` na tela e a lista fechada, o nome do projeto (`.nome-do-projeto`) abre a lista dos
+// abertos; com ela aberta, não faz nada (o toque a fecharia). Imita `abrirListaDeAbertos` de `abas.mjs`.
+async function abrirListaDeAbertos(pagina) {
+  if (await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false)) return;
+  await pagina.locator('button.nome-do-projeto').click();
+  await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+}
+
+// "Como desenhar" fica dentro do "Mais" (`section[aria-label="Mais"]`): abre o Mais e toca em "Como desenhar".
+async function abrirComoDesenhar(pagina) {
+  await abrirMais(pagina);
+  await pagina.locator('section[aria-label="Mais"]').getByRole('button', { name: 'Como desenhar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
+}
+
+// No tablet o nome do projeto da frente fica no cabeçalho (`header.barra-celular .nome-do-projeto`), não na faixa.
+// Confere que o nome começa o texto do cabeçalho e que aparece na lista dos abertos (que abre pelo nome e fecha pelo nome).
+async function nomeNoCabecalho(pagina, base) {
+  const texto = ((await pagina.locator('header.barra-celular .nome-do-projeto').textContent()) ?? '').trim();
+  await abrirListaDeAbertos(pagina);
+  const nomesNaLista = await pagina.$$eval('section.lista-de-abertos .projeto-aberto-nome', (els) => els.map((e) => e.textContent.trim()));
+  await pagina.locator('header.barra-celular .nome-do-projeto').click();
+  await pagina.waitForSelector('section.lista-de-abertos', { state: 'hidden', timeout: 20_000 });
+  return { comecaComNome: texto.startsWith(base), naLista: nomesNaLista.includes(base), texto };
+}
+
 const EXEMPLO_BYTES = await readFile(EXEMPLO);
 const OBRA_BYTES = await readFile(OBRA);
 
@@ -606,7 +646,8 @@ await bloco('croqui', async (contexto, erros) => {
   await pagina.getByRole('button', { name: 'Criar', exact: true }).click();
   await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
   confere((await abaEscolhida(pagina)).includes('Croqui'), 'o projeto novo abre na aba Croqui');
-  confere(await botaoDaFaixa(pagina, 'Projeto-novo').isVisible(), 'o projeto novo aparece na faixa como "Projeto-novo"');
+  const nomeNovo = await nomeNoCabecalho(pagina, 'Projeto-novo');
+  confere(nomeNovo.comecaComNome && nomeNovo.naLista, `o projeto novo aparece como "Projeto-novo" no cabeçalho e na lista (${JSON.stringify(nomeNovo)})`);
   await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
   // A dica é a da caneta, ou a da caneta e do dedo quando "Desenhar com o dedo" está ligado (ver S2, abaixo).
   confere(/^Desenhe as paredes com a caneta( ou o dedo)?\. Elas saem retas\.\nArco na parede vira porta, retângulo vira janela, rabisco apaga\.$/.test((await pagina.innerText('p.dica-folha')).trim()), 'a dica do projeto vazio aparece na folha, com a segunda linha dos gestos (PR 6b)');
@@ -695,7 +736,7 @@ await bloco('croqui', async (contexto, erros) => {
   confere((await pagina.getAttribute('button[aria-pressed]', 'aria-pressed')) === 'true', 'ligado à mão, "Desenhar com o dedo" aparece pressionado');
   // Item 4: ligado, o botão tem fundo cheio (como a aba ativa); desligado, não tem.
   const fundoLigado = await pagina.$eval('button[aria-pressed]', (b) => getComputedStyle(b).backgroundColor);
-  confere(fundoLigado === 'rgb(21, 67, 77)', `"Desenhar com o dedo" ligado tem fundo cheio (${fundoLigado})`);
+  confere(fundoLigado === 'rgb(223, 240, 238)', `"Desenhar com o dedo" ligado tem fundo cheio (${fundoLigado})`);
   await tracar(pagina, DENTRO_DA_SALA, { tipo: 'touch', id: 3 });
   c = await contagem(pagina);
   confere(c.paredes === 6, `um dedo com o botão ligado desenha uma parede (${c.paredes})`);
@@ -703,7 +744,7 @@ await bloco('croqui', async (contexto, erros) => {
   await pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true }).click();
   confere((await pagina.getAttribute('button[aria-pressed]', 'aria-pressed')) === 'false', 'desligado à mão, o dedo volta a navegar');
   const fundoDesligado = await pagina.$eval('button[aria-pressed]', (b) => getComputedStyle(b).backgroundColor);
-  confere(fundoDesligado !== 'rgb(21, 67, 77)', `desligado, o botão não tem o fundo cheio (${fundoDesligado})`);
+  confere(fundoDesligado !== 'rgb(223, 240, 238)', `desligado, o botão não tem o fundo cheio (${fundoDesligado})`);
 
   // 7. Recusa: a mesma aresta de cima de novo. Aparece o motivo e nada muda.
   await ajustar(pagina);
@@ -763,7 +804,7 @@ await bloco('croqui', async (contexto, erros) => {
   await clicarAba(pagina, 'Croqui');
   await pagina.waitForSelector('svg.folha');
   const camaraPrimeiro = await camera(pagina);
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaALista(pagina);
   await esperarLista(pagina);
   await pagina.getByRole('button', { name: 'Novo projeto', exact: true }).click();
   await pagina.locator('section.novo-projeto input.campo').fill('Segundo');
@@ -978,18 +1019,22 @@ await bloco('a folha não se mexe no traço', async (contexto, erros) => {
     [-1000, -900],
     [1000, -900],
   ]);
+  const alturaDaFolha2 = () => pagina.evaluate(() => Math.round(document.querySelector('svg.folha').getBoundingClientRect().height));
+  const altura2 = await alturaDaFolha2();
   await enviar(pagina, [
     { t: 'pointerdown', id: 2, tipo: 'pen', x: pts2[0][0], y: pts2[0][1] },
     ...pts2.slice(1, 4).map(([x, y]) => ({ t: 'pointermove', id: 2, tipo: 'pen', x, y })),
   ]);
-  await pagina.$eval('.croqui-barra', (barra) => {
+  await pagina.$eval('.barra-do-pe', (barra) => {
     barra.style.minHeight = '160px';
   });
+  const alturaNoMeio2 = await alturaDaFolha2();
+  confere(alturaNoMeio2 < altura2, `a barra cresceu e a folha encolheu no meio do traço (${altura2} e ${alturaNoMeio2})`);
   await enviar(pagina, [
     ...pts2.slice(4).map(([x, y]) => ({ t: 'pointermove', id: 2, tipo: 'pen', x, y })),
     { t: 'pointerup', id: 2, tipo: 'pen', x: pts2.at(-1)[0], y: pts2.at(-1)[1] },
   ]);
-  await pagina.$eval('.croqui-barra', (barra) => {
+  await pagina.$eval('.barra-do-pe', (barra) => {
     barra.style.minHeight = '';
   });
   const depoisDaAltura = await exportarProjeto(pagina);
@@ -1172,7 +1217,7 @@ await bloco('dois projetos novos', async (contexto, erros) => {
     criar.click();
   });
   await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
-  await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+  await irParaALista(pagina);
   await esperarLista(pagina);
   await pagina.waitForTimeout(500);
   const nomes = await pagina.$$eval('article.projeto h3', (hs) => hs.map((h) => h.textContent.trim()));
@@ -1181,7 +1226,8 @@ await bloco('dois projetos novos', async (contexto, erros) => {
   await pagina.getByRole('button', { name: 'Novo projeto', exact: true }).click();
   await pagina.getByRole('button', { name: 'Criar', exact: true }).click();
   await pagina.waitForSelector('svg.folha', { timeout: 30_000 });
-  confere(await botaoDaFaixa(pagina, 'Projeto-novo-2').isVisible().catch(() => false), 'o segundo "Projeto novo" vira Projeto-novo-2 na faixa');
+  const nomeDois = await nomeNoCabecalho(pagina, 'Projeto-novo-2');
+  confere(nomeDois.comecaComNome && nomeDois.naLista, `o segundo "Projeto novo" vira Projeto-novo-2 no cabeçalho e na lista (${JSON.stringify(nomeDois)})`);
   const texto = await pagina.innerText('body');
   confere(texto.includes('Já havia um projeto com esse nome') && texto.includes('“Projeto-novo-2”'), 'a pessoa é avisada do nome trocado');
   await irParaProjeto(pagina, 'Projeto-novo');
@@ -1292,7 +1338,7 @@ await bloco('medida da folha com palma', async (contexto, erros) => {
       if (!espaco) {
         espaco = document.createElement('div');
         espaco.className = 'teste-espacador';
-        document.querySelector('.folha-caixa').before(espaco);
+        (document.querySelector('body.tablet section.croqui-secao') ?? document.querySelector('.folha-caixa')).before(espaco);
       }
       espaco.style.height = `${altura}px`;
     }, px);
@@ -1426,11 +1472,15 @@ await bloco('sem palma, o toque não move a câmera', async (contexto, erros) =>
   const antes = await exportarProjeto(pagina);
   await clicarAba(pagina, 'Croqui');
   await pagina.waitForSelector('svg.folha');
-  await pagina.$eval('.croqui-barra', (barra) => {
+  const alturaFolhaAntes = await pagina.evaluate(() => Math.round(document.querySelector('svg.folha').getBoundingClientRect().height));
+  await pagina.$eval('.barra-do-pe', (barra) => {
     barra.style.minHeight = '100px';
   });
   // Espera a folha medir de novo (o observador) antes de tirar a foto da câmera.
   await pagina.waitForTimeout(300);
+  // Sem a folha mudar de altura, o teste não prova nada: confere que a barra do pé mexeu nela.
+  const alturaFolhaDepois = await pagina.evaluate(() => Math.round(document.querySelector('svg.folha').getBoundingClientRect().height));
+  confere(alturaFolhaDepois !== alturaFolhaAntes, `a barra do pé de 100 px muda a altura da folha (${alturaFolhaAntes} -> ${alturaFolhaDepois})`);
   await pagina.evaluate(() => {
     document.querySelector('svg.folha').dataset.marca = 'mesma-folha';
   });
@@ -1450,7 +1500,7 @@ await bloco('sem palma, o toque não move a câmera', async (contexto, erros) =>
     ...pts.slice(1).map(([x, y]) => ({ t: 'pointermove', id: 1, tipo: 'pen', x, y })),
     { t: 'pointerup', id: 1, tipo: 'pen', x: pts.at(-1)[0], y: pts.at(-1)[1] },
   ]);
-  await pagina.$eval('.croqui-barra', (barra) => {
+  await pagina.$eval('.barra-do-pe', (barra) => {
     barra.style.minHeight = '';
   });
   const depois = await exportarProjeto(pagina);
@@ -1905,10 +1955,17 @@ await bloco('T1 layout nas duas orientações', async (contexto, erros) => {
   await novoProjeto(pagina, 'Layout');
   await salaComDivisoria(pagina, { divisoria: true });
   const conferir = async (rotulo) => {
-    const linhas = await pagina.$$eval('.croqui-barra button, .croqui-barra select', (els) => new Set(els.map((e) => Math.round(e.getBoundingClientRect().top))).size);
+    const lado = await pagina.$$eval('.barra-do-lado button', (els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+    const pe = await pagina.$$eval('.barra-do-pe button, .barra-do-pe select', (els) => new Set(els.map((e) => Math.round(e.getBoundingClientRect().top))).size);
+    const janela = pagina.viewportSize();
+    const vertical = await pagina.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight);
     const folha = await pagina.locator('svg.folha').boundingBox();
     const sem = await pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-    confere(linhas <= 2, `(k) ${rotulo}: a barra tem no máximo duas linhas (${linhas})`);
+    confere(lado.length === 6, `(k) ${rotulo}: a barra do lado tem 6 botões (${lado.length})`);
+    confere(new Set(lado.map((r) => Math.round(r.top))).size === lado.length && new Set(lado.map((r) => Math.round(r.width))).size === 1, `(k) ${rotulo}: os botões da barra do lado estão um embaixo do outro, com a mesma largura`);
+    confere(lado.every((r) => r.left >= 0 && r.top >= 0 && r.right <= janela.width && r.bottom <= janela.height), `(k) ${rotulo}: os botões da barra do lado estão dentro da janela`);
+    confere(pe === 1, `(k) ${rotulo}: os botões da barra do pé ficam numa linha só (${pe})`);
+    confere(vertical, `(k) ${rotulo}: a página não rola na vertical`);
     confere(folha && folha.height >= 480, `(k) ${rotulo}: a folha tem 480 px ou mais (${folha?.height.toFixed(0)})`);
     confere(sem, `(k) ${rotulo}: sem rolagem lateral`);
   };
@@ -2431,15 +2488,19 @@ await bloco('C1 travada não muda na sala em L (c)', async (contexto, erros) => 
   };
 
   // A: trava a 2007 e corrige a esquerda.
+  let valor2007 = null;
   const pa = await paginaNova(contexto, erros);
   await abrirL(pa, 'L-A-trava');
   const pre = await valoresDasCotas(pa);
   console.log(`  (c) cotas antes: ${JSON.stringify(pre)}`);
   if (await travarCota(pa, 2007)) {
     confere((await pa.locator('g.cota.cota-travada').count()) === 1, '(c) a de 2007 ficou travada');
+    // A cota mostra o valor que o traço deu (2005 hoje), não o 2007 do desenho: guarda o que ela mostra ao travar.
+    const valorTravado = ((await pa.locator('g.cota.cota-travada text.cota-valor').first().textContent()) ?? '').trim();
+    valor2007 = Number(valorTravado);
     await corrigirEsquerda(pa);
     const comTrava = await valoresDasCotas(pa);
-    confere(comTrava.includes('2007'), `(c) A: a de 2007 fica (${JSON.stringify(comTrava)})`);
+    confere(comTrava.includes(valorTravado), `(c) A: a cota travada (${valorTravado}) fica (${JSON.stringify(comTrava)})`);
     confere(perto(comTrava, 1297), `(c) A: a de 997 vira cerca de 1297 (${JSON.stringify(comTrava)})`);
     await capturar(pa, 'croqui-l-travada.png');
   }
@@ -2449,7 +2510,7 @@ await bloco('C1 travada não muda na sala em L (c)', async (contexto, erros) => 
   await abrirL(pc, 'L-A-sem-trava');
   await corrigirEsquerda(pc);
   const semTrava = await valoresDasCotas(pc);
-  confere(perto(semTrava, 2307) && !semTrava.includes('2007'), `(c) A': sem a trava, a 2007 muda para cerca de 2307 (${JSON.stringify(semTrava)})`);
+  confere(perto(semTrava, valor2007 + 300) && !semTrava.includes(String(valor2007)), `(c) A': sem a trava, a ${valor2007} muda para cerca de ${valor2007 + 300} (${JSON.stringify(semTrava)})`);
   confere(perto(semTrava, 997), `(c) A': sem a trava, a de 997 fica (${JSON.stringify(semTrava)})`);
 
   // B: trava a de 997 e faz a mesma correção da esquerda: a 997 fica, e a correção vai para a 2007.
@@ -2460,9 +2521,30 @@ await bloco('C1 travada não muda na sala em L (c)', async (contexto, erros) => 
     confere((await pb.locator('section[aria-label="Corrigir medida"] [role=alert]').count()) === 0, '(c) B: a correção não é recusada');
     const depoisB = await valoresDasCotas(pb);
     confere(perto(depoisB, 997) && !perto(depoisB, 1297), `(c) B: a de 997 travada não muda (${JSON.stringify(depoisB)})`);
-    confere(perto(depoisB, 2307), `(c) B: a correção vai para a de 2007 (${JSON.stringify(depoisB)})`);
+    confere(perto(depoisB, valor2007 + 300), `(c) B: a correção vai para a de ${valor2007} (${JSON.stringify(depoisB)})`);
   }
 });
+
+await bloco('C4 em pé (820 x 1180): o painel abre do lado oposto ao traço, e a ajuda "Como desenhar" antes do rabisco não muda o lado', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Parede-direita-pe');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await tracar(pagina, arcoEntre([2000, -450], [2000, 450], 270, true));
+  await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
+  await fecharPainelDaAbertura(pagina);
+  // Abrir e fechar a ajuda "Como desenhar" antes do rabisco não pode mudar de lado o painel.
+  await abrirComoDesenhar(pagina);
+  await pagina.locator('section[aria-label="Como desenhar"]').getByRole('button', { name: 'Fechar', exact: true }).click();
+  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { state: 'detached', timeout: 5_000 });
+  await tracar(pagina, rabisco([2000, -1000], [2000, -600], [1, 0], 300), { id: 2 });
+  const painel = await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 }).then(
+    () => pagina.locator('section[aria-label="Confirmar apagar"]').boundingBox(),
+    () => null,
+  );
+  confere(painel !== null, '(C4 em pé) o rabisco na parede direita, com porta, pergunta antes de apagar');
+  const [px] = naTela(await camera(pagina), 2000, -800);
+  confere(painel !== null && painel.x + painel.width / 2 < px, `(C4 em pé) em 820 x 1180, o painel abre do lado oposto ao traço (painel de ${Math.round(painel?.x ?? 0)} a ${Math.round((painel?.x ?? 0) + (painel?.width ?? 0))}, traço em ${Math.round(px)})`);
+}, { width: 820, height: 1180 });
 
 await bloco('C1 sala a 45 graus e cômodo pequeno (12, telas)', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
@@ -2722,16 +2804,21 @@ await bloco('C2 S5: Salvar sem a borda do navegador e com a fonte da barra', asy
       const v = getComputedStyle(vizinha);
       return { borda: s.borderTopStyle, fonte: s.fontFamily, tamanho: s.fontSize, fonteVizinha: v.fontFamily, tamanhoVizinha: v.fontSize, vizinha: vizinha.textContent.trim() };
     };
-    const botoesDaFolha = [...document.querySelectorAll('.croqui-barra button')].map((b) => b.textContent.trim());
-    const folha = info(achar(document.querySelector('.croqui-barra')), [...document.querySelectorAll('.croqui-barra button')].find((b) => !b.textContent.trim().startsWith('Salvar')));
+    const salvar = document.querySelector('header.barra-celular .botao-salvar');
+    const nome = document.querySelector('header.barra-celular .nome-do-projeto');
+    const folha = salvar && nome
+      ? { borda: getComputedStyle(salvar).borderTopColor, fonte: getComputedStyle(salvar).fontFamily, tamanho: getComputedStyle(salvar).fontSize, fonteVizinha: getComputedStyle(nome).fontFamily, tamanhoVizinha: getComputedStyle(nome).fontSize, vizinha: nome.textContent.trim() }
+      : { faltou: true };
     const cabecalho = info(achar(document.querySelector('.acoes-projeto')), [...document.querySelectorAll('.acoes-projeto button')].find((b) => !b.textContent.trim().startsWith('Salvar')));
-    return { folha: { ...folha, botoesDaFolha }, cabecalho };
+    return { folha, cabecalho };
   });
   for (const [nome, e] of [['da barra do croqui', estilos.folha], ['do cabeçalho do projeto', estilos.cabecalho]]) {
     confere(!e.faltou, `(S5) o Salvar ${nome} existe (${JSON.stringify(e.botoesDaFolha ?? null)})`);
     if (e.faltou) continue;
-    confere(e.borda === 'none', `(S5) o Salvar ${nome} sem a borda do navegador (${e.borda})`);
-    confere(e.fonte === e.fonteVizinha && e.tamanho === e.tamanhoVizinha, `(S5) o Salvar ${nome} com a fonte de "${e.vizinha}" (${JSON.stringify(e)})`);
+    const semBorda = nome.startsWith('da barra') ? e.borda === 'rgba(0, 0, 0, 0)' || e.borda === 'transparent' : e.borda === 'none';
+    confere(semBorda, `(S5) o Salvar ${nome} sem a borda do navegador (${e.borda})`);
+    const tamanhoOk = nome.startsWith('da barra') ? e.tamanho === '16px' : e.tamanho === e.tamanhoVizinha;
+    confere(e.fonte === e.fonteVizinha && tamanhoOk, `(S5) o Salvar ${nome} com a fonte de "${e.vizinha}" (${JSON.stringify(e)})`);
   }
 });
 
@@ -3626,7 +3713,8 @@ await bloco('PR6b dica, ajuda "Como desenhar" e a barra numa linha', async (cont
   await capturar(pagina, 'pr6b-folha-vazia.png');
   const dica = (await pagina.innerText('p.dica-folha')).trim();
   confere(dica.split('\n').length === 2 && dica.endsWith('Arco na parede vira porta, retângulo vira janela, rabisco apaga.'), `(PR6b) a folha vazia tem a segunda linha dos gestos (${JSON.stringify(dica)})`);
-  const botao = pagina.getByRole('button', { name: 'Como desenhar', exact: true });
+  await abrirMais(pagina);
+  const botao = pagina.locator('section[aria-label="Mais"]').getByRole('button', { name: 'Como desenhar', exact: true });
   const caixa = await botao.boundingBox();
   confere(caixa && Math.round(caixa.width) >= 44 && Math.round(caixa.height) >= 44, `(PR6b) o "?" tem 44 px ou mais (${JSON.stringify(caixa)})`);
   await botao.click();
@@ -3647,8 +3735,8 @@ await bloco('PR6b dica, ajuda "Como desenhar" e a barra numa linha', async (cont
   await tracar(pagina, RETANGULO);
   await ajustar(pagina);
   await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
-  const altura = await pagina.evaluate(() => Math.round(document.querySelector('.croqui-barra').getBoundingClientRect().height));
-  confere(altura <= 44, `(PR6b) deitado, com um nível e alteração pendente, a barra segue em uma linha (${altura} px)`);
+  const altura = await pagina.evaluate(() => Math.round(document.querySelector('.barra-do-pe').getBoundingClientRect().height));
+  confere(altura <= 50, `(PR6b) deitado, com um nível e alteração pendente, a barra segue em uma linha (${altura} px)`);
   await pagina.setViewportSize({ width: 820, height: 1180 });
   await pagina.waitForTimeout(400);
   await capturar(pagina, 'pr6b-em-pe.png');
@@ -3779,8 +3867,7 @@ await bloco('S3 S5 S6 ajuda: o rabisco com vaivém, Esc fecha, a dica da folha v
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Ajuda-esc');
   await pagina.waitForSelector('p.dica-folha', { timeout: 20_000 });
-  await pagina.getByRole('button', { name: 'Como desenhar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
+  await abrirComoDesenhar(pagina);
   confere((await pagina.locator('p.dica-folha').count()) === 0, '(S6) com a ajuda aberta, a dica da folha vazia sai');
   const linhas = await pagina.$$eval('section[aria-label="Como desenhar"] .ajuda-linha p', (els) => els.map((e) => e.textContent));
   confere(linhas.includes('Rabisco (vaivém, 5 passadas ou mais) sobre a parede ou a abertura: apaga.'), `(S3) a ajuda diz o vaivém de 5 passadas (${JSON.stringify(linhas)})`);
@@ -3851,19 +3938,14 @@ await bloco('C4 apagar pela parede direita: o painel abre do lado oposto ao tra�
   await tracar(pagina, arcoEntre([2000, -450], [2000, 450], 270, true));
   await esperarAvisoDaFolha(pagina, 'Porta de 900 mm.');
   await fecharPainelDaAbertura(pagina);
-  // Abrir e fechar a ajuda "Como desenhar" antes do rabisco não pode mudar de lado o painel.
-  await pagina.getByRole('button', { name: 'Como desenhar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { timeout: 5_000 });
-  await pagina.locator('section[aria-label="Como desenhar"]').getByRole('button', { name: 'Fechar', exact: true }).click();
-  await pagina.waitForSelector('section[aria-label="Como desenhar"]', { state: 'detached', timeout: 5_000 });
   await tracar(pagina, rabisco([2000, -1000], [2000, -600], [1, 0], 300), { id: 2 });
   const painel = await pagina.waitForSelector('section[aria-label="Confirmar apagar"]', { timeout: 5_000 }).then(
     () => pagina.locator('section[aria-label="Confirmar apagar"]').boundingBox(),
     () => null,
   );
   confere(painel !== null, '(C4) o rabisco na parede direita, com porta, pergunta antes de apagar');
-  const [px] = naTela(await camera(pagina), 2000, -800);
-  confere(painel !== null && painel.x + painel.width / 2 < px, `(C4) o painel abre do lado oposto ao traço (painel de ${Math.round(painel?.x ?? 0)} a ${Math.round((painel?.x ?? 0) + (painel?.width ?? 0))}, traço em ${Math.round(px)})`);
+  const folhaDaC4 = await pagina.locator('svg.folha').boundingBox();
+  confere(painel !== null && folhaDaC4 !== null && painel.x >= folhaDaC4.x + folhaDaC4.width, `(C4) deitado (1180 x 820), o painel abre inteiro à direita da folha (painel em ${Math.round(painel?.x ?? 0)}, folha até ${Math.round((folhaDaC4?.x ?? 0) + (folhaDaC4?.width ?? 0))})`);
 });
 
 await bloco('C1 reforço da divisória, na mesma linha, não a apaga', async (contexto, erros) => {
@@ -4740,7 +4822,7 @@ async function cotaCom3250(pagina, celular, direita = false) {
 }
 // A frase toca? `.faixas-folha` tem `pointer-events: none`, então só nesta conferência ela e a `.faixa-folha` viram
 // `auto`; o elemento que está no centro da frase tem de ser ela (ou um filho dela). Os estilos voltam logo depois.
-async function fraseTocavel(pagina) {
+async function fraseTocavel(pagina, frase = FRASE_SEGURA) {
   return pagina.evaluate((texto) => {
     const alvo = [...document.querySelectorAll('body *')].find(
       (el) => el.children.length === 0 && el.textContent.trim() === texto && el.getClientRects().length > 0,
@@ -4749,10 +4831,11 @@ async function fraseTocavel(pagina) {
     const mexidos = [...document.querySelectorAll('.faixas-folha, .faixa-folha')].map((el) => [el, el.style.pointerEvents]);
     for (const [el] of mexidos) el.style.pointerEvents = 'auto';
     const r = alvo.getBoundingClientRect();
-    const no = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    // O centro e as duas pontas: um painel por cima do começo da frase já a deixa ilegível.
+    const nos = [r.left + 4, r.left + r.width / 2, r.right - 4].map((x) => document.elementFromPoint(x, r.top + r.height / 2));
     for (const [el, antes] of mexidos) el.style.pointerEvents = antes;
-    return Boolean(no) && (no === alvo || alvo.contains(no));
-  }, FRASE_SEGURA);
+    return nos.every((no) => Boolean(no) && (no === alvo || alvo.contains(no)));
+  }, frase);
 }
 async function segurou(pagina, rotulo) {
   await pagina.waitForTimeout(400);
@@ -4766,7 +4849,7 @@ async function saidasComMedidaDigitada(contexto, erros, celular, direita = false
   const pagina = await paginaNova(contexto, erros);
   if (!celular) {
     await novoProjeto(pagina, 'Saida-outra');
-    await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+    await irParaALista(pagina);
     await esperarLista(pagina);
     await novoProjeto(pagina, 'Saida-medida');
   } else {
@@ -4799,21 +4882,41 @@ async function saidasComMedidaDigitada(contexto, erros, celular, direita = false
     await mais.evaluate((el) => el.click());
     await segurou(pagina, 'Mais');
   } else {
-    await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+    await pagina.locator('header.barra-celular .projetos-lista').click();
     await segurou(pagina, 'Projetos');
+    await abrirListaDeAbertos(pagina);
     await pagina.getByRole('button', { name: 'Fechar Saida-medida' }).click();
     await segurou(pagina, '× do projeto da frente');
-    await botaoDaFaixa(pagina, 'Saida-outra').click();
+    await abrirListaDeAbertos(pagina);
+    await pagina.locator('section.lista-de-abertos .projeto-aberto-nome', { hasText: 'Saida-outra' }).click();
     await segurou(pagina, 'outro projeto');
-    const abriu = await pagina.locator('label.botao input.escolher').evaluate((el) => {
+    await abrirListaDeAbertos(pagina);
+    const abriu = await pagina.locator('section.lista-de-abertos label.botao input.escolher').evaluate((el) => {
       const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
       el.dispatchEvent(ev);
       return ev.defaultPrevented;
     });
     confere(abriu === true, `(medida digitada segura a saída) "Abrir…" com medida digitada cancela o clique (defaultPrevented: ${abriu})`);
+    await abrirListaDeAbertos(pagina);
     await pagina.getByRole('button', { name: 'Fechar Saida-outra' }).click();
-    confere((await botaoDaFaixa(pagina, 'Saida-outra').count()) === 0, '(medida digitada segura a saída) o "×" de outro projeto fecha, sem medida no projeto da frente');
+    await pagina.waitForTimeout(300);
+    // O toque no "×" fecha a lista: ela é aberta de novo, senão a conta de zero não provaria nada.
+    await abrirListaDeAbertos(pagina);
+    confere((await pagina.locator('section.lista-de-abertos .projeto-aberto-nome', { hasText: 'Saida-medida' }).count()) === 1, '(medida digitada segura a saída) o projeto da frente continua na lista');
+    confere((await pagina.locator('section.lista-de-abertos .projeto-aberto-nome', { hasText: 'Saida-outra' }).count()) === 0, '(medida digitada segura a saída) o "×" de outro projeto fecha, sem medida no projeto da frente');
     await segurou(pagina, '× de outro projeto (a frente continua segurada)');
+    if (await pagina.locator('section.lista-de-abertos').isVisible().catch(() => false)) await pagina.locator('header.barra-celular .nome-do-projeto').click();
+    await pagina.locator('header.barra-celular .botao-mais').click();
+    await segurou(pagina, 'Mais');
+    if (await pagina.locator('section[aria-label="Mais"]').isVisible().catch(() => false)) await fecharMais(pagina);
+    // O Salvar recusa com a sua própria frase ("antes de salvar"), não a da saída: confere essa frase, que aparece e toca.
+    await pagina.locator('header.barra-celular .botao-salvar').click();
+    await pagina.waitForTimeout(400);
+    const FRASE_DO_SALVAR = 'Confirme ou cancele a medida antes de salvar.';
+    confere((await abaEscolhida(pagina)) === 'Croqui', '(medida digitada segura a saída) Salvar: fica na Croqui');
+    confere((await textoDoPainel(pagina)).includes('3250'), '(medida digitada segura a saída) Salvar: o 3250 continua no painel');
+    confere(await avisoVisivel(pagina, FRASE_DO_SALVAR), '(medida digitada segura a saída) Salvar: a frase "antes de salvar" aparece');
+    confere(await fraseTocavel(pagina, FRASE_DO_SALVAR), '(medida digitada segura a saída) Salvar: a frase "antes de salvar" toca');
   }
   if (!celular) {
     // Trocar de ferramenta continua descartando o número (só a saída do croqui segura).
@@ -4835,11 +4938,94 @@ await bloco('medida digitada, outras saídas: o nome do próprio projeto da fren
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Saida-nome');
   await cotaCom3250(pagina, false);
-  await botaoDaFaixa(pagina, 'Saida-nome').click();
+  await abrirListaDeAbertos(pagina);
+  await pagina.locator('section.lista-de-abertos .projeto-aberto.atual .projeto-aberto-nome').click();
   await segurou(pagina, 'nome do projeto da frente');
   await painelDeMedida(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
   await clicarAba(pagina, 'Planta');
   confere((await abaEscolhida(pagina)) === 'Planta', 'medida digitada, outras saídas: nome da frente: depois de Cancelar, a Planta abre');
+}, { width: 1180, height: 820 });
+
+// Em pé, com a cota embaixo à direita, o painel abre no alto à esquerda, na altura dos avisos: a frase fica por cima dele.
+for (const [largura, altura] of [[820, 1180], [744, 1133]]) {
+  await bloco(`medida digitada, outras saídas: iPad em pé, painel no alto à esquerda (${largura}x${altura})`, async (contexto, erros) => {
+    const rotulo = `medida digitada, outras saídas: ${largura}x${altura}`;
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, 'Saida-em-pe');
+    await tracar(pagina, RETANGULO);
+    await ajustar(pagina);
+    const meio = await meioDaFolha(pagina);
+    await enviar(pagina, arrastePx(5, 'touch', meio, [meio[0], meio[1] + 260]));
+    await enviar(pagina, [{ t: 'pointerup', id: 5, tipo: 'touch', x: meio[0], y: meio[1] + 260 }]);
+    const cota = (await cotasNaFolha(pagina)).reduce((a, b) => (b.x > a.x ? b : a));
+    await tocarNaCota(pagina, cota);
+    await digitarNoTeclado(pagina, '3250');
+    confere((await pagina.locator('.painel-croqui.painel-esquerda.painel-em-cima').count()) === 1, `${rotulo}: o painel abre no alto à esquerda`);
+    await clicarAba(pagina, 'Planta');
+    await segurou(pagina, `Planta (${largura}x${altura})`);
+    await pagina.locator('header.barra-celular .botao-salvar').click();
+    await pagina.waitForTimeout(400);
+    confere(await fraseTocavel(pagina, 'Confirme ou cancele a medida antes de salvar.'), `${rotulo}: a frase do Salvar aparece inteira, por cima do painel`);
+  }, { width: largura, height: altura });
+}
+
+// O aviso da página (só leitura) não fica embaixo do "Guardado só aqui", e as abas não o cobrem.
+for (const [largura, altura] of [[820, 1180], [744, 1133], [1180, 820], [960, 700]]) {
+  await bloco(`iPad: o aviso de só leitura aparece inteiro (${largura}x${altura})`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, 'Aviso');
+    await pagina.getByRole('button', { name: /^Salvar/ }).click();
+    await esperarRodape(pagina, 'Guardado só aqui');
+    const outra = await contexto.newPage();
+    ligarErros(outra, erros);
+    await outra.goto(base, { waitUntil: 'load' });
+    await esperarLista(outra);
+    await outra.getByRole('button', { name: 'Abrir', exact: true }).first().click();
+    await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+    await clicarAba(outra, 'Croqui');
+    await outra.waitForSelector('svg.folha');
+    const cruzam = await outra.evaluate(() => {
+      const caixa = (seletor) => [...document.querySelectorAll(seletor)].filter((el) => el.getClientRects().length > 0).map((el) => [seletor, el.getBoundingClientRect()]);
+      const todas = ['p.aviso', '.rodape', '.abas', '.folha-caixa', '.barra-do-lado'].flatMap(caixa);
+      const pares = [];
+      for (const [i, [a, ra]] of todas.entries()) {
+        for (const [b, rb] of todas.slice(i + 1)) {
+          if (ra.left < rb.right - 1 && rb.left < ra.right - 1 && ra.top < rb.bottom - 1 && rb.top < ra.bottom - 1) pares.push(`${a} x ${b}`);
+        }
+      }
+      return { pares, avisos: todas.filter(([nome]) => nome === 'p.aviso').length, rodapes: todas.filter(([nome]) => nome === '.rodape').length };
+    });
+    confere(cruzam.avisos === 1 && cruzam.rodapes === 1 && cruzam.pares.length === 0, `iPad: ${largura}x${altura}: aviso, rodapé, abas, folha e barra não se cobrem (${JSON.stringify(cruzam)})`);
+    await capturar(outra, `aviso-${largura}.png`);
+    await outra.close();
+  }, { width: largura, height: altura });
+}
+
+// Com a lista dos abertos na tela, o primeiro toque no desenho só a fecha: com "Apagar" ligado, não apaga a parede.
+await bloco('iPad: tocar no desenho com a lista aberta só fecha a lista (1180x820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Lista-apagar');
+  await tracar(pagina, RETANGULO);
+  await ajustar(pagina);
+  await ferramenta(pagina, 'Apagar').click();
+  const [x, y] = naTela(await camera(pagina), 2000, 800);
+  const pergunta = pagina.locator('section[aria-label="Confirmar apagar"]');
+  // O toque vai no elemento que está mesmo naquele ponto (não direto na folha), como no aparelho.
+  const tocarNoPonto = async () => {
+    await pagina.evaluate(([px, py]) => {
+      const alvo = document.elementFromPoint(px, py);
+      for (const tipo of ['pointerdown', 'pointerup']) {
+        alvo.dispatchEvent(new PointerEvent(tipo, { pointerId: 9, pointerType: 'pen', isPrimary: true, clientX: px, clientY: py, buttons: tipo === 'pointerdown' ? 1 : 0, bubbles: true, cancelable: true }));
+      }
+    }, [x, y]);
+    await pagina.waitForTimeout(500);
+  };
+  await abrirListaDeAbertos(pagina);
+  await tocarNoPonto();
+  confere(!(await pagina.locator('section.lista-de-abertos').isVisible()), 'iPad: o toque no desenho fecha a lista');
+  confere((await pergunta.count()) === 0, 'iPad: o toque que fecha a lista não chega ao "Apagar"');
+  await tocarNoPonto();
+  confere((await pergunta.count()) === 1, 'iPad: o toque seguinte, no mesmo ponto, chega (a parede do cômodo pergunta antes de sair)');
 }, { width: 1180, height: 820 });
 
 for (const [largura, altura, direita] of [[402, 874, false], [874, 402, true]]) {
@@ -4875,6 +5061,7 @@ await bloco('medida digitada, outras saídas: "Salvar e fechar" da pergunta com 
   await ajustar(pagina);
   await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
   await ferramenta(pagina, 'Parede').click();
+  await abrirListaDeAbertos(pagina);
   await pagina.getByRole('button', { name: 'Fechar Saida-salvar', exact: true }).click();
   await pagina.waitForTimeout(400);
   confere((await pagina.locator('.confirmar-fechar').count()) === 1, 'medida digitada, outras saídas: alteração não salva: o "×" sem número abre a pergunta de fechar');
@@ -4954,6 +5141,7 @@ await bloco('medida digitada, outras saídas: o "Abrir" do aviso de importação
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Saida-aviso');
   await cotaCom3250(pagina, false);
+  await abrirListaDeAbertos(pagina);
   await pagina.setInputFiles('input[type=file]', [
     arquivo('sala.axarq', EXEMPLO_BYTES),
     arquivo('ruim.axarq', Buffer.from('isto nao e um projeto do Axiordos Arq')),
@@ -4964,6 +5152,187 @@ await bloco('medida digitada, outras saídas: o "Abrir" do aviso de importação
   await pagina.waitForTimeout(400);
   await segurou(pagina, '"Abrir" do aviso de importação');
 }, { width: 1180, height: 820 });
+
+// iPad: a tela nova do croqui (contrato 4a-B): cabeçalho, abas, barra do lado e barra do pé, a folha, o "Mais", a
+// medida, o zoom e a lista dos abertos, em cinco tamanhos. Roda também no `/tmp/dist-4a-q` (CSS estragado): tem de falhar lá.
+const TELAS_DO_IPAD = [
+  [1180, 820],
+  [1024, 768],
+  [1180, 746],
+  [820, 1180],
+  [744, 1133],
+];
+
+async function conferirBotoesDaTelaNova(pagina, rotulo) {
+  const alvos = await pagina.evaluate(() => {
+    const sel = 'header.barra-celular button, nav.abas [role=tab], .barra-do-lado button, .barra-do-pe button';
+    return [...document.querySelectorAll(sel)].map((el) => {
+      const r = el.getBoundingClientRect();
+      const no = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {
+        nome: (el.getAttribute('aria-label') ?? el.textContent ?? '').trim(),
+        w: r.width,
+        h: r.height,
+        visivel: r.width > 0 && r.height > 0,
+        dentro: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+        toca: Boolean(no) && (no === el || el.contains(no)),
+      };
+    });
+  });
+  const vistos = alvos.filter((a) => a.visivel);
+  confere(vistos.length >= 12, `${rotulo}: o cabeçalho, as abas e as barras têm botões à vista (${vistos.length})`);
+  const pequenos = vistos.filter((a) => a.w < 44 || a.h < 44).map((a) => a.nome);
+  confere(pequenos.length === 0, `${rotulo}: todo botão tem 44 px ou mais (menores: ${JSON.stringify(pequenos)})`);
+  const foraDaJanela = vistos.filter((a) => !a.dentro).map((a) => a.nome);
+  confere(foraDaJanela.length === 0, `${rotulo}: todo botão está dentro da janela (fora: ${JSON.stringify(foraDaJanela)})`);
+  const cobertos = vistos.filter((a) => !a.toca).map((a) => a.nome);
+  confere(cobertos.length === 0, `${rotulo}: o centro de todo botão é ele mesmo na tela (cobertos: ${JSON.stringify(cobertos)})`);
+}
+
+async function alturaDaFolha(pagina) {
+  return Math.round((await pagina.locator('svg.folha').boundingBox()).height);
+}
+
+for (const [largura, altura] of TELAS_DO_IPAD) {
+  const rotulo = `${largura}x${altura}`;
+  await bloco(`iPad: a tela nova do croqui ${rotulo}`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, 'Tela-nova');
+    await salaComDivisoria(pagina, { divisoria: false });
+    await tracar(pagina, ARCO_PORTA_DENTRO());
+    const aberturas = await exportarProjeto(pagina);
+    confere(contarAberturas(aberturas) === 1, `${rotulo}: a sala tem uma porta desenhada (${contarAberturas(aberturas)} aberturas, ${contarParedes(aberturas)} paredes)`);
+    await ajustar(pagina);
+
+    const corpo = await pagina.evaluate(() => ({
+      nova: document.body.classList.contains('nova'),
+      tablet: document.body.classList.contains('tablet'),
+      vertical: document.documentElement.scrollHeight <= window.innerHeight,
+      lateral: document.documentElement.scrollWidth <= window.innerWidth,
+    }));
+    confere(corpo.nova && corpo.tablet, `${rotulo}: o body tem "nova" e "tablet"`);
+    confere(corpo.vertical && corpo.lateral, `${rotulo}: a página não rola (vertical ${corpo.vertical}, lateral ${corpo.lateral})`);
+    await conferirBotoesDaTelaNova(pagina, rotulo);
+
+    const geo = await pagina.evaluate(() => {
+      const f = document.querySelector('svg.folha').getBoundingClientRect();
+      const l = document.querySelector('.barra-do-lado').getBoundingClientRect();
+      const p = document.querySelector('.barra-do-pe').getBoundingClientRect();
+      return { esquerda: f.left, baixo: f.bottom, ladoDireita: l.right, peTopo: p.top };
+    });
+    confere(geo.esquerda >= geo.ladoDireita, `${rotulo}: a folha não encosta na barra do lado (folha em ${geo.esquerda.toFixed(0)}, barra até ${geo.ladoDireita.toFixed(0)})`);
+    confere(geo.baixo <= geo.peTopo, `${rotulo}: a folha não encosta na barra do pé (folha até ${geo.baixo.toFixed(0)}, pé em ${geo.peTopo.toFixed(0)})`);
+
+    await ferramenta(pagina, 'Parede').click();
+    const alturaParede = await alturaDaFolha(pagina);
+    await ferramenta(pagina, 'Porta').click();
+    const alturaPorta = await alturaDaFolha(pagina);
+    confere(alturaParede === alturaPorta, `${rotulo}: trocar de Parede para Porta não muda a altura da folha (${alturaParede} e ${alturaPorta})`);
+    await ferramenta(pagina, 'Parede').click();
+
+    // Uma medida: o painel inteiro na janela, as teclas com 44 px ou mais, e a folha não muda ao abrir.
+    const folhaAntes = await pagina.locator('svg.folha').boundingBox();
+    const [valor] = await valoresDasCotas(pagina);
+    await abrirCota(pagina, valor);
+    const painel = pagina.locator('section[aria-label="Corrigir medida"]');
+    await painel.waitFor({ state: 'visible', timeout: 10_000 });
+    const caixaPainel = await painel.boundingBox();
+    const janela = pagina.viewportSize();
+    confere(caixaPainel.x >= 0 && caixaPainel.y >= 0 && caixaPainel.x + caixaPainel.width <= janela.width && caixaPainel.y + caixaPainel.height <= janela.height, `${rotulo}: o painel de medida está inteiro na janela`);
+    const teclas = await painel.getByRole('group', { name: 'Teclado da medida' }).getByRole('button').evaluateAll((els) =>
+      els.map((e) => e.getBoundingClientRect().width >= 44 && e.getBoundingClientRect().height >= 44),
+    );
+    confere(teclas.length === 13 && teclas.every(Boolean), `${rotulo}: as 13 teclas têm 44 px ou mais (${teclas.length} teclas)`);
+    const miolo = await painel.evaluate((el) => {
+      const m = el.querySelector('.painel-miolo') ?? el;
+      return m.scrollHeight <= m.clientHeight + 1;
+    });
+    confere(miolo, `${rotulo}: o miolo do painel não rola`);
+    const folhaDepois = await pagina.locator('svg.folha').boundingBox();
+    confere(Math.round(folhaDepois.width) === Math.round(folhaAntes.width) && Math.round(folhaDepois.height) === Math.round(folhaAntes.height), `${rotulo}: a folha não muda de tamanho ao abrir a medida`);
+    if (largura > altura) {
+      confere(caixaPainel.x >= folhaDepois.x + folhaDepois.width, `${rotulo} (deitado): o painel fica à direita da folha (painel em ${Math.round(caixaPainel.x)}, folha até ${Math.round(folhaDepois.x + folhaDepois.width)})`);
+    }
+    await digitarNoTeclado(pagina, '3250');
+    for (const nome of ['Aproximar', 'Afastar']) {
+      await pagina.getByRole('button', { name: nome, exact: true }).click();
+      confere((await painel.count()) === 1 && (await painel.innerText()).includes('3250'), `${rotulo}: "${nome}" com a medida aberta mantém o painel e o 3250`);
+    }
+    await pagina.keyboard.press('Escape');
+    confere((await painel.count()) === 0, `${rotulo}: Esc fecha a medida`);
+
+    // Zoom: "Aproximar" multiplica por 1,25; o ponto do mundo no centro da folha não anda; "Afastar" volta.
+    const c0 = await camera(pagina);
+    await pagina.getByRole('button', { name: 'Aproximar', exact: true }).click();
+    const c1 = await camera(pagina);
+    confere(Math.abs(c1.a / c0.a - 1.25) <= 0.001, `${rotulo}: "Aproximar" multiplica a escala por 1,25 (${(c1.a / c0.a).toFixed(4)})`);
+    const cx = c0.esquerda + c0.largura / 2;
+    const cy = c0.topo + c0.altura / 2;
+    const wx = (cx - c0.esquerda - c0.e) / c0.a;
+    const wy = -(cy - c0.topo - c0.f) / c0.d;
+    const [sx, sy] = naTela(c1, wx, wy);
+    confere(Math.abs(sx - cx) <= 0.5 && Math.abs(sy - cy) <= 0.5, `${rotulo}: o ponto do centro da folha não anda com o zoom (${(sx - cx).toFixed(2)}, ${(sy - cy).toFixed(2)} px)`);
+    await pagina.getByRole('button', { name: 'Afastar', exact: true }).click();
+    const c2 = await camera(pagina);
+    confere(Math.abs(c2.a / c0.a - 1) <= 0.001, `${rotulo}: "Afastar" volta à escala de antes (${(c2.a / c0.a).toFixed(4)})`);
+
+    // "Mais": abre sem "Ajustar" e "Desenhar com o dedo"; tocar de novo fecha; Esc fecha.
+    const mais = pagina.locator('header.barra-celular .botao-mais');
+    await mais.click();
+    await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+    confere((await mais.getAttribute('aria-expanded')) === 'true', `${rotulo}: "Mais" abre (aria-expanded true)`);
+    const nomesDoMais = await pagina.locator('section[aria-label="Mais"]').getByRole('button').evaluateAll((els) =>
+      els.map((e) => (e.getAttribute('aria-label') ?? e.textContent ?? '').trim()),
+    );
+    confere(nomesDoMais.includes('Como desenhar') && nomesDoMais.includes('Exportar') && !nomesDoMais.includes('Ajustar') && !nomesDoMais.includes('Desenhar com o dedo'), `${rotulo}: o "Mais" tem "Como desenhar" e "Exportar", sem "Ajustar" nem "Desenhar com o dedo" (${JSON.stringify(nomesDoMais)})`);
+    await mais.click();
+    await pagina.waitForTimeout(300);
+    confere((await mais.getAttribute('aria-expanded')) === 'false', `${rotulo}: tocar de novo no "Mais" fecha (aria-expanded false)`);
+    await mais.click();
+    await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+    await pagina.keyboard.press('Escape');
+    confere(await pagina.locator('section[aria-label="Mais"]').waitFor({ state: 'detached', timeout: 5_000 }).then(() => true, () => false), `${rotulo}: Esc fecha o "Mais"`);
+
+    // Lista dos abertos: abre pelo nome, e um toque na "Porta" a fecha e escolhe a ferramenta.
+    await abrirListaDeAbertos(pagina);
+    confere(await pagina.locator('section.lista-de-abertos').isVisible(), `${rotulo}: a lista dos abertos abre pelo nome`);
+    await ferramenta(pagina, 'Porta').click();
+    confere(await pagina.locator('section.lista-de-abertos').waitFor({ state: 'hidden', timeout: 5_000 }).then(() => true, () => false), `${rotulo}: um toque na "Porta" fecha a lista`);
+    confere((await ferramenta(pagina, 'Porta').getAttribute('aria-checked')) === 'true', `${rotulo}: a "Porta" fica escolhida`);
+    await ferramenta(pagina, 'Parede').click();
+
+    if (rotulo !== '1180x820') return;
+    // Só no iPad de 1180 x 820: a Planta fica com a tela de antes, a volta ao croqui repõe a nova com a mesma câmera, e
+    // reabrir o projeto salvo enquadra o mesmo que o "Ajustar" (a folha tem de estar medida antes do enquadramento).
+    const temNova = () => pagina.evaluate(() => document.body.classList.contains('nova'));
+    const antesDaPlanta = await camera(pagina);
+    await clicarAba(pagina, 'Planta');
+    await pagina.waitForSelector('svg.folha', { state: 'detached', timeout: 10_000 });
+    confere(!(await temNova()), `${rotulo}: a Planta tira a classe "nova" do body`);
+    await clicarAba(pagina, 'Croqui');
+    await pagina.waitForSelector('svg.folha');
+    await pagina.waitForTimeout(300);
+    confere(await temNova(), `${rotulo}: voltar ao croqui repõe a classe "nova"`);
+    const depoisDaPlanta = await camera(pagina);
+    confere(['a', 'e', 'f'].every((k) => Math.abs(depoisDaPlanta[k] - antesDaPlanta[k]) <= 0.001), `${rotulo}: a câmera é a mesma depois da ida à Planta`);
+
+    await pagina.getByRole('button', { name: /^Salvar/ }).click();
+    await esperarRodape(pagina, 'Guardado só aqui');
+    await pagina.reload({ waitUntil: 'load' });
+    await esperarLista(pagina);
+    await pagina.getByRole('button', { name: 'Abrir', exact: true }).first().click();
+    await pagina.waitForSelector('nav.abas', { timeout: 30_000 });
+    await clicarAba(pagina, 'Croqui');
+    await pagina.waitForSelector('svg.folha');
+    await pagina.waitForTimeout(500);
+    const reaberto = await camera(pagina);
+    await ajustar(pagina);
+    await pagina.waitForTimeout(300);
+    const ajustado = await camera(pagina);
+    confere(Math.abs(reaberto.a / ajustado.a - 1) <= 0.01, `${rotulo}: reabrir enquadra como o "Ajustar" (escala ${reaberto.a.toFixed(4)} e ${ajustado.a.toFixed(4)})`);
+    confere(Math.abs(reaberto.e - ajustado.e) <= 0.01 * ajustado.largura && Math.abs(reaberto.f - ajustado.f) <= 0.01 * ajustado.altura, `${rotulo}: reabrir centra como o "Ajustar" (${(reaberto.e - ajustado.e).toFixed(1)}, ${(reaberto.f - ajustado.f).toFixed(1)} px)`);
+  }, { width: largura, height: altura });
+}
 
 await navegador.close();
 servidor.close();

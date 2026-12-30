@@ -475,7 +475,6 @@
             cursor: pointer;
         }
         .dica-linha { display: block; margin-top: 6px; font-size: 17px; }
-        .ajuda-botao { min-width: 44px; }
         .ajuda-lista { display: flex; flex-direction: column; gap: 6px; }
         .ajuda-linha { display: flex; align-items: center; gap: 12px; min-height: 44px; }
         .ajuda-linha .painel-frase { flex: 1 1 auto; }
@@ -494,7 +493,7 @@
         .cota-linha { stroke-width: 1; }
         .cota-tracos { stroke-width: 1.2; }
         .cota-valor { font-size: 17px; font-weight: 700; fill: var(--tinta); stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
-        body.celular.com-projeto .cota-valor { stroke: var(--papel); }
+        body.nova.com-projeto .cota-valor { stroke: var(--papel); }
         /* Medida que ainda é palpite do desenho: cinza de linha cheia (o tracejado âmbar já quer dizer "conferir"). */
         .cota-estimada .cota-linha, .cota-estimada .cota-tracos { stroke: #7d8e91; }
         .cota-estimada .cota-valor { fill: #5f7175; font-weight: 500; }
@@ -729,122 +728,122 @@
         .aba .icone { display: none; }
         /* Celular com um projeto na frente (tela/celular.rs e tela/cabecalho.rs): o cabeçalho é uma linha de 48 px,
            e o rodapé fica logo abaixo do cabeçalho e da lista, em vez de fixo embaixo. Sem essas classes, nada muda. */
-        body.celular { background: radial-gradient(#e0e7e7 1px, transparent 1.2px) 0 0 / 20px 20px, var(--papel); color: var(--tinta); }
+        body.nova { background: radial-gradient(#e0e7e7 1px, transparent 1.2px) 0 0 / 20px 20px, var(--papel); color: var(--tinta); }
         /* Botões, campos e cartões do celular, na lista de projetos, na Planta, no 3D e nos avisos. As barras e os painéis
            do croqui ficam de fora (`:not(.croqui-secao)`): eles têm as próprias regras, mais abaixo. */
-        body.celular :is(.corpo > :not(.croqui-secao), .faixas-folha, .confirmar-fechar, .erro-forte) .botao:not(.botao-perigo), body.celular .corpo > .botao, body.celular .lista-de-abertos > .botao { border: 0; border-radius: 22px; background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-family: inherit; font-weight: 600; }
-        body.celular :is(.corpo > :not(.croqui-secao), .faixas-folha, .confirmar-fechar, .erro-forte) .botao.secundario { background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
-        body.celular .campo { border: 1px solid #8fa5a7; border-radius: 12px; color: var(--tinta); }
-        body.celular .dica, body.celular .avisos { color: var(--tinta-media); font-size: 14px; line-height: 1.4; }
-        body.celular .corpo > .aviso, body.celular .projetos .aviso { margin: 0; color: var(--tinta-media); font-size: 15px; }
-        body.celular .projeto, body.celular .resumo, body.celular .confirmar-fechar { border: 0; border-radius: 20px; background: linear-gradient(180deg, #fff, #f3f7f7); box-shadow: var(--vidro-sombra); }
-        body.celular .projeto { padding: 14px 16px; }
-        body.celular .projeto .acoes .botao { flex: 1 1 auto; padding: 0 12px; }
-        body.celular .resumo { padding: 14px 16px; }
-        body.celular .resumo h2, body.celular .planta-nivel { font-size: 18px; }
-        body.celular .resumo dl { gap: 4px 16px; font-size: 16px; }
-        body.celular .resumo dt { color: var(--tinta-media); }
-        body.celular .faixa-folha { border-left-width: 5px; border-radius: 14px; font-size: 15px; }
-        body.celular .miniatura-da-parede { border: 0; border-radius: 14px; box-shadow: var(--vidro-sombra); }
-        body.celular .palco { border: 0; border-radius: 20px; box-shadow: var(--vidro-sombra); }
+        body.nova :is(.corpo > :not(.croqui-secao), .faixas-folha, .confirmar-fechar, .erro-forte) .botao:not(.botao-perigo), body.nova .corpo > .botao, body.nova .lista-de-abertos > .botao { border: 0; border-radius: 22px; background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-family: inherit; font-weight: 600; }
+        body.nova :is(.corpo > :not(.croqui-secao), .faixas-folha, .confirmar-fechar, .erro-forte) .botao.secundario { background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
+        body.nova .campo { border: 1px solid #8fa5a7; border-radius: 12px; color: var(--tinta); }
+        body.nova .dica, body.nova .avisos { color: var(--tinta-media); font-size: 14px; line-height: 1.4; }
+        body.nova .corpo > .aviso, body.nova .projetos .aviso { margin: 0; color: var(--tinta-media); font-size: 15px; }
+        body.nova .projeto, body.nova .resumo, body.nova .confirmar-fechar { border: 0; border-radius: 20px; background: linear-gradient(180deg, #fff, #f3f7f7); box-shadow: var(--vidro-sombra); }
+        body.nova .projeto { padding: 14px 16px; }
+        body.nova .projeto .acoes .botao { flex: 1 1 auto; padding: 0 12px; }
+        body.nova .resumo { padding: 14px 16px; }
+        body.nova .resumo h2, body.nova .planta-nivel { font-size: 18px; }
+        body.nova .resumo dl { gap: 4px 16px; font-size: 16px; }
+        body.nova .resumo dt { color: var(--tinta-media); }
+        body.nova .faixa-folha { border-left-width: 5px; border-radius: 14px; font-size: 15px; }
+        body.nova .miniatura-da-parede { border: 0; border-radius: 14px; box-shadow: var(--vidro-sombra); }
+        body.nova .palco { border: 0; border-radius: 20px; box-shadow: var(--vidro-sombra); }
         /* A tela inicial: a marca no alto e a lista. */
         body.celular:not(.com-projeto) .barra { margin: 6px 8px 0; padding: 4px 4px 4px 18px; border-radius: 26px; background: var(--vidro); box-shadow: var(--vidro-sombra), 0 0 0 1px #9fd4d066; }
         body.celular:not(.com-projeto) .barra h1 { color: #0d4f4d; font-size: 20px; white-space: nowrap; }
         body.celular:not(.com-projeto) .barra .botao { border: 0; border-radius: 22px; padding: 0 14px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); font-family: inherit; font-size: 14px; font-weight: 600; }
-        body.celular .inicio p { margin-top: 0; color: var(--tinta-media); font-size: 15px; }
-        body.celular .corpo > .inicio > .inicio-acoes > .botao.botao { width: 100%; min-height: 50px; }
+        body.nova .inicio p { margin-top: 0; color: var(--tinta-media); font-size: 15px; }
+        body.nova .corpo > .inicio > .inicio-acoes > .botao.botao { width: 100%; min-height: 50px; }
         body.celular:not(.com-projeto) .rodape { border-top: 0; background: #eaf0f0; color: var(--tinta-media); font-size: 13px; }
         /* Na Planta e no 3D, as abas ficam no mesmo lugar do croqui e o desenho vem logo abaixo; o resto, depois dele. */
-        body.celular.com-projeto .corpo > .abas { order: -3; }
+        body.nova.com-projeto .corpo > .abas { order: -3; }
         /* Os avisos (falha ao salvar, só leitura, erro ao exportar) vêm antes do desenho: embaixo dele ficam fora da vista. */
-        body.celular.com-projeto .corpo > :is(.aviso, .erro, .avisos, .aviso-lista, .botao) { order: -2; }
-        body.celular.com-projeto .corpo > .planta-secao { order: -1; }
-        body.celular.com-projeto .corpo > .planta-secao:not(.vista3d-secao) { flex: none; min-height: 62vh; min-height: 62dvh; }
-        body.celular.com-projeto .barra-celular { height: 48px; margin: 6px 8px 0; padding: 0 2px 0 4px; gap: 4px; flex-wrap: nowrap; justify-content: flex-start; border-radius: 24px; background: var(--vidro); box-shadow: var(--vidro-sombra), 0 0 0 1px #9fd4d066; color: var(--tinta); }
-        body.celular.com-projeto .botao-icone { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--tinta); cursor: pointer; }
-        body.celular.com-projeto .nome-do-projeto { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 4px; padding: 0 4px; border: 0; background: transparent; color: var(--tinta); font: inherit; font-size: 18px; font-weight: 650; text-align: left; cursor: pointer; }
-        body.celular.com-projeto .nome-do-projeto .projeto-aberto-nome-texto { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        body.celular.com-projeto .nome-do-projeto .projeto-aberto-pendente, body.celular.com-projeto .nome-do-projeto .icone { flex: none; }
+        body.nova.com-projeto .corpo > :is(.aviso, .erro, .avisos, .aviso-lista, .botao) { order: -2; }
+        body.nova.com-projeto .corpo > .planta-secao { order: -1; }
+        body.nova.com-projeto .corpo > .planta-secao:not(.vista3d-secao) { flex: none; min-height: 62vh; min-height: 62dvh; }
+        body.nova.com-projeto .barra-celular { height: 48px; margin: 6px 8px 0; padding: 0 2px 0 4px; gap: 4px; flex-wrap: nowrap; justify-content: flex-start; border-radius: 24px; background: var(--vidro); box-shadow: var(--vidro-sombra), 0 0 0 1px #9fd4d066; color: var(--tinta); }
+        body.nova.com-projeto .botao-icone { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--tinta); cursor: pointer; }
+        body.nova.com-projeto .nome-do-projeto { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 4px; padding: 0 4px; border: 0; background: transparent; color: var(--tinta); font: inherit; font-size: 18px; font-weight: 650; text-align: left; cursor: pointer; }
+        body.nova.com-projeto .nome-do-projeto .projeto-aberto-nome-texto { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        body.nova.com-projeto .nome-do-projeto .projeto-aberto-pendente, body.nova.com-projeto .nome-do-projeto .icone { flex: none; }
         /* O "Salvar" e o contador aparecem com 36 e 32 px, mas o toque tem 44: a borda transparente é parte do botão. */
-        body.celular.com-projeto .botao-salvar { flex: none; height: 44px; min-height: 44px; padding: 0 12px; border: 4px solid transparent; border-radius: 22px; background: var(--verde) padding-box; box-shadow: inset 0 1px 0 #5fb3ac88; color: #fff; font-family: inherit; font-size: 15px; font-weight: 600; }
-        body.celular.com-projeto .lista-de-abertos { display: flex; flex-direction: column; gap: 8px; margin: 6px 8px 0; padding: 8px; border-radius: 24px; background: var(--vidro); box-shadow: var(--vidro-sombra); }
-        body.celular.com-projeto .lista-de-abertos .projetos-abertos { display: flex; flex-direction: column; gap: 8px; overflow-x: hidden; }
-        body.celular.com-projeto .lista-de-abertos .projeto-aberto { width: 100%; border: 0; border-radius: 18px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
-        body.celular.com-projeto .lista-de-abertos .projeto-aberto.atual { background: var(--verde); color: #fff; }
-        body.celular.com-projeto .lista-de-abertos .projeto-aberto-nome { flex: 1; min-width: 0; max-width: none; }
-        body.celular.com-projeto .lista-de-abertos .projeto-aberto-fechar { flex: none; min-width: 44px; min-height: 44px; }
-        body.celular.com-projeto .rodape { position: static; order: 1; align-self: center; margin: 7px 8px 0; padding: 0 11px; min-height: 24px; line-height: 24px; border-top: 0; border-radius: 12px; background: #eaf0f0; color: var(--tinta-media); font-size: 12px; font-weight: 500; }
-        body.celular.com-projeto .corpo { order: 2; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); gap: 8px; }
-        body.celular.com-projeto .abas { align-self: center; width: min(330px, 100%); padding: 4px; gap: 0; border-radius: 26px; background: var(--vidro); box-shadow: var(--vidro-sombra); z-index: 2; }
-        body.celular.com-projeto .abas .aba { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 6px; border: 0; border-radius: 22px; background: transparent; color: var(--tinta); font-size: 15px; font-weight: 500; }
-        body.celular.com-projeto .abas .aba[aria-selected="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-weight: 600; }
-        body.celular.com-projeto .aba .icone { display: block; width: 21px; height: 21px; stroke-width: 1.7; }
+        body.nova.com-projeto .botao-salvar { flex: none; height: 44px; min-height: 44px; padding: 0 12px; border: 4px solid transparent; border-radius: 22px; background: var(--verde) padding-box; box-shadow: inset 0 1px 0 #5fb3ac88; color: #fff; font-family: inherit; font-size: 15px; font-weight: 600; }
+        body.nova.com-projeto .lista-de-abertos { display: flex; flex-direction: column; gap: 8px; margin: 6px 8px 0; padding: 8px; border-radius: 24px; background: var(--vidro); box-shadow: var(--vidro-sombra); }
+        body.nova.com-projeto .lista-de-abertos .projetos-abertos { display: flex; flex-direction: column; gap: 8px; overflow-x: hidden; }
+        body.nova.com-projeto .lista-de-abertos .projeto-aberto { width: 100%; border: 0; border-radius: 18px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
+        body.nova.com-projeto .lista-de-abertos .projeto-aberto.atual { background: var(--verde); color: #fff; }
+        body.nova.com-projeto .lista-de-abertos .projeto-aberto-nome { flex: 1; min-width: 0; max-width: none; }
+        body.nova.com-projeto .lista-de-abertos .projeto-aberto-fechar { flex: none; min-width: 44px; min-height: 44px; }
+        body.nova.com-projeto .rodape { position: static; order: 1; align-self: center; margin: 7px 8px 0; padding: 0 11px; min-height: 24px; line-height: 24px; border-top: 0; border-radius: 12px; background: #eaf0f0; color: var(--tinta-media); font-size: 12px; font-weight: 500; }
+        body.nova.com-projeto .corpo { order: 2; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); gap: 8px; }
+        body.nova.com-projeto .abas { align-self: center; width: min(330px, 100%); padding: 4px; gap: 0; border-radius: 26px; background: var(--vidro); box-shadow: var(--vidro-sombra); z-index: 2; }
+        body.nova.com-projeto .abas .aba { min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 6px; border: 0; border-radius: 22px; background: transparent; color: var(--tinta); font-size: 15px; font-weight: 500; }
+        body.nova.com-projeto .abas .aba[aria-selected="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-weight: 600; }
+        body.nova.com-projeto .aba .icone { display: block; width: 21px; height: 21px; stroke-width: 1.7; }
         /* O desenho fica direto no papel, sem moldura nem grade; o contador vai para o alto, embaixo das abas. A borda
            continua, transparente: a conta do toque desconta 1 px dela (`BORDA_DA_FOLHA`). */
-        body.celular.com-projeto .folha { border-color: transparent; border-radius: 0; background: transparent; }
-        body.celular.com-projeto .folha .grade { display: none; }
-        body.celular.com-projeto .contador-medidas { left: 50%; transform: translateX(-50%); top: 2px; bottom: auto; min-height: 44px; padding: 0 13px; border: 6px solid transparent; border-radius: 22px; background: #fff5dc padding-box; box-shadow: none; filter: drop-shadow(0 1px 2px #15434d40); color: #6b4a00; font-size: 14px; font-weight: 600; white-space: nowrap; }
-        body.celular.com-projeto .contador-medidas:disabled { background: #e1f0ea padding-box; color: #17523f; }
+        body.nova.com-projeto .folha { border-color: transparent; border-radius: 0; background: transparent; }
+        body.nova.com-projeto .folha .grade { display: none; }
+        body.nova.com-projeto .contador-medidas { left: 50%; transform: translateX(-50%); top: 2px; bottom: auto; min-height: 44px; padding: 0 13px; border: 6px solid transparent; border-radius: 22px; background: #fff5dc padding-box; box-shadow: none; filter: drop-shadow(0 1px 2px #15434d40); color: #6b4a00; font-size: 14px; font-weight: 600; white-space: nowrap; }
+        body.nova.com-projeto .contador-medidas:disabled { background: #e1f0ea padding-box; color: #17523f; }
         /* Na parede de frente, o alto é da miniatura e dos avisos: o contador fica embaixo. */
-        body.celular.com-projeto .vista-parede .contador-medidas { top: auto; bottom: 2px; }
-        body.celular .passagem-fundo { fill: var(--papel); }
+        body.nova.com-projeto .vista-parede .contador-medidas { top: auto; bottom: 2px; }
+        body.nova .passagem-fundo { fill: var(--papel); }
         /* Croqui do celular (etapa 2c): o desenho em cima e a barra de baixo, petróleo, com as seis colunas. */
-        body.celular.com-projeto .croqui-secao { display: flex; flex-direction: column; gap: 6px; }
-        body.celular.com-projeto .croqui-secao .folha-caixa { min-height: 240px; flex: 1 1 auto; }
-        body.celular.com-projeto .croqui-barra.barra-de-baixo { position: relative; order: 1; flex-direction: column; align-items: stretch; gap: 6px; }
-        body.celular.com-projeto .nivel-no-desenho { position: absolute; right: 8px; bottom: 100%; margin-bottom: 14px; }
-        body.celular.com-projeto .opcoes-da-ferramenta { align-self: center; max-width: 100%; height: 46px; margin: 2px 0; padding: 0 6px; display: flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: 0; border-radius: 23px; background: var(--vidro); box-shadow: var(--vidro-sombra); color: var(--tinta); text-align: center; font-size: 15px; overflow: hidden; }
-        body.celular.com-projeto .opcoes-da-ferramenta .botao-medida { flex-direction: row; gap: 8px; min-height: 44px; padding: 0 8px; border: 0; border-radius: 0; background: transparent; }
-        body.celular.com-projeto .opcoes-da-ferramenta .botao-medida[aria-pressed="true"] .medida-valor { background: #0a5a57; box-shadow: none; color: #fff; }
-        body.celular.com-projeto .opcoes-da-ferramenta .botao-medida + .botao-medida { border-left: 1px solid #b9c9ca; }
-        body.celular.com-projeto .opcoes-da-ferramenta .medida-nome { color: var(--tinta); font-size: 15px; font-weight: 400; }
-        body.celular.com-projeto .opcoes-da-ferramenta .medida-valor { padding: 7px 10px; border-radius: 9px; background: #fbfcfc; box-shadow: 0 0 0 1px #d5dfe0, inset 0 1px 2px #15434d14; color: var(--tinta); font-size: 15px; font-weight: 600; white-space: nowrap; }
+        body.nova.com-projeto .croqui-secao { display: flex; flex-direction: column; gap: 6px; }
+        body.nova.com-projeto .croqui-secao .folha-caixa { min-height: 240px; flex: 1 1 auto; }
+        body.nova.com-projeto .croqui-barra.barra-de-baixo { position: relative; order: 1; flex-direction: column; align-items: stretch; gap: 6px; }
+        body.nova.com-projeto .nivel-no-desenho { position: absolute; right: 8px; bottom: 100%; margin-bottom: 14px; }
+        body.nova.com-projeto .opcoes-da-ferramenta { align-self: center; max-width: 100%; height: 46px; margin: 2px 0; padding: 0 6px; display: flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: 0; border-radius: 23px; background: var(--vidro); box-shadow: var(--vidro-sombra); color: var(--tinta); text-align: center; font-size: 15px; overflow: hidden; }
+        body.nova.com-projeto .opcoes-da-ferramenta .botao-medida { flex-direction: row; gap: 8px; min-height: 44px; padding: 0 8px; border: 0; border-radius: 0; background: transparent; }
+        body.nova.com-projeto .opcoes-da-ferramenta .botao-medida[aria-pressed="true"] .medida-valor { background: #0a5a57; box-shadow: none; color: #fff; }
+        body.nova.com-projeto .opcoes-da-ferramenta .botao-medida + .botao-medida { border-left: 1px solid #b9c9ca; }
+        body.nova.com-projeto .opcoes-da-ferramenta .medida-nome { color: var(--tinta); font-size: 15px; font-weight: 400; }
+        body.nova.com-projeto .opcoes-da-ferramenta .medida-valor { padding: 7px 10px; border-radius: 9px; background: #fbfcfc; box-shadow: 0 0 0 1px #d5dfe0, inset 0 1px 2px #15434d14; color: var(--tinta); font-size: 15px; font-weight: 600; white-space: nowrap; }
         /* "Dedo desligado. Ligar": 38 px à vista e 44 de toque (a borda transparente é parte do botão). */
-        body.celular.com-projeto .opcoes-da-ferramenta > .botao:not(.botao-medida) { min-height: 44px; padding: 0 12px; border: 3px solid transparent; border-radius: 22px; background: #fbfcfc padding-box; box-shadow: none; filter: drop-shadow(0 0 1px #15434d80); color: var(--tinta); font-family: inherit; font-size: 14px; font-weight: 600; }
-        body.celular.com-projeto .frase-da-ferramenta { margin: 0; padding: 0 10px; line-height: 1.2; }
-        body.celular.com-projeto .ferramentas-de-baixo { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 6px 8px; border-radius: 22px; background: var(--verde-barra); box-shadow: inset 0 0 0 1.5px #5cc4bb, inset 0 0 9px #2e8f8855, 0 6px 16px #06403f55; }
-        body.celular.com-projeto .ferramentas-de-baixo .ferramentas { display: contents; }
-        body.celular.com-projeto .ferramentas-de-baixo button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 60px; padding: 0 2px; border: 0; border-radius: 14px; background: transparent; color: #fff; font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
-        body.celular.com-projeto .ferramentas-de-baixo button[aria-checked="true"], body.celular.com-projeto .ferramentas-de-baixo .botao-mais[aria-expanded="true"], body.celular.com-projeto .ferramentas-de-baixo button[aria-pressed="true"] { background: var(--ouro-cheio); box-shadow: inset 0 0 0 1.5px #f0d58c, 0 1px 4px #0006; color: var(--tinta); font-weight: 600; }
-        body.celular.com-projeto .ferramentas-de-baixo .icone { width: 28px; height: 28px; stroke-width: 1.6; }
-        body.celular.com-projeto .ferramentas-de-baixo .icone-mais { stroke-width: 4; }
+        body.nova.com-projeto .opcoes-da-ferramenta > .botao:not(.botao-medida) { min-height: 44px; padding: 0 12px; border: 3px solid transparent; border-radius: 22px; background: #fbfcfc padding-box; box-shadow: none; filter: drop-shadow(0 0 1px #15434d80); color: var(--tinta); font-family: inherit; font-size: 14px; font-weight: 600; }
+        body.nova.com-projeto .frase-da-ferramenta { margin: 0; padding: 0 10px; line-height: 1.2; }
+        body.nova.com-projeto .ferramentas-de-baixo { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 6px 8px; border-radius: 22px; background: var(--verde-barra); box-shadow: inset 0 0 0 1.5px #5cc4bb, inset 0 0 9px #2e8f8855, 0 6px 16px #06403f55; }
+        body.nova.com-projeto .ferramentas-de-baixo .ferramentas { display: contents; }
+        body.nova.com-projeto .ferramentas-de-baixo button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 60px; padding: 0 2px; border: 0; border-radius: 14px; background: transparent; color: #fff; font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+        body.nova.com-projeto .ferramentas-de-baixo button[aria-checked="true"], body.nova.com-projeto .ferramentas-de-baixo .botao-mais[aria-expanded="true"], body.nova.com-projeto .ferramentas-de-baixo button[aria-pressed="true"] { background: var(--ouro-cheio); box-shadow: inset 0 0 0 1.5px #f0d58c, 0 1px 4px #0006; color: var(--tinta); font-weight: 600; }
+        body.nova.com-projeto .ferramentas-de-baixo .icone { width: 28px; height: 28px; stroke-width: 1.6; }
+        body.nova.com-projeto .ferramentas-de-baixo .icone-mais { stroke-width: 4; }
         @media (max-width: 359px) { body.celular.com-projeto .ferramentas-de-baixo button { font-size: 11.5px; } }
         /* Os painéis e o teclado do croqui e da parede de frente. */
-        body.celular.com-projeto .painel-croqui { padding: 16px; border: 0; border-radius: 26px 26px 22px 22px; background: linear-gradient(180deg, #fbfdfd, #eaf0f1); box-shadow: var(--vidro-sombra), 0 -4px 24px #15434d30; }
-        body.celular.com-projeto .painel-titulo { color: var(--tinta); }
-        body.celular.com-projeto .painel-croqui .campo-medida { border-color: #cddadb; border-radius: 12px; background: #fff; }
+        body.nova.com-projeto .painel-croqui { padding: 16px; border: 0; border-radius: 26px 26px 22px 22px; background: linear-gradient(180deg, #fbfdfd, #eaf0f1); box-shadow: var(--vidro-sombra), 0 -4px 24px #15434d30; }
+        body.nova.com-projeto .painel-titulo { color: var(--tinta); }
+        body.nova.com-projeto .painel-croqui .campo-medida { border-color: #cddadb; border-radius: 12px; background: #fff; }
         /* O campo que o teclado está mexendo. */
-        body.celular.com-projeto .painel-croqui .campo-medida.ativo { border-color: #0a7d75; }
-        body.celular.com-projeto .painel-croqui .tecla { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px #d8e1e2, 0 2px 3px #15434d1f; font-weight: 600; }
-        body.celular.com-projeto .painel-croqui .botao { border: 0; border-radius: 22px; background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-family: inherit; }
-        body.celular.com-projeto .painel-croqui .botao.secundario { background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
-        body.celular.com-projeto .painel-croqui .botao.secundario[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; }
-        body.celular.com-projeto .painel-croqui .botao.botao-perigo { background: #9b2c2c; box-shadow: none; color: #fff; }
+        body.nova.com-projeto .painel-croqui .campo-medida.ativo { border-color: #0a7d75; }
+        body.nova.com-projeto .painel-croqui .tecla { border: 0; border-radius: 12px; background: #fff; box-shadow: 0 0 0 1px #d8e1e2, 0 2px 3px #15434d1f; font-weight: 600; }
+        body.nova.com-projeto .painel-croqui .botao { border: 0; border-radius: 22px; background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-family: inherit; }
+        body.nova.com-projeto .painel-croqui .botao.secundario { background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); }
+        body.nova.com-projeto .painel-croqui .botao.secundario[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; }
+        body.nova.com-projeto .painel-croqui .botao.botao-perigo { background: #9b2c2c; box-shadow: none; color: #fff; }
         /* O miolo rola e corta o que passa dele: 3 px de folga para o contorno e a sombra dos botões da beirada. */
-        body.celular.com-projeto .painel-croqui .painel-miolo { margin: -3px; padding: 3px; }
+        body.nova.com-projeto .painel-croqui .painel-miolo { margin: -3px; padding: 3px; }
         /* As escolhas (tipo do ponto, do móvel, lado da porta): cartões brancos, e a escolhida em verde. */
-        body.celular.com-projeto .painel-croqui .escolha { border: 0; border-radius: 12px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); font-family: inherit; font-weight: 500; }
-        body.celular.com-projeto .painel-croqui .escolha[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-weight: 600; }
-        body.celular.com-projeto .painel-croqui .painel-acoes .botao { flex: 1 1 auto; }
-        body.celular.com-projeto .painel-croqui input[type="checkbox"] { accent-color: #0a5a57; }
-        body.celular.com-projeto .painel-croqui .painel-novo { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; border: 2px solid #0a7d75; border-radius: 12px; background: #fff; }
-        body.celular.com-projeto .painel-mais { display: flex; flex-direction: column; gap: 8px; }
-        body.celular.com-projeto .renomear-do-mais { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-        body.celular.com-projeto .renomear-do-mais .rotulo-campo { width: 100%; flex: none; }
-        body.celular.com-projeto .botao-do-mais { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 48px; text-align: left; }
+        body.nova.com-projeto .painel-croqui .escolha { border: 0; border-radius: 12px; background: #fff; box-shadow: var(--contorno-fino); color: var(--tinta); font-family: inherit; font-weight: 500; }
+        body.nova.com-projeto .painel-croqui .escolha[aria-pressed="true"] { background: var(--verde); box-shadow: var(--verde-sombra); color: #fff; font-weight: 600; }
+        body.nova.com-projeto .painel-croqui .painel-acoes .botao { flex: 1 1 auto; }
+        body.nova.com-projeto .painel-croqui input[type="checkbox"] { accent-color: #0a5a57; }
+        body.nova.com-projeto .painel-croqui .painel-novo { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; border: 2px solid #0a7d75; border-radius: 12px; background: #fff; }
+        body.nova.com-projeto .painel-mais { display: flex; flex-direction: column; gap: 8px; }
+        body.nova.com-projeto .renomear-do-mais { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+        body.nova.com-projeto .renomear-do-mais .rotulo-campo { width: 100%; flex: none; }
+        body.nova.com-projeto .botao-do-mais { display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 48px; text-align: left; }
         /* O "Mais" começa abaixo do cabeçalho (54 px com a margem): Voltar, o nome e o Salvar continuam ao alcance com ele aberto. */
-        body.celular.com-projeto .painel-croqui:has(.painel-mais) { max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+        body.nova.com-projeto .painel-croqui:has(.painel-mais) { max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
         /* Celular deitado: o desenho é baixo, então o painel é preso à janela, de alto a baixo, do lado oposto ao item. */
         /* Celular (etapa 2g): o que cai por cima do painel preso (z-index 5) fica por cima dele. */
-        body.celular.com-projeto .lista-de-abertos, body.celular.com-projeto .confirmar-fechar, body.celular.com-projeto .erro-forte { position: relative; z-index: 6; }
+        body.nova.com-projeto .lista-de-abertos, body.nova.com-projeto .confirmar-fechar, body.nova.com-projeto .erro-forte { position: relative; z-index: 6; }
         /* Celular (etapa 2i): o aviso da folha ("Confirme ou cancele a medida antes de salvar.") fica por cima do painel
            preso (5), também quando o painel está à esquerda e cobre o canto de cima da folha. */
-        body.celular.com-projeto .croqui-secao:not(.vista-parede) .faixas-folha { z-index: 6; }
+        body.nova.com-projeto .croqui-secao:not(.vista-parede) .faixas-folha { z-index: 6; }
         /* Na parede de frente, por cima da miniatura (1) e abaixo do painel: a recusa dela sai dentro do painel. */
-        body.celular.com-projeto .vista-parede .faixas-folha { z-index: 2; }
-        body.celular.com-projeto .camada-da-passagem ~ .vista-parede .faixas-folha { z-index: 4; }
+        body.nova.com-projeto .vista-parede .faixas-folha { z-index: 2; }
+        body.nova.com-projeto .camada-da-passagem ~ .vista-parede .faixas-folha { z-index: 4; }
         /* A falha ao renomear sai na faixa: com o "Mais" aberto, ela fica por cima do painel. */
-        body.celular.com-projeto .vista-parede .folha-caixa:has(.painel-mais) > .faixas-folha:has(.faixa-falha) { z-index: 6; }
+        body.nova.com-projeto .vista-parede .folha-caixa:has(.painel-mais) > .faixas-folha:has(.faixa-falha) { z-index: 6; }
         @media (max-width: 600px) {
             body.celular.com-projeto .croqui-secao > .folha-caixa { margin: 0 -8px; }
             body.celular.com-projeto .opcoes-da-ferramenta > .botao:not(.botao-medida) { white-space: nowrap; }
@@ -897,17 +896,17 @@
            dele. A barra da parede não herda a largura nem o padding da barra de cima do tablet. */
         /* A barra de baixo é uma coluna que não quebra: com quebra, a coluna se alarga até o rótulo mais longo (178 px
            numa coluna de 148 px, na paisagem). */
-        body.celular.com-projeto .vista-parede .croqui-barra.barra-de-baixo { flex-wrap: nowrap; }
-        body.celular.com-projeto .vista-parede .opcoes-da-ferramenta { align-self: stretch; padding: 0 14px; }
-        body.celular.com-projeto .vista-parede .croqui-barra button { padding: 0 2px; }
-        body.celular.com-projeto .vista-parede .croqui-barra > button:last-child,
-        body.celular.com-projeto .vista-parede .croqui-barra .botao-movel { min-width: 0; }
+        body.nova.com-projeto .vista-parede .croqui-barra.barra-de-baixo { flex-wrap: nowrap; }
+        body.nova.com-projeto .vista-parede .opcoes-da-ferramenta { align-self: stretch; padding: 0 14px; }
+        body.nova.com-projeto .vista-parede .croqui-barra button { padding: 0 2px; }
+        body.nova.com-projeto .vista-parede .croqui-barra > button:last-child,
+        body.nova.com-projeto .vista-parede .croqui-barra .botao-movel { min-width: 0; }
         /* A faixa de opções tem 46 px em pé: o título divide a linha com o "Dedo desligado. Ligar" (que não quebra). */
-        body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .titulo-da-vista { flex: 1 1 0; min-width: 0; max-width: 100%; }
-        body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .botao { flex: none; padding: 0 12px; white-space: nowrap; }
+        body.nova.com-projeto .vista-parede .opcoes-da-ferramenta .titulo-da-vista { flex: 1 1 0; min-width: 0; max-width: 100%; }
+        body.nova.com-projeto .vista-parede .opcoes-da-ferramenta .botao { flex: none; padding: 0 12px; white-space: nowrap; }
         /* O rótulo de cada coluna corta com reticências quando a coluna é estreita ("Tomada baixa ×" na paisagem). */
-        body.celular.com-projeto .vista-parede .ferramentas-de-baixo button { min-width: 0; }
-        body.celular.com-projeto .vista-parede .ferramentas-de-baixo button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        body.nova.com-projeto .vista-parede .ferramentas-de-baixo button { min-width: 0; }
+        body.nova.com-projeto .vista-parede .ferramentas-de-baixo button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         /* Em pé, a barra da parede tem quatro colunas com o "Outro lado"; sem ele, as três dividem a largura. */
         @media (max-width: 600px) {
             body.celular.com-projeto .vista-parede .ferramentas-de-baixo { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -932,6 +931,87 @@
             body.celular.com-projeto .vista-parede .painel-miolo:has(> .teclado-compacto) > * { grid-column: 1; margin-bottom: 6px; }
             body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto { grid-column: 2; grid-row: 1 / span 13; }
             body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto .tecla-larga { padding: 0; font-size: 13px; }
+        }
+        /* Tablet e computador com o croqui na tela (tela/tablet.rs): o cabeçalho e as peças são os do celular; aqui fica só o
+           que muda. A barra petróleo à esquerda, o desenho no meio, as opções e o zoom embaixo dele e, deitado, o painel numa
+           coluna própria à direita, que fica livre também sem painel (o desenho não pula quando ele abre). */
+        body.tablet.com-projeto { background: radial-gradient(#e0e7e7 1px, transparent 1.2px) 0 0 / 20px 20px, var(--papel); color: var(--tinta); }
+        body.tablet.com-projeto .barra-celular { flex: none; height: 54px; margin: 8px 12px 0; padding: 0 8px 0 10px; gap: 6px; border-radius: 27px; }
+        body.tablet.com-projeto .barra-celular .icone { width: 26px; height: 26px; stroke-width: 1.9; }
+        body.tablet.com-projeto .barra-celular .icone-mais { stroke-width: 4; }
+        body.tablet.com-projeto .nome-do-projeto { flex: 0 1 auto; gap: 8px; font-size: 20px; }
+        body.tablet.com-projeto .nome-do-projeto .projeto-aberto-pendente { margin-left: -8px; }
+        body.tablet.com-projeto .nome-do-projeto + * { margin-left: auto; }
+        body.tablet.com-projeto .traco-do-cabecalho { flex: none; width: 1px; height: 26px; margin: 0 6px; background: #b9c9ca; }
+        body.tablet.com-projeto .botao-mais[aria-expanded="true"] { border-radius: 22px; background: #dfe9ea; }
+        body.tablet.com-projeto .botao-salvar { height: 48px; padding: 0 18px; border-radius: 24px; font-size: 16px; }
+        body.tablet.com-projeto .lista-de-abertos { position: absolute; top: calc(66px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left)); width: min(380px, calc(100vw - 24px)); margin: 0; z-index: 8; }
+        /* Com a lista aberta, o primeiro toque no desenho só a fecha: não risca nem apaga. */
+        body.tablet.com-projeto:has(.lista-de-abertos) svg.folha { pointer-events: none; }
+        body.tablet.com-projeto:has(.lista-de-abertos) .folha-caixa { touch-action: none; }
+        /* O painel no alto à esquerda não cobre os avisos, que vão para a direita dele (regra de `.painel-em-cima`). */
+        body.tablet.com-projeto .folha-caixa:has(> .painel-croqui.painel-esquerda.painel-em-cima) > .faixas-folha { z-index: 6; }
+        /* "Guardado só aqui": à esquerda, sob o cabeçalho, sem ocupar altura (a margem de baixo devolve o que ele usa). */
+        body.tablet.com-projeto .rodape { align-self: flex-start; margin: 6px 0 -30px 20px; z-index: 1; pointer-events: none; }
+        body.tablet.com-projeto .corpo { padding: 12px calc(12px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); gap: 14px; }
+        body.tablet.com-projeto .abas { width: 400px; border-radius: 27px; }
+        body.tablet.com-projeto .abas .aba { gap: 9px; border-radius: 23px; font-size: 16.5px; }
+        body.tablet.com-projeto .aba .icone { width: 23px; height: 23px; }
+        body.tablet.com-projeto .croqui-secao { display: grid; grid-template-columns: 156px minmax(0, 1fr); grid-template-rows: minmax(240px, 1fr) auto; gap: 12px; }
+        body.tablet.com-projeto .barra-do-lado { grid-column: 1; grid-row: 1 / span 2; align-self: start; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 12px; }
+        body.tablet.com-projeto .ferramentas-do-lado { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 26px; background: var(--verde-barra); box-shadow: inset 0 0 0 1.5px #5cc4bb, inset 0 0 9px #2e8f8855, 0 6px 16px #06403f55; }
+        body.tablet.com-projeto .ferramentas-do-lado .ferramentas { display: contents; }
+        /* A altura acompanha a janela: 62 px no iPad, até 44 px numa janela baixa. */
+        body.tablet.com-projeto .ferramentas-do-lado button { display: flex; align-items: center; justify-content: flex-start; gap: 14px; width: 100%; min-height: clamp(44px, 7.6vh, 62px); padding: 0 14px; border: 0; border-radius: 16px; background: transparent; box-shadow: none; color: #fff; font: inherit; font-size: 16.5px; font-weight: 500; }
+        body.tablet.com-projeto .ferramentas-do-lado button[aria-checked="true"] { background: var(--ouro-cheio); box-shadow: inset 0 0 0 1.5px #f0d58c, 0 1px 4px #0006; color: var(--tinta); font-weight: 600; }
+        /* O "Dedo" ligado não é ferramenta: fundo claro, e não o dourado da ferramenta da vez. */
+        body.tablet.com-projeto .ferramentas-do-lado button[aria-pressed="true"] { background: #dff0ee; color: var(--tinta); font-weight: 600; }
+        body.tablet.com-projeto .ferramentas-do-lado .icone { width: 29px; height: 29px; stroke-width: 1.6; }
+        body.tablet.com-projeto .barra-do-lado .nivel-no-desenho { position: static; margin: 0; padding: 10px; border-radius: 20px; background: var(--vidro); box-shadow: var(--vidro-sombra); }
+        body.tablet.com-projeto .barra-do-lado .nivel-no-desenho .campo { width: 100%; }
+        /* 40 px acima da folha para o contador "Faltam N medidas". */
+        body.tablet.com-projeto .croqui-secao .folha-caixa { grid-column: 2; grid-row: 1; min-height: 240px; margin-top: 40px; }
+        body.tablet.com-projeto .contador-medidas { top: -44px; font-size: 14.5px; }
+        body.tablet.com-projeto .barra-do-pe { grid-column: 2; grid-row: 2; display: flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: 18px; }
+        /* Sempre uma linha de 50 px: a frase da ferramenta quebra dentro dela, e o desenho não muda de altura ao trocar de ferramenta. */
+        body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta { flex: 0 1 auto; min-width: 0; height: 50px; margin: 0; border-radius: 25px; font-size: 16px; }
+        body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-nome { font-size: 16px; }
+        body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-valor { font-size: 16px; }
+        body.tablet.com-projeto .zoom-do-pe { flex: none; display: flex; align-items: center; height: 50px; padding: 0 8px; border-radius: 25px; background: var(--vidro); box-shadow: var(--vidro-sombra); }
+        body.tablet.com-projeto .zoom-do-pe button { display: grid; place-items: center; width: 60px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--tinta); }
+        body.tablet.com-projeto .zoom-do-pe button + button { border-left: 1px solid #b9c9ca; }
+        body.tablet.com-projeto .zoom-do-pe .icone { width: 26px; height: 26px; stroke-width: 1.9; }
+        body.tablet.com-projeto .painel-croqui { width: 316px; padding: 20px; gap: 10px; border-radius: 26px; box-shadow: var(--vidro-sombra), 0 6px 26px #15434d26; z-index: 5; }
+        body.tablet.com-projeto .painel-croqui:has(.painel-mais) { max-height: calc(100% - 16px); }
+        body.tablet.com-projeto .painel-titulo { font-size: 22px; }
+        body.tablet.com-projeto .painel-croqui .teclado-medida { gap: 9px; }
+        body.tablet.com-projeto .painel-croqui .tecla { min-height: clamp(44px, 6.6vh, 54px); border-radius: 13px; font-size: 21px; }
+        /* Janela baixa (iPad deitado com as barras do Safari): menos vãos, para o desenho e o painel com teclado caberem. */
+        @media (max-height: 800px) {
+            body.tablet.com-projeto .corpo { gap: 8px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+            body.tablet.com-projeto .painel-croqui { padding: 14px 16px; gap: 8px; }
+            body.tablet.com-projeto .painel-croqui .teclado-medida { gap: 6px; }
+            body.tablet.com-projeto .painel-croqui .tecla { min-height: 44px; }
+        }
+        /* Em pé, ou em janela estreita: o "Guardado só aqui" desce para baixo das abas, no centro, e o que vem depois delas (o
+           aviso da página, o croqui) começa abaixo dele. */
+        @media (orientation: portrait), (max-width: 1003px) {
+            body.tablet.com-projeto .rodape { align-self: center; margin: 70px 0 -94px; }
+            body.tablet.com-projeto .abas { margin-bottom: 26px; }
+        }
+        /* Deitado (todo iPad: 1024 px ou mais), o painel tem a própria coluna à direita, do alto da barra até embaixo. */
+        @media (orientation: landscape) and (min-width: 1000px) {
+            body.tablet.com-projeto .croqui-secao { grid-template-columns: 156px minmax(0, 1fr) 316px; column-gap: 14px; }
+            body.tablet.com-projeto .croqui-secao .painel-croqui, body.tablet.com-projeto .croqui-secao .painel-croqui:is(.painel-esquerda, .painel-em-cima) { top: -40px; bottom: auto; left: calc(100% + 14px); right: auto; max-height: calc(100vh - 156px); max-height: calc(100dvh - 156px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+        }
+        /* iPad de 1024 a 1100 px deitado e iPad mini em pé: o nome sobe para cima do valor, para as opções e o zoom caberem
+           numa linha. */
+        @media (max-width: 800px), (orientation: landscape) and (min-width: 1000px) and (max-width: 1100px) {
+            body.tablet.com-projeto .barra-do-pe { gap: 8px; }
+            body.tablet.com-projeto .zoom-do-pe button { width: 50px; }
+            body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .botao-medida { flex-direction: column; gap: 1px; }
+            body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-nome { font-size: 12px; line-height: 1; }
+            body.tablet.com-projeto .barra-do-pe .opcoes-da-ferramenta .medida-valor { padding: 3px 8px; }
         }
     </style>
 </head>

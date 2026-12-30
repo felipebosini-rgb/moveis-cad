@@ -1,8 +1,9 @@
-//! O cabeçalho da tela. Fora do celular, ou sem projeto na frente, é a barra de sempre (o título, a faixa
-//! dos projetos abertos e o "Abrir…"). No celular, com um projeto na frente, é uma linha de 48 px: voltar,
-//! o nome do projeto (que abre a lista dos abertos), desfazer, refazer e Salvar. A lista é a faixa em
-//! coluna, com o "Abrir…" embaixo. O CSS do celular vale só com as classes `celular` e `com-projeto` no
-//! `<body>` (ver `celular.rs`).
+//! O cabeçalho da tela. Fora da tela nova, ou sem projeto na frente, é a barra de sempre (o título, a faixa
+//! dos projetos abertos e o "Abrir…"). Na tela nova (no celular, ou no tablet e no computador com o croqui na
+//! tela; ver `tablet::tela_nova`), com um projeto na frente, é uma linha de 48 px: voltar, o nome do projeto (que
+//! abre a lista dos abertos), desfazer, refazer, o "Mais" do tablet (só no tablet) e Salvar. A lista é a faixa em
+//! coluna, com o "Abrir…" embaixo. O CSS da tela nova vale com as classes `nova` e `com-projeto` no `<body>` (ver
+//! `celular.rs` e `tablet.rs`).
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -13,20 +14,24 @@ use super::faixa;
 use super::icones::{Icone, icone};
 use super::parede::{MSG_ANTES_DE_SALVAR, MSG_CONFIRME_PRIMEIRO};
 use super::passagem;
+use super::tablet;
 use super::{Aba, Ctx, Estado};
 
-/// O cabeçalho da tela: o do celular quando há um projeto na frente e a janela é de celular; o de
-/// sempre no resto. A lista do celular (`lista_aberta`) é desta função, para sobreviver às trocas.
+/// O cabeçalho da tela: o da tela nova quando há um projeto na frente e a tela nova vale (no celular, ou no tablet
+/// com o croqui na tela); o de sempre no resto. A lista do celular (`lista_aberta`) é desta função, para sobreviver
+/// às trocas.
 pub(super) fn cabecalho(ctx: Ctx) -> impl IntoView {
     let lista_aberta = RwSignal::new(false);
-    // A lista fecha quando a aba da frente muda (outro projeto, ou a volta à lista).
+    let tela_nova = Memo::new(move |_| tablet::tela_nova(ctx) && ctx.frente.with(Option::is_some));
+    // A lista fecha quando a aba da frente muda (outro projeto, ou a volta à lista), ou quando a tela nova entra
+    // ou sai.
     Effect::new(move |_| {
         ctx.frente.track();
+        tela_nova.track();
         lista_aberta.set(false);
     });
-    let no_celular = Memo::new(move |_| ctx.celular.get() && ctx.frente.with(Option::is_some));
     move || {
-        if no_celular.get() {
+        if tela_nova.get() {
             cabecalho_do_celular(ctx, lista_aberta).into_any()
         } else {
             cabecalho_de_hoje(ctx).into_any()
@@ -48,10 +53,12 @@ fn cabecalho_de_hoje(ctx: Ctx) -> impl IntoView {
 /// Até quando, em ms, um toque na seta depois de "Voltar para a planta" ainda é o segundo de um toque duplo.
 const TOQUE_DUPLO_MS: f64 = 500.0;
 
-/// O cabeçalho do celular (uma linha) e, se a lista está aberta, a lista dos projetos abertos com o "Abrir…".
+/// O cabeçalho da tela nova (uma linha; no celular e no tablet) e, se a lista está aberta, a lista dos projetos
+/// abertos com o "Abrir…". No tablet, o "Mais" fica entre o desfazer e o refazer e o Salvar (`tablet.rs`).
 fn cabecalho_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView {
     // A hora do último "Voltar para a planta": o segundo toque de um toque duplo cairia em "Projetos", no mesmo lugar.
     let voltou_em = StoredValue::new(f64::NEG_INFINITY);
+    fechar_a_lista_ao_tocar_fora(ctx, lista_aberta);
     view! {
         <header class="barra barra-celular">
             <h1 class="sr-only">"Axiordos Arq"</h1>
@@ -95,6 +102,7 @@ fn cabecalho_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView
                 {icone(Icone::Seta)}
             </button>
             {botoes_de_passo(ctx)}
+            {tablet::botao_mais_do_cabecalho(ctx)}
             {botao_salvar_do_celular(ctx)}
         </header>
         {lista_de_abertos_do_celular(ctx, lista_aberta)}
@@ -170,6 +178,37 @@ fn lista_de_abertos_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl I
     }
 }
 
+/// No tablet, a lista cobre parte da barra de ferramentas: um toque fora dela (e fora do nome, que já a abre e fecha)
+/// a fecha. No celular ela empurra a página e continua aberta, como sempre.
+#[cfg(target_arch = "wasm32")]
+fn fechar_a_lista_ao_tocar_fora(ctx: Ctx, lista_aberta: RwSignal<bool>) {
+    let ouvinte = leptos::prelude::window_event_listener(
+        leptos::ev::pointerdown,
+        move |ev: web_sys::PointerEvent| {
+            if ctx.celular.get_untracked() || !lista_aberta.get_untracked() {
+                return;
+            }
+            let dentro = ev
+                .target()
+                .and_then(|alvo| alvo.dyn_into::<web_sys::Element>().ok())
+                .and_then(|el| {
+                    el.closest(".lista-de-abertos, .nome-do-projeto")
+                        .ok()
+                        .flatten()
+                })
+                .is_some();
+            if !dentro {
+                lista_aberta.set(false);
+            }
+        },
+    );
+    on_cleanup(move || ouvinte.remove());
+}
+
+/// Fora do navegador não há toque para ouvir.
+#[cfg(not(target_arch = "wasm32"))]
+fn fechar_a_lista_ao_tocar_fora(_ctx: Ctx, _lista_aberta: RwSignal<bool>) {}
+
 /// `true` se o clique foi num projeto da lista (o nome ou o ×).
 #[cfg(target_arch = "wasm32")]
 fn clicou_num_projeto(ev: &web_sys::MouseEvent) -> bool {
@@ -223,7 +262,7 @@ fn parede_de_frente_na_frente(ctx: Ctx) -> Option<(u64, CroquiSinais)> {
 
 /// O id da aba da frente quando ela está no croqui e sem parede de frente aberta: é quando o "Desfazer" e o
 /// "Refazer" do celular agem na folha. Lê a aba da vista (planta, 3D ou croqui) pelo `Estado`, que é reativo.
-fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
+pub(super) fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
     let id = ctx.estado.with(|estado| match estado {
         Estado::Aberto(visto) if visto.controles.aba.get() == Aba::Croqui => {
             Some(visto.controles.id)
@@ -233,9 +272,9 @@ fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
     (abas::sinais_do_croqui(ctx, id).is_some_and(|s| s.detalhe.with(Option::is_none))).then_some(id)
 }
 
-/// O "Desfazer" e o "Refazer" do celular: no croqui de um projeto aberto. Com a parede de frente na tela, eles só
-/// pedem à vista (que faz o mesmo que os da barra dela); no croqui sem parede, agem na folha. Ficam desligados quando
-/// não há passo para desfazer ou refazer (o "Desfazer" fica ligado com a prévia do "Móvel novo" aberta).
+/// O "Desfazer" e o "Refazer" da tela nova (celular, e tablet com o croqui): no croqui de um projeto aberto. Com a
+/// parede de frente na tela, eles só pedem à vista (que faz o mesmo que os da barra dela); no croqui sem parede, agem
+/// na folha. Ficam desligados quando não há passo para desfazer ou refazer (o "Desfazer" fica ligado com a prévia do "Móvel novo" aberta).
 fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
     move || {
         if let Some((id, sinais)) = parede_de_frente_na_frente(ctx) {

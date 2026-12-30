@@ -111,6 +111,8 @@ pub enum PedidoDaVista {
     /// Uma saída do croqui com medida digitada: a vista recusa com a frase dentro do painel, e não sai (a lista das
     /// saídas está em `segura_a_saida`).
     Recusar,
+    /// O "Mais" do cabeçalho do tablet: a folha do croqui abre ou fecha o painel dela.
+    Mais,
 }
 
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
@@ -159,6 +161,8 @@ pub struct CroquiSinais {
     /// Se o "Móvel novo" (a prévia) está aberto na vista da parede. Copiado pela vista; o cabeçalho lê para ligar o
     /// "Desfazer" (que, com a prévia, só a fecha).
     pub previa_na_vista: RwSignal<bool>,
+    /// O painel "Mais" está aberto na folha: o cabeçalho do tablet lê para o `aria-expanded`.
+    pub mais_aberto: RwSignal<bool>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -646,6 +650,7 @@ fn descartar_aba(aba: Aberta) {
         medida_digitada,
         pedido_da_vista,
         previa_na_vista,
+        mais_aberto,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -672,6 +677,7 @@ fn descartar_aba(aba: Aberta) {
         medida_digitada.dispose();
         pedido_da_vista.dispose();
         previa_na_vista.dispose();
+        mais_aberto.dispose();
     });
 }
 
@@ -727,6 +733,7 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             medida_digitada: RwSignal::new(false),
             pedido_da_vista: RwSignal::new(None),
             previa_na_vista: RwSignal::new(false),
+            mais_aberto: RwSignal::new(false),
         },
     };
     ctx.abertos.update_value(|abertas| {

@@ -3597,7 +3597,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             esquerda: false,
                             em_cima: false,
                         };
-                        celular::painel_mais(ctx, id, s, &quando, lugar, rolagem_do_mais.get_value(), true)
+                        celular::painel_mais(ctx, id, s, &quando, lugar, rolagem_do_mais.get_value(), celular::OndeEstaOMais::Parede)
                     })
                 }}
             </div>

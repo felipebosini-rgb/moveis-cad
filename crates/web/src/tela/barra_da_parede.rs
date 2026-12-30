@@ -351,6 +351,8 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
             }
             PedidoDaVista::Salvar => salvar.with_value(|acao| acao()),
             PedidoDaVista::Recusar => recusar.with_value(|acao| acao()),
+            // O cabeçalho do tablet só pede o "Mais" no croqui (a parede é da etapa 5).
+            PedidoDaVista::Mais => {}
         });
     });
     Effect::new(move |_| {

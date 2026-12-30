@@ -243,7 +243,9 @@ impl Planta {
         movel_preferido: Option<Id<Movel>>,
     ) -> Result<(), String> {
         let que = resolver(opcao, mundo.projeto, movel_preferido)?;
+        let antes = self.desenho_livre(mundo.projeto);
         self.mostrar(que);
+        self.largar_edicao_se_mudou(mundo.projeto, antes);
         self.enquadrar_tudo(mundo);
         Ok(())
     }

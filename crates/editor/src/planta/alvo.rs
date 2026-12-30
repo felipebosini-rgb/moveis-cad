@@ -89,13 +89,7 @@ impl Planta {
         if self.alvo == alvo {
             return;
         }
-        self.maquina = None;
-        self.pendente.limpar();
-        self.selecao.limpar();
-        self.gesto = super::Gesto::Nenhum;
-        self.marcador = None;
-        self.destaque = None;
-        self.dinamica.limpar();
+        self.largar_edicao();
         self.alvo = alvo;
         self.memoria.altura_do_texto = match alvo.denominador() {
             Some(d) => papel_para_modelo(d, ALTURA_DO_TEXTO_EM_MM_DE_PAPEL),
@@ -103,6 +97,18 @@ impl Planta {
         };
         self.invalidar();
         self.linha.pedir("Comando:");
+    }
+
+    /// Larga a edição em andamento: o comando, a seleção, o gesto e a dinâmica. É o que fica para trás quando o
+    /// alvo ou o desenho que se edita muda.
+    pub(super) fn largar_edicao(&mut self) {
+        self.maquina = None;
+        self.pendente.limpar();
+        self.selecao.limpar();
+        self.gesto = super::Gesto::Nenhum;
+        self.marcador = None;
+        self.destaque = None;
+        self.dinamica.limpar();
     }
 
     /// A caixa que `ZOOM E` enquadra no lugar do conteúdo (a folha inteira, na prancha). `None`:

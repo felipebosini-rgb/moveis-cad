@@ -508,6 +508,51 @@ impl Planta {
         self.invalidar();
     }
 
+    /// Troca o desenho que se edita (`None` = o desenho livre). Pedir uma vista de corte mostra o desenho
+    /// (`QueMostrar::Desenho`). Enquadra só se o desenho que se edita ou a vista mudaram: escolher o que já se
+    /// edita não mexe no zoom. Compara o desenho que se edita, não a escolha: depois de um comando, a escolha
+    /// vira `Some(livre)` e o desenho é o mesmo.
+    pub fn trocar_desenho(&mut self, mundo: &Mundo<'_>, desenho: Option<Id<Desenho2D>>) {
+        let antes = self.desenho_livre(mundo.projeto);
+        let que = self.que_mostrar();
+        if desenho.is_some() {
+            self.mostrar(QueMostrar::Desenho);
+        }
+        self.escolher_desenho(desenho);
+        self.largar_edicao_se_mudou(mundo.projeto, antes);
+        if self.desenho_livre(mundo.projeto) != antes || self.que_mostrar() != que {
+            self.enquadrar_tudo(mundo);
+        }
+    }
+
+    /// Larga a edição em andamento quando o desenho que se edita muda de `antes` para `depois` (o que
+    /// [`desenho_livre`](Self::desenho_livre) devolve antes e depois da troca; `None` = sem desenho).
+    /// Regra: se os dois são iguais, não faz nada. Senão, larga quando um dos dois é uma vista de corte, ou
+    /// quando os dois existem (desenho livre e outro desenho). Nos outros casos, em que um lado é `None` e o
+    /// outro é o desenho livre, o comando continua.
+    pub(super) fn largar_edicao_se_mudou(
+        &mut self,
+        projeto: &Projeto,
+        antes: Option<Id<Desenho2D>>,
+    ) {
+        let depois = self.desenho_livre(projeto);
+        if antes == depois {
+            return;
+        }
+        let e_vista_de_corte = |id: Option<Id<Desenho2D>>| {
+            id.and_then(|i| projeto.desenhos().obter(i))
+                .is_some_and(|d| d.origem == modelo::OrigemDesenho::VistaDeCorte)
+        };
+        if e_vista_de_corte(antes)
+            || e_vista_de_corte(depois)
+            || (antes.is_some() && depois.is_some())
+        {
+            self.largar_edicao();
+            self.invalidar();
+            self.linha.pedir("Comando:");
+        }
+    }
+
     /// O desenho escolhido com [`escolher_desenho`](Self::escolher_desenho), se foi escolhido um (`None` = o
     /// desenho livre).
     pub fn desenho_escolhido(&self) -> Option<Id<Desenho2D>> {
@@ -534,8 +579,15 @@ impl Planta {
 
     /// Muda o que o seletor mostra. Pedir uma vista, mesmo a que já está na tela, encerra a volta
     /// ao nível desfeito: foi a pessoa que escolheu. Não enquadra sozinho: [`Planta::enquadrar_tudo`].
+    ///
+    /// A vista de corte é escolhida no seletor e não fica por cima da planta: pedir qualquer vista
+    /// que não seja o desenho tira a escolha, e o desenho livre volta a ser o primeiro do projeto.
+    /// Pedir o desenho mantém a escolha.
     pub fn mostrar(&mut self, que: QueMostrar) {
         self.niveis_que_sumiram.clear();
+        if que != QueMostrar::Desenho {
+            self.desenho_escolhido = None;
+        }
         self.trocar_vista(que);
     }
 

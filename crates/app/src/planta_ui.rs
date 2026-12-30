@@ -589,12 +589,7 @@ impl EstadoDaPlanta {
             .and_then(|i| i.checked_sub(1))
             .and_then(|i| vistas.get(i))
             .map(|(id, _)| *id);
-        sessao.planta_com(|p, _| {
-            if escolhido.is_some() {
-                p.mostrar(editor::planta::QueMostrar::Desenho);
-            }
-            p.escolher_desenho(escolhido);
-        });
+        sessao.planta_com(|p, m| p.trocar_desenho(m, escolhido));
         self.aviso.clear();
         self.suja = true;
     }
@@ -1701,5 +1696,142 @@ mod testes {
         assert_eq!(seletor_de_desenhos(&s).1, 1);
         s.planta_com(|p, _| p.escolher_desenho(None));
         assert_eq!(seletor_de_desenhos(&s).1, 0);
+    }
+
+    #[test]
+    fn escolher_o_desenho_livre_depois_de_um_comando_no_livre_nao_mexe_na_visao() {
+        let mut s = sessao_com_vista_longe();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 800), 1.0);
+        let livre = s
+            .planta()
+            .desenho_livre(s.projeto())
+            .expect("o desenho livre");
+        // Uma linha pelo comando no desenho livre: a escolha passa a ser o livre que se acabou de editar.
+        s.planta_com(|p, m| p.linha_enter(m, "LINE"));
+        s.planta_com(|p, m| {
+            let ponto = p.visao().para_desenho((300.0, 300.0));
+            p.clicar_em(m, ponto, sem_mods());
+        });
+        s.planta_com(|p, m| {
+            let ponto = p.visao().para_desenho((600.0, 450.0));
+            p.clicar_em(m, ponto, sem_mods());
+        });
+        // O LINE grava ao fechar com Enter (o clique só marca os pontos).
+        s.planta_com(|p, m| p.linha_enter(m, ""));
+        assert_eq!(
+            s.projeto().obter(livre).map(|d| d.documento.modelo.len()),
+            Some(2),
+            "a linha entrou no desenho livre"
+        );
+        assert_eq!(s.planta().desenho_escolhido(), Some(livre));
+        s.planta_com(|p, _| p.visao_mut().aproximar(2.0));
+        let escala = s.planta().visao().escala();
+        let canto = modelo::Ponto2D::novo(0.0, 0.0);
+        let tela = s.planta().visao().para_tela(canto);
+        // Escolher o desenho livre (índice 0), que já é o que se edita: a visão não muda.
+        e.escolher_desenho(&mut s, 0);
+        assert_eq!(s.planta().visao().escala(), escala, "o zoom fica");
+        assert_eq!(s.planta().visao().para_tela(canto), tela, "a posição fica");
+    }
+
+    /// Um desenho de uma linha entre `a` e `b` (mm), dono do projeto, com a origem dada.
+    fn desenho_de_uma_linha(
+        nome: &str,
+        origem: modelo::OrigemDesenho,
+        a: (f64, f64),
+        b: (f64, f64),
+    ) -> modelo::Desenho2D {
+        let mut doc = modelo::Documento2D::novo();
+        doc.modelo
+            .push(modelo::Entidade2D::nova(modelo::Forma2D::Linha(
+                modelo::Linha {
+                    inicio: modelo::Vetor3D::novo(a.0, a.1, 0.0),
+                    fim: modelo::Vetor3D::novo(b.0, b.1, 0.0),
+                },
+            )));
+        modelo::Desenho2D {
+            dono: modelo::DonoDesenho::Projeto,
+            nome: nome.into(),
+            documento: doc,
+            origem,
+        }
+    }
+
+    /// O projeto de exemplo com um desenho livre perto da origem (de (0, 0) a (1000, 500) mm) e uma vista de corte
+    /// longe dela (de (100000, 100000) a (102000, 101000) mm). A vista é a segunda opção do seletor.
+    fn sessao_com_vista_longe() -> Sessao {
+        let mut p = projeto_de_exemplo_com_obra();
+        p.transacao("desenhos do teste", |tx| {
+            tx.inserir(desenho_de_uma_linha(
+                "Desenho livre",
+                modelo::OrigemDesenho::Livre,
+                (0.0, 0.0),
+                (1000.0, 500.0),
+            ));
+            tx.inserir(desenho_de_uma_linha(
+                "Corte longe",
+                modelo::OrigemDesenho::VistaDeCorte,
+                (100000.0, 100000.0),
+                (102000.0, 101000.0),
+            ));
+            Ok(())
+        })
+        .expect("os desenhos entram no projeto");
+        Sessao::com_projeto(p)
+    }
+
+    /// Todos os pontos (em mm) caem dentro da área de `(largura, altura)` pixels, pela visão atual da planta.
+    fn cabem_na_tela(s: &Sessao, pontos: &[modelo::Ponto2D], area: (f64, f64)) -> bool {
+        pontos.iter().all(|p| {
+            let (x, y) = s.planta().visao().para_tela(*p);
+            (0.0..=area.0).contains(&x) && (0.0..=area.1).contains(&y)
+        })
+    }
+
+    #[test]
+    fn escolher_a_vista_de_corte_enquadra_a_vista_inteira_na_tela() {
+        // A vista mora longe da origem: sem enquadrar ao escolher, ela ficaria fora da tela com o zoom da planta.
+        let mut s = sessao_com_vista_longe();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 800), 1.0);
+        e.escolher_desenho(&mut s, 1);
+        let cantos = [
+            modelo::Ponto2D::novo(100000.0, 100000.0),
+            modelo::Ponto2D::novo(102000.0, 101000.0),
+        ];
+        assert!(cabem_na_tela(&s, &cantos, (1000.0, 800.0)));
+    }
+
+    #[test]
+    fn escolher_de_novo_a_mesma_vista_depois_de_um_zoom_nao_muda_a_visao() {
+        let mut s = sessao_com_vista_longe();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 800), 1.0);
+        e.escolher_desenho(&mut s, 1);
+        let canto = modelo::Ponto2D::novo(100000.0, 100000.0);
+        s.planta_com(|p, _| p.visao_mut().aproximar(2.0));
+        let escala = s.planta().visao().escala();
+        let tela = s.planta().visao().para_tela(canto);
+        e.escolher_desenho(&mut s, 1);
+        assert_eq!(s.planta().visao().escala(), escala, "o zoom fica");
+        assert_eq!(s.planta().visao().para_tela(canto), tela, "a visão fica");
+    }
+
+    #[test]
+    fn escolher_o_desenho_livre_volta_enquadrado() {
+        let mut s = sessao_com_vista_longe();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 800), 1.0);
+        e.escolher_desenho(&mut s, 1);
+        // Um zoom na vista de corte deixa o desenho livre (a 100 m dela) fora da tela: só o enquadrar o traz de volta.
+        s.planta_com(|p, _| p.visao_mut().aproximar(4.0));
+        e.escolher_desenho(&mut s, 0);
+        assert_eq!(s.planta().desenho_escolhido(), None);
+        let livre = [
+            modelo::Ponto2D::novo(0.0, 0.0),
+            modelo::Ponto2D::novo(1000.0, 500.0),
+        ];
+        assert!(cabem_na_tela(&s, &livre, (1000.0, 800.0)));
     }
 }

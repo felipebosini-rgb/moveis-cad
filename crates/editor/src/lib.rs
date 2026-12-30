@@ -46,6 +46,7 @@ pub use biblioteca;
 pub mod camera;
 pub mod configuracao;
 pub mod correr;
+pub mod corte_ajustavel;
 pub mod edicao_movel;
 pub mod encaixe;
 pub mod encaixe_ao_lado;
@@ -88,6 +89,7 @@ pub use correr::{
     CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
     ler_largura_da_folha,
 };
+pub use corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
 pub use faxina::{
     ErroFaxina, EstimativaDaFaxina, ParteQueNaoConferiu, PlanoDaFaxina, RelatorioDaFaxina,
     SnapshotDaFaxina, aplicar_plano_faxina, calcular_plano_faxina, caminho_copia_seguranca,
@@ -127,6 +129,7 @@ pub use peso::{
 };
 pub use planta::InstalacoesNaPlanta;
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::PainelDoCorte;
 pub use sessao::eletrodutos::{AvisoDaEletrica, ResumoDaSugestao, avisos_da_eletrica};
 pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
 pub use sessao::{

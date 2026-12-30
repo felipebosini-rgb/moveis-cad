@@ -43,7 +43,7 @@ impl Sessao {
                     .into(),
             );
         }
-        let Some(corte) = self.corte_3d else {
+        let Some(corte) = self.corte_3d() else {
             return Err("Ligue o corte 3D antes de gerar a vista 2D.".into());
         };
         if !(1..=ESCALA_MAXIMA).contains(&escala) {

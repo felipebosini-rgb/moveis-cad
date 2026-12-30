@@ -525,24 +525,28 @@ impl Planta {
         }
     }
 
-    /// Larga a edição em andamento quando o desenho que se edita muda de `antes` para outro. Só se o desenho novo
-    /// existe ou se o que saiu é uma vista de corte: ir da planta para a elevação no meio de um comando já tem
-    /// tratamento próprio, e nos demais casos não faz nada.
+    /// Larga a edição em andamento quando o desenho que se edita muda de `antes` para `depois` (o que
+    /// [`desenho_livre`](Self::desenho_livre) devolve antes e depois da troca; `None` = sem desenho).
+    /// Regra: se os dois são iguais, não faz nada. Senão, larga quando um dos dois é uma vista de corte, ou
+    /// quando os dois existem (desenho livre e outro desenho). Nos outros casos, em que um lado é `None` e o
+    /// outro é o desenho livre, o comando continua.
     pub(super) fn largar_edicao_se_mudou(
         &mut self,
         projeto: &Projeto,
         antes: Option<Id<Desenho2D>>,
     ) {
-        let Some(antes) = antes else { return };
         let depois = self.desenho_livre(projeto);
-        if depois == Some(antes) {
+        if antes == depois {
             return;
         }
-        let saiu_vista_de_corte = projeto
-            .desenhos()
-            .obter(antes)
-            .is_some_and(|d| d.origem == modelo::OrigemDesenho::VistaDeCorte);
-        if depois.is_some() || saiu_vista_de_corte {
+        let e_vista_de_corte = |id: Option<Id<Desenho2D>>| {
+            id.and_then(|i| projeto.desenhos().obter(i))
+                .is_some_and(|d| d.origem == modelo::OrigemDesenho::VistaDeCorte)
+        };
+        if e_vista_de_corte(antes)
+            || e_vista_de_corte(depois)
+            || (antes.is_some() && depois.is_some())
+        {
             self.largar_edicao();
             self.invalidar();
             self.linha.pedir("Comando:");

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use arquivo::{DataHora, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use cad2d::vistas::{Escopo, Vista};
-use editor::exemplo::projeto_de_exemplo;
-use editor::planta::{OpcaoDeVista, Planta, QueMostrar};
+use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
+use editor::planta::{Cardinal, OpcaoDeVista, Planta, QueMostrar};
 use editor::{Aba, Modificadores, Sessao};
 use modelo::{
     Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Id, Linha, OrigemDesenho, Ponto2D,
@@ -541,5 +541,89 @@ fn gerar_outra_vista_com_a_anterior_aberta_e_com_zoom_traz_o_desenho_livre_para_
     assert!(
         na_tela(&s, &cantos, (1000.0, 800.0)),
         "o desenho livre cabe na tela"
+    );
+}
+
+/// O projeto de exemplo, sem desenho livre (ele não tem nenhum), com só uma vista de corte longe da origem (de
+/// (100000, 100000) a (102000, 100000) mm). Devolve o projeto e a vista.
+fn com_so_vista_longe() -> (Projeto, Id<Desenho2D>) {
+    let mut p = projeto_de_exemplo();
+    let (corte, _) = p
+        .transacao("vista do teste", |tx| {
+            Ok(tx.inserir(desenho_de_linha(
+                "Corte longe",
+                OrigemDesenho::VistaDeCorte,
+                (100000.0, 100000.0),
+                (102000.0, 100000.0),
+            )))
+        })
+        .expect("a vista entra no projeto");
+    (p, corte)
+}
+
+#[test]
+fn trocar_para_a_vista_no_meio_de_uma_linha_larga_o_comando_e_nao_grava_nela() {
+    let (p, corte) = com_so_vista_longe();
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Planta(Escopo::Nivel(None))));
+    assert_eq!(
+        s.planta().desenho_livre(s.projeto()),
+        None,
+        "o projeto não tem desenho livre"
+    );
+    comecar_linha_no_centro(&mut s);
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "o LINE espera o segundo ponto"
+    );
+
+    s.planta_com(|pl, m| pl.trocar_desenho(m, Some(corte)));
+    assert!(
+        s.planta().comando_ativo().is_none(),
+        "trocar para a vista de corte larga o comando"
+    );
+
+    // Segundo ponto e Enter: não há comando, então nenhuma linha entra na vista.
+    s.planta_com(|pl, m| {
+        let ponto = pl.visao().para_desenho((600.0, 450.0));
+        pl.clicar_em(m, ponto, Modificadores::NENHUM);
+    });
+    s.planta_com(|pl, m| pl.linha_enter(m, ""));
+    assert_eq!(linhas_em(&s, corte), 1, "a vista de corte não ganhou linha");
+}
+
+#[test]
+fn linha_na_planta_segue_a_elevacao_e_a_volta_para_a_planta() {
+    // Comportamento de hoje, fixado: ir da Planta para a elevação e voltar não derruba o LINE começado na Planta.
+    let mut p = projeto_de_exemplo_com_obra();
+    p.transacao("desenho livre do teste", |tx| {
+        Ok(tx.inserir(desenho_de_linha(
+            "Desenho livre",
+            OrigemDesenho::Livre,
+            (0.0, 0.0),
+            (1000.0, 0.0),
+        )))
+    })
+    .expect("o desenho livre entra no projeto");
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Planta(Escopo::Nivel(None))));
+    comecar_linha_no_centro(&mut s);
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "o LINE começou na Planta"
+    );
+
+    s.planta_com(|pl, m| pl.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Norte), None))
+        .expect("a elevação existe no exemplo com obra");
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "a elevação não derruba o comando"
+    );
+
+    s.planta_com(|pl, m| pl.escolher_vista(m, OpcaoDeVista::Planta, None))
+        .expect("a planta");
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "voltar para a planta não derruba o comando"
     );
 }

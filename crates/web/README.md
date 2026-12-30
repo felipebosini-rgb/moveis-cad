@@ -182,6 +182,9 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
 
 Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules node testes/opfs.mjs`.
 
+Teste do navegador da tela do iPad fora do croqui (Planta, 3D, "Mais", lista e recuperação):
+`NODE_PATH=/opt/node-tools/node_modules node testes/ipad.mjs`.
+
 ## Vários projetos abertos
 
 - **Importar vários:** o botão aceita vários `.axarq`. Eles entram um depois do outro, na ordem da escolha; uma

@@ -101,12 +101,28 @@ pub fn texto_do_aviso_com_reserva(aviso: &AvisoLocal) -> String {
     }
 }
 
+/// Começo do aviso de conversão de versão (`ArquivoDeVersaoAnterior`), antes do número do arquivo.
+const INICIO_DO_AVISO_DE_CONVERSAO: &str = "Arquivo da versão ";
+/// O trecho do aviso de conversão que vem antes do número da versão do programa.
+const TRECHO_DA_VERSAO_DO_PROGRAMA: &str = ", convertido para a versão ";
+
+/// `true` só para o aviso de conversão de versão de arquivo (`ArquivoDeVersaoAnterior`), já em texto.
+pub fn e_aviso_de_conversao(texto: &str) -> bool {
+    texto.starts_with(INICIO_DO_AVISO_DE_CONVERSAO) && texto.contains(TRECHO_DA_VERSAO_DO_PROGRAMA)
+}
+
+/// `true` se todos os avisos são de conversão. Um só aviso de outro tipo (perda de dados, falha ao salvar) dá `false`.
+pub fn so_avisos_de_conversao(avisos: &[String]) -> bool {
+    avisos.iter().all(|aviso| e_aviso_de_conversao(aviso))
+}
+
 /// O aviso do `arquivo` em português, para uma linha discreta na tela.
 pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
     match aviso {
-        AvisoLocal::ArquivoDeVersaoAnterior { arquivo, programa } => {
-            format!("Arquivo da versão {arquivo} do formato, convertido para a versão {programa}.")
-        }
+        AvisoLocal::ArquivoDeVersaoAnterior { arquivo, programa } => format!(
+            "{}{arquivo} do formato{}{programa}.",
+            INICIO_DO_AVISO_DE_CONVERSAO, TRECHO_DA_VERSAO_DO_PROGRAMA
+        ),
         AvisoLocal::RecursosAusentes { nomes } => {
             format!("Recursos ausentes no arquivo: {}.", nomes.len())
         }
@@ -232,6 +248,30 @@ mod testes {
             motivo: "disco cheio".into(),
         };
         assert_eq!(texto_do_aviso_com_reserva(&outro), texto_do_aviso(&outro));
+    }
+
+    #[test]
+    fn so_o_aviso_de_conversao_de_versao_e_reconhecido() {
+        let conversao = texto_do_aviso(&AvisoLocal::ArquivoDeVersaoAnterior {
+            arquivo: 22,
+            programa: 30,
+        });
+        assert_eq!(
+            conversao,
+            "Arquivo da versão 22 do formato, convertido para a versão 30."
+        );
+        assert!(e_aviso_de_conversao(&conversao));
+        let ausentes = texto_do_aviso(&AvisoLocal::RecursosAusentes {
+            nomes: vec!["a.png".into()],
+        });
+        assert!(!e_aviso_de_conversao(&ausentes));
+        assert!(!e_aviso_de_conversao(
+            "Aberto só para leitura: a gravação não foi completada."
+        ));
+        assert!(!e_aviso_de_conversao(""));
+        // Um aviso de perda junto do de conversão continua na página.
+        assert!(so_avisos_de_conversao(std::slice::from_ref(&conversao)));
+        assert!(!so_avisos_de_conversao(&[conversao, ausentes]));
     }
 
     #[test]

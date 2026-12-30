@@ -1781,6 +1781,10 @@ pub fn mudar_aba(ctx: Ctx, id: u64, nova: Aba) {
             aba.aba.set(nova);
         }
     });
+    // Trocar de aba fecha o "Mais" dessa aba (ele é do tablet, e a Planta e o 3D não o trazem aberto).
+    if let Some(s) = sinais_do_croqui(ctx, id).filter(|_| antiga != Some(nova)) {
+        s.mais_aberto.set(false);
+    }
 }
 
 /// Aplica uma edição do projeto da aba `id` e a registra (histórico e diário). `f` recebe o projeto e as

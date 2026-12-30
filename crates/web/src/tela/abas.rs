@@ -163,6 +163,9 @@ pub struct CroquiSinais {
     pub previa_na_vista: RwSignal<bool>,
     /// O painel "Mais" está aberto na folha ou na parede de frente: o cabeçalho do tablet lê para o `aria-expanded`.
     pub mais_aberto: RwSignal<bool>,
+    /// A ferramenta Selecionar está ligada. A folha montada de novo (salvar, trocar de aba, voltar da parede de frente)
+    /// a mantém: sem isto ela voltaria a Parede, e quem só queria mover a vista riscaria sem querer.
+    pub selecionando: RwSignal<bool>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -651,6 +654,7 @@ fn descartar_aba(aba: Aberta) {
         pedido_da_vista,
         previa_na_vista,
         mais_aberto,
+        selecionando,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -678,6 +682,7 @@ fn descartar_aba(aba: Aberta) {
         pedido_da_vista.dispose();
         previa_na_vista.dispose();
         mais_aberto.dispose();
+        selecionando.dispose();
     });
 }
 
@@ -734,6 +739,7 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             pedido_da_vista: RwSignal::new(None),
             previa_na_vista: RwSignal::new(false),
             mais_aberto: RwSignal::new(false),
+            selecionando: RwSignal::new(false),
         },
     };
     ctx.abertos.update_value(|abertas| {

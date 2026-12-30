@@ -20,6 +20,9 @@ use crate::croqui_tela::{self as ct, Ferramenta, OpcaoDeNivel, Tela};
 /// A frase do "Apagar" fora da parede (a faixa de opções do celular e o toque na folha).
 pub(super) const FRASE_DO_APAGAR: &str = "Toque na parede ou na abertura que quer apagar.";
 
+/// A frase do "Selecionar" (a faixa de opções, no celular e no tablet). Com ele, o dedo não desenha.
+pub(super) const FRASE_DO_SELECIONAR: &str = "Toque numa parede, porta, janela ou medida.";
+
 /// O que a barra do croqui precisa da folha. Tudo é `Copy`: a barra do celular e a de sempre leem as mesmas peças.
 #[derive(Clone, Copy)]
 pub(super) struct PecasDaBarra {

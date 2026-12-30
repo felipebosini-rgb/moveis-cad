@@ -756,6 +756,7 @@ fn altura_partes(quando: &Quando, altura: Option<f64>) -> (AnyView, AnyView) {
 /// O ícone de cada ferramenta da barra do celular.
 fn icone_da_ferramenta(f: Ferramenta) -> Icone {
     match f {
+        Ferramenta::Selecionar => Icone::Selecionar,
         Ferramenta::Parede => Icone::Parede,
         Ferramenta::Porta => Icone::Porta,
         Ferramenta::Janela => Icone::Janela,

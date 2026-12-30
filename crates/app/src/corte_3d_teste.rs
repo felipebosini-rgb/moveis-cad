@@ -575,3 +575,33 @@ fn clique_na_haste_desenhada_chega_a_on_ponteiro() {
         "{vistos:?}"
     );
 }
+
+#[test]
+fn texto_pendente_nao_e_aplicado_depois_do_aperto_na_seta() {
+    let (app, registro) = tela();
+    seta_de_teste(&app, true, true);
+    {
+        // O descarte que o `ao_apertar` faz ao pegar a seta (`descartar_pendente`): zera o pendente e sobe a geração.
+        let janela = app.as_weak();
+        app.on_ponteiro(move |botao, tipo, _, _, _, _, _| {
+            if let (0, 0, Some(app)) = (botao, tipo, janela.upgrade()) {
+                let g = app.global::<Corte3dUi>();
+                g.set_pendente_de(0);
+                g.set_pendente_texto("".into());
+                g.set_geracao(g.get_geracao() + 1);
+            }
+        });
+    }
+    // Digita 800 em Posição, sem Enter, e aperta sobre a seta desenhada.
+    clique(&app, CAMPO_POSICAO.0, CAMPO_POSICAO.1);
+    tecla(&app, "8");
+    tecla(&app, "0");
+    tecla(&app, "0");
+    let (ox, oy) = ORIGEM_DA_VISTA;
+    clique(&app, (ox + 200) as f32, (oy + 100) as f32);
+    let vistos = chamadas(&registro);
+    assert!(
+        !vistos.iter().any(|c| c.starts_with("digitar:")),
+        "{vistos:?}"
+    );
+}

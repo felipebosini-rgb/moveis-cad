@@ -521,17 +521,36 @@ fn esc_devolve_tudo_o_que_o_arrasto_mexeu() {
     assert!((com.1 - c0).abs() < 1e-6, "cota voltou diferente");
 }
 
-/// Com a câmera olhando de frente e o plano 5 m abaixo da cena, o furo do centro cai longe demais da caixa: não há seta
-/// (a ajuda manda usar a barra).
+/// Com a câmera um grau acima do plano horizontal e o plano 5 m abaixo da cena, o furo do centro cai longe da cena: não
+/// há seta (a ajuda manda usar a barra). O teste afirma que o furo está à frente do olho e fora da caixa com 1000 mm de
+/// folga, e só então que não há seta. Sem o filtro da folga, a seta apareceria.
 #[test]
 fn furo_do_centro_longe_da_cena_nao_da_seta() {
     let mut s = sessao();
     s.definir_projecao(TipoProjecao::Perspectiva);
     s.definir_vista(VistaPronta::Frente);
+    s.definir_elevacao_da_camera(1.0);
     s.escolher_direcao_do_corte(DirecaoDoCorte::Deitado);
     s.alternar_corte_3d();
     let caixa = s.cena().caixa();
     assert!(s.definir_altura_corte_3d(caixa.min[2] - 5000.0));
+    let (l, alt) = (800.0, 600.0);
+    s.definir_viewport(l, alt);
+    let plano = s.corte_3d().expect("corte ligado");
+    let raio = s
+        .camera_vista()
+        .raio_do_pixel(l / 2.0, alt / 2.0, l, alt)
+        .expect("raio do centro");
+    let d = normalizar(raio.direcao);
+    let n = plano.normal();
+    let nd = dot(n, d);
+    assert!(nd.abs() > 1e-6, "o raio do centro é paralelo ao plano");
+    let k = dot(n, subtrair(plano.ponto(), raio.origem)) / nd;
+    assert!(k > 0.0, "o furo do centro está atrás do olho");
+    let furo = somar(raio.origem, escalar(d, k));
+    let folga = 1000.0;
+    let fora = (0..3).any(|i| furo[i] < caixa.min[i] - folga || furo[i] > caixa.max[i] + folga);
+    assert!(fora, "o furo {furo:?} cai dentro da caixa com folga");
     assert!(s.seta_do_corte().is_none(), "a seta apareceu longe da cena");
 }
 
@@ -623,18 +642,17 @@ fn base_fora_da_tela_fica_no_centro_e_arrasta_100_mm() {
         distancia(seta.base, (no_plano.0, no_plano.1)) <= 0.5,
         "o A não está no plano do centro"
     );
-    if seta.situacao == SituacaoDaSeta::Livre {
-        let e = s.corte_ajustavel().eixo();
-        let alvo = s
-            .camera_vista()
-            .projetar(somar(ponto_a, escalar(e, 100.0)), l, alt)
-            .expect("aparece");
-        let c0 = s.corte_ajustavel().cota();
-        assert!(s.iniciar_arrasto_alca_corte(seta.base));
-        assert!(s.atualizar_arrasto_alca_corte((alvo.0, alvo.1)));
-        s.encerrar_arrasto_alca_corte();
-        assert!((s.corte_ajustavel().cota() - c0 - 100.0).abs() <= 0.5);
-    }
+    assert_eq!(seta.situacao, SituacaoDaSeta::Livre);
+    let e = s.corte_ajustavel().eixo();
+    let alvo = s
+        .camera_vista()
+        .projetar(somar(ponto_a, escalar(e, 100.0)), l, alt)
+        .expect("aparece");
+    let c0 = s.corte_ajustavel().cota();
+    assert!(s.iniciar_arrasto_alca_corte(seta.base));
+    assert!(s.atualizar_arrasto_alca_corte((alvo.0, alvo.1)));
+    s.encerrar_arrasto_alca_corte();
+    assert!((s.corte_ajustavel().cota() - c0 - 100.0).abs() <= 0.5);
 }
 
 /// Com escala 1,5 a seta pega a 12 px físicos (8 lógicos) e não pega a 18 (12 lógicos): a tolerância é de 10 px lógicos.

@@ -760,7 +760,8 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     let antes = e.cursor;
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
-    // Depois de um arrasto da seta cancelado por outro botão, o resto do clique esquerdo não faz nada.
+    // Depois do Esc, ou de um arrasto da seta cancelado pelo botão do meio ou direito, o resto do clique esquerdo
+    // não faz nada.
     if e.corte_3d.seta_cancelada && e.botoes.esquerdo {
         return;
     }
@@ -771,6 +772,8 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         if !e.botoes.esquerdo {
             // O soltar se perdeu: a alça não segue o ponteiro sem botão.
             e.projeto.sessao.encerrar_arrasto_alca_corte();
+            // A seta espelha de novo sem o arrasto (o realce não fica de um arrasto que acabou).
+            crate::seta_corte_ui::espelhar(app, &mut e.projeto.sessao, pos, !tem_botao);
         } else {
             if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
                 redesenhar(app, e);
@@ -900,6 +903,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.projeto.sessao.encerrar_arrasto_alca_corte();
     // A alça do plano de corte tem prioridade: pegá-la não seleciona nem arrasta a câmera.
     if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
+        // A seta pegou: o texto digitado e não aplicado (sem Enter) é descartado, para o foco que sai não o aplicar.
+        corte_3d::descartar_pendente(app, e);
         return;
     }
     // A borracha só marca enquanto o botão está apertado: o aperto começa o arrasto dela.
@@ -951,7 +956,8 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         _ => return,
     }
     if botao == 0 && e.corte_3d.seta_cancelada {
-        // A trava: o resto do clique da seta cancelada não seleciona nem arrasta.
+        // A trava: depois do Esc, ou do botão do meio ou direito que cancelou a seta, o soltar do esquerdo não seleciona
+        // nem arrasta.
         e.corte_3d.seta_cancelada = false;
         zerar_arrastos_sem_botao(e);
         return;
@@ -4357,6 +4363,25 @@ mod testes",
             .find("arrastar_camera_em(")
             .expect("ao_mover_o_ponteiro arrasta a câmera");
         assert!(trava < camera, "a trava vem depois da câmera");
+        // O aperto que pega a seta descarta o texto pendente do campo, antes de o arrasto começar.
+        let apertar = fim_de_funcao("fn ao_apertar(");
+        let pega = apertar
+            .find("iniciar_arrasto_alca_corte(pos)")
+            .expect("ao_apertar pega a seta");
+        let bloco = &apertar[pega..];
+        let bloco = &bloco[..bloco.find("\n    }\n").expect("o fim do bloco da seta")];
+        assert!(
+            bloco.contains("corte_3d::descartar_pendente("),
+            "o aperto que pega a seta não descarta o texto pendente"
+        );
+        // O soltar perdido encerra o arrasto e espelha a seta de novo (o realce não fica de um arrasto que acabou).
+        let encerra = mover
+            .find("encerrar_arrasto_alca_corte()")
+            .expect("o soltar perdido encerra o arrasto");
+        assert!(
+            mover[encerra..].contains("espelhar(app, &mut e.projeto.sessao, pos, !tem_botao)"),
+            "o soltar perdido não espelha a seta depois de encerrar"
+        );
         // Esc repetido com a trava e o botão esquerdo apertado não chega ao resto (a tecla repete sozinha).
         let engole = digitar
             .find("e.corte_3d.seta_cancelada && e.botoes.esquerdo")

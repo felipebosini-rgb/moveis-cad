@@ -26,7 +26,8 @@ pub const LARGURA_MINIMA_DA_3D: f64 = 480.0;
 #[derive(Default)]
 pub struct EstadoDoCorte3d {
     pub aberta: bool,
-    /// A trava do Esc e do clique cancelado da seta: o resto daquele clique não faz nada (`main.rs`).
+    /// A trava: depois do Esc, ou do botão do meio ou direito que cancelou o arrasto da seta, o resto do clique esquerdo
+    /// não faz nada (`main.rs`).
     pub seta_cancelada: bool,
     faixa_congelada: Option<(f64, f64)>,
     geracao: i32,
@@ -236,6 +237,16 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_giro(giro.into());
     ui.set_giro_habilitado(inclinado);
     ui.set_invertido(painel.invertido);
+}
+
+/// Descarta o texto digitado que ainda não foi aplicado (sem Enter): o campo volta ao valor do plano e o aperto sobre a
+/// seta não o aplica depois. Quem chama é `ao_apertar`, quando pega a seta.
+pub fn descartar_pendente(app: &Janela, e: &mut Estado) {
+    let ui = app.global::<Corte3dUi>();
+    ui.set_pendente_de(0);
+    ui.set_pendente_texto("".into());
+    e.corte_3d.geracao = e.corte_3d.geracao.wrapping_add(1);
+    espelhar(app, e);
 }
 
 /// Espelha e redesenha: a aba muda de tamanho e a vista 3D acompanha.

@@ -292,7 +292,7 @@ impl Sessao {
         self.corte.definir_cota(nova)
     }
 
-    /// Com arrasto em curso, volta o corte inteiro ao do começo (cota, giro, âncora) e encerra o arrasto: `true`. Sem
+    /// O Esc: com arrasto em curso, volta o corte inteiro ao do começo (cota, giro, âncora) e encerra o arrasto: `true`. Sem
     /// arrasto, `false`.
     pub fn cancelar_arrasto_alca_corte(&mut self) -> bool {
         let Some(arrasto) = self.arrasto_alca_corte.take() else {

@@ -63,8 +63,8 @@ fn malha_servível(malha: &MalhaCorte) -> bool {
     finitas && indices_ok
 }
 
-/// O plano horizontal do corte 3D, no formato do `vista_corte` (o mesmo critério: a normal aponta para o lado que
-/// fica). `None` se a normal ou o ponto não são números válidos.
+/// O plano do corte 3D (horizontal, em pé ou inclinado), no formato do `vista_corte` (o mesmo critério: a normal
+/// aponta para o lado que fica). `None` se a normal ou o ponto não são números válidos.
 pub fn plano_do_corte(plano: &PlanoDeCorte) -> Option<Plano> {
     Plano::novo(plano.normal(), plano.ponto())
 }

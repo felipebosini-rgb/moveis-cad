@@ -27,6 +27,11 @@ use crate::{ErroCorte, Malha};
 /// Folga (mm de papel) em volta do desenho dentro do retângulo de visão.
 const MARGEM_PAPEL: f64 = 1.0;
 
+/// Normal horizontal abaixo disto (`√(n_x² + n_y²)`) é um plano deitado. É o mesmo limite do `Proj::new` do `hidden`
+/// do SketchCraft (`third_party/sketchcraft-core/src/draft/hidden.rs`, `f.cross(Z).length() < 1e-3`), que troca a
+/// referência do `right` nesse caso. Com normal unitária, o comprimento de `f × Z` é esse `√(n_x² + n_y²)`.
+const LIMITE_DEITADO: f64 = 1e-3;
+
 /// Mensagem (em português) para quando um operário do `hidden` para sem o prazo ter passado.
 const MSG_OPERARIO: &str =
     "o cálculo das linhas ocultas parou antes de terminar, então o desenho ficaria incompleto";
@@ -45,10 +50,14 @@ pub(crate) struct Trecho {
 /// fica): corte horizontal = planta cortada, em coordenadas do projeto (sem deslocamento); corte vertical = a
 /// horizontal conta da origem do plano e a vertical do piso, como `cad2d::vistas::gerar_corte` (R6).
 ///
-/// No horizontal olhando para cima (corte invertido, normal +Z), o `Proj` do upstream tem `right = −X`: sem
+/// No deitado olhando para cima (corte invertido, normal +Z), o `Proj` do upstream tem `right = −X`: sem
 /// correção a planta sairia espelhada, com x negativo. Por isso o x sai com o sinal do projeto (x = X e y = Y,
 /// a planta de forro refletida, igual à planta). No vertical o sinal é sempre `+1`: o lado direito sai com x de
 /// 0 para a frente, nunca negativo (R6).
+///
+/// Em pé ou inclinado, sem `origem_h` (caso do `Plano::novo`), o sinal é sempre `+1`: o `right` é `normal × Z`, a
+/// direita de quem está do lado retirado. Ali o x pode sair negativo (o desenho fica do lado que a direita
+/// aponta), e isso não é espelho.
 pub(crate) struct Quadro {
     right: DVec3,
     up: DVec3,
@@ -63,8 +72,17 @@ impl Quadro {
         // No vertical o `up` é o Z (ver `Plano::vertical_por_dois_pontos`): a cota do piso desce a vista.
         let (desloc, sinal_x) = match plano.origem_h() {
             Some(origem) => ([DVec3::from_array(origem).dot(proj.right), piso_mm], 1.0),
-            // Horizontal: o `right` é ±X. Olhando para cima ele sai −X, e o sinal o devolve para +X.
-            None => ([0.0, 0.0], if proj.right.x < 0.0 { -1.0 } else { 1.0 }),
+            // Deitado: o `right` é ±X. Olhando para cima ele sai −X, e o sinal o devolve para +X. Em pé ou
+            // inclinado o `right` é `normal × Z` e o sinal fica +1, senão a vista sairia espelhada.
+            None => {
+                let deitado = (n[0] * n[0] + n[1] * n[1]).sqrt() < LIMITE_DEITADO;
+                let sinal = if deitado && proj.right.x < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                ([0.0, 0.0], sinal)
+            }
         };
         Quadro {
             right: proj.right,

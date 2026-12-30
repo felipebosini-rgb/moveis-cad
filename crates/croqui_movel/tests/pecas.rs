@@ -1610,6 +1610,30 @@ fn balcao_em_l_sem_pecas_listadas_tem_contornos_dentro_do_retangulo() {
     // 3 `PrateleiraRegulavel` (884, 558 e 962 mm de comprimento) e 1 `Divisoria` (684 mm, de z 118 a 802).
     assert_eq!(p.outras.len(), 4, "{:?}", p.outras);
     assert!(p.outras.iter().all(|k| dentro_do_movel(&p, k)));
+    // A caixa do trecho A, o que encosta na parede. Conta à mão, em mm: o móvel vai de 500 a 2000 (distância
+    // 500, do `comum`, e largura 1500), de 0 a 820, com pés de 100 e chapa de 18. Laterais: de 500 a 518 e de
+    // 1982 a 2000 (2000 menos 18), de 100 a 820 (820 menos 100 de pé, o comprimento de 720). Base: de 518 a
+    // 1982 (1500 menos 2 vezes 18, de 1464), de 100 a 118. Travessa: de 518 a 1982, de 802 a 820 (820 menos 18).
+    assert!(
+        chapa_em(&p, false, 500.0, 518.0, 100.0, 820.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 1982.0, 2000.0, 100.0, 820.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 518.0, 1982.0, 100.0, 118.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 518.0, 1982.0, 802.0, 820.0),
+        "{:?}",
+        p.caixa
+    );
 }
 
 #[test]
@@ -1702,4 +1726,422 @@ fn leva_junto_conta_pares_de_portas_e_frente_fixa_e_nao_conta_aberto() {
     assert_eq!(leva.portas, 2, "o par que sai; a porta da esquerda fica");
     assert_eq!(leva.frentes_fixas, 1);
     assert_eq!(leva.prateleiras + leva.divisorias, 0);
+}
+
+/// Se a caixa tem uma chapa com esses quatro lados (0,001 mm) e essa marca de rodapé.
+fn chapa_em(p: &PecasNaFace, de_frente: bool, x0: f64, x1: f64, z0: f64, z1: f64) -> bool {
+    p.caixa.iter().any(|k| {
+        let r = k.contorno;
+        k.de_frente == de_frente
+            && perto(r.x0, x0)
+            && perto(r.x1, x1)
+            && perto(r.z0, z0)
+            && perto(r.z1, z1)
+    })
+}
+
+/// Defeito: a divisória e a prateleira precisam encostar nas chapas da caixa (como na 3D). Com a
+/// caixa vazia, as pontas da divisória (z 1018 e 1682) e da prateleira (x 518 e 888) não batem.
+#[test]
+fn divisoria_e_prateleira_encostam_nas_chapas_da_caixa() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    por_peca(
+        &mut c.projeto,
+        &f,
+        &[[900.0, 1100.0], [900.0, 1500.0]],
+        &mut IdsAleatorios,
+    )
+    .expect("a divisória é posta");
+    por_peca(
+        &mut c.projeto,
+        &f,
+        &[[560.0, 1350.0], [820.0, 1350.0]],
+        &mut IdsAleatorios,
+    )
+    .expect("a prateleira é posta");
+    let p = na_face_de(&c, m);
+    let d = p
+        .pecas
+        .iter()
+        .find(|q| matches!(q.peca, IdDaPeca::Divisoria { .. }))
+        .expect("a divisória");
+    let pr = p
+        .pecas
+        .iter()
+        .find(|q| matches!(q.peca, IdDaPeca::Prateleira { .. }))
+        .expect("a prateleira");
+    let igual = |a: f64, b: f64| (a - b).abs() <= 0.01;
+    let cobre_x = |k: &ContornoDeDentro, x0: f64, x1: f64| k.x0 <= x0 + 0.01 && k.x1 >= x1 - 0.01;
+    let cobre_z = |k: &ContornoDeDentro, z0: f64, z1: f64| k.z0 <= z0 + 0.01 && k.z1 >= z1 - 0.01;
+    let caixa: Vec<ContornoDeDentro> = p.caixa.iter().map(|k| k.contorno).collect();
+    assert!(
+        caixa
+            .iter()
+            .any(|k| igual(k.z0, d.z1) && cobre_x(k, d.x0, d.x1)),
+        "a ponta de cima da divisória não encosta numa chapa da caixa: {caixa:?}"
+    );
+    assert!(
+        caixa
+            .iter()
+            .any(|k| igual(k.z1, d.z0) && cobre_x(k, d.x0, d.x1)),
+        "a ponta de baixo da divisória não encosta numa chapa da caixa: {caixa:?}"
+    );
+    assert!(
+        caixa
+            .iter()
+            .any(|k| igual(k.x1, pr.x0) && cobre_z(k, pr.z0, pr.z1)),
+        "a ponta da esquerda da prateleira não encosta numa lateral: {caixa:?}"
+    );
+    assert!(
+        igual(d.x0, pr.x1),
+        "a ponta da direita da prateleira não encosta na divisória: {caixa:?}"
+    );
+}
+
+/// O nicho: duas laterais, base e tampo; nenhum rodapé.
+#[test]
+fn nicho_tem_laterais_base_e_tampo_na_caixa() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let p = na_face_de(&c, m);
+    assert_eq!(p.caixa.len(), 4, "{:?}", p.caixa);
+    assert!(p.caixa.iter().all(|k| !k.de_frente));
+    assert!(chapa_em(&p, false, 500.0, 518.0, 1000.0, 1700.0));
+    assert!(chapa_em(&p, false, 1282.0, 1300.0, 1000.0, 1700.0));
+    assert!(chapa_em(&p, false, 518.0, 1282.0, 1000.0, 1018.0));
+    assert!(chapa_em(&p, false, 518.0, 1282.0, 1682.0, 1700.0));
+}
+
+/// O balcão: rodapé primeiro; duas laterais; base; e uma só travessa (as duas têm a mesma projeção).
+#[test]
+fn balcao_tem_rodape_laterais_base_e_uma_travessa_na_caixa() {
+    let mut c = cena(0.0);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    let (criado, _) = criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Base,
+        &ret(500.0, 1300.0, 40.0, 870.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o balcão é criado");
+    let p = na_face_de(&c, criado.movel);
+    assert_eq!(p.caixa.len(), 5, "{:?}", p.caixa);
+    assert!(
+        p.caixa[0].de_frente,
+        "a chapa de frente vem primeiro: {:?}",
+        p.caixa
+    );
+    assert!(chapa_em(&p, true, 500.0, 1300.0, 0.0, 100.0));
+    assert!(chapa_em(&p, false, 500.0, 518.0, 100.0, 870.0));
+    assert!(chapa_em(&p, false, 1282.0, 1300.0, 100.0, 870.0));
+    assert!(chapa_em(&p, false, 518.0, 1282.0, 100.0, 118.0));
+    assert!(chapa_em(&p, false, 518.0, 1282.0, 852.0, 870.0));
+}
+
+/// O balcão em L: toda chapa da caixa cai no retângulo do móvel e, fora o rodapé, é vista de topo
+/// (o lado menor até 18,5 mm). A lateral do braço perpendicular fica de fora.
+#[test]
+fn balcao_em_l_so_tem_chapa_vista_de_topo_dentro_do_retangulo() {
+    let mut c = cena(0.0);
+    let m = balcao_em_l(&mut c);
+    let p = na_face_de(&c, m);
+    assert!(!p.caixa.is_empty(), "o L tem caixa");
+    for k in &p.caixa {
+        assert!(dentro_do_movel(&p, &k.contorno), "{k:?} sai do móvel");
+        if !k.de_frente {
+            let lado = (k.contorno.x1 - k.contorno.x0).min(k.contorno.z1 - k.contorno.z0);
+            assert!(lado <= 18.5 + 1e-9, "{k:?} não é vista de topo");
+        }
+    }
+}
+
+/// Um material de chapa de `espessura` mm no projeto da cena (o ajuste do Windows troca por ele).
+fn material_de(c: &mut Cena, codigo: &str, espessura: i32) -> Id<modelo::Material> {
+    let (id, _) = c
+        .projeto
+        .transacao("material", |tx| {
+            Ok(tx.inserir(comum::chapa(codigo, codigo, espessura, false)))
+        })
+        .expect("o material");
+    id
+}
+
+/// O ajuste do Windows: as chapas do móvel com um dos `papeis` passam a ser do material `mat`, e o
+/// móvel é recalculado.
+fn ajustar_material(
+    c: &mut Cena,
+    movel: Id<Movel>,
+    papeis: &[modelo::Papel],
+    mat: Id<modelo::Material>,
+) {
+    let alvos: Vec<modelo::Chave> = c
+        .projeto
+        .chapas_do_movel(movel)
+        .filter(|(_, ch)| papeis.contains(&ch.papel))
+        .filter_map(|(_, ch)| ch.chave().cloned())
+        .collect();
+    c.projeto
+        .transacao("ajuste do Windows", |tx| {
+            tx.alterar(movel, |m: &mut Movel| {
+                for chave in &alvos {
+                    m.ajustes.push(modelo::Ajuste {
+                        alvo: modelo::Alvo::Chapa(chave.clone()),
+                        mudanca: modelo::Mudanca::Material(mat),
+                    });
+                }
+            })?;
+            Ok(())
+        })
+        .expect("o ajuste");
+    recalcular_movel(&mut c.projeto, movel, &mut IdsAleatorios).expect("recalcula");
+}
+
+/// Defeito da revisão: com o tampo e a divisória em 25 mm (ajuste do Windows), o tampo sobe a 1707 e
+/// passa do retângulo do móvel (1700). Tem de entrar na caixa inteiro, de z 1682 a 1707, e a ponta de
+/// cima da divisória (z 1682) encosta nele. Conta à mão: o vão de cima acaba em 1682 (1700 menos 18
+/// do tampo de 18), e o tampo de 25 mm vai de 1682 a 1707. Com ajuste o móvel não é simples, então a
+/// divisória vem em `outras` (não em `pecas`), e é pelo contorno dela em `outras` que a tela a desenha.
+#[test]
+fn chapa_ajustada_que_passa_do_movel_entra_inteira_na_caixa() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    por_peca(
+        &mut c.projeto,
+        &f,
+        &[[900.0, 1100.0], [900.0, 1500.0]],
+        &mut IdsAleatorios,
+    )
+    .expect("a divisória é posta");
+    let mat = material_de(&mut c, "MDF-25", 25);
+    ajustar_material(
+        &mut c,
+        m,
+        &[modelo::Papel::Tampo, modelo::Papel::Divisoria],
+        mat,
+    );
+    let p = na_face_de(&c, m);
+    assert!(
+        chapa_em(&p, false, 518.0, 1282.0, 1682.0, 1707.0),
+        "o tampo de 25 mm entra inteiro: {:?}",
+        p.caixa
+    );
+    let div = p
+        .outras
+        .iter()
+        .find(|k| k.x0 < 900.0 && k.x1 > 900.0 && k.z0 < 1100.0 && k.z1 > 1600.0)
+        .expect("a divisória, em outras");
+    assert!(
+        perto(div.z1, 1682.0),
+        "a ponta de cima da divisória, z {}",
+        div.z1
+    );
+    assert!(
+        p.caixa
+            .iter()
+            .any(|k| (k.contorno.z0 - div.z1).abs() <= 0.01
+                && k.contorno.x0 <= div.x0
+                && k.contorno.x1 >= div.x1),
+        "a ponta de cima da divisória (z {}) encosta no tampo: {:?}",
+        div.z1,
+        p.caixa
+    );
+}
+
+/// Outro caso da revisão: a lateral direita com +20 mm no comprimento passa de z 1700 e entra na caixa
+/// inteira, de z 1000 a 1720 (o comprimento cresce para cima, a partir da base em 1000).
+#[test]
+fn lateral_mais_comprida_que_o_movel_entra_na_caixa() {
+    let mut c = cena(0.0);
+    let m = nicho(&mut c);
+    let chave = c
+        .projeto
+        .chapas_do_movel(m)
+        .find(|(_, ch)| ch.papel == modelo::Papel::LateralDireita)
+        .and_then(|(_, ch)| ch.chave().cloned())
+        .expect("a lateral direita tem chave");
+    c.projeto
+        .transacao("lateral de 20 a mais", |tx| {
+            tx.alterar(m, |mv: &mut Movel| {
+                mv.ajustes.push(modelo::Ajuste {
+                    alvo: modelo::Alvo::Chapa(chave.clone()),
+                    mudanca: modelo::Mudanca::Medida {
+                        campo: modelo::Campo::Comprimento,
+                        valor: modelo::Valor::Somar(mm(20.0)),
+                    },
+                });
+            })?;
+            Ok(())
+        })
+        .expect("o ajuste");
+    recalcular_movel(&mut c.projeto, m, &mut IdsAleatorios).expect("recalcula");
+    let p = na_face_de(&c, m);
+    assert!(
+        chapa_em(&p, false, 1282.0, 1300.0, 1000.0, 1720.0),
+        "a lateral de 20 a mais entra inteira: {:?}",
+        p.caixa
+    );
+}
+
+/// Balcão com tamponamento dos dois lados (como `tests/na_face.rs`): a caixa vai de 500 a 1300, e cada
+/// tamponamento tem 18 mm. Conta à mão: a medida do móvel é 482 a 1318 (500 menos 18, e 1300 mais 18).
+/// Cada tamponamento fica por fora da lateral, de 0 a 870 (o da lateral vai de 100, e o tamponamento
+/// cobre o rodapé também): um de 482 a 500 e outro de 1300 a 1318.
+#[test]
+fn balcao_com_tamponamento_dos_dois_lados_tem_as_duas_chapas() {
+    let mut c = cena(0.0);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    let (criado, _) = criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Base,
+        &ret(500.0, 1300.0, 40.0, 870.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o balcão é criado");
+    let id = criado.movel;
+    let mut s = Sessao::com_projeto(c.projeto.clone());
+    s.alternar_tamponamento(id, 0, modelo::LadoDoTamponamento::Esquerdo)
+        .expect("tamponamento esquerdo");
+    s.alternar_tamponamento(id, 0, modelo::LadoDoTamponamento::Direito)
+        .expect("tamponamento direito");
+    c.projeto = s.projeto().clone();
+    let p = na_face_de(&c, id);
+    let n = c
+        .projeto
+        .chapas_do_movel(id)
+        .filter(|(_, ch)| ch.papel == modelo::Papel::Tamponamento)
+        .count();
+    assert_eq!(n, 2, "dois tamponamentos no projeto");
+    assert!(
+        chapa_em(&p, false, 482.0, 500.0, 0.0, 870.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 1300.0, 1318.0, 0.0, 870.0),
+        "{:?}",
+        p.caixa
+    );
+    assert_eq!(
+        p.caixa.len(),
+        7,
+        "rodapé, duas laterais, base, travessa e os dois tamponamentos: {:?}",
+        p.caixa
+    );
+}
+
+/// Móvel com `Tampo::Nenhum`: o rodapé, as laterais e a base aparecem, e nenhuma chapa fica no topo.
+/// Conta à mão: a caixa de 500 a 1300, de 0 a 870. Laterais de 500 a 518 e de 1282 a 1300, de 100 a 870;
+/// base de 518 a 1282, de 100 a 118; rodapé de 500 a 1300, de 0 a 100. São 4 chapas.
+#[test]
+fn movel_sem_tampo_tem_laterais_e_base_e_nenhuma_chapa_no_topo() {
+    let mut c = cena(0.0);
+    let f = face_de(&c, c.baixo, 2000.0, -75.0);
+    let (criado, _) = criar_movel(
+        &mut c.projeto,
+        &f,
+        TipoDeMovel::Base,
+        &ret(500.0, 1300.0, 40.0, 870.0),
+        &mut IdsAleatorios,
+    )
+    .expect("o balcão é criado");
+    let id = criado.movel;
+    c.projeto
+        .transacao("sem tampo", |tx| {
+            tx.alterar(id, |m: &mut Movel| {
+                let r = m.receita.as_mut().expect("o móvel tem receita");
+                for t in r.trechos.iter_mut() {
+                    t.caixa.tampo = modelo::Tampo::Nenhum;
+                }
+            })?;
+            Ok(())
+        })
+        .expect("troca de receita");
+    recalcular_movel(&mut c.projeto, id, &mut IdsAleatorios).expect("recalcula");
+    let p = na_face_de(&c, id);
+    assert_eq!(p.caixa.len(), 4, "{:?}", p.caixa);
+    assert!(
+        chapa_em(&p, true, 500.0, 1300.0, 0.0, 100.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 500.0, 518.0, 100.0, 870.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 1282.0, 1300.0, 100.0, 870.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        chapa_em(&p, false, 518.0, 1282.0, 100.0, 118.0),
+        "{:?}",
+        p.caixa
+    );
+    assert!(
+        p.caixa.iter().all(|k| k.contorno.z0 < 800.0),
+        "nenhuma chapa no topo: {:?}",
+        p.caixa
+    );
+}
+
+/// O roupeiro em L (`PontoDePartida::RoupeiroEmL`) de canto aberto, de costas para a parede de baixo, como
+/// `balcao_em_l`. Canto `TipoDeCanto::Aberto`. Conta à mão: distância 500 e largura 1600 (o móvel vai de 500 a
+/// 2100), altura 2300.
+fn roupeiro_em_l_de_costas(c: &mut Cena) -> Id<Movel> {
+    let mut s = Sessao::com_projeto(c.projeto.clone());
+    let id = s
+        .inserir_movel_de_partida(&pedido_de_partida(PontoDePartida::RoupeiroEmL), &catalogo())
+        .expect("o editor insere o roupeiro em L");
+    let cantos: Vec<modelo::Canto> = s
+        .projeto()
+        .obter(id)
+        .and_then(|m| m.receita.as_ref())
+        .expect("o roupeiro tem receita")
+        .cantos
+        .iter()
+        .map(|k| modelo::Canto {
+            tipo: modelo::TipoDeCanto::Aberto,
+            ..*k
+        })
+        .collect();
+    s.editar_movel(id, EdicaoDoMovel::Cantos(cantos))
+        .expect("canto aberto");
+    c.projeto = s.projeto().clone();
+    let baixo = c.baixo;
+    c.projeto
+        .transacao("roupeiro em L de costas para a parede", |tx| {
+            tx.alterar(id, |m: &mut Movel| {
+                m.posicao = Transformacao {
+                    translacao: [3500.0, 560.0, 0.0],
+                    rotacao: [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]],
+                };
+                m.encostado_em = Some(baixo);
+            })?;
+            Ok(())
+        })
+        .expect("o roupeiro fica na parede");
+    id
+}
+
+/// O reforço de canto do roupeiro em L de canto aberto aparece na caixa, de frente (`de_frente` verdadeiro),
+/// com 100 mm de largura. Conta à mão, em mm: o móvel começa em 500 (distância 500) e tem 1600 de largura.
+/// O reforço fica a 1000 do lado esquerdo do móvel (x local de 1000 a 1100, com 100 de largura, o de
+/// fábrica), então na face vai de 500 + 1000 = 1500 a 500 + 1100 = 1600. De z 100 (o pé) a 2300 (a altura).
+#[test]
+fn reforco_de_canto_aberto_aparece_na_caixa_de_frente() {
+    let mut c = cena(0.0);
+    let m = roupeiro_em_l_de_costas(&mut c);
+    let p = na_face_de(&c, m);
+    assert!(
+        chapa_em(&p, true, 1500.0, 1600.0, 100.0, 2300.0),
+        "o reforço de canto aberto entra na caixa de frente: {:?}",
+        p.caixa
+    );
 }

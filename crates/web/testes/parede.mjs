@@ -4274,6 +4274,15 @@ await bloco('42 divisória e prateleira no balcão', async (contexto, erros) => 
   await criarBalcaoExato(pagina);
   confere((await textoDaFaixa(pagina)).includes('Balcão criado.'), '42. o balcão exato sai "Balcão criado."');
   confere((await contarPecas(pagina)) === 0, '42. com só o balcão, nenhuma peça à vista');
+  // (i) Com só o balcão, a caixa tem 5 chapas (rodapé, duas laterais, base e uma travessa), e uma é o rodapé.
+  await pagina
+    .waitForFunction(() => document.querySelectorAll('svg.vista-da-parede g.caixa-dos-moveis rect').length === 5, null, { timeout: 10_000 })
+    .catch(() => {});
+  confere((await pagina.locator('svg.vista-da-parede g.caixa-dos-moveis rect').count()) === 5, '42. (i) com só o balcão, 5 chapas da caixa à vista');
+  confere(
+    (await pagina.locator('svg.vista-da-parede g.caixa-dos-moveis rect.chapa-de-frente').count()) === 1,
+    '42. (i) uma das chapas da caixa é vista de frente (o rodapé)',
+  );
 
   await riscarNaVista(pagina, RISCO_DIVISORIA, { tremor: false });
   await esperarTexto(pagina, 'Divisória com', 10_000).catch(() => {});
@@ -4292,6 +4301,40 @@ await bloco('42 divisória e prateleira no balcão', async (contexto, erros) => 
   confere(faixaPrateleira === FRASE_PRATELEIRA, `42. a prateleira diz exatamente "${FRASE_PRATELEIRA}" (${faixaPrateleira})`);
   await esperarPecas(pagina, 2);
   confere((await contarPecas(pagina)) === 2, '42. depois da prateleira, 2 peças à vista');
+  // (ii) e (iii): as pontas da divisória e da prateleira encostam numa chapa da caixa (ou na divisória), a até 1 px.
+  const geo = await pagina.evaluate(() => {
+    const caixas = (sel) =>
+      [...document.querySelectorAll(sel)].map((e) => {
+        const r = e.getBoundingClientRect();
+        return { x0: r.left, x1: r.right, y0: r.top, y1: r.bottom };
+      });
+    return { pecas: caixas('svg.vista-da-parede rect.peca-do-movel'), caixa: caixas('svg.vista-da-parede g.caixa-dos-moveis rect') };
+  });
+  const pxPerto = (a, b) => Math.abs(a - b) <= 1;
+  const sobrepoeX = (a, b) => a.x0 < b.x1 && b.x0 < a.x1;
+  const sobrepoeY = (a, b) => a.y0 < b.y1 && b.y0 < a.y1;
+  const divisoria = geo.pecas.find((p) => p.y1 - p.y0 > p.x1 - p.x0);
+  const prateleira = geo.pecas.find((p) => p.x1 - p.x0 > p.y1 - p.y0);
+  confere(!!divisoria && !!prateleira, '42. (ii) há uma divisória (em pé) e uma prateleira (deitada) à vista');
+  if (divisoria) {
+    confere(
+      geo.caixa.some((k) => pxPerto(k.y1, divisoria.y0) && sobrepoeX(k, divisoria)),
+      '42. (ii) a ponta de cima da divisória encosta numa chapa da caixa, a até 1 px',
+    );
+    confere(
+      geo.caixa.some((k) => pxPerto(k.y0, divisoria.y1) && sobrepoeX(k, divisoria)),
+      '42. (ii) a ponta de baixo da divisória encosta numa chapa da caixa, a até 1 px',
+    );
+  }
+  if (prateleira) {
+    const alvos = divisoria ? [...geo.caixa, divisoria] : geo.caixa;
+    for (const [ponta, nome] of [[prateleira.x0, 'da esquerda'], [prateleira.x1, 'da direita']]) {
+      confere(
+        alvos.some((k) => (pxPerto(k.x0, ponta) || pxPerto(k.x1, ponta)) && sobrepoeY(k, prateleira)),
+        `42. (iii) a ponta ${nome} da prateleira encosta numa chapa da caixa ou na divisória, a até 1 px`,
+      );
+    }
+  }
   await pagina.waitForTimeout(300);
   await pagina.screenshot({ path: join(CAPTURAS, 'parede-42-pecas.png') });
 

@@ -27,6 +27,7 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 use super::Ctx;
 use super::abas::{self, CroquiSinais, PreviaGuardada};
 use super::barra_da_parede;
+use super::caixa_dos_moveis::caixa_dos_moveis;
 use super::celular;
 use super::folha::{self, Medida};
 use super::painel::{Acao as AcaoDoPainel, Quando};
@@ -3249,6 +3250,11 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             })
                         }}
                     </g>
+                    {move || {
+                        let c = camera.get();
+                        let t = tela.get();
+                        dados.with(|d| d.as_ref().map(|d| caixa_dos_moveis(&d.pecas.caixa, c, t)))
+                    }}
                     <g class="contornos-de-dentro">
                         {move || {
                             let c = camera.get();

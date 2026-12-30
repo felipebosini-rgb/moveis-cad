@@ -738,11 +738,13 @@ pub struct PecaNaParede {
 }
 
 /// O que a vista da parede desenha de dentro dos móveis: as peças que cabem (`pecas`) e os contornos das
-/// chapas que sobram (`outras`, de todos os móveis da face).
+/// chapas que sobram (`outras`, de todos os móveis da face). `caixa` são as chapas da caixa de cada móvel
+/// (lateral, base, tampo, travessa, rodapé), desenhadas por baixo das peças; não entram nas zonas de toque.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct DentroDosMoveis {
     pub pecas: Vec<PecaNaParede>,
     pub outras: Vec<ContornoDeDentro>,
+    pub caixa: Vec<cm::ChapaDaCaixa>,
 }
 
 /// As peças (divisórias e prateleiras) de cada móvel encostado na face, na ordem de `moveis_da_face`. Erro na face
@@ -794,7 +796,15 @@ pub fn dentro_dos_moveis(moveis: Vec<cm::PecasNaFace>) -> DentroDosMoveis {
             });
         }
     }
-    DentroDosMoveis { pecas, outras }
+    let caixa: Vec<cm::ChapaDaCaixa> = moveis
+        .iter()
+        .flat_map(|m| m.caixa.iter().copied())
+        .collect();
+    DentroDosMoveis {
+        pecas,
+        outras,
+        caixa,
+    }
 }
 
 /// Um obstáculo da zona: o retângulo `[x0, x1, z0, z1]` e a chave da peça (`None` para um contorno de `outras`).
@@ -2244,12 +2254,45 @@ mod zona_do_toque {
         peca_sob_toque(pecas, movel, camera, tela, toque_em(x, z, camera_tela))
     }
 
+    /// A caixa do móvel não entra nas peças nem nas zonas de toque: com e sem ela, sai igual. A caixa é a
+    /// inteira (laterais de 0 a 18 e de 782 a 800, base, tampo), com uma divisória e uma prateleira.
+    #[test]
+    fn caixa_nao_muda_as_pecas_nem_as_zonas() {
+        let m = Id::<Movel>::novo();
+        let sem = PecasNaFace {
+            movel: movel(m, 0.0, 800.0, 0.0, 700.0),
+            pecas: vec![
+                divisoria((391.0, 409.0), (0.0, 700.0), 373.0),
+                prateleira(7, (300.0, 318.0)),
+            ],
+            outras: vec![],
+            caixa: Vec::new(),
+        };
+        let mut com = sem.clone();
+        let chapa = |x0, x1, z0, z1, de_frente| cm::ChapaDaCaixa {
+            contorno: ContornoDeDentro { x0, x1, z0, z1 },
+            de_frente,
+        };
+        com.caixa = vec![
+            chapa(0.0, 18.0, 0.0, 700.0, false),
+            chapa(782.0, 800.0, 0.0, 700.0, false),
+            chapa(18.0, 782.0, 0.0, 18.0, false),
+            chapa(18.0, 782.0, 682.0, 700.0, false),
+        ];
+        let a = dentro_dos_moveis(vec![sem]);
+        let b = dentro_dos_moveis(vec![com]);
+        assert_eq!(a.pecas, b.pecas);
+        assert!(a.caixa.is_empty());
+        assert_eq!(b.caixa.len(), 4);
+    }
+
     #[test]
     fn divisoria_sem_outra_peca_tem_a_zona_de_um_quarto_do_espaco() {
         let m = Id::<Movel>::novo();
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         assert_eq!(p.pecas.len(), 1);
@@ -2265,6 +2308,7 @@ mod zona_do_toque {
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         let c = cena(0.2);
@@ -2281,6 +2325,7 @@ mod zona_do_toque {
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         let c = cena(1.0);
@@ -2300,6 +2345,7 @@ mod zona_do_toque {
                 prateleira(2, (400.0, 418.0)),
                 prateleira(3, (600.0, 618.0)),
             ],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         for camera in [cena(0.05), cena(0.2), cena(1.0)] {
@@ -2317,11 +2363,13 @@ mod zona_do_toque {
             PecasNaFace {
                 movel: movel(a, 0.0, 800.0, 0.0, 700.0),
                 pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+                caixa: Vec::new(),
                 outras: vec![],
             },
             PecasNaFace {
                 movel: movel(b, 800.0, 800.0, 0.0, 700.0),
                 pecas: vec![divisoria((1191.0, 1209.0), (0.0, 700.0), 373.0)],
+                caixa: Vec::new(),
                 outras: vec![],
             },
         ]);
@@ -2355,6 +2403,7 @@ mod zona_do_toque {
                     300.0,
                 ),
             ],
+            caixa: Vec::new(),
             outras: vec![ContornoDeDentro {
                 x0: 19.0,
                 x1: 390.0,
@@ -2409,6 +2458,7 @@ mod zona_do_toque {
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![prateleira(1, (300.0, 318.0))],
+            caixa: Vec::new(),
             outras: vec![ContornoDeDentro {
                 x0: 391.0,
                 x1: 409.0,
@@ -2436,6 +2486,7 @@ mod zona_do_toque {
                     191.0,
                 ),
             ],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
@@ -2449,6 +2500,7 @@ mod zona_do_toque {
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0)],
+            caixa: Vec::new(),
             outras: vec![ContornoDeDentro {
                 x0: 600.0,
                 x1: 618.0,
@@ -2475,6 +2527,7 @@ mod zona_do_toque {
         let p = dentro_dos_moveis(vec![PecasNaFace {
             movel: movel(m, 0.0, 800.0, 0.0, 700.0),
             pecas: vec![divisoria((391.0, 409.0), (0.0, 700.0), 373.0), sem_chapa],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });
@@ -2496,6 +2549,7 @@ mod zona_do_toque {
                 ),
                 divisoria((391.0, 409.0), (0.0, 700.0), 373.0),
             ],
+            caixa: Vec::new(),
             outras: vec![],
         }]);
         let z = zona_de(&p, IdDaPeca::Divisoria { vao: 1 });

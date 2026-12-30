@@ -556,6 +556,10 @@
         .previa-do-movel.recusada { stroke: #b3261e; fill: rgba(179, 38, 30, 0.10); }
         .divisa-de-modulo { stroke: var(--azul); stroke-width: 2; stroke-dasharray: 8 5; pointer-events: none; }
         .peca-do-movel { fill: var(--azul); fill-opacity: .55; stroke: none; pointer-events: none; }
+        /* A caixa do móvel: a opacidade é do grupo, para a chapa que se sobrepõe a outra não escurecer. A chapa vista de frente (rodapé, reforço de canto) é mais clara. */
+        .caixa-dos-moveis { opacity: .55; pointer-events: none; }
+        .caixa-dos-moveis rect { fill: var(--azul); stroke: none; }
+        .caixa-dos-moveis .chapa-de-frente { fill-opacity: .4; }
         .grade-de-tipos.quatro-tipos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         /* A passagem da planta para a parede: uma camada só de desenho, sobre a folha, sem toque. As faixas de aviso ficam por cima. */
         .camada-da-passagem { position: fixed; z-index: 3; overflow: hidden; pointer-events: none; border-radius: 13px; }

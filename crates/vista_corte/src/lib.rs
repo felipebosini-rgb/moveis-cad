@@ -7,9 +7,10 @@
 //! - `CORTE-OCULTA` (tracejada): os trechos tapados, só com `beyond`;
 //! - `CORTE-CORTADO` (grossa): o contorno cortado (interseção do plano com os triângulos).
 //!
-//! As coordenadas: no corte horizontal (planta), as do próprio projeto. No corte vertical por dois pontos, como
-//! em `cad2d::vistas::gerar_corte`: `h` (horizontal) a partir do `a` (ou do `b`, no lado direito) e `z` a partir
-//! do piso (`OpcoesCorte::piso_mm`).
+//! As coordenadas: no corte deitado (planta, normal vertical), as do próprio projeto. No corte vertical por dois
+//! pontos, como em `cad2d::vistas::gerar_corte`: `h` (horizontal) a partir do `a` (ou do `b`, no lado direito) e `z`
+//! a partir do piso (`OpcoesCorte::piso_mm`). Em pé ou inclinado (`Plano::novo`, sem `origem_h`), a horizontal é
+//! `normal × Z` e o x pode sair negativo, sem espelho (ver `Quadro` em `oculta.rs`).
 //!
 //! O que fica do lado retirado do plano não entra no desenho (como no corte da vista 3D). Sem GPU: este crate
 //! não depende de `vista3d`. A conversão da `CenaVista` para `MalhaCorte` fica no editor.
@@ -92,8 +93,8 @@ pub struct OpcoesCorte {
     /// Teto de entidades da vista ([`TETO_DE_ENTIDADES_PADRAO`], 80 mil, por padrão: cabe no `.axarq`). Passando dele, o desenho sai parcial com
     /// um aviso `LimiteDeEntidades`; a ordem de corte é o cortado, depois a tampa, as visíveis e por último as ocultas.
     pub max_entidades: usize,
-    /// Cota do piso (mm), de onde a vertical do corte vertical conta (como o piso do nível no `cad2d`). Só vale no
-    /// corte vertical; no horizontal (planta) não entra. Padrão 0.
+    /// Cota do piso (mm), de onde a vertical do corte vertical conta (como o piso do nível no `cad2d`). Só vale com
+    /// `origem_h`, ou seja, no corte vertical por dois pontos; na planta e em pé ou inclinado não entra. Padrão 0.
     pub piso_mm: f64,
 }
 

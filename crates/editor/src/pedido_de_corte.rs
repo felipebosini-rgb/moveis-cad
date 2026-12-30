@@ -267,4 +267,107 @@ mod testes {
                 .any(|a| a.codigo == CodigoDeAviso::VistaVazia)
         );
     }
+
+    /// Uma caixa alinhada aos eixos, como a da vista 3D (triângulos e arestas).
+    fn caixa_corte(x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) -> MalhaCorte {
+        MalhaCorte {
+            posicoes: vec![
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ],
+            triangulos: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [3, 7, 6],
+                [3, 6, 2],
+                [0, 4, 7],
+                [0, 7, 3],
+                [1, 2, 6],
+                [1, 6, 5],
+            ],
+            arestas: vec![
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 0],
+                [4, 5],
+                [5, 6],
+                [6, 7],
+                [7, 4],
+                [0, 4],
+                [1, 5],
+                [2, 6],
+                [3, 7],
+            ],
+        }
+    }
+
+    /// Corte em pé com normal -Y, pelo caminho inteiro do editor (`PlanoDeCorte` até `calcular`), com uma peça
+    /// assimétrica: a base (x 0..1000, z 0..200) e a torre no canto x 0, y 0 (x 0..200, z 200..1000). A normal -Y
+    /// põe a direita em -X: nada passa de x = 0, e a torre sai em x -200..0.
+    #[test]
+    fn corte_em_pe_com_normal_menos_y_sai_sem_espelho_pelo_pedido() {
+        let malhas = vec![
+            caixa_corte(0.0, 1000.0, 0.0, 1000.0, 0.0, 200.0),
+            caixa_corte(0.0, 200.0, 0.0, 200.0, 200.0, 1000.0),
+        ];
+        // Fica y <= 5000: a peça inteira fica do lado da normal.
+        let corte =
+            PlanoDeCorte::novo([0.0, -1.0, 0.0], [500.0, 5000.0, 500.0]).expect("plano válido");
+        let pedido = PedidoDeVistaDeCorte {
+            malhas,
+            plano: plano_do_corte(&corte).expect("plano válido"),
+            opcoes: OpcoesCorte::default(),
+            ignoradas: Vec::new(),
+        };
+        let vista = pedido.calcular().expect("a vista deveria sair");
+        let tol = 2.5;
+        let traços: Vec<[[f64; 2]; 2]> = vista
+            .vista
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == vista_corte::CAMADA_VISTA)
+            .filter_map(|e| match &e.forma {
+                modelo::Forma2D::Linha(l) => Some([[l.inicio.x, l.inicio.y], [l.fim.x, l.fim.y]]),
+                _ => None,
+            })
+            .collect();
+        assert!(!traços.is_empty(), "a vista saiu sem traços");
+        let x_max = traços
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(x_max <= tol, "traço com x positivo: {x_max}");
+        let torre: Vec<[[f64; 2]; 2]> = traços
+            .iter()
+            .copied()
+            .filter(|l| l.iter().any(|p| p[1] > 300.0))
+            .collect();
+        let x_torre_min = torre
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let x_torre_max = torre
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (x_torre_min + 200.0).abs() <= tol && x_torre_max.abs() <= tol,
+            "torre em x {x_torre_min}..{x_torre_max}, esperado -200..0"
+        );
+    }
 }

@@ -52,12 +52,11 @@ pub(crate) struct Trecho {
 ///
 /// No deitado olhando para cima (corte invertido, normal +Z), o `Proj` do upstream tem `right = −X`: sem
 /// correção a planta sairia espelhada, com x negativo. Por isso o x sai com o sinal do projeto (x = X e y = Y,
-/// a planta de forro refletida, igual à planta). No vertical o sinal é sempre `+1`: o lado direito sai com x de
-/// 0 para a frente, nunca negativo (R6).
+/// a planta de forro refletida, igual à planta). No vertical por dois pontos (com `origem_h`) o sinal é sempre
+/// `+1`: o lado direito sai com x de 0 para a frente (R6).
 ///
-/// Em pé ou inclinado, sem `origem_h` (caso do `Plano::novo`), o sinal é sempre `+1`: o `right` é `normal × Z`, a
-/// direita de quem está do lado retirado. Ali o x pode sair negativo (o desenho fica do lado que a direita
-/// aponta), e isso não é espelho.
+/// Em pé ou inclinado, sem `origem_h` (todo `Plano::novo` cai aqui), o sinal também é `+1`: o `right` é
+/// `normal × Z`, a direita de quem está do lado retirado. Ali o x pode sair negativo, e isso não é espelho.
 pub(crate) struct Quadro {
     right: DVec3,
     up: DVec3,

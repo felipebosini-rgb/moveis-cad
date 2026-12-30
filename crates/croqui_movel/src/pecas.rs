@@ -16,7 +16,7 @@ use chapas::vaos::{
 use chapas::{FonteIds, GeometriaDoVao, Pendencia, geometria_dos_vaos};
 use croqui::elevacao::Face;
 use modelo::{
-    Chave, Conteudo, Id, Item, Movel, Papel, Projeto, Receita, Registro, Sentido, Tamanho,
+    Chapa, Chave, Conteudo, Id, Item, Movel, Papel, Projeto, Receita, Registro, Sentido, Tamanho,
     TipoFrente, Vao,
 };
 
@@ -56,6 +56,8 @@ const PASSO_MM: f64 = 10.0;
 const TRACO_MINIMO_MM: f64 = 20.0;
 /// Diferença a partir da qual a medida digitada é outra (menos que isso é a mesma).
 const TOLERANCIA_MM: f64 = 0.05;
+/// Folga, em mm, do retângulo do móvel na face: a borda da chapa que passa dela por até isso conta como dentro.
+const FOLGA_DO_MOVEL: f64 = 0.5;
 
 /// Qual peça de dentro do móvel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +114,15 @@ pub struct ContornoDeDentro {
     pub z1: f64,
 }
 
+/// Uma chapa da caixa do móvel (lateral, base, tampo, travessa, rodapé...), em mm na face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChapaDaCaixa {
+    pub contorno: ContornoDeDentro,
+    /// `true` quando a chapa é vista de frente (o menor lado passa da espessura + 0,5 mm): o rodapé e o
+    /// reforço de canto, que aparecem mais claros. `false` quando é vista de topo (lateral, base...).
+    pub de_frente: bool,
+}
+
 /// O que `por_peca` fez: o móvel, a peça nova e as pendências do motor.
 #[derive(Clone, Debug)]
 pub struct PecaPosta {
@@ -142,6 +153,8 @@ pub struct PecasNaFace {
     pub pecas: Vec<PecaDoMovel>,
     /// Chapas de divisória ou prateleira do móvel que não são de nenhuma peça de `pecas`.
     pub outras: Vec<ContornoDeDentro>,
+    /// As chapas da caixa do móvel (ver `ChapaDaCaixa`), também para móvel que não é simples.
+    pub caixa: Vec<ChapaDaCaixa>,
 }
 
 /// As peças de todos os móveis da face, na ordem de `moveis_da_face`. A face é refeita do projeto uma vez, e a
@@ -156,11 +169,13 @@ pub fn pecas_da_face(projeto: &Projeto, face: &Face) -> Result<Vec<PecasNaFace>,
                 .unwrap_or_default();
             let chaves: Vec<Chave> = com_chave.iter().map(|(_, k)| k.clone()).collect();
             let outras = contornos_de_dentro(projeto, &v, &chaves);
+            let caixa = chapas_da_caixa(projeto, &v);
             let pecas = com_chave.into_iter().map(|(p, _)| p).collect();
             PecasNaFace {
                 movel: v.m,
                 pecas,
                 outras,
+                caixa,
             }
         })
         .collect())
@@ -170,10 +185,8 @@ pub fn pecas_da_face(projeto: &Projeto, face: &Face) -> Result<Vec<PecasNaFace>,
 /// (as das peças), levadas à face pela origem do móvel (`v.ox`, `v.oz`). Só as que cabem no
 /// retângulo do móvel (folga de 0,5 mm); chapa que a geometria recusa é pulada.
 fn contornos_de_dentro(projeto: &Projeto, v: &Visto, chaves: &[Chave]) -> Vec<ContornoDeDentro> {
-    const FOLGA: f64 = 0.5;
-    let m = &v.m;
     let mut saida: Vec<ContornoDeDentro> = projeto
-        .chapas_do_movel(m.movel)
+        .chapas_do_movel(v.m.movel)
         .filter(|(_, c)| {
             matches!(
                 c.papel,
@@ -181,22 +194,100 @@ fn contornos_de_dentro(projeto: &Projeto, v: &Visto, chaves: &[Chave]) -> Vec<Co
             )
         })
         .filter(|(_, c)| !c.chave().is_some_and(|k| chaves.contains(k)))
-        .filter_map(|(_, c)| caixa_envolvente(c).ok())
-        .map(|b| ContornoDeDentro {
-            x0: v.ox + b.min[0].mm(),
-            x1: v.ox + b.max[0].mm(),
-            z0: v.oz + b.min[2].mm(),
-            z1: v.oz + b.max[2].mm(),
-        })
-        .filter(|k| {
-            k.x0 >= m.distancia - FOLGA
-                && k.x1 <= m.distancia + m.largura + FOLGA
-                && k.z0 >= m.base - FOLGA
-                && k.z1 <= m.base + m.altura + FOLGA
-        })
+        .filter_map(|(_, c)| contorno_na_face(v, c))
+        .filter(|k| dentro_do_movel(v, k))
         .collect();
     saida.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.z0.total_cmp(&b.z0)));
     saida
+}
+
+/// A chapa `c` levada à face pela origem do móvel (`v.ox`, `v.oz`). `None` só se a geometria recusa a chapa.
+fn contorno_na_face(v: &Visto, c: &Chapa) -> Option<ContornoDeDentro> {
+    let b = caixa_envolvente(c).ok()?;
+    Some(ContornoDeDentro {
+        x0: v.ox + b.min[0].mm(),
+        x1: v.ox + b.max[0].mm(),
+        z0: v.oz + b.min[2].mm(),
+        z1: v.oz + b.max[2].mm(),
+    })
+}
+
+/// Se o retângulo `k` cai no retângulo do móvel, com a folga de `FOLGA_DO_MOVEL`.
+fn dentro_do_movel(v: &Visto, k: &ContornoDeDentro) -> bool {
+    let m = &v.m;
+    k.x0 >= m.distancia - FOLGA_DO_MOVEL
+        && k.x1 <= m.distancia + m.largura + FOLGA_DO_MOVEL
+        && k.z0 >= m.base - FOLGA_DO_MOVEL
+        && k.z1 <= m.base + m.altura + FOLGA_DO_MOVEL
+}
+
+/// Se o retângulo `k` cruza o do móvel, ou encosta nele, com a folga de `FOLGA_DO_MOVEL`: a chapa
+/// que passa do móvel (tampo ajustado, lateral mais comprida) entra inteira.
+fn cruza_o_movel(v: &Visto, k: &ContornoDeDentro) -> bool {
+    let m = &v.m;
+    k.x0 <= m.distancia + m.largura + FOLGA_DO_MOVEL
+        && k.x1 >= m.distancia - FOLGA_DO_MOVEL
+        && k.z0 <= m.base + m.altura + FOLGA_DO_MOVEL
+        && k.z1 >= m.base - FOLGA_DO_MOVEL
+}
+
+/// As chapas da caixa do móvel `v` (ver `ChapaDaCaixa`), na face. Ordem: as de frente primeiro, depois
+/// `x0`, depois `z0`. Retângulos iguais (as bordas a 0,01 mm, e o mesmo `de_frente`) viram um só. Rodapé e
+/// reforço de canto entram sempre; as outras chapas só se são vistas de topo (o menor lado do retângulo tem
+/// até a espessura da chapa mais 0,5 mm). A chapa que cruza o retângulo do móvel (ou encosta nele) entra
+/// inteira, mesmo que passe dele (tampo ajustado).
+fn chapas_da_caixa(projeto: &Projeto, v: &Visto) -> Vec<ChapaDaCaixa> {
+    let mut todas: Vec<ChapaDaCaixa> = Vec::new();
+    for (_, c) in projeto.chapas_do_movel(v.m.movel) {
+        let sempre = match c.papel {
+            Papel::Rodape | Papel::ReforcoDeCanto => true,
+            Papel::LateralEsquerda
+            | Papel::LateralDireita
+            | Papel::Base
+            | Papel::Tampo
+            | Papel::TravessaFrontal
+            | Papel::TravessaTraseira
+            | Papel::Tamponamento => false,
+            _ => continue,
+        };
+        let Some(contorno) = contorno_na_face(v, c) else {
+            continue;
+        };
+        if !cruza_o_movel(v, &contorno) {
+            continue;
+        }
+        let menor = (contorno.x1 - contorno.x0).min(contorno.z1 - contorno.z0);
+        let de_frente = menor > c.espessura.mm() + FOLGA_DO_MOVEL;
+        if !sempre && de_frente {
+            continue;
+        }
+        todas.push(ChapaDaCaixa {
+            contorno,
+            de_frente,
+        });
+    }
+    todas.sort_by(|a, b| {
+        b.de_frente
+            .cmp(&a.de_frente)
+            .then(a.contorno.x0.total_cmp(&b.contorno.x0))
+            .then(a.contorno.z0.total_cmp(&b.contorno.z0))
+    });
+    let mut unicas: Vec<ChapaDaCaixa> = Vec::new();
+    for k in todas {
+        let repetida = unicas
+            .iter()
+            .any(|u| u.de_frente == k.de_frente && mesmo_retangulo(&u.contorno, &k.contorno));
+        if !repetida {
+            unicas.push(k);
+        }
+    }
+    unicas
+}
+
+/// Se os dois retângulos da face têm as quatro bordas a até 0,01 mm uma da outra.
+fn mesmo_retangulo(a: &ContornoDeDentro, b: &ContornoDeDentro) -> bool {
+    let perto = |x: f64, y: f64| (x - y).abs() <= 0.01;
+    perto(a.x0, b.x0) && perto(a.x1, b.x1) && perto(a.z0, b.z0) && perto(a.z1, b.z1)
 }
 
 /// Põe uma divisória (risco em pé) ou uma prateleira fixa (risco deitado) no vão livre que contém o

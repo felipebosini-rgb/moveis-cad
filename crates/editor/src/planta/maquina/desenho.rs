@@ -68,6 +68,7 @@ impl Maquina {
         use NomeDoComando as N;
         match self.verbo {
             super::Verbo::Parede | super::Verbo::Abertura => self.previa_construcao(cursor),
+            super::Verbo::Ligar => self.previa_ligar(cursor),
             super::Verbo::Cad(N::Linha) => {
                 let mut v: Vec<Segmento> = self.pts.windows(2).map(|w| (w[0], w[1])).collect();
                 if let Some(u) = self.pts.last() {
@@ -602,12 +603,20 @@ impl Maquina {
 
     fn avancar_cota(&mut self, n: NomeDoComando, ev: Evento, ctx: &ContextoDaMaquina<'_>) -> Saida {
         match (self.etapa, ev) {
-            (0 | 1, Evento::Ponto { ponto, entidade }) => {
+            (
+                0 | 1,
+                Evento::Ponto {
+                    ponto,
+                    entidade,
+                    objeto,
+                },
+            ) => {
                 if self.etapa == 1 && dist(self.pts[0], ponto) <= 0.0 {
                     return Saida::aviso("Os dois pontos são iguais: a medida seria zero.");
                 }
                 self.pts.push(ponto);
                 self.ents.push(entidade);
+                self.objetos.push(objeto);
                 self.etapa += 1;
                 Saida::continua()
             }
@@ -636,10 +645,12 @@ impl Maquina {
                 let pa = PontoDaCota {
                     ponto: a,
                     entidade: self.ents.first().copied().flatten(),
+                    objeto: self.objetos.first().copied().flatten(),
                 };
                 let pb = PontoDaCota {
                     ponto: b,
                     entidade: self.ents.get(1).copied().flatten(),
+                    objeto: self.objetos.get(1).copied().flatten(),
                 };
                 let estilo = ctx.estilo_de_cota.to_owned();
                 let comando = if n == NomeDoComando::CotaLinear {

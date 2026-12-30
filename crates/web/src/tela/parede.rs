@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use croqui::elevacao::{self, AlvoDaFace, Face};
+use croqui::elevacao::{self, AlvoDaFace, CaminhoNaFace, Face, LadoDoTrecho};
 use croqui_movel::{self as cm, IdsAleatorios, Risco, TipoDeMovel};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -26,6 +26,8 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, PreviaGuardada};
+use super::barra_da_parede;
+use super::celular;
 use super::folha::{self, Medida};
 use super::painel::{Acao as AcaoDoPainel, Quando};
 use super::painel_da_parede::painel_da_parede_view;
@@ -48,10 +50,12 @@ use crate::movel_tocado::{
     e_frase_dos_encostados, frase_do_apagado, frase_do_corrigido, frase_dos_encostados,
 };
 use crate::peca_tocada::{self as peca_tocada, CotaDaPeca, PainelDaPeca};
+use crate::ponto_da_parede::ToqueNoLado;
 use crate::ponto_da_parede::{
     AlvoDoToque, CONFIRME_A_DISTANCIA, Falta, NaVista, PainelDoPonto, PedidoDoPonto, alvo_do_toque,
     faltas, frase_do_vao, texto_das_faltas,
 };
+use crate::tubulacao;
 
 /// A faixa diz isto quando a parede sai do desenho (a vista volta à planta).
 const MSG_SAIU: &str = "Esta parede saiu do desenho. Voltamos para a planta.";
@@ -71,9 +75,9 @@ const MSG_SOLTA: &str =
     "Parede solta: as medidas até as pontas vão pelo eixo da parede, não pela face.";
 /// O painel pede a confirmação da medida digitada antes de um toque na parede, no contador ou em "Marcar ponto"
 /// (decisão 12). Com painel aberto, a frase fica nele; sem painel, a faixa é que a mostra.
-const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
+pub(super) const MSG_CONFIRME_PRIMEIRO: &str = "Confirme ou cancele a medida primeiro.";
 /// O painel diz por que "Salvar" não salva com medida digitada (decisão 11).
-const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
+pub(super) const MSG_ANTES_DE_SALVAR: &str = "Confirme ou cancele a medida antes de salvar.";
 
 /// Se `texto` começa com uma das medidas da abertura (`MSG_ESTIMADA` ou `MSG_SOLTA`). Quando a medida deixa de ser
 /// estimada ou solta, a faixa tira esse aviso (ver o efeito da face).
@@ -498,6 +502,9 @@ struct Vista {
     tela: RwSignal<Tela>,
     /// O painel aberto e a revisão do projeto em que ele vale (uma revisão nova o fecha).
     painel: RwSignal<Option<(u64, PainelDaVista)>>,
+    /// O último toque na tela (px), guardado pelo ouvinte de `pointerdown` em captura no `window` (ver a vista). A
+    /// volta do ponto o guarda, e o dígito da tela o compara (`tecla_passa_na_volta`).
+    ultimo_toque: StoredValue<Option<(f64, f64)>>,
     posicao: RwSignal<PosicaoDoPainel>,
     /// O nível de reserva da vista (ver `nivel_da_vista`).
     provisorio: Id<Nivel>,
@@ -516,6 +523,8 @@ struct Vista {
     /// O traço em curso vale: começou com o desenho ligado e nada o interrompeu. Só um traço que vale põe tinta e
     /// vira móvel (ver `largar_traco`).
     traco_vale: RwSignal<bool>,
+    /// O "Mais" da barra de baixo (celular) está aberto. Local da vista: voltar, o outro lado e o Esc o fecham.
+    mais: RwSignal<bool>,
 }
 
 impl Vista {
@@ -643,6 +652,7 @@ impl Vista {
     /// conforme a parede já tenha móvel).
     fn botao_desenhar(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
+        self.mais.set(false);
         if self.desenhando.get_untracked() {
             self.desligar_desenho();
             return;
@@ -938,6 +948,21 @@ impl Vista {
         let _ = abas::salvar_id(self.ctx, self.id);
     }
 
+    /// O "Mais" da barra de baixo: aberto, fecha. Com medida digitada, ou com o "Móvel novo" aberto (a prévia não se
+    /// perde), recusa com a frase de sempre. Senão, fecha o painel aberto e abre o "Mais".
+    fn tocar_mais(self, rolagem: &Cell<i32>) {
+        if self.mais.get_untracked() {
+            self.mais.set(false);
+            return;
+        }
+        if self.tem_medida_digitada() || self.movel_novo_aberto() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+            return;
+        }
+        self.fechar();
+        self.mais.set(true);
+    }
+
     /// Fecha o painel, sem aplicar nada. O recado vai com ele, e a prévia guardada pelo salvar também (ver
     /// `PreviaGuardada`).
     fn fechar(self) {
@@ -946,8 +971,15 @@ impl Vista {
         self.s.previa_guardada.set(None);
     }
 
-    /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
-    fn voltar(self) {
+    /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora. Com medida
+    /// digitada, recusa com a frase no painel, e a vista continua (a seta, "Voltar para a planta" e "Ir para a
+    /// planta" passam por aqui).
+    fn voltar(self, rolagem: &Cell<i32>) {
+        if self.tem_medida_digitada() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+            return;
+        }
+        self.mais.set(false);
         // A passagem sai primeiro, com a vista ainda na tela: ela mede a vista e guarda a câmera dela.
         if let Some(alvo) = self.alvo() {
             let nivel = abas::ler(self.ctx, self.id, |p, _| {
@@ -985,9 +1017,16 @@ impl Vista {
         self.recado.set(None);
         // O segundo toque rápido de um toque duplo em "Voltar" (que fechou a pergunta de dividir) não age no painel
         // que voltou: senão cai no "Apagar" do rodapé normal, que apaga o móvel vazio sem pergunta.
-        if self.volta_de_agora() {
+        // O painel do ponto deixa passar um dígito (`tecla_passa_na_volta`): o do teclado físico sempre; o da tela, se o
+        // toque caiu longe do toque da volta. Passou, o teclado físico vira `Tecla`, como antes.
+        let tecla_passa = self.tecla_passa_na_volta(&acao);
+        if !tecla_passa && self.volta_de_agora() {
             return;
         }
+        let acao = match acao {
+            AcaoDoPainel::TeclaFisica(tecla) => AcaoDoPainel::Tecla(tecla),
+            outra => outra,
+        };
         // Com a pergunta "Dividir em módulos?" (ou "Criar ao lado") na tela, só "−", "+", "Criar", um tipo da grade (no
         // "Móvel novo", que refaz a pergunta), "Voltar" (no móvel tocado; Esc também fecha a pergunta dele, como "Voltar")
         // e "Cancelar" ou Esc (no "Móvel novo") agem:
@@ -1040,10 +1079,41 @@ impl Vista {
             }
             return;
         }
+        // Com a pergunta "Tirar o caminho…" de um ponto na tela, só a confirmação, "Voltar" e Esc agem.
+        if self.ponto_perguntando() {
+            match acao {
+                AcaoDoPainel::ConfirmarApagar => self.tirar_lado_do_ponto(rolagem),
+                AcaoDoPainel::Voltar | AcaoDoPainel::Fechar => {
+                    let toque = self.ultimo_toque.get_value();
+                    self.mudar_ponto(|p| p.fechar_pergunta(js_sys::Date::now(), toque));
+                    self.marcar_volta_do_ponto();
+                }
+                _ => {}
+            }
+            return;
+        }
         match acao {
+            AcaoDoPainel::Lado(lado) => {
+                // Ligar ou desligar o caminho do número digitado não grava o número; os outros lados gravam antes.
+                if self.rascunho_neste(lado) || self.guardar_trecho(rolagem) {
+                    self.tocar_lado(lado, rolagem)
+                }
+            }
             AcaoDoPainel::Tecla(tecla) => self.tecla(tecla),
-            AcaoDoPainel::Campo(i) => self.escolher(i),
-            AcaoDoPainel::Aplicar => self.confirmar(rolagem),
+            AcaoDoPainel::Campo(i) => {
+                if self.guardar_trecho(rolagem) {
+                    self.escolher(i)
+                }
+            }
+            AcaoDoPainel::Aplicar => {
+                if self.guardar_trecho(rolagem) {
+                    self.confirmar(rolagem)
+                }
+            }
+            AcaoDoPainel::FazCurva(lado) => self.faz_curva(lado, rolagem),
+            AcaoDoPainel::TirarCurva(lado) => self.tirar_curva_do_caminho(lado, rolagem),
+            AcaoDoPainel::Vira(para) => self.vira_para(para, rolagem),
+            AcaoDoPainel::Trecho(lado, indice) => self.abrir_trecho_do_ponto(lado, indice, rolagem),
             AcaoDoPainel::Fechar => self.fechar(),
             AcaoDoPainel::VerMovel => self.ver_movel(rolagem),
             AcaoDoPainel::VerPeca(peca) => self.ver_peca(peca, rolagem),
@@ -1238,12 +1308,15 @@ impl Vista {
         )
     }
 
-    /// Se o painel aberto é um móvel tocado que acabou de voltar de "Dividir em módulos?" (ver `voltou_agora`).
+    /// Se o painel aberto acabou de voltar de uma pergunta: o móvel tocado, de "Dividir em módulos?"; o ponto, de
+    /// "Tirar o caminho…" (ver `voltou_agora`).
     fn volta_de_agora(self) -> bool {
         let agora = js_sys::Date::now();
-        self.painel.with_untracked(
-            |p| matches!(p, Some((_, PainelDaVista::Movel(m))) if m.voltou_agora(agora)),
-        )
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Movel(m))) => m.voltou_agora(agora),
+            Some((_, PainelDaVista::Ponto(q))) => q.voltou_agora(agora),
+            _ => false,
+        })
     }
 
     /// Se o painel aberto é um móvel tocado com alguma pergunta na tela (de apagar ou de dividir): o toque no móvel
@@ -1726,9 +1799,12 @@ impl Vista {
                 let escolhido = self.s.nivel.get_untracked();
                 // O tipo é o do painel (o do botão pode já ter sido trocado): o `croqui` grava o que a tela mostra.
                 let tipo = ponto.tipo;
+                let cano = ponto.cano.clone();
                 let resultado = abas::editar(self.ctx, self.id, |p, _| {
                     let nivel = nivel_da_vista(p, escolhido, self.provisorio);
-                    elevacao::inserir_ponto_com(p, nivel, &alvo, tipo, distancia, canto, altura)
+                    elevacao::inserir_ponto_com_cano(
+                        p, nivel, &alvo, tipo, distancia, canto, altura, &cano,
+                    )
                 });
                 match resultado {
                     Err(motivo) => self.erro_no_painel(motivo, rolagem),
@@ -1756,6 +1832,321 @@ impl Vista {
                 }
             }
         }
+    }
+
+    /// O id do ponto do painel aberto, quando ele tem a pergunta "Tirar o caminho…" na tela, e se a pergunta abriu há
+    /// menos de 500 ms. `None` sem essa pergunta.
+    fn pergunta_do_ponto(self, agora_ms: f64) -> Option<(Option<Id<modelo::Ponto>>, bool)> {
+        self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) if q.tirando.is_some() => {
+                Some((q.id, q.pergunta_recem_aberta(agora_ms)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Se o painel aberto é de um ponto com a pergunta "Tirar o caminho…" na tela.
+    fn ponto_perguntando(self) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.tirando.is_some()),
+        )
+    }
+
+    /// Muda o painel do ponto aberto, se for um ponto.
+    fn mudar_ponto(self, f: impl FnOnce(&mut PainelDoPonto)) {
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                f(q);
+            }
+        });
+    }
+
+    /// Um toque num lado da grade do ponto. Ponto novo: o painel muda e a tela só redesenha. Ponto gravado: grava a
+    /// lista nova; ou pergunta antes de desligar um caminho com curvas (o painel já mostra a pergunta).
+    fn tocar_lado(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        let mut toque = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                toque = Some(q.tocar_lado(lado));
+            }
+        });
+        match toque {
+            Some(ToqueNoLado::Gravar(lista)) => {
+                self.gravar_cano(lista, rolagem);
+            }
+            Some(ToqueNoLado::Pergunta) => {
+                rolagem.set(0);
+                self.mudar_ponto(|p| p.marcar_pergunta(js_sys::Date::now()));
+            }
+            Some(ToqueNoLado::NoPainel) | None => {}
+        }
+    }
+
+    /// Se uma tecla de dígito passa pela proteção de volta do painel do ponto: o teclado físico (`TeclaFisica`) sempre;
+    /// o da tela (`Tecla`), só se `tecla_da_tela_age` com o último toque. Outro painel ou outra ação: `false`.
+    fn tecla_passa_na_volta(self, acao: &AcaoDoPainel) -> bool {
+        let agora = js_sys::Date::now();
+        let toque = self.ultimo_toque.get_value();
+        self.painel.with_untracked(|p| match (p, acao) {
+            (Some((_, PainelDaVista::Ponto(_))), AcaoDoPainel::TeclaFisica(_)) => true,
+            (Some((_, PainelDaVista::Ponto(q))), AcaoDoPainel::Tecla(_)) => {
+                q.tecla_da_tela_age(agora, toque)
+            }
+            _ => false,
+        })
+    }
+
+    /// Marca a volta no painel do ponto que fica: agora, e de novo num `set_timeout` de zero, depois de a tela se
+    /// refazer. Assim, com a tela lenta, o segundo toque de um toque duplo que chega depois de 500 ms ainda cai na
+    /// proteção. A segunda marca só vale se o painel ainda é do mesmo ponto. `update_untracked`: a volta não
+    /// redesenha a tela por si. Chame por último, depois de `mudar_ponto` (que redesenha).
+    fn marcar_volta_do_ponto(self) {
+        // O toque é lido uma vez, e as duas marcas usam o mesmo (na segunda, o último toque pode já ser outro).
+        let toque = self.ultimo_toque.get_value();
+        let id = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.id,
+            _ => None,
+        });
+        self.painel.update_untracked(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                q.marcar_volta(js_sys::Date::now(), toque);
+            }
+        });
+        leptos::prelude::set_timeout(
+            move || {
+                // `try_`: o painel pode já ter sido descartado (a vista saiu), e `update_untracked` derrubaria o app.
+                let _ = self.painel.try_update_untracked(|p| match p {
+                    Some((_, PainelDaVista::Ponto(q))) if q.id == id => {
+                        q.marcar_volta(js_sys::Date::now(), toque)
+                    }
+                    _ => {}
+                });
+            },
+            std::time::Duration::ZERO,
+        );
+    }
+
+    /// "Tirar" da pergunta: grava a lista sem o caminho do lado perguntado. Marca a volta depois de gravar (gravou
+    /// ou não): o segundo toque rápido não cai em "Fechar" nem em "Confirmar".
+    fn tirar_lado_do_ponto(self, rolagem: &Cell<i32>) {
+        let lista = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.tirar(),
+            _ => None,
+        });
+        if let Some(lista) = lista {
+            self.gravar_cano(lista, rolagem);
+        }
+        self.marcar_volta_do_ponto();
+    }
+
+    /// Grava a lista de caminhos do ponto gravado. Erro: a mensagem no painel. Certo: relê a face e o painel
+    /// continua com a revisão nova (como `confirmar_abertura`), sem voltar a rolagem ao topo; se o ponto não
+    /// está mais na face, fecha.
+    /// Devolve `true` se gravou e o painel do ponto continua aberto (com a revisão nova); `false` se deu erro (a
+    /// mensagem já está no painel) ou se o painel fechou.
+    fn gravar_cano(self, lista: Vec<CaminhoNaFace>, rolagem: &Cell<i32>) -> bool {
+        let id = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.id,
+            _ => None,
+        });
+        let (Some(alvo), Some(id)) = (self.alvo(), id) else {
+            return false;
+        };
+        let escolhido = self.s.nivel.get_untracked();
+        let resultado = abas::editar(self.ctx, self.id, |p, _| {
+            let nivel = nivel_da_vista(p, escolhido, self.provisorio);
+            elevacao::definir_cano_do_ponto(p, nivel, &alvo, id, &lista).map(|r| ((), r))
+        });
+        match resultado {
+            Err(motivo) => {
+                self.erro_no_painel(motivo, rolagem);
+                false
+            }
+            Ok(()) => {
+                let Some(face) = self.ler_face() else {
+                    self.fechar();
+                    return false;
+                };
+                let atual = self.painel.with_untracked(|p| match p {
+                    Some((_, PainelDaVista::Ponto(q))) => Some(q.clone()),
+                    _ => None,
+                });
+                let Some(mut seguinte) = atual else {
+                    return false;
+                };
+                if seguinte.depois_do_cano(&face) {
+                    // A revisão é a nova (o `croqui` acabou de mudar): o painel vale para ela.
+                    self.painel.set(Some((
+                        self.rev.get_untracked(),
+                        PainelDaVista::Ponto(seguinte),
+                    )));
+                    true
+                } else {
+                    self.fechar();
+                    false
+                }
+            }
+        }
+    }
+
+    /// Se o trecho aberto do painel do ponto é o do caminho `lado` e a medida dele foi digitada.
+    fn rascunho_neste(self, lado: LadoDoTrecho) -> bool {
+        self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.rascunho_de() == Some(lado)),
+        )
+    }
+
+    /// Antes de agir no painel do ponto, grava o número aberto (`fechar_trecho`). `true` para seguir: sem número a
+    /// gravar, ou gravado e o painel continua. Número inválido: a frase fica ao lado dele, a rolagem leva o trecho à
+    /// vista, e `false`.
+    fn guardar_trecho(self, rolagem: &Cell<i32>) -> bool {
+        let mut fechado = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                fechado = Some(q.fechar_trecho());
+            }
+        });
+        match fechado {
+            None | Some(Ok(None)) => true,
+            Some(Ok(Some(lista))) => self.gravar_cano(lista, rolagem),
+            Some(Err(_)) => {
+                self.rolar_ate_o_trecho();
+                false
+            }
+        }
+    }
+
+    /// "Faz curva" de um caminho: grava o número aberto antes; depois abre (ou fecha) a escolha do lado. O painel
+    /// que fica marca a volta, para o segundo toque rápido não cair em nada que apareceu embaixo do dedo.
+    fn faz_curva(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        if !self.guardar_trecho(rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.tocar_faz_curva(lado));
+        self.marcar_volta_do_ponto();
+        let aberta = self.painel.with_untracked(
+            |p| matches!(p, Some((_, PainelDaVista::Ponto(q))) if q.virando.is_some()),
+        );
+        if aberta {
+            self.rolar_ate_a_escolha();
+        }
+    }
+
+    /// "Tirar curva" de um caminho: tira a última curva e marca a volta no painel que fica. Só se descarta o número do
+    /// trecho que perde a medida (o penúltimo); o número digitado de outro trecho entra na mesma gravação.
+    fn tirar_curva_do_caminho(self, lado: LadoDoTrecho, rolagem: &Cell<i32>) {
+        let mut resultado = None;
+        self.painel.update(|p| {
+            if let Some((_, PainelDaVista::Ponto(q))) = p {
+                resultado = Some(q.tirar_curva_com_o_digitado(lado));
+            }
+        });
+        match resultado {
+            Some(Ok(Some(lista))) => {
+                self.gravar_cano(lista, rolagem);
+            }
+            Some(Err(_)) => {
+                self.rolar_ate_o_trecho();
+                return;
+            }
+            _ => {}
+        }
+        self.marcar_volta_do_ponto();
+    }
+
+    /// Um lado da escolha "Vira para:": grava a curva nova (o último trecho sem medida) e, gravado, abre a medida do
+    /// trecho que ficou sem medida, com o teclado. Marca a volta; a tela rola o trecho à vista.
+    fn vira_para(self, para: LadoDoTrecho, rolagem: &Cell<i32>) {
+        if !self.guardar_trecho(rolagem) {
+            return;
+        }
+        let virado = self.painel.with_untracked(|p| match p {
+            Some((_, PainelDaVista::Ponto(q))) => q.virar(para),
+            _ => None,
+        });
+        let Some((lista, lado, indice)) = virado else {
+            return;
+        };
+        if !self.gravar_cano(lista, rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.abrir_trecho(lado, indice));
+        self.marcar_volta_do_ponto();
+        self.rolar_ate_o_trecho();
+    }
+
+    /// Abre a medida do trecho `indice` do caminho `lado`. Com outro trecho aberto, grava o número dele antes; o
+    /// mesmo trecho, já aberto, não faz nada (o digitado fica).
+    fn abrir_trecho_do_ponto(self, lado: LadoDoTrecho, indice: usize, rolagem: &Cell<i32>) {
+        let ja_aberto = self.painel.with_untracked(|p| {
+            matches!(p, Some((_, PainelDaVista::Ponto(q)))
+                if q.trecho.as_ref().is_some_and(|t| t.lado == lado && t.indice == indice))
+        });
+        if !ja_aberto && !self.guardar_trecho(rolagem) {
+            return;
+        }
+        self.mudar_ponto(|p| p.abrir_trecho(lado, indice));
+        if !ja_aberto {
+            self.marcar_volta_do_ponto();
+        }
+        self.rolar_ate_o_trecho();
+    }
+
+    /// Depois de abrir um trecho, a tela se refaz (no próximo tique): rola só o miolo do painel, o mínimo para o
+    /// `.caminho-do-lado` do trecho ficar inteiro à vista; se ele não cabe, o `.trecho-em-edicao`; se nem esse cabe, o
+    /// topo dele. A rolagem guardada segue pelo evento `scroll` do miolo.
+    fn rolar_ate_o_trecho(self) {
+        self.rolar_ate(".trecho-em-edicao", true);
+    }
+
+    /// A linha "Vira para:" aberta: rola o mínimo para ela ficar à vista (se já está, a rolagem não muda).
+    fn rolar_ate_a_escolha(self) {
+        self.rolar_ate(".vira-para", false);
+    }
+
+    /// Rola o miolo do painel, depois de a tela se refazer (no próximo tique), o mínimo para o `seletor` ficar à vista;
+    /// se ele não cabe, o topo dele. Com `pelo_caminho`, o alvo é o `.caminho-do-lado` dele, se couber no miolo.
+    fn rolar_ate(self, seletor: &'static str, pelo_caminho: bool) {
+        leptos::prelude::set_timeout(
+            move || {
+                let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                    return;
+                };
+                let Some(trecho) = doc.query_selector(seletor).ok().flatten() else {
+                    return;
+                };
+                let Some(miolo) = trecho.closest(".painel-miolo").ok().flatten() else {
+                    return;
+                };
+                let altura = f64::from(miolo.client_height());
+                // Com `pelo_caminho`, o caminho do trecho fica inteiro à vista, se cabe no miolo; senão, o trecho.
+                let caminho = if pelo_caminho {
+                    trecho.closest(".caminho-do-lado").ok().flatten()
+                } else {
+                    None
+                };
+                let alvo = match caminho {
+                    Some(c) if c.get_bounding_client_rect().height() <= altura => c,
+                    _ => trecho,
+                };
+                let (rm, rt) = (
+                    miolo.get_bounding_client_rect(),
+                    alvo.get_bounding_client_rect(),
+                );
+                let atual = f64::from(miolo.scroll_top());
+                let topo = rt.top() - rm.top() + atual;
+                let base = rt.bottom() - rm.top() + atual;
+                let novo = if rt.top() < rm.top() {
+                    topo
+                } else if rt.bottom() > rm.bottom() {
+                    (base - altura).min(topo)
+                } else {
+                    atual
+                };
+                miolo.set_scroll_top(novo.round().max(0.0) as i32);
+            },
+            std::time::Duration::ZERO,
+        );
     }
 
     /// A faixa diz de que vão o ponto acabou de cair (`frase_do_vao` da face relida), se cair em algum.
@@ -1800,6 +2191,7 @@ impl Vista {
     /// fecha; senão, abre a grade.
     fn botao_de_marcar(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
+        self.mais.set(false);
         // Com o "Desenhar móvel" ligado, ele desliga primeiro (e fecha a prévia); os dois nunca ficam ligados juntos.
         if self.desenhando.get_untracked() {
             self.desligar_desenho();
@@ -1989,6 +2381,7 @@ impl Vista {
         let armado = self.armado.get_untracked();
         let digitado = self.tem_medida_digitada();
         // A decisão sai do empréstimo do projeto como um valor; o aviso e a troca do painel vêm depois.
+        let pergunta = self.pergunta_do_ponto(js_sys::Date::now());
         let resposta = self.dados.with_untracked(|d| {
             let Some(d) = d.as_ref() else {
                 return Resposta::Nada;
@@ -2023,9 +2416,18 @@ impl Vista {
                 camera,
                 tela,
             };
+            // Com a pergunta "Tirar o caminho…" na tela, nos 500 ms depois de abrir nenhum toque na vista age: o painel
+            // encolhe e o segundo toque rápido em "Cima" cai na parede.
+            if matches!(pergunta, Some((_, true))) {
+                return Resposta::Fica;
+            }
             let Some(alvo) = alvo_do_toque(&d.face, &na, ponto, armado.is_some()) else {
                 return Resposta::Nada;
             };
+            // Com a pergunta na tela, tocar no próprio ponto não faz nada (como no móvel e na peça).
+            if matches!((pergunta, alvo), (Some((Some(aberto), _)), AlvoDoToque::Ponto(id)) if aberto == id) {
+                return Resposta::Fica;
+            }
             match alvo {
                 // Um móvel: o do painel aberto dá só o foco (na cota) ou nada (no corpo); outro, abre o dele (sem
                 // medida digitada); com medida digitada, recusa.
@@ -2222,6 +2624,9 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         i32,
         (Camera, bool, Option<(AlvoDaFace, Camera)>),
     >::new()));
+    let ultimo_toque = StoredValue::new(None::<(f64, f64)>);
+    // O "Mais" da barra de baixo (celular): ver `Vista::tocar_mais`.
+    let mais = RwSignal::new(false);
     let vista_do_painel = Vista {
         ctx,
         id,
@@ -2239,6 +2644,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         desenhando,
         tinta,
         traco_vale,
+        mais,
+        ultimo_toque,
     };
     // O que o painel e a vista pedem: uma ação do painel (com a rolagem do miolo), e um toque na vista.
     let executar: Quando = {
@@ -2249,7 +2656,10 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let rolagem = Rc::clone(&rolagem);
         Rc::new(move |ponto: Ponto| vista_do_painel.tocar(ponto, &rolagem))
     };
-    let voltar: Rc<dyn Fn()> = Rc::new(move || vista_do_painel.voltar());
+    let voltar: Rc<dyn Fn()> = {
+        let rolagem = Rc::clone(&rolagem);
+        Rc::new(move || vista_do_painel.voltar(&rolagem))
+    };
     let executar = StoredValue::new_local(executar);
     let voltar = StoredValue::new_local(voltar);
     let salvar: Rc<dyn Fn()> = {
@@ -2380,6 +2790,13 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     });
 
+    // Qualquer painel da vista que abrir fecha o "Mais" (ver `Vista::tocar_mais`).
+    Effect::new(move |_| {
+        if painel.with(Option::is_some) {
+            mais.set(false);
+        }
+    });
+
     // A falha do aparelho aparece aqui também (a folha a mostra, uma vez por erro).
     Effect::new(move |_| folha::avisar_falha_do_aparelho(ctx, id));
 
@@ -2420,8 +2837,11 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             }) else {
                 let sem_modificador = !(ev.ctrl_key() || ev.meta_key() || ev.alt_key());
                 let marcando = armado.with_untracked(Option::is_some) || desenhando.get_untracked();
-                if sem_modificador && ev.key() == "Escape" && marcando {
-                    vista_teclado.desarmar();
+                if sem_modificador && ev.key() == "Escape" {
+                    if marcando {
+                        vista_teclado.desarmar();
+                    }
+                    mais.set(false);
                 }
                 return;
             };
@@ -2456,13 +2876,41 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             }
             ev.prevent_default();
             match acao {
-                ct::AcaoDoTeclado::Valor(tecla) => executar(AcaoDoPainel::Tecla(tecla)),
+                ct::AcaoDoTeclado::Valor(tecla) => executar(AcaoDoPainel::TeclaFisica(tecla)),
                 ct::AcaoDoTeclado::Aplicar => executar(AcaoDoPainel::Aplicar),
                 ct::AcaoDoTeclado::Cancelar => executar(AcaoDoPainel::Fechar),
             }
         })
     };
     on_cleanup(move || teclado_ouvinte.remove());
+
+    // O último toque na tela, em captura no `window` (antes de qualquer controle): a volta do ponto o guarda, e o
+    // dígito da tela o compara com o toque da volta. Sai com a vista (como o ouvinte do teclado acima).
+    let ouvinte_de_toque = {
+        let ultimo = ultimo_toque;
+        let chamada = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            ultimo.set_value(Some((f64::from(ev.client_x()), f64::from(ev.client_y()))));
+        });
+        if let Some(janela) = web_sys::window() {
+            let _ = janela.add_event_listener_with_callback_and_bool(
+                "pointerdown",
+                chamada.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+        StoredValue::new_local(Some(chamada))
+    };
+    on_cleanup(move || {
+        if let Some(chamada) = ouvinte_de_toque.try_update_value(Option::take).flatten()
+            && let Some(janela) = web_sys::window()
+        {
+            let _ = janela.remove_event_listener_with_callback_and_bool(
+                "pointerdown",
+                chamada.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
 
     // Os gestos: a mesma máquina da folha. Um dedo arrasta e dois ampliam; com "Desenhar móvel" ligado, a caneta e o
     // dedo riscam (o traço vai a `Tracado`, ver `aplicar_tracado`), e a caneta toca (abre o que foi tocado).
@@ -2662,6 +3110,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
     let ver_do_outro_lado = move || {
         let outro = dados.with_untracked(|d| d.as_ref().and_then(|d| d.outro_lado));
         if let Some(alvo) = outro {
+            vista_do_painel.mais.set(false);
             vista_do_painel.tirar_faixa_do_desenho();
             // Trocar de lado mantém o topo do histórico que a vista guardou ao abrir, e apaga a câmera e o aviso.
             // O painel era da parede de antes: fecha. O traço em curso também não vale mais.
@@ -2677,121 +3126,80 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     };
 
+    // A barra (`barra_da_parede.rs`): os comandos são as regras dos botões desta vista, e os dados são sinais.
+    let pecas = barra_da_parede::PecasDaVista {
+        ctx,
+        id,
+        rev,
+        s,
+        titulo: Signal::derive(move || {
+            dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())
+        }),
+        tem_outro_lado: Signal::derive(move || {
+            dados.with(|d| d.as_ref().is_some_and(|d| d.outro_lado.is_some()))
+        }),
+        armado: armado.into(),
+        desenhando: desenhando.into(),
+        previa: previa.into(),
+        voltar,
+        outro_lado: StoredValue::new_local(Rc::new(ver_do_outro_lado) as Rc<dyn Fn()>),
+        marcar: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.botao_de_marcar(&rolagem);
+        }) as Rc<dyn Fn()>),
+        desenho_movel: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.botao_desenhar(&rolagem);
+        }) as Rc<dyn Fn()>),
+        desfazer: StoredValue::new_local(Rc::new(move || {
+            // Com o "Móvel novo" aberto, "Desfazer" só tira a prévia: nada é desfeito e o desenho segue.
+            if vista_do_painel.movel_novo_aberto() {
+                vista_do_painel.fechar();
+                return;
+            }
+            vista_do_painel.limpar_faixa();
+            desfazer_na_vista(ctx, id, s)
+        }) as Rc<dyn Fn()>),
+        limpar_faixa: StoredValue::new_local(
+            Rc::new(move || vista_do_painel.limpar_faixa()) as Rc<dyn Fn()>
+        ),
+        ajustar: StoredValue::new_local(Rc::new(ajustar) as Rc<dyn Fn()>),
+        salvar,
+        mais: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.tocar_mais(&rolagem);
+        }) as Rc<dyn Fn()>),
+        mais_aberto: mais.into(),
+        digitada: barra_da_parede::digitada_no_painel(painel),
+        recusar: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.recusar(MSG_CONFIRME_PRIMEIRO, &rolagem);
+        }) as Rc<dyn Fn()>),
+    };
+    barra_da_parede::ligar_efeitos(pecas, s);
+    // O "Mais" do celular: o painel dele (`celular::painel_mais`, sem "Como desenhar") pede estas ações. "Ajustar" ajusta e
+    // fecha; "Desenhar com o dedo" alterna sem fechar; "Exportar" exporta como a folha e fecha; "Fechar" fecha.
+    let quando_do_mais: Quando = Rc::new(move |acao: AcaoDoPainel| match acao {
+        AcaoDoPainel::Ajustar => {
+            mais.set(false);
+            pecas.ajustar.with_value(|acao| acao());
+        }
+        AcaoDoPainel::AlternarDedo => {
+            s.dedo.update(|ligado| *ligado = !*ligado);
+            s.dedo_manual.set(true);
+        }
+        AcaoDoPainel::Exportar => {
+            mais.set(false);
+            abas::exportar_id(ctx, id);
+        }
+        AcaoDoPainel::Fechar => mais.set(false),
+        _ => {}
+    });
+    let quando_do_mais = StoredValue::new_local(quando_do_mais);
+    let rolagem_do_mais = StoredValue::new_local(Rc::new(Cell::new(0_i32)));
     view! {
         <section class="croqui-secao vista-parede">
-            <div class="croqui-barra">
-                <button
-                    class="botao"
-                    on:click=move |_| {
-                        let voltar = voltar.get_value();
-                        voltar();
-                    }
-                >
-                    "Voltar para a planta"
-                </button>
-                <p
-                    class="titulo-da-vista"
-                    title=move || dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())
-                >
-                    <span>
-                        {move || dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())}
-                    </span>
-                </p>
-                {move || {
-                    dados
-                        .with(|d| d.as_ref().is_some_and(|d| d.outro_lado.is_some()))
-                        .then(|| {
-                            view! {
-                                <button
-                                    class="botao secundario"
-                                    on:click=move |_| ver_do_outro_lado()
-                                >
-                                    "Ver do outro lado"
-                                </button>
-                            }
-                        })
-                }}
-                {move || {
-                    let rolagem = rolagem_guardada.get_value();
-                    match armado.get() {
-                        None => view! {
-                            <button
-                                type="button"
-                                class="botao secundario"
-                                on:click=move |_| vista_do_painel.botao_de_marcar(&rolagem)
-                            >
-                                "Marcar ponto"
-                            </button>
-                        }
-                        .into_any(),
-                        Some(tipo) => view! {
-                            <button
-                                type="button"
-                                class="botao"
-                                aria-pressed="true"
-                                aria-label=format!("Parar de marcar: {}", tipo.nome())
-                                on:click=move |_| vista_do_painel.botao_de_marcar(&rolagem)
-                            >
-                                {format!("{} ×", tipo.nome())}
-                            </button>
-                        }
-                        .into_any(),
-                    }
-                }}
-                {move || {
-                    let rolagem = rolagem_guardada.get_value();
-                    if desenhando.get() {
-                        view! {
-                            <button
-                                type="button"
-                                class="botao botao-movel"
-                                aria-pressed="true"
-                                aria-label=movel::PARAR
-                                on:click=move |_| vista_do_painel.botao_desenhar(&rolagem)
-                            >
-                                {format!("{} ×", movel::MOVEL)}
-                            </button>
-                        }
-                        .into_any()
-                    } else {
-                        view! {
-                            <button
-                                type="button"
-                                class="botao secundario botao-movel"
-                                aria-pressed="false"
-                                aria-label=movel::DESENHAR
-                                on:click=move |_| vista_do_painel.botao_desenhar(&rolagem)
-                            >
-                                {movel::MOVEL}
-                            </button>
-                        }
-                        .into_any()
-                    }
-                }}
-                {folha::botao_desfazer(
-                    ctx,
-                    id,
-                    rev,
-                    previa.into(),
-                    StoredValue::new_local(Rc::new(move || {
-                        // Com o "Móvel novo" aberto, "Desfazer" só tira a prévia: nada é desfeito e o desenho segue.
-                        if vista_do_painel.movel_novo_aberto() {
-                            vista_do_painel.fechar();
-                            return;
-                        }
-                        vista_do_painel.limpar_faixa();
-                        desfazer_na_vista(ctx, id, s)
-                    })),
-                )}
-                // O "Refazer" é da folha (`folha::botao_refazer`), sem gancho: a captura limpa a faixa antes.
-                <span style="display: contents" on:click:capture=move |_| vista_do_painel.limpar_faixa()>
-                    {folha::botao_refazer(ctx, id, rev)}
-                </span>
-                <button class="botao secundario" on:click=move |_| ajustar()>
-                    "Ajustar"
-                </button>
-                {folha::botao_salvar(ctx, id, rev, salvar)}
-            </div>
+            {barra_da_parede::barra_da_vista(pecas)}
             <div class="folha-caixa">
                 <div class="faixas-folha">
                     {folha::faixa_da_falha(ctx, id, s)}
@@ -2923,6 +3331,15 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                                     .find(|n| n.movel == movel && n.peca.peca == peca)?;
                                 let cota = peca_tocada::cota_da_peca(&n.peca, c, t)?;
                                 Some(desenhar_cota_da_peca(&cota, digitado))
+                            })
+                        }}
+                    </g>
+                    <g class="tubulacao">
+                        {move || {
+                            let c = camera.get();
+                            let t = tela.get();
+                            dados.with(|d| {
+                                d.as_ref().map(|d| faixas_da_tubulacao(&d.face, c, t))
                             })
                         }}
                     </g>
@@ -3167,10 +3584,58 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                         )
                     })
                 }}
+                {move || {
+                    mais.get().then(|| {
+                        let quando = quando_do_mais.get_value();
+                        let lugar = PosicaoDoPainel {
+                            esquerda: false,
+                            em_cima: false,
+                        };
+                        celular::painel_mais(ctx, id, s, &quando, lugar, rolagem_do_mais.get_value(), true)
+                    })
+                }}
             </div>
+            {move || {
+                dados
+                    .with(|d| d.as_ref().and_then(|d| tubulacao::legenda(&d.face)))
+                    .map(|texto| view! { <p class="legenda-da-tubulacao">{texto}</p> })
+            }}
         </section>
     }
     .into_any()
+}
+
+/// As faixas da tubulação na vista: a tracejada de cada caminho, o trecho âmbar que passa da parede e o texto.
+/// O grupo não toma toque (`.tubulacao`, no CSS).
+fn faixas_da_tubulacao(face: &Face, camera: Camera, tela: Tela) -> Vec<AnyView> {
+    tubulacao::faixas_na_vista(face, camera, tela)
+        .into_iter()
+        .map(|f| {
+            let pontos = f
+                .linha
+                .iter()
+                .map(|p| format!("{},{}", p.x, p.y))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let tem_linha = f.linha.len() >= 2;
+            let ambar = f.ambar.map(|(a, b)| {
+                view! { <line class="faixa-da-tubulacao passa" x1=a.x y1=a.y x2=b.x y2=b.y /> }
+            });
+            let texto = f.texto.map(|(p, t)| {
+                view! {
+                    <text class="tubulacao-texto" x=p.x y=p.y text-anchor="middle" dominant-baseline="central">{t}</text>
+                }
+            });
+            view! {
+                <g data-ponto=f.ponto.to_string()>
+                    {tem_linha.then(|| view! { <polyline class="faixa-da-tubulacao" points=pontos /> })}
+                    {ambar}
+                    {texto}
+                </g>
+            }
+            .into_any()
+        })
+        .collect()
 }
 
 #[cfg(test)]

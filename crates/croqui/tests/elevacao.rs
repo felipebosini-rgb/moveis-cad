@@ -6,17 +6,20 @@
 
 use cad2d::vistas::{Olhar, ParametrosVista, Vista, camadas, gerar_elevacao};
 use croqui::elevacao::{
-    AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDaAbertura, MudancaDoPonto, ParedeDaFace,
-    PeDireitoFeito, alterar_ponto, apagar_ponto, definir_abertura, definir_altura_do_ponto,
-    definir_pe_direito, face, face_no_toque, inserir_ponto, inserir_ponto_com, mover_ponto,
-    outro_lado,
+    AlturaDoPonto, AlvoDaFace, CaminhoNaFace, Canto, Face, FaixasDoPonto, FimDoTrecho,
+    MudancaDaAbertura, MudancaDoPonto, ParedeDaFace, PeDireitoFeito, PontoDaFace, TrechoDaFaixa,
+    TrechoNaFace, alterar_ponto, apagar_ponto, definir_abertura, definir_altura_do_ponto,
+    definir_cano_do_ponto, definir_pe_direito, face, face_no_toque, faixas_do_ponto, inserir_ponto,
+    inserir_ponto_com, inserir_ponto_com_cano, mover_ponto, outro_lado,
 };
+use croqui::elevacao::{FimDoTrecho::*, LadoDoTrecho::*};
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_ALTURA,
     ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Forma2D, Forro,
     Historico, Id, LadoPorta, LadoReferencia, Nivel, Parede, Ponto, PontoPlanta, Projeto, Registro,
     SentidoAbertura, TipoAbertura, TipoDePonto,
 };
+use modelo::{CaminhoDoCano, SentidoDoCano, TrechoDoCano};
 
 mod comum;
 use comum::Quadro;
@@ -332,6 +335,9 @@ fn com_porta_e_pontos(p: &mut Planta, caso: &Caso) {
                 lado_referencia: esp.referencia,
             },
             altura: None,
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -1135,6 +1141,9 @@ fn tomada_em(p: &mut Planta, parede: Id<Parede>, posicao: f64, altura: f64) {
             lado_referencia: true,
         },
         altura: Some(altura),
+        cano: Vec::new(),
+        potencia_w: None,
+        comandos: Vec::new(),
         circuito: None,
         observacao: String::new(),
         fase: Fase::Existente,
@@ -2789,7 +2798,7 @@ fn obra_do_windows_so_muda_a_abertura_pedida() {
 // P1c: pontos de instalação na parede.
 
 /// Os tipos que ficam na parede (luz de teto e ralo são recusados).
-const TIPOS_DE_PAREDE: [TipoDePonto; 15] = [
+const TIPOS_DE_PAREDE: [TipoDePonto; 17] = [
     TipoDePonto::TomadaBaixa,
     TipoDePonto::TomadaMedia,
     TipoDePonto::TomadaAlta,
@@ -2805,6 +2814,8 @@ const TIPOS_DE_PAREDE: [TipoDePonto; 15] = [
     TipoDePonto::ArCondicionado,
     TipoDePonto::Dados,
     TipoDePonto::Tv,
+    TipoDePonto::RegistroDeAgua,
+    TipoDePonto::RegistroDeGas,
 ];
 
 /// O ponto `id` do projeto, copiado.
@@ -3210,6 +3221,9 @@ fn recusas_do_ponto() {
                     ponto: PontoPlanta::novo(2000.0, 1500.0),
                 },
                 altura: None,
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,
@@ -4304,4 +4318,1407 @@ fn largura_maior_que_a_face_recusa_com_a_frase_da_parede_mesmo_pelo_direito() {
         "Uma porta de 2500 mm não cabe nesta parede, que tem 2350 mm."
     );
     assert!(s.projeto == antes, "recusa: projeto idêntico");
+}
+
+#[test]
+fn o_caminho_da_tubulacao_sobrevive_a_distancia_e_a_altura() {
+    // O cano não depende da posição nem da altura: mudar as duas na mesma parede o deixa igual.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (id, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::AguaFria,
+        300.0,
+        Some(900.0),
+    )
+    .expect("o ponto cabe");
+    let cano = vec![
+        CaminhoDoCano {
+            trechos: vec![
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: Some(500.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Inicio,
+                    comprimento: Some(800.0),
+                },
+                TrechoDoCano {
+                    sentido: SentidoDoCano::Cima,
+                    comprimento: None,
+                },
+            ],
+        },
+        CaminhoDoCano {
+            trechos: vec![TrechoDoCano {
+                sentido: SentidoDoCano::Baixo,
+                comprimento: None,
+            }],
+        },
+    ];
+    p.projeto
+        .transacao("cano do ponto", |tx| {
+            tx.alterar(id, |q| q.cano = cano.clone())
+        })
+        .expect("o cano grava");
+    let parede_antes = apoio_de_parede(&ponto(&p.projeto, id)).0;
+
+    let fa = face(&p.projeto, p.nivel, &alvo).expect("a face");
+    let mudanca = mudanca_do_ponto(
+        Some(fa.largura / 2.0),
+        Canto::Esquerdo,
+        AlturaDoPonto::Manter,
+    );
+    alterar_ponto(&mut p.projeto, p.nivel, &alvo, id, &mudanca).expect("muda a distância");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        parede_antes,
+        "a distância fica na mesma parede"
+    );
+    assert_eq!(
+        ponto(&p.projeto, id).cano,
+        cano,
+        "mudar a distância não mexe no cano"
+    );
+
+    definir_altura_do_ponto(&mut p.projeto, id, Some(1000.0)).expect("define a altura");
+    assert_eq!(ponto(&p.projeto, id).altura, Some(1000.0));
+    assert_eq!(
+        ponto(&p.projeto, id).cano,
+        cano,
+        "mudar a altura não mexe no cano"
+    );
+}
+
+// ---- O caminho da tubulação (Q2): a face como quem olha a vê, e o que se grava. ----
+
+fn caminho(trechos: &[(croqui::elevacao::LadoDoTrecho, Option<f64>)]) -> CaminhoNaFace {
+    trechos
+        .iter()
+        .map(|&(lado, comprimento)| TrechoNaFace { lado, comprimento })
+        .collect()
+}
+
+fn caminho_gravado(trechos: &[(SentidoDoCano, Option<f64>)]) -> CaminhoDoCano {
+    CaminhoDoCano {
+        trechos: trechos
+            .iter()
+            .map(|&(sentido, comprimento)| TrechoDoCano {
+                sentido,
+                comprimento,
+            })
+            .collect(),
+    }
+}
+
+/// Ponto de tomada na face `alvo`, a `distancia` do canto esquerdo, com `altura`.
+fn ponto_na_face(
+    p: &mut Planta,
+    alvo: &AlvoDaFace,
+    distancia: f64,
+    altura: Option<f64>,
+) -> Id<Ponto> {
+    inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        alvo,
+        TipoDePonto::TomadaBaixa,
+        distancia,
+        altura,
+    )
+    .expect("o ponto cabe na face")
+    .0
+}
+
+/// O ponto `id` como a face da tela o lê.
+fn pf(p: &Planta, alvo: &AlvoDaFace, id: Id<Ponto>) -> PontoDaFace {
+    face(&p.projeto, p.nivel, alvo)
+        .expect("a face existe")
+        .pontos
+        .into_iter()
+        .find(|x| x.id == id)
+        .expect("a face mostra o ponto")
+}
+
+fn faixas_lidas(p: &Planta, alvo: &AlvoDaFace, id: Id<Ponto>) -> Vec<Vec<TrechoDaFaixa>> {
+    let fa = face(&p.projeto, p.nivel, alvo).expect("a face existe");
+    let ponto = fa
+        .pontos
+        .iter()
+        .find(|x| x.id == id)
+        .expect("a face mostra o ponto");
+    match faixas_do_ponto(&fa, ponto) {
+        FaixasDoPonto::Faixas(v) => v,
+        outro => panic!("esperava as faixas, veio {outro:?}"),
+    }
+}
+
+fn gravar_cano(
+    p: &mut Planta,
+    alvo: &AlvoDaFace,
+    id: Id<Ponto>,
+    cano: &[CaminhoNaFace],
+) -> Registro {
+    definir_cano_do_ponto(&mut p.projeto, p.nivel, alvo, id, cano).expect("o cano grava")
+}
+
+fn gravado(p: &Planta, id: Id<Ponto>) -> Vec<CaminhoDoCano> {
+    ponto(&p.projeto, id).cano
+}
+
+fn trecho(
+    lado: croqui::elevacao::LadoDoTrecho,
+    de: (f64, f64),
+    ate: (f64, f64),
+    fim: FimDoTrecho,
+    curva: Option<f64>,
+) -> TrechoDaFaixa {
+    TrechoDaFaixa {
+        lado,
+        de,
+        ate,
+        fim,
+        curva,
+    }
+}
+
+#[test]
+fn pedir_cano_grava_o_sentido_da_parede_e_le_a_mesma_curva() {
+    // Cozinha que não cresce (SEIS[0]) e que cresce (SEIS[3]): a direita vira `inicio` ou `fim`.
+    let pedido = [caminho(&[
+        (Cima, Some(500.0)),
+        (Direita, Some(800.0)),
+        (Cima, None),
+    ])];
+    for (caso, sentido_gravado) in [
+        (&SEIS[0], SentidoDoCano::Inicio),
+        (&SEIS[3], SentidoDoCano::Fim),
+    ] {
+        let mut p = cozinha_e_corredor(caso, 0.0, &[]);
+        let alvo = alvo_no(&p, COZ);
+        let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+        let antes = p.projeto.clone();
+        let registro = gravar_cano(&mut p, &alvo, id, &pedido);
+        let depois = p.projeto.clone();
+        assert_eq!(
+            gravado(&p, id),
+            vec![caminho_gravado(&[
+                (SentidoDoCano::Cima, Some(500.0)),
+                (sentido_gravado, Some(800.0)),
+                (SentidoDoCano::Cima, None),
+            ])],
+            "{caso:?}: o gravado"
+        );
+        assert_eq!(
+            faixas_lidas(&p, &alvo, id),
+            vec![vec![
+                trecho(Cima, (300.0, 1100.0), (300.0, 1600.0), Curva, Some(1600.0)),
+                trecho(
+                    Direita,
+                    (300.0, 1600.0),
+                    (1100.0, 1600.0),
+                    Curva,
+                    Some(1100.0)
+                ),
+                trecho(Cima, (1100.0, 1600.0), (1100.0, 2700.0), Borda, None),
+            ]],
+            "{caso:?}: as curvas na face"
+        );
+        um_passo(&mut p.projeto, registro, &antes, &depois);
+    }
+}
+
+#[test]
+fn cano_nos_seis_casos_e_nos_dois_lados_le_o_que_foi_pedido() {
+    let pedido = [
+        caminho(&[(Esquerda, None)]),
+        caminho(&[(Direita, Some(200.0)), (Cima, None)]),
+    ];
+    for caso in &SEIS {
+        for toque in [COZ, CORR] {
+            let mut p = cozinha_e_corredor(caso, 0.0, &[]);
+            com_porta_e_pontos(&mut p, caso);
+            let fa = face_no(&p, toque, 0.0);
+            let id = fa.pontos[0].id;
+            gravar_cano(&mut p, &fa.alvo, id, &pedido);
+            assert_eq!(
+                pf(&p, &fa.alvo, id).cano,
+                pedido.to_vec(),
+                "{caso:?} no toque {toque:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mover_na_mesma_parede_mantem_o_cano_e_a_curva_muda() {
+    let pedido = [caminho(&[
+        (Cima, Some(500.0)),
+        (Direita, Some(800.0)),
+        (Cima, None),
+    ])];
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    gravar_cano(&mut p, &alvo, id, &pedido);
+    let antes = gravado(&p, id);
+    mover_ponto(&mut p.projeto, p.nivel, &alvo, id, 1000.0).expect("muda na mesma parede");
+    assert_eq!(gravado(&p, id), antes, "o gravado não muda");
+    assert_eq!(
+        faixas_lidas(&p, &alvo, id)[0][1].curva,
+        Some(1800.0),
+        "a segunda curva vai para 1800"
+    );
+}
+
+#[test]
+fn mover_entre_paredes_em_linha_troca_so_o_sentido_deitado() {
+    let pedido = [
+        caminho(&[(Cima, None)]),
+        caminho(&[(Baixo, Some(300.0)), (Direita, Some(400.0)), (Baixo, None)]),
+    ];
+    // Nos três pares, o `crescente` das duas paredes é diferente, então a troca acontece. Nos
+    // pares (Esquerdo, Direito) as duas `referencia` são iguais; a troca vem só do `crescente`.
+    let pares = [
+        (LadoReferencia::Esquerdo, LadoReferencia::Direito),
+        (LadoReferencia::Centro, LadoReferencia::Centro),
+        (LadoReferencia::Direito, LadoReferencia::Esquerdo),
+    ];
+    for (lado_p0, lado_p1) in pares {
+        let onde = format!("P0 {lado_p0:?}, P1 {lado_p1:?}");
+        let mut p = paredes_em_linha(lado_p0, lado_p1);
+        let p0 = p.paredes[3];
+        let baixo = alvo_no(&p, (5000.0, 50.0));
+        let id = ponto_na_face(&mut p, &baixo, 1000.0, Some(1100.0));
+        gravar_cano(&mut p, &baixo, id, &pedido);
+        let na_p1 = gravado(&p, id);
+        let antes = p.projeto.clone();
+        let registro =
+            mover_ponto(&mut p.projeto, p.nivel, &baixo, id, 4000.0).expect("cabe na P0");
+        let depois = p.projeto.clone();
+        assert_eq!(
+            apoio_de_parede(&ponto(&p.projeto, id)).0,
+            p0,
+            "{onde}: foi para P0"
+        );
+        let trocado = |s: SentidoDoCano| match s {
+            SentidoDoCano::Inicio => SentidoDoCano::Fim,
+            SentidoDoCano::Fim => SentidoDoCano::Inicio,
+            outro => outro,
+        };
+        let esperado: Vec<CaminhoDoCano> = na_p1
+            .iter()
+            .map(|c| CaminhoDoCano {
+                trechos: c
+                    .trechos
+                    .iter()
+                    .map(|t| TrechoDoCano {
+                        sentido: trocado(t.sentido),
+                        comprimento: t.comprimento,
+                    })
+                    .collect(),
+            })
+            .collect();
+        assert_eq!(
+            gravado(&p, id),
+            esperado,
+            "{onde}: só o sentido deitado troca"
+        );
+        assert_eq!(
+            pf(&p, &baixo, id).cano,
+            pedido.to_vec(),
+            "{onde}: a face lê o pedido"
+        );
+        um_passo(&mut p.projeto, registro, &antes, &depois);
+        mover_ponto(&mut p.projeto, p.nivel, &baixo, id, 1000.0).expect("volta para a P1");
+        assert_eq!(
+            gravado(&p, id),
+            na_p1,
+            "{onde}: voltar devolve o gravado do começo"
+        );
+    }
+}
+
+#[test]
+fn mover_na_planta_invertida_nao_troca_o_sentido() {
+    // As duas paredes vão para o mesmo lado (mesmo `crescente`): nada troca.
+    let c = LadoReferencia::Centro;
+    let mut p = planta(
+        &[
+            (pt(0.0, 0.0), pt(0.0, 3000.0), c, 150.0),
+            (pt(0.0, 3000.0), pt(6000.0, 3000.0), c, 150.0),
+            (pt(6000.0, 3000.0), pt(6000.0, 0.0), c, 150.0),
+            (pt(2500.0, 0.0), pt(0.0, 0.0), c, 150.0),
+            (pt(6000.0, 0.0), pt(2500.0, 0.0), c, 150.0),
+        ],
+        4,
+        2700.0,
+        0.0,
+    );
+    let pedido = [caminho(&[
+        (Baixo, Some(300.0)),
+        (Direita, Some(400.0)),
+        (Baixo, None),
+    ])];
+    let baixo = alvo_no(&p, (5000.0, 50.0));
+    let id = ponto_na_face(&mut p, &baixo, 1000.0, Some(1100.0));
+    gravar_cano(&mut p, &baixo, id, &pedido);
+    let antes = gravado(&p, id);
+    let fa = face(&p.projeto, p.nivel, &baixo).expect("a face");
+    let outra = *fa
+        .paredes
+        .iter()
+        .find(|w| w.parede != p.comum)
+        .expect("a outra parede está na face");
+    mover_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &baixo,
+        id,
+        (outra.x0 + outra.x1) / 2.0,
+    )
+    .expect("cabe na outra parede");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        outra.parede,
+        "foi para a outra parede"
+    );
+    assert_eq!(gravado(&p, id), antes, "nada troca");
+}
+
+#[test]
+fn trocar_o_lado_de_referencia_a_mao_nao_muda_o_cano_nem_a_face() {
+    // Parede de Esquerdo para Direito, com o eixo levado 150 mm (a geometria de SEIS[2]), e o
+    // ponto com o `lado_referencia` que `criar.rs` daria. O cano e a face ficam iguais.
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    gravar_cano(
+        &mut p,
+        &alvo,
+        id,
+        &[caminho(&[
+            (Cima, Some(500.0)),
+            (Direita, Some(800.0)),
+            (Cima, None),
+        ])],
+    );
+    let cano_antes = gravado(&p, id);
+    let cano_na_face_antes = pf(&p, &alvo, id).cano;
+    let faixas_antes = faixas_lidas(&p, &alvo, id);
+    let comum = p.comum;
+    p.projeto
+        .transacao("trocar à mão", |tx| {
+            tx.alterar(comum, |w: &mut Parede| {
+                w.lado_referencia = LadoReferencia::Direito;
+                w.inicio.y -= 150.0;
+                w.fim.y -= 150.0;
+            })?;
+            tx.alterar(id, |q| {
+                if let ApoioDoPonto::Parede {
+                    lado_referencia, ..
+                } = &mut q.apoio
+                {
+                    *lado_referencia = false;
+                }
+            })
+        })
+        .expect("a troca à mão grava");
+    assert_eq!(gravado(&p, id), cano_antes, "o cano gravado não muda");
+    let alvo_depois = alvo_no(&p, COZ);
+    assert_eq!(
+        pf(&p, &alvo_depois, id).cano,
+        cano_na_face_antes,
+        "a face lê o mesmo caminho"
+    );
+    assert_eq!(faixas_lidas(&p, &alvo_depois, id), faixas_antes);
+}
+
+#[test]
+fn duas_paredes_em_linha_na_face_de_4000_acham_a_curva_certa() {
+    // A de (4075,0) a (1500,0) e B na outra ponta; o ponto a 2000 é em A. Nas duas direções de B.
+    let c = LadoReferencia::Centro;
+    for b in [
+        (pt(1500.0, 0.0), pt(-75.0, 0.0)),
+        (pt(-75.0, 0.0), pt(1500.0, 0.0)),
+    ] {
+        let mut p = planta(
+            &[
+                (pt(-75.0, 0.0), pt(-75.0, 3000.0), c, 150.0),
+                (pt(-75.0, 3000.0), pt(4075.0, 3000.0), c, 150.0),
+                (pt(4075.0, 3000.0), pt(4075.0, 0.0), c, 150.0),
+                (pt(4075.0, 0.0), pt(1500.0, 0.0), c, 150.0),
+                (b.0, b.1, c, 150.0),
+            ],
+            3,
+            2700.0,
+            0.0,
+        );
+        let baixo = alvo_no(&p, (3000.0, 50.0));
+        let fa = face(&p.projeto, p.nivel, &baixo).expect("a face");
+        confere(fa.largura, 4000.0, "a face de baixo tem 4000");
+        assert_eq!(fa.paredes.len(), 2, "A e B formam a face");
+        let id = ponto_na_face(&mut p, &baixo, 2000.0, Some(1100.0));
+        assert_eq!(
+            apoio_de_parede(&ponto(&p.projeto, id)).0,
+            p.paredes[3],
+            "o ponto a 2000 está em A"
+        );
+        gravar_cano(
+            &mut p,
+            &baixo,
+            id,
+            &[caminho(&[(Direita, Some(1000.0)), (Cima, None)])],
+        );
+        assert_eq!(
+            faixas_lidas(&p, &baixo, id),
+            vec![vec![
+                trecho(
+                    Direita,
+                    (2000.0, 1100.0),
+                    (3000.0, 1100.0),
+                    Curva,
+                    Some(3000.0)
+                ),
+                trecho(Cima, (3000.0, 1100.0), (3000.0, 2700.0), Borda, None),
+            ]]
+        );
+        gravar_cano(&mut p, &baixo, id, &[caminho(&[(Direita, None)])]);
+        assert_eq!(
+            faixas_lidas(&p, &baixo, id),
+            vec![vec![trecho(
+                Direita,
+                (2000.0, 1100.0),
+                (4000.0, 1100.0),
+                Borda,
+                None
+            )]]
+        );
+    }
+}
+
+#[test]
+fn caminho_que_passa_da_face_e_aceito_e_para_ali() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    let casos = [
+        (
+            caminho(&[(Direita, Some(5000.0)), (Cima, None)]),
+            vec![trecho(
+                Direita,
+                (300.0, 1100.0),
+                (4000.0, 1100.0),
+                Passa,
+                Some(5300.0),
+            )],
+        ),
+        (
+            caminho(&[(Baixo, Some(1300.0)), (Direita, None)]),
+            vec![trecho(
+                Baixo,
+                (300.0, 1100.0),
+                (300.0, 0.0),
+                Passa,
+                Some(-200.0),
+            )],
+        ),
+        (
+            caminho(&[(Cima, Some(1600.0)), (Direita, None)]),
+            vec![
+                trecho(Cima, (300.0, 1100.0), (300.0, 2700.0), Curva, Some(2700.0)),
+                trecho(Direita, (300.0, 2700.0), (4000.0, 2700.0), Borda, None),
+            ],
+        ),
+        (
+            caminho(&[(Cima, None), (Direita, None)]),
+            vec![trecho(Cima, (300.0, 1100.0), (300.0, 2700.0), Falta, None)],
+        ),
+    ];
+    for (cano, esperado) in casos {
+        gravar_cano(&mut p, &alvo, id, &[cano]);
+        assert_eq!(faixas_lidas(&p, &alvo, id), vec![esperado]);
+    }
+}
+
+#[test]
+fn ponto_sem_altura_ou_fora_da_face_nao_tem_faixa() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let sem = ponto_na_face(&mut p, &alvo, 300.0, None);
+    gravar_cano(&mut p, &alvo, sem, &[caminho(&[(Cima, None)])]);
+    let fa = face(&p.projeto, p.nivel, &alvo).expect("a face");
+    assert_eq!(
+        faixas_do_ponto(&fa, &pf(&p, &alvo, sem)),
+        FaixasDoPonto::SemAltura
+    );
+
+    let topo = ponto_na_face(&mut p, &alvo, 300.0, Some(2700.0));
+    gravar_cano(&mut p, &alvo, topo, &[caminho(&[(Cima, None)])]);
+    assert_eq!(
+        faixas_lidas(&p, &alvo, topo),
+        vec![vec![trecho(
+            Cima,
+            (300.0, 2700.0),
+            (300.0, 2700.0),
+            Borda,
+            None
+        )]]
+    );
+
+    // Altura acima do pé-direito, montada à mão (o modelo não é chamado).
+    let mut alto = pf(&p, &alvo, topo);
+    alto.altura = Some(3000.0);
+    assert_eq!(faixas_do_ponto(&fa, &alto), FaixasDoPonto::ForaDaFace);
+}
+
+#[test]
+fn recusas_do_cano_com_a_frase_inteira_e_projeto_identico() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    let medida = "A medida da tubulação vai de 1 a 100000 mm.";
+    let curva = "A curva da tubulação só vira para o lado.";
+    let cinco_curvas = caminho(&[
+        (Cima, Some(100.0)),
+        (Direita, Some(100.0)),
+        (Cima, Some(100.0)),
+        (Direita, Some(100.0)),
+        (Cima, Some(100.0)),
+        (Direita, None),
+    ]);
+    let recusas: Vec<(Vec<CaminhoNaFace>, &str)> = vec![
+        (vec![caminho(&[(Cima, Some(0.0)), (Direita, None)])], medida),
+        (
+            vec![caminho(&[(Cima, Some(-5.0)), (Direita, None)])],
+            medida,
+        ),
+        (
+            vec![caminho(&[(Cima, Some(f64::NAN)), (Direita, None)])],
+            medida,
+        ),
+        (
+            vec![caminho(&[(Cima, Some(f64::INFINITY)), (Direita, None)])],
+            medida,
+        ),
+        (
+            vec![caminho(&[(Cima, Some(100001.0)), (Direita, None)])],
+            medida,
+        ),
+        (vec![caminho(&[(Cima, Some(500.0)), (Cima, None)])], curva),
+        (vec![caminho(&[(Cima, Some(500.0)), (Baixo, None)])], curva),
+        (
+            vec![cinco_curvas],
+            "O caminho da tubulação aceita até 4 curvas.",
+        ),
+        (
+            vec![
+                caminho(&[(Cima, None)]),
+                caminho(&[(Cima, Some(500.0)), (Direita, None)]),
+            ],
+            "Só um caminho da tubulação sai de cada lado.",
+        ),
+        (
+            vec![caminho(&[(Cima, None), (Direita, Some(800.0))])],
+            "O último trecho da tubulação vai até a borda e não tem medida.",
+        ),
+        (vec![Vec::new()], "O caminho da tubulação está vazio."),
+    ];
+    let antes = p.projeto.clone();
+    for (cano, frase) in &recusas {
+        let erro = definir_cano_do_ponto(&mut p.projeto, p.nivel, &alvo, id, cano)
+            .expect_err("tem de recusar");
+        assert_eq!(erro, *frase);
+        assert!(p.projeto == antes, "{frase}: o projeto fica igual");
+    }
+
+    // Ponto do outro lado da parede.
+    let corr = alvo_no(&p, CORR);
+    let do_outro = ponto_na_face(&mut p, &corr, 300.0, None);
+    let antes = p.projeto.clone();
+    let erro = definir_cano_do_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        do_outro,
+        &[caminho(&[(Cima, None)])],
+    )
+    .expect_err("tem de recusar");
+    assert_eq!(erro, "Esse ponto não está nesta parede.");
+    assert!(p.projeto == antes, "outro lado: projeto igual");
+
+    // Ponto de piso (Ralo): não está em nenhuma parede da face.
+    let comodo = comodo_no(&p, COZ);
+    let ralo = Ponto {
+        tipo: TipoDePonto::Ralo,
+        apoio: ApoioDoPonto::Piso {
+            comodo,
+            ponto: PontoPlanta::novo(2000.0, 1000.0),
+        },
+        altura: None,
+        cano: Vec::new(),
+        potencia_w: None,
+        comandos: Vec::new(),
+        circuito: None,
+        observacao: String::new(),
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    };
+    let (ralo_id, _) = p
+        .projeto
+        .transacao("ralo de teste", |tx| Ok(tx.inserir(ralo)))
+        .expect("o ralo de teste");
+    let antes = p.projeto.clone();
+    let erro = definir_cano_do_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        ralo_id,
+        &[caminho(&[(Cima, None)])],
+    )
+    .expect_err("tem de recusar");
+    assert_eq!(erro, "Esse ponto não está nesta parede.");
+    assert!(p.projeto == antes, "ralo: projeto igual");
+
+    // O mesmo cano de novo.
+    gravar_cano(&mut p, &alvo, id, &[caminho(&[(Cima, None)])]);
+    let antes = p.projeto.clone();
+    let erro = definir_cano_do_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        id,
+        &[caminho(&[(Cima, None)])],
+    )
+    .expect_err("tem de recusar");
+    assert_eq!(erro, "A tubulação já é essa.");
+    assert!(p.projeto == antes, "mesmo cano: projeto igual");
+
+    // Os limites e as quatro curvas passam.
+    let quatro_curvas = caminho(&[
+        (Cima, Some(100.0)),
+        (Direita, Some(100.0)),
+        (Cima, Some(100.0)),
+        (Direita, Some(100.0)),
+        (Cima, None),
+    ]);
+    gravar_cano(&mut p, &alvo, id, &[quatro_curvas]);
+    gravar_cano(
+        &mut p,
+        &alvo,
+        id,
+        &[caminho(&[(Esquerda, Some(1.0)), (Cima, None)])],
+    );
+    gravar_cano(
+        &mut p,
+        &alvo,
+        id,
+        &[caminho(&[(Direita, Some(100000.0)), (Cima, None)])],
+    );
+}
+
+#[test]
+fn lista_vazia_tira_o_caminho_e_desfazer_devolve() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    gravar_cano(&mut p, &alvo, id, &[caminho(&[(Cima, None)])]);
+    let antes = p.projeto.clone();
+    let registro = gravar_cano(&mut p, &alvo, id, &[]);
+    let depois = p.projeto.clone();
+    assert!(gravado(&p, id).is_empty(), "o caminho saiu");
+    assert!(
+        pf(&p, &alvo, id).cano.is_empty(),
+        "a face não mostra caminho"
+    );
+    um_passo(&mut p.projeto, registro, &antes, &depois);
+}
+
+#[test]
+fn cima_vem_antes_de_baixo_e_projeto_antigo_e_lido_assim() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    gravar_cano(
+        &mut p,
+        &alvo,
+        id,
+        &[caminho(&[(Baixo, None)]), caminho(&[(Cima, None)])],
+    );
+    assert_eq!(gravado(&p, id)[0].trechos[0].sentido, SentidoDoCano::Cima);
+    assert_eq!(pf(&p, &alvo, id).cano[0][0].lado, Cima);
+
+    // Projeto que já traz `baixo, cima` gravado: a face lê `cima` primeiro.
+    p.projeto
+        .transacao("cano antigo", |tx| {
+            tx.alterar(id, |q| {
+                q.cano = vec![
+                    caminho_gravado(&[(SentidoDoCano::Baixo, None)]),
+                    caminho_gravado(&[(SentidoDoCano::Cima, None)]),
+                ]
+            })
+        })
+        .expect("o cano antigo grava");
+    let lido = pf(&p, &alvo, id).cano;
+    assert_eq!(lido[0][0].lado, Cima, "lido com cima primeiro");
+    assert_eq!(lido[1][0].lado, Baixo);
+}
+
+// ---- Q2b: curva na borda, esquerda, troca de lado pela operação real, emenda. ----
+
+/// As faixas de um ponto montado à mão na face `fa` (já lida), a `distancia` e `altura`.
+fn faixas_a_mao(
+    fa: &Face,
+    distancia: f64,
+    altura: f64,
+    cano: Vec<CaminhoNaFace>,
+) -> Vec<Vec<TrechoDaFaixa>> {
+    let ponto = PontoDaFace {
+        id: Id::novo(),
+        parede: fa.paredes[0].parede,
+        tipo: TipoDePonto::TomadaBaixa,
+        fase: Fase::Existente,
+        distancia,
+        altura: Some(altura),
+        cano,
+    };
+    match faixas_do_ponto(fa, &ponto) {
+        FaixasDoPonto::Faixas(v) => v,
+        outro => panic!("esperava as faixas, veio {outro:?}"),
+    }
+}
+
+#[test]
+fn curva_perto_da_borda_com_meio_decimo_e_presa_a_ela() {
+    // Face montada à mão, com 4000,37 de largura (a conta só lê a largura e o pé-direito).
+    let p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let mut larga = face_no(&p, COZ, 0.0);
+    larga.largura = 4000.37;
+    assert_eq!(
+        faixas_a_mao(
+            &larga,
+            600.0,
+            1100.0,
+            vec![caminho(&[(Direita, Some(3400.4)), (Cima, None)])]
+        ),
+        vec![vec![
+            trecho(
+                Direita,
+                (600.0, 1100.0),
+                (4000.37, 1100.0),
+                Curva,
+                Some(4000.37)
+            ),
+            trecho(Cima, (4000.37, 1100.0), (4000.37, 2700.0), Borda, None),
+        ]],
+        "3400,4 mostrado: é curva, presa à borda, e o trecho seguinte existe"
+    );
+    assert_eq!(
+        faixas_a_mao(
+            &larga,
+            600.0,
+            1100.0,
+            vec![caminho(&[(Direita, Some(3400.5)), (Cima, None)])]
+        ),
+        vec![vec![trecho(
+            Direita,
+            (600.0, 1100.0),
+            (4000.37, 1100.0),
+            Passa,
+            Some(4000.5)
+        )]],
+        "3400,5 (0,13 mm a mais) passa"
+    );
+
+    let fa = face_no(&p, COZ, 0.0);
+    let para_baixo = faixas_a_mao(
+        &fa,
+        300.0,
+        1100.0,
+        vec![caminho(&[(Baixo, Some(1100.04)), (Direita, None)])],
+    );
+    assert_eq!(
+        para_baixo,
+        vec![vec![
+            trecho(Baixo, (300.0, 1100.0), (300.0, 0.0), Curva, Some(0.0)),
+            trecho(Direita, (300.0, 0.0), (4000.0, 0.0), Borda, None),
+        ]]
+    );
+    let c = para_baixo[0][0].curva.expect("tem curva");
+    assert!(
+        c == 0.0 && c.is_sign_positive(),
+        "a curva sai +0,0 e não -0,0: {c}"
+    );
+    let passa = faixas_a_mao(
+        &fa,
+        300.0,
+        1100.0,
+        vec![caminho(&[(Baixo, Some(1100.06)), (Direita, None)])],
+    );
+    assert_eq!(passa[0][0].fim, Passa, "1100,06 para baixo passa");
+    assert!((passa[0][0].curva.expect("curva") + 0.06).abs() < 1e-9);
+}
+
+#[test]
+fn esquerda_e_bordas_exatas_na_face_de_4000() {
+    let p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let fa = face_no(&p, COZ, 0.0);
+    let ler = |c: CaminhoNaFace| faixas_a_mao(&fa, 300.0, 1100.0, vec![c]);
+    assert_eq!(
+        ler(caminho(&[(Esquerda, Some(200.0)), (Cima, None)])),
+        vec![vec![
+            trecho(
+                Esquerda,
+                (300.0, 1100.0),
+                (100.0, 1100.0),
+                Curva,
+                Some(100.0)
+            ),
+            trecho(Cima, (100.0, 1100.0), (100.0, 2700.0), Borda, None),
+        ]]
+    );
+    assert_eq!(
+        ler(caminho(&[(Esquerda, None)])),
+        vec![vec![trecho(
+            Esquerda,
+            (300.0, 1100.0),
+            (0.0, 1100.0),
+            Borda,
+            None
+        )]]
+    );
+    let exata = ler(caminho(&[(Esquerda, Some(300.0)), (Cima, None)]));
+    assert_eq!(
+        exata,
+        vec![vec![
+            trecho(Esquerda, (300.0, 1100.0), (0.0, 1100.0), Curva, Some(0.0)),
+            trecho(Cima, (0.0, 1100.0), (0.0, 2700.0), Borda, None),
+        ]]
+    );
+    assert!(exata[0][0].curva.expect("curva").is_sign_positive());
+    assert_eq!(
+        ler(caminho(&[(Esquerda, Some(500.0)), (Cima, None)])),
+        vec![vec![trecho(
+            Esquerda,
+            (300.0, 1100.0),
+            (0.0, 1100.0),
+            Passa,
+            Some(-200.0)
+        )]]
+    );
+    assert_eq!(
+        ler(caminho(&[(Baixo, Some(1100.0)), (Direita, None)])),
+        vec![vec![
+            trecho(Baixo, (300.0, 1100.0), (300.0, 0.0), Curva, Some(0.0)),
+            trecho(Direita, (300.0, 0.0), (4000.0, 0.0), Borda, None),
+        ]]
+    );
+    assert_eq!(
+        ler(caminho(&[(Direita, Some(3700.0)), (Cima, None)])),
+        vec![vec![
+            trecho(
+                Direita,
+                (300.0, 1100.0),
+                (4000.0, 1100.0),
+                Curva,
+                Some(4000.0)
+            ),
+            trecho(Cima, (4000.0, 1100.0), (4000.0, 2700.0), Borda, None),
+        ]]
+    );
+}
+
+/// Desenha um traço reto de `criar_paredes` como o `croqui.rs` faz (tolerância 3, encaixe 15).
+fn desenhar_sala(
+    projeto: &mut Projeto,
+    traco: &[PontoPlanta],
+    onde: croqui::criar::Onde,
+    croqui: &mut std::collections::BTreeSet<Id<Parede>>,
+) -> Result<(), String> {
+    let (feito, _) = croqui::criar::criar_paredes(
+        projeto,
+        traco,
+        3.0,
+        15.0,
+        onde,
+        &croqui::criar::Pincel::default(),
+        croqui,
+    )?;
+    croqui.extend(feito.paredes.iter().copied());
+    Ok(())
+}
+
+fn sala_de(x0: f64, y0: f64, w: f64, h: f64) -> Vec<PontoPlanta> {
+    vec![
+        PontoPlanta::novo(x0, y0),
+        PontoPlanta::novo(x0 + w, y0),
+        PontoPlanta::novo(x0 + w, y0 + h),
+        PontoPlanta::novo(x0, y0 + h),
+        PontoPlanta::novo(x0, y0),
+    ]
+}
+
+#[test]
+fn trocar_o_lado_pela_operacao_real_mantem_o_cano_e_a_face_lida_na_sala() {
+    let (mut p, amb, nivel) = croqui::criar::projeto_novo("Lado");
+    let parede = p
+        .transacao("parede solta", |tx| {
+            Ok(tx.inserir(Parede {
+                ambiente: amb,
+                nivel: Some(nivel),
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(4000.0, 0.0),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Esquerdo,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            }))
+        })
+        .expect("a parede")
+        .0;
+    let cano = vec![caminho_gravado(&[
+        (SentidoDoCano::Cima, Some(500.0)),
+        (SentidoDoCano::Inicio, Some(800.0)),
+        (SentidoDoCano::Cima, None),
+    ])];
+    let pid = p
+        .transacao("ponto", |tx| {
+            Ok(tx.inserir(Ponto {
+                tipo: TipoDePonto::TomadaBaixa,
+                apoio: ApoioDoPonto::Parede {
+                    parede,
+                    posicao: 300.0,
+                    lado_referencia: false,
+                },
+                altura: Some(1100.0),
+                cano: cano.clone(),
+                potencia_w: None,
+                comandos: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            }))
+        })
+        .expect("o ponto")
+        .0;
+
+    let mut croqui = std::collections::BTreeSet::new();
+    croqui.insert(parede);
+    let onde = croqui::criar::Onde {
+        ambiente: Some(amb),
+        nivel: Some(nivel),
+    };
+    desenhar_sala(
+        &mut p,
+        &sala_de(0.0, -3000.0, 4000.0, 3000.0),
+        onde,
+        &mut croqui,
+    )
+    .expect("a sala");
+
+    assert_eq!(
+        p.paredes().obter(parede).expect("a parede").lado_referencia,
+        LadoReferencia::Direito,
+        "a parede virou Direito"
+    );
+    let depois = ponto(&p, pid);
+    assert!(apoio_de_parede(&depois).2, "o ponto virou true");
+    assert_eq!(depois.cano, cano, "o cano gravado fica igual");
+
+    let alvo = face_no_toque(&p, nivel, parede, PontoPlanta::novo(2000.0, -50.0))
+        .expect("a sala acha a face da parede");
+    let fa = face(&p, nivel, &alvo).expect("a face da sala");
+    let lido = fa
+        .pontos
+        .iter()
+        .find(|x| x.id == pid)
+        .expect("a face da sala mostra o ponto")
+        .cano
+        .clone();
+    assert_eq!(
+        lido,
+        vec![vec![
+            TrechoNaFace {
+                lado: Cima,
+                comprimento: Some(500.0)
+            },
+            TrechoNaFace {
+                lado: Esquerda,
+                comprimento: Some(800.0)
+            },
+            TrechoNaFace {
+                lado: Cima,
+                comprimento: None
+            },
+        ]],
+        "a face da sala lê cima 500, esquerda 800, cima"
+    );
+}
+
+#[test]
+fn emenda_mantem_a_parede_do_ponto_e_o_gravado() {
+    let pedido = [
+        caminho(&[(Cima, None)]),
+        caminho(&[(Baixo, Some(300.0)), (Direita, Some(400.0)), (Baixo, None)]),
+    ];
+    // Vindo da P1 (1000) para a emenda (3425): fica na P1.
+    let mut p = paredes_em_linha(LadoReferencia::Centro, LadoReferencia::Centro);
+    let p1 = p.comum;
+    let baixo = alvo_no(&p, (5000.0, 50.0));
+    let id = ponto_na_face(&mut p, &baixo, 1000.0, Some(1100.0));
+    gravar_cano(&mut p, &baixo, id, &pedido);
+    let antes = gravado(&p, id);
+    mover_ponto(&mut p.projeto, p.nivel, &baixo, id, 3425.0).expect("na emenda");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        p1,
+        "3425 vindo da P1 fica na P1"
+    );
+    assert_eq!(gravado(&p, id), antes, "gravado igual (P1 -> emenda)");
+    assert_eq!(
+        pf(&p, &baixo, id).cano,
+        pedido.to_vec(),
+        "a face lê o pedido"
+    );
+
+    // Vindo da P0 (4000) para a emenda (3425): fica na P0.
+    let mut p = paredes_em_linha(LadoReferencia::Centro, LadoReferencia::Centro);
+    let p0_b = p.paredes[3];
+    let baixo = alvo_no(&p, (5000.0, 50.0));
+    let id = ponto_na_face(&mut p, &baixo, 1000.0, Some(1100.0));
+    gravar_cano(&mut p, &baixo, id, &pedido);
+    mover_ponto(&mut p.projeto, p.nivel, &baixo, id, 4000.0).expect("cabe na P0");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        p0_b,
+        "4000 está na P0"
+    );
+    let antes = gravado(&p, id);
+    mover_ponto(&mut p.projeto, p.nivel, &baixo, id, 3425.0).expect("na emenda");
+    assert_eq!(
+        apoio_de_parede(&ponto(&p.projeto, id)).0,
+        p0_b,
+        "3425 vindo da P0 fica na P0"
+    );
+    assert_eq!(gravado(&p, id), antes, "gravado igual (P0 -> emenda)");
+    assert_eq!(
+        pf(&p, &baixo, id).cano,
+        pedido.to_vec(),
+        "a face lê o pedido"
+    );
+}
+
+#[test]
+fn lista_vazia_em_ponto_sem_cano_e_a_mesma_medida() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let id = ponto_na_face(&mut p, &alvo, 300.0, Some(1100.0));
+    let antes = p.projeto.clone();
+    let erro =
+        definir_cano_do_ponto(&mut p.projeto, p.nivel, &alvo, id, &[]).expect_err("tem de recusar");
+    assert_eq!(erro, "A tubulação já é essa.");
+    assert!(p.projeto == antes, "projeto idêntico");
+}
+
+#[test]
+fn inserir_com_cano_grava_os_dois_lados_e_desfazer_tira_o_ponto() {
+    for caso in [&SEIS[0], &SEIS[3]] {
+        let mut p = cozinha_e_corredor(caso, 0.0, &[]);
+        let alvo = alvo_no(&p, COZ);
+        let antes = p.projeto.clone();
+        let (id, registro) = inserir_ponto_com_cano(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::TomadaBaixa,
+            300.0,
+            Canto::Esquerdo,
+            Some(1100.0),
+            &[caminho(&[(Cima, None)]), caminho(&[(Baixo, None)])],
+        )
+        .expect("o ponto com os dois caminhos grava");
+        let depois = p.projeto.clone();
+        assert_eq!(
+            gravado(&p, id),
+            vec![
+                caminho_gravado(&[(SentidoDoCano::Cima, None)]),
+                caminho_gravado(&[(SentidoDoCano::Baixo, None)]),
+            ],
+            "{caso:?}: o gravado"
+        );
+        assert_eq!(
+            pf(&p, &alvo, id).cano,
+            vec![caminho(&[(Cima, None)]), caminho(&[(Baixo, None)])],
+            "{caso:?}: a face lê os dois"
+        );
+        um_passo(&mut p.projeto, registro, &antes, &depois);
+    }
+}
+
+#[test]
+fn inserir_com_cano_invalido_recusa_com_a_frase_e_nada_muda() {
+    for caso in [&SEIS[0], &SEIS[3]] {
+        let mut p = cozinha_e_corredor(caso, 0.0, &[]);
+        let alvo = alvo_no(&p, COZ);
+        let antes = p.projeto.clone();
+        let erro = inserir_ponto_com_cano(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::TomadaBaixa,
+            300.0,
+            Canto::Esquerdo,
+            Some(1100.0),
+            &[caminho(&[(Cima, Some(0.0)), (Direita, None)])],
+        )
+        .expect_err("tem de recusar");
+        assert_eq!(erro, "A medida da tubulação vai de 1 a 100000 mm.");
+        assert!(p.projeto == antes, "{caso:?}: projeto igual");
+    }
+}
+
+#[test]
+fn inserir_com_cano_fora_de_ordem_grava_o_sentido_certo_nos_dois_lados_da_parede() {
+    // Os caminhos entram fora de ordem ([Direita] antes de [Cima, Esquerda, Cima]) e saem na ordem de cima, baixo,
+    // esquerda e direita. A cozinha (COZ) vê a parede comum com `crescente` falso; o corredor (CORR), verdadeiro.
+    let caso = &SEIS[0];
+    for (toque, crescente, gravado_esquerda, gravado_direita) in [
+        (COZ, false, SentidoDoCano::Fim, SentidoDoCano::Inicio),
+        (CORR, true, SentidoDoCano::Inicio, SentidoDoCano::Fim),
+    ] {
+        let mut p = cozinha_e_corredor(caso, 0.0, &[]);
+        let alvo = alvo_no(&p, toque);
+        let antes = p.projeto.clone();
+        let (id, registro) = inserir_ponto_com_cano(
+            &mut p.projeto,
+            p.nivel,
+            &alvo,
+            TipoDePonto::TomadaBaixa,
+            300.0,
+            Canto::Esquerdo,
+            Some(1100.0),
+            &[
+                caminho(&[(Direita, None)]),
+                caminho(&[(Cima, Some(500.0)), (Esquerda, Some(200.0)), (Cima, None)]),
+            ],
+        )
+        .expect("o ponto com os dois caminhos fora de ordem grava");
+        let depois = p.projeto.clone();
+        let parede = parede_da(
+            &face(&p.projeto, p.nivel, &alvo).expect("a face existe"),
+            p.comum,
+        );
+        assert_eq!(
+            parede.crescente, crescente,
+            "{toque:?}: o crescente da parede nesta face"
+        );
+        assert_eq!(
+            gravado(&p, id),
+            vec![
+                caminho_gravado(&[
+                    (SentidoDoCano::Cima, Some(500.0)),
+                    (gravado_esquerda, Some(200.0)),
+                    (SentidoDoCano::Cima, None),
+                ]),
+                caminho_gravado(&[(gravado_direita, None)]),
+            ],
+            "{toque:?}: o gravado sai na ordem de cima, baixo, esquerda e direita, com o sentido da parede"
+        );
+        assert_eq!(
+            pf(&p, &alvo, id).cano,
+            vec![
+                caminho(&[(Cima, Some(500.0)), (Esquerda, Some(200.0)), (Cima, None)]),
+                caminho(&[(Direita, None)]),
+            ],
+            "{toque:?}: a face lê os lados como foram pedidos"
+        );
+        um_passo(&mut p.projeto, registro, &antes, &depois);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// E1b: apagar um ponto ligado por eletroduto leva o eletroduto, e o inverso devolve o projeto.
+
+#[test]
+fn apagar_ponto_ligado_leva_o_eletroduto_e_o_inverso_devolve_o_projeto() {
+    let mut p = cozinha_e_corredor(&SEIS[0], 0.0, &[]);
+    let alvo = alvo_no(&p, COZ);
+    let (a, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaBaixa,
+        300.0,
+        None,
+    )
+    .expect("colocar o primeiro ponto");
+    let (b, _) = inserir_ponto(
+        &mut p.projeto,
+        p.nivel,
+        &alvo,
+        TipoDePonto::TomadaMedia,
+        900.0,
+        None,
+    )
+    .expect("colocar o segundo ponto");
+    p.projeto
+        .transacao("ligar", |tx| {
+            tx.inserir(modelo::Eletroduto {
+                a,
+                b,
+                percurso: modelo::PercursoDoEletroduto::Teto,
+                flecha: 0.0,
+                estado: modelo::EstadoDoEletroduto::Sugerido,
+            });
+            Ok::<_, modelo::Erro>(())
+        })
+        .expect("ligar os dois pontos");
+    let antes = p.projeto.clone();
+    let registro = apagar_ponto(&mut p.projeto, a).expect("apaga o ponto ligado");
+    assert!(!p.projeto.pontos().contem(a));
+    assert!(
+        p.projeto.eletrodutos().is_empty(),
+        "o eletroduto sai com o ponto"
+    );
+    p.projeto
+        .aplicar(&registro.inverso())
+        .expect("o inverso aplica");
+    assert!(p.projeto == antes, "o inverso devolve o projeto igual");
+}
+
+/// Apagar a parede pelo `itens::apagar` (o caminho do iPad), com o ponto dela ligado a um ponto de
+/// piso de um cômodo. O cômodo que tem piso, forro ou ponto não sai com a parede: fica como estava,
+/// com aviso (regra do `plano_do_grupo`). O ponto da parede e o eletroduto saem; o inverso devolve
+/// o projeto igual.
+#[test]
+fn apagar_parede_com_ponto_ligado_a_piso_de_comodo_fica_o_comodo_com_aviso() {
+    let mut p = modelo::Projeto::novo("apagar parede");
+    let ((sul, comodo, ponto_parede, ponto_piso), _) = p
+        .transacao("sala", |tx| {
+            let nivel = tx.inserir(modelo::Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(modelo::Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            let parede = |a: (f64, f64), b: (f64, f64)| modelo::Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(a.0, a.1),
+                fim: PontoPlanta::novo(b.0, b.1),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Centro,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            };
+            let sul = tx.inserir(parede((0.0, 0.0), (4000.0, 0.0)));
+            tx.inserir(parede((4000.0, 0.0), (4000.0, 3000.0)));
+            tx.inserir(parede((4000.0, 3000.0), (0.0, 3000.0)));
+            tx.inserir(parede((0.0, 3000.0), (0.0, 0.0)));
+            // O cômodo leva o contorno que o programa detecta nas paredes (a face interna): só ele é
+            // afetado quando a parede some.
+            let contorno_da_sala = tx
+                .projeto()
+                .detectar_contornos_de_ambiente(amb)
+                .into_iter()
+                .next()
+                .expect("a sala tem contorno");
+            let comodo = tx.inserir(modelo::Comodo {
+                nome: "Sala".to_owned(),
+                nivel,
+                ambiente: Some(amb),
+                contorno: contorno_da_sala,
+                pe_direito: None,
+                etiquetas: vec![],
+                medidas_travadas: Vec::new(),
+            });
+            let ponto_parede = tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::LuzDeParede,
+                apoio: ApoioDoPonto::Parede {
+                    parede: sul,
+                    posicao: 1000.0,
+                    lado_referencia: true,
+                },
+                altura: Some(1200.0),
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            let ponto_piso = tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::TomadaBaixa,
+                apoio: ApoioDoPonto::Piso {
+                    comodo,
+                    ponto: PontoPlanta::novo(2000.0, 1500.0),
+                },
+                altura: None,
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            tx.inserir(modelo::Eletroduto {
+                a: ponto_parede,
+                b: ponto_piso,
+                percurso: modelo::PercursoDoEletroduto::Teto,
+                flecha: 0.0,
+                estado: modelo::EstadoDoEletroduto::Sugerido,
+            });
+            Ok::<_, modelo::Erro>((sul, comodo, ponto_parede, ponto_piso))
+        })
+        .unwrap();
+    let antes = p.clone();
+    let (apagado, registro) =
+        croqui::itens::apagar(&mut p, croqui::itens::Item::Parede(sul)).expect("apaga a parede");
+    assert!(!p.paredes().contem(sul));
+    assert!(
+        p.comodos().contem(comodo),
+        "o cômodo com ponto no piso fica"
+    );
+    assert!(
+        p.pontos().contem(ponto_piso),
+        "o ponto de piso do cômodo que fica também fica"
+    );
+    assert!(
+        !p.pontos().contem(ponto_parede),
+        "o ponto da parede apagada sai"
+    );
+    assert!(
+        p.eletrodutos().is_empty(),
+        "o eletroduto sai junto com o ponto da parede"
+    );
+    assert!(
+        apagado
+            .avisos
+            .iter()
+            .any(|a| a.contains("ficou como estava")),
+        "avisa que o cômodo ficou como estava: {:?}",
+        apagado.avisos
+    );
+    p.aplicar(&registro.inverso()).expect("o inverso aplica");
+    assert!(p == antes, "o inverso devolve o projeto igual");
 }

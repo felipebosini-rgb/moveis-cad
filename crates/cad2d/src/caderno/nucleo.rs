@@ -439,6 +439,100 @@ fn sai_na_regeneracao(
             || nomes_do_plano.contains(&prancha.nome))
 }
 
+/// O nome que o programa antigo dava à fachada: "Fachada" com a direção do olhar (`olhando_para: Norte`
+/// era "Fachada Norte", que mostra o lado sul). Só serve para achar o nome antigo nas folhas preservadas.
+fn direcao_do_nome_antigo(olhar: modelo::DirecaoCardeal) -> &'static str {
+    match olhar {
+        modelo::DirecaoCardeal::Norte => "Norte",
+        modelo::DirecaoCardeal::Sul => "Sul",
+        modelo::DirecaoCardeal::Leste => "Leste",
+        modelo::DirecaoCardeal::Oeste => "Oeste",
+    }
+}
+
+/// O aviso do nome antigo de fachada: no máximo um por folha do caderno (contrato A7b).
+/// 1. Folha preservada com nome antigo ("Fachada X", X = olhar de uma fachada dela) e sem fachada com o nome
+///    novo do próprio olhar: a frase da folha.
+/// 2. Senão, folha preservada com uma vista de nome antigo: a frase da vista.
+/// 3. Folha que sai e nasce outra de mesmo nome, mostrando uma fachada com o olhar antigo e com edição do
+///    carimbo que vai para a folha nova: a frase do carimbo mantido.
+fn avisos_do_nome_antigo_da_fachada(
+    projeto: &Projeto,
+    tipo: TipoDeCaderno,
+    nomes_do_plano: &BTreeSet<String>,
+) -> Vec<String> {
+    let vista = projeto.vista();
+    let vistas_por_prancha = vistas_das_pranchas(vista);
+    let velho =
+        |olhar: modelo::DirecaoCardeal| format!("Fachada {}", direcao_do_nome_antigo(olhar));
+    let novo = |olhar: modelo::DirecaoCardeal| {
+        format!("Fachada {}", crate::vistas::nome_da_fachada(olhar))
+    };
+    let lado = |olhar: modelo::DirecaoCardeal| crate::vistas::nome_da_fachada(olhar).to_lowercase();
+    let mut avisos = Vec::new();
+    for (id, _num, automatica, mudou) in classificar_pranchas(vista, tipo) {
+        let Some(p) = projeto.pranchas().obter(id) else {
+            continue;
+        };
+        if caderno_da_prancha(&p.carimbo) != Some(tipo) {
+            continue;
+        }
+        // As fachadas da folha: (nome da vista, olhar).
+        let fachadas: Vec<(String, modelo::DirecaoCardeal)> = vistas_por_prancha
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                let def = projeto.vistas().obter(*v)?;
+                match &def.tipo {
+                    modelo::TipoDaVista::Fachada { olhando_para } => {
+                        Some((def.nome.clone(), *olhando_para))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano, tipo) {
+            let leva_edicao = !edicoes_a_mao(&p.carimbo, tipo).nenhuma();
+            let mostra_antigo = fachadas.iter().any(|(_, o)| p.nome == velho(*o));
+            if leva_edicao && mostra_antigo {
+                let lado_novo = p
+                    .nome
+                    .strip_prefix("Fachada ")
+                    .unwrap_or(&p.nome)
+                    .to_lowercase();
+                avisos.push(format!(
+                    "A folha «{}» agora mostra o lado {}, e o que você escreveu no carimbo dela foi mantido. Confira.",
+                    p.nome, lado_novo,
+                ));
+            }
+            continue;
+        }
+        let olhar_antigo = fachadas
+            .iter()
+            .find(|(_, o)| p.nome == velho(*o))
+            .map(|(_, o)| *o);
+        let nome_novo_certo = fachadas.iter().any(|(_, o)| p.nome == novo(*o));
+        if let Some(olhar) = olhar_antigo
+            && !nome_novo_certo
+        {
+            avisos.push(format!(
+                "A folha «{}», editada à mão, usa o nome antigo: ela mostra o lado {}. Confira o nome dela.",
+                p.nome,
+                lado(olhar),
+            ));
+        } else if let Some((nome_vista, olhar)) = fachadas.iter().find(|(n, o)| *n == velho(*o)) {
+            avisos.push(format!(
+                "A vista «{}» da folha «{}», editada à mão, usa o nome antigo: ela mostra o lado {}. Confira o nome da vista.",
+                nome_vista,
+                p.nome,
+                lado(*olhar),
+            ));
+        }
+    }
+    avisos
+}
+
 /// Os números das pranchas de um plano: o que cada prancha do plano vai levar (na ordem do plano) e os
 /// números das pranchas do mesmo caderno que ficam (preservadas). Quem decide os números é
 /// [`numeros_planejados`]; `aplicar_caderno` e o índice dos móveis usam os mesmos.
@@ -676,6 +770,7 @@ where
     let nomes_do_plano: BTreeSet<String> =
         plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
     let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, tipo, &nomes_do_plano);
+    let avisos_do_nome_antigo = avisos_do_nome_antigo_da_fachada(projeto, tipo, &nomes_do_plano);
     // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
     let edicoes_do_plano: BTreeMap<String, EdicoesDoCarimbo> = pranchas_que_saem
         .iter()
@@ -1014,7 +1109,12 @@ where
             pranchas_preservadas,
             pranchas_de_versao_anterior: de_versao_anterior,
             pendencias: plano.pendencias.clone(),
-            avisos: plano.avisos.clone(),
+            avisos: plano
+                .avisos
+                .iter()
+                .cloned()
+                .chain(avisos_do_nome_antigo)
+                .collect(),
         },
         registro,
     ))
@@ -1123,11 +1223,15 @@ pub(super) fn projeto_com_selo(projeto: &Projeto, pranchas: &[Id<Prancha>]) -> O
         .into_iter()
         .filter(|&t| !pendencias_do_caderno(projeto, t).is_empty())
         .collect();
+    // Quadro velho não editado: leva o selo só a sua prancha (ver `atualidade`).
+    let com_quadro_velho =
+        super::atualidade::pranchas_com_quadro_velho_nao_editado(projeto, pranchas);
     let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
         .iter()
         .filter_map(|&id| {
             projeto.obter(id).map(|p| {
-                let com_pendencia = pendentes.contains(&caderno_de(p));
+                let com_pendencia =
+                    pendentes.contains(&caderno_de(p)) || com_quadro_velho.contains(&id);
                 let sem_observacoes = bloco_da_empresa_sem_observacoes(projeto, id, p);
                 (
                     id,

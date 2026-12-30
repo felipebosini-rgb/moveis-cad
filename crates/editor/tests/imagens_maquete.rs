@@ -119,7 +119,9 @@ fn imagens_de_comparacao_da_cozinha_de_exemplo() {
         let img = desenhar_maquete(&mut r, &camera, variante, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         cores_por_variante.push((variante, distintas.len()));
@@ -152,6 +154,7 @@ fn imagens_de_comparacao_da_cozinha_de_exemplo() {
 /// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
 /// (o nome é o número da variante na ordem de `objetos::familias()`).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_dos_eletrodomesticos_por_tipo() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -178,7 +181,9 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
         let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
@@ -194,6 +199,7 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
 /// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
 /// com o prefixo `louca-` e o número na ordem de `objetos::familias_de_loucas()` (com as variantes).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_das_loucas_por_variante() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -220,7 +226,9 @@ fn imagens_das_loucas_por_variante() {
         let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
         let distintas: std::collections::BTreeSet<[u8; 3]> = img
             .dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
         assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
@@ -236,6 +244,7 @@ fn imagens_das_loucas_por_variante() {
 /// PR 7 (correção): cada louça em Sombreado e no Realista. No Realista, a peça de vidro (o box) tem uma
 /// bacia atrás dela, para conferir se o vidro deixa ver o que está por trás.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_das_loucas_sombreado_e_realista() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -295,7 +304,9 @@ fn imagens_das_loucas_sombreado_e_realista() {
             let img = r.ler_imagem_cor().unwrap();
             let distintas: std::collections::BTreeSet<[u8; 3]> = img
                 .dados
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| [p[0], p[1], p[2]])
                 .collect();
             assert!(
@@ -316,6 +327,7 @@ fn imagens_das_loucas_sombreado_e_realista() {
 /// Sombreado e no Realista. Vão para `target/imagens-eletro-pr7-tras-lado/` (a pasta de telas-pr7 recebe
 /// a cópia). A câmera é a isométrica da peça, com a direção de vista trocada.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_da_bacia_e_do_box_de_tras_e_de_lado() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -417,6 +429,7 @@ fn camera_de_direcao(mut c: vista3d::CameraVista, dir: [f64; 3]) -> vista3d::Cam
 /// M2 (PR 6): as cubas, de cima. A câmera isométrica padrão não alcança a rampa e o ralo numa cuba
 /// de 350 mm de altura; esta é a mesma distância e o mesmo azimute, com a elevação de 60 graus.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagem_dos_tanques_de_cima() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -724,12 +737,16 @@ fn casa_pr8() -> modelo::Projeto {
 fn gravar_png_pr8(pasta: &std::path::Path, nome: &str, img: &ImagemCor) {
     let rgb: Vec<u8> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let distintas: std::collections::BTreeSet<[u8; 3]> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| [p[0], p[1], p[2]])
         .collect();
     assert!(distintas.len() >= 3, "{nome}: {} cores", distintas.len());
@@ -754,6 +771,7 @@ fn pasta_pr8(nome: &str) -> std::path::PathBuf {
 /// PR 8: cada tipo de folha (1, 2 e 4 folhas) na parede, em Maquete e Realista, de frente e em
 /// perspectiva. Vai para `target/imagens-esquadrias-pr8/`.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_das_folhas_por_tipo_pr8() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let pasta = pasta_pr8("imagens-esquadrias-pr8");
@@ -834,6 +852,7 @@ fn imagens_das_folhas_por_tipo_pr8() {
 /// PR 8: a casa de prova, por fora (de frente e em perspectiva) e por dentro, em Maquete e Realista.
 /// Vai para `target/imagens-esquadrias-pr8/`.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: desenha imagens na placa")]
 fn imagens_da_casa_por_dentro_e_por_fora_pr8() {
     let (_guarda, device, queue) = precisa_de_gpu!();
     let pasta = pasta_pr8("imagens-esquadrias-pr8");
@@ -898,5 +917,26 @@ fn imagens_da_casa_por_dentro_e_por_fora_pr8() {
             let img = r.ler_imagem_cor().expect("imagem da GPU");
             gravar_png_pr8(&pasta, &format!("casa-{vista_nome}-{modo_nome}.png"), &img);
         }
+    }
+}
+
+/// Toda família e toda variante (eletrodomésticos e louças) entra numa sessão nova e a cena tem ao menos um
+/// objeto com triângulos. Não desenha nem usa placa de vídeo: prova só que a receita de cada variante chega à
+/// cena, no dia a dia. As imagens de cada família continuam na rodada diária.
+#[test]
+fn cada_variante_entra_na_sessao_e_gera_triangulos() {
+    let tipos: Vec<_> = objetos::todas_as_familias()
+        .iter()
+        .flat_map(objetos::variantes)
+        .collect();
+    for tipo in &tipos {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(objetos::padrao(tipo), None)
+            .unwrap_or_else(|erro| panic!("{tipo:?}: a sessão recusou a peça: {erro:?}"));
+        let cena = s.cena();
+        assert!(
+            cena.objetos.iter().any(|o| !o.malha.triangulos.is_empty()),
+            "{tipo:?}: nenhum objeto da cena tem triângulos"
+        );
     }
 }

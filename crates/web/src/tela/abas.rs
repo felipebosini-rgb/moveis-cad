@@ -40,6 +40,7 @@ use crate::planta;
 use crate::projetos::{EXTENSAO, SUFIXO_TEMPORARIO};
 use crate::resumo::Resumo;
 
+use super::parede::MSG_CONFIRME_PRIMEIRO;
 use super::{
     Aba, Aviso, Cena3d, Controles, Ctx, Estado, Fechamento, Visto, atualizar_lista,
     avisar_outras_abas, aviso_erro, pedir_persistencia_uma_vez, recarregar, relogio, soltar,
@@ -99,6 +100,19 @@ pub struct PreviaGuardada {
     pub posicao: PosicaoDoPainel,
 }
 
+/// O que o cabeçalho do celular pede à vista da parede de frente (ela é quem age; ver `VistaDaParede`). O cabeçalho
+/// não mexe no desfazer, no refazer nem no salvar da vista: põe o pedido, e a vista consome e faz o mesmo do botão.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PedidoDaVista {
+    Voltar,
+    Desfazer,
+    Refazer,
+    Salvar,
+    /// Uma saída do croqui com medida digitada: a vista recusa com a frase dentro do painel, e não sai (a lista das
+    /// saídas está em `segura_a_saida`).
+    Recusar,
+}
+
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
 /// e o aviso da faixa sobre a folha (ver `avisar_folha` e `avisar_falha`).
 #[derive(Clone, Copy)]
@@ -133,6 +147,18 @@ pub struct CroquiSinais {
     pub passagem: RwSignal<Option<super::passagem::Passagem>>,
     /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
     pub camera_da_vista: RwSignal<Option<Camera>>,
+    /// Há uma medida digitada no painel da folha ou da parede de frente (um campo de cota, de abertura ou de parede
+    /// mexido; "–" conta). Segura o "Salvar", o "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`),
+    /// e as saídas do croqui (ver `segura_a_saida`). Quem a mantém é a folha (`folha.rs`) ou a vista da parede
+    /// (`barra_da_parede.rs`). Com o painel recém-aberto, sem campo mexido, vale false.
+    pub medida_digitada: RwSignal<bool>,
+    /// O pedido do cabeçalho do celular para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar) e a
+    /// recusa de `segura_a_saida` (Recusar). A
+    /// vista o consome: põe `None` antes de agir. Só existe com a parede de frente aberta na aba do croqui.
+    pub pedido_da_vista: RwSignal<Option<PedidoDaVista>>,
+    /// Se o "Móvel novo" (a prévia) está aberto na vista da parede. Copiado pela vista; o cabeçalho lê para ligar o
+    /// "Desfazer" (que, com a prévia, só a fecha).
+    pub previa_na_vista: RwSignal<bool>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -617,6 +643,9 @@ fn descartar_aba(aba: Aberta) {
         previa_guardada,
         passagem,
         camera_da_vista,
+        medida_digitada,
+        pedido_da_vista,
+        previa_na_vista,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -640,6 +669,9 @@ fn descartar_aba(aba: Aberta) {
         previa_guardada.dispose();
         passagem.dispose();
         camera_da_vista.dispose();
+        medida_digitada.dispose();
+        pedido_da_vista.dispose();
+        previa_na_vista.dispose();
     });
 }
 
@@ -692,6 +724,9 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             previa_guardada: RwSignal::new(None),
             passagem: RwSignal::new(None),
             camera_da_vista: RwSignal::new(None),
+            medida_digitada: RwSignal::new(false),
+            pedido_da_vista: RwSignal::new(None),
+            previa_na_vista: RwSignal::new(false),
         },
     };
     ctx.abertos.update_value(|abertas| {
@@ -1063,9 +1098,12 @@ pub fn salvar_e_fechar(ctx: Ctx, id: u64) {
 
 /// Renomeia o projeto da aba `id`: uma transação do `modelo`, registrada no diário. Só vai para o
 /// `.axarq` com [`salvar_id`]. O rascunho do nome (`nome`) acompanha, e a cena 3D guardada sai (o
-/// projeto mudou).
-pub fn renomear(ctx: Ctx, id: u64, novo: String) {
+/// projeto mudou). Devolve `true` se renomeou. A falha, e o nome que não ficou protegido, vão para a faixa
+/// da folha (`avisar_falha`), como o salvar.
+pub fn renomear_e_dizer(ctx: Ctx, id: u64, novo: String) -> bool {
     let novo = novo.trim().to_owned();
+    let mut renomeou = false;
+    let mut falha: Option<String> = None;
     ctx.abertos.update_value(|abertas| {
         let Some(aba) = abertas.iter_mut().find(|aba| aba.id == id) else {
             return;
@@ -1086,16 +1124,16 @@ pub fn renomear(ctx: Ctx, id: u64, novo: String) {
                     sessao.alteracoes_pendentes = true;
                     sessao.avisos.clear();
                     if let Err(erro) = sessao.doc.registrar(&registro) {
-                        sessao
-                            .avisos
-                            .push(format!("Nome alterado, mas ainda não protegido: {erro}."));
+                        let texto = format!("Nome alterado, mas ainda não protegido: {erro}.");
+                        sessao.avisos.push(texto.clone());
+                        falha = Some(texto);
                     }
                     true
                 }
                 Err(erro) => {
-                    sessao
-                        .avisos
-                        .push(format!("Não foi possível renomear: {erro}."));
+                    let texto = format!("Não foi possível renomear: {erro}.");
+                    sessao.avisos.push(texto.clone());
+                    falha = Some(texto);
                     false
                 }
             }
@@ -1107,12 +1145,22 @@ pub fn renomear(ctx: Ctx, id: u64, novo: String) {
         if renomeado {
             aba.nome.set(novo.clone());
             soltar_cena(aba.cena3d);
+            renomeou = true;
         }
     });
     atualizar_faixa(ctx);
     if ctx.frente.get_untracked() == Some(id) {
         renderizar_frente(ctx);
     }
+    if let Some(texto) = falha {
+        avisar_falha(ctx, id, texto);
+    }
+    renomeou
+}
+
+/// Renomeia e não diz se deu certo: a aba Planta (`tela.rs`) não usa o resultado. Ver `renomear_e_dizer`.
+pub fn renomear(ctx: Ctx, id: u64, novo: String) {
+    renomear_e_dizer(ctx, id, novo);
 }
 
 /// Exporta o projeto da aba `id` (com as alterações feitas, salvas ou não).
@@ -1563,6 +1611,29 @@ pub fn avisar_folha(ctx: Ctx, id: u64, texto: String) {
     mostrar_aviso(ctx, id, texto, None);
 }
 
+/// Uma saída do croqui com medida digitada na frente (Planta, 3D, Projetos, o nome de um projeto, o "×" e o "Salvar e
+/// fechar" do projeto da frente, "Abrir…", o "Abrir" do aviso ou "Mais"): devolve `true` e a saída não acontece. Com a
+/// parede de frente aberta, a vista recusa dentro do painel (`PedidoDaVista::Recusar`); na folha, a frase vai para a
+/// faixa. Quem chama consulta isto no próprio toque, antes de agir (nunca dentro de `mudar_aba`, `trocar_para`,
+/// `ir_para_lista` ou `pedir_fechar`).
+pub(super) fn segura_a_saida(ctx: Ctx) -> bool {
+    let Some(id) = ctx.frente.get_untracked() else {
+        return false;
+    };
+    let Some(s) = sinais_do_croqui(ctx, id) else {
+        return false;
+    };
+    if !s.medida_digitada.get_untracked() {
+        return false;
+    }
+    if s.detalhe.with_untracked(Option::is_some) {
+        s.pedido_da_vista.set(Some(PedidoDaVista::Recusar));
+    } else {
+        avisar_folha(ctx, id, MSG_CONFIRME_PRIMEIRO.to_owned());
+    }
+    true
+}
+
 /// Como `avisar_folha`, e com o gesto que o aviso comenta (ver `GestoDesfazivel`).
 pub fn avisar_gesto(ctx: Ctx, id: u64, texto: String, gesto: GestoDesfazivel) {
     mostrar_aviso(ctx, id, texto, Some(gesto));
@@ -1890,10 +1961,11 @@ pub fn iniciar_croqui(ctx: Ctx, id: u64, tela: crate::croqui_tela::Tela) {
     if sinais.iniciado.get_untracked() {
         return;
     }
+    let alto = crate::croqui_tela::alto_do_contador(ctx.celular.get_untracked(), tela);
     let Some((nivel, camera)) = ler(ctx, id, |projeto, _| {
         let nivel = crate::croqui_tela::nivel_inicial(projeto);
         let caixa = crate::croqui_tela::caixa_do_nivel(projeto, nivel);
-        (nivel, Camera::enquadrar(caixa, tela))
+        (nivel, Camera::enquadrar_abaixo(caixa, tela, alto))
     }) else {
         return;
     };

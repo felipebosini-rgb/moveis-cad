@@ -276,7 +276,7 @@ fn operacao_sem_operandos_da_erro() {
 #[test]
 fn prazo_do_modelo_corta_uniao_pesada_e_sem_prazo_ela_termina() {
     // 12 caixas sobrepostas em grupos: com prazo zero a união para logo na entrada; com prazo de 2 ms
-    // ela tem de parar pelo prazo, em tempo curto; sem prazo, a mesma união termina e dá um sólido.
+    // ela para ou termina, mas volta em tempo curto; sem prazo, a mesma união termina e dá um sólido.
     let mut m = Model::default();
     let mut gids = Vec::new();
     for i in 0..12 {
@@ -289,8 +289,10 @@ fn prazo_do_modelo_corta_uniao_pesada_e_sem_prazo_ela_termina() {
     let err = parado.expect_err("com prazo zero a união tem de parar");
     assert!(err.to_string().contains("too long"), "mensagem: {err}");
 
+    // Numa cópia: em máquina rápida a união termina dentro dos 2 ms e consome os grupos do modelo.
+    let mut copia = m.clone();
     let t1 = Instant::now();
-    let curto = m.with_deadline(Some(Duration::from_millis(2)), |m| {
+    let curto = copia.with_deadline(Some(Duration::from_millis(2)), |m| {
         csg::solid(m, "union", &gids)
     });
     let dt1 = t1.elapsed();

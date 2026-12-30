@@ -24,6 +24,7 @@ use modelo::{
 };
 
 use super::Sessao;
+use super::caixa_do_movel::{FaixasDoMovel, faixas_do_movel};
 use super::conferencia::copia_no_projeto;
 use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
@@ -2129,6 +2130,11 @@ impl Sessao {
             Item::Abertura(a) => self.projeto.aberturas().contem(a),
             Item::Escada(e) => self.projeto.escadas().contem(e),
             Item::Ponto(q) => self.projeto.pontos().contem(q),
+            Item::Eletroduto(e) => self
+                .projeto
+                .eletrodutos()
+                .obter(e)
+                .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
             Item::Cobertura(c) => self.projeto.coberturas().contem(c),
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
@@ -3204,44 +3210,13 @@ impl Sessao {
     /// seção 5). `None` se o móvel não existe ou não tem chapa com corpo.
     pub fn caixa_do_encaixe(&self, movel: Id<Movel>) -> Option<crate::encaixe::CaixaDoMovel> {
         let movel_do_encaixe = self.projeto.obter(movel)?;
-        // A caixa das chapas no sistema do móvel, e a faixa em X e em Y de cada trecho.
-        type Faixa = (f64, f64);
-        let mut x = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut y = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut z = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut por_trecho: BTreeMap<u8, (Faixa, Faixa)> = BTreeMap::new();
-        for (_, chapa) in self.projeto.chapas_do_movel(movel) {
-            // O arremate não entra na caixa do encaixe (a sobra mudaria a medida do móvel).
-            if !chapa.conta_na_caixa_do_movel() {
-                continue;
-            }
-            let Ok(c) = caixa_envolvente(chapa) else {
-                continue;
-            };
-            let (x0, x1) = (c.min[0].mm(), c.max[0].mm());
-            let (y0, y1) = (c.min[1].mm(), c.max[1].mm());
-            x = (x.0.min(x0), x.1.max(x1));
-            y = (y.0.min(y0), y.1.max(y1));
-            z = (z.0.min(c.min[2].mm()), z.1.max(c.max[2].mm()));
-            // As prateleiras (a de canto, com a aba, fica dentro do vão do trecho que para) não
-            // dão a faixa de trecho; a união do móvel, acima, conta todas.
-            if chapa.e_prateleira() {
-                continue;
-            }
-            let trecho = chapa.chave().map_or(0, |k| k.trecho);
-            por_trecho
-                .entry(trecho)
-                .and_modify(|((ax, bx), (ay, by))| {
-                    *ax = ax.min(x0);
-                    *bx = bx.max(x1);
-                    *ay = ay.min(y0);
-                    *by = by.max(y1);
-                })
-                .or_insert(((x0, x1), (y0, y1)));
-        }
-        if por_trecho.is_empty() {
-            return None;
-        }
+        // A caixa das chapas no sistema do móvel e a faixa de cada trecho (`caixa_do_movel`).
+        let FaixasDoMovel {
+            x,
+            y,
+            z,
+            por_trecho,
+        } = faixas_do_movel(&self.projeto, movel)?;
         // Os trechos que param no canto são os que não passam: de cada canto da receita, o outro
         // lado (o que passa é o `Passa`).
         let parados: Vec<u8> = movel_do_encaixe

@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use cad2d::comandos::{Comando, NomeDoComando};
 use cad2d::vistas::Escopo;
 use modelo::{
-    Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Nivel, Parede, Ponto, Ponto2D,
-    PontoPlanta, Projeto, Tx,
+    Abertura, ApoioDoPonto, Eletroduto, Entidade2D, EstadoDoEletroduto, Id, LadoReferencia, Movel,
+    Nivel, Parede, Ponto, Ponto2D, PontoPlanta, Projeto, Tx, ponto_no_poligono,
 };
 
 use super::maquina::limites;
+use super::moveis_da_parede::{acompanhar_moveis, movels_do_pedido};
+use super::mover_movel::{ComoVeioOPonto, MovelMovido, mover_movel};
 use super::vista::{QueMostrar, item_do_modelo};
 use super::{Mundo, Planta};
 use crate::selecao::Item;
@@ -30,6 +32,10 @@ pub(crate) struct Plano {
     pub aberturas: BTreeMap<Id<Abertura>, f64>,
     /// A posição nova de cada ponto (na parede dele), como a das aberturas.
     pub pontos: BTreeMap<Id<Ponto>, f64>,
+    /// A posição nova de cada ponto de piso ou de forro, em planta (mm).
+    pub pontos_em_planta: BTreeMap<Id<Ponto>, PontoPlanta>,
+    /// O móvel que anda, com a posição e o encosto novos (`mover_movel`).
+    pub moveis: BTreeMap<Id<Movel>, MovelMovido>,
     /// O que a operação deixou de fazer (um objeto que a planta não move), para a linha de comando.
     pub avisos: Vec<String>,
 }
@@ -257,15 +263,61 @@ fn conferir_pontos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
-/// R10: mover ou esticar paredes não atualiza o contorno dos cômodos nem os móveis encostados. Com
-/// algum cômodo ou móvel no projeto, a operação avisa (o acompanhamento não está implementado).
-fn avisar_comodos_e_moveis(projeto: &Projeto, plano: &mut Plano) {
-    if !plano.paredes.is_empty() && (!projeto.comodos().is_empty() || !projeto.moveis().is_empty())
-    {
+/// R10: mover ou esticar paredes não atualiza o contorno dos cômodos. Com algum cômodo no projeto
+/// e parede no plano, a operação avisa (o móvel é outra conta: `moveis_da_parede.rs`).
+fn avisar_comodos(projeto: &Projeto, plano: &mut Plano) {
+    if !plano.paredes.is_empty() && !projeto.comodos().is_empty() {
         plano
             .avisos
-            .push("cômodos e móveis não acompanham; confira.".to_owned());
+            .push("cômodos não acompanham; confira.".to_owned());
     }
+}
+
+/// Diferença (mm) abaixo da qual uma posição de ponto não mudou (um arredondamento não conta).
+const TOL_MM_DO_PONTO: f64 = 1e-6;
+
+/// Prende cada posição de ponto de parede do plano em `0..=comprimento` da parede dele. A
+/// conferência já aceitou o que está até 1 mm fora; aqui o valor que passou volta para a ponta.
+fn prender_pontos(projeto: &Projeto, plano: &mut Plano) {
+    let limites: Vec<(Id<Ponto>, f64)> = plano
+        .pontos
+        .keys()
+        .filter_map(|id| {
+            let pt = projeto.pontos().obter(*id)?;
+            let ApoioDoPonto::Parede { parede, .. } = pt.apoio else {
+                return None;
+            };
+            let (ini, fim) = cantos_depois(projeto, plano, parede)?;
+            Some((*id, comprimento(ini, fim)))
+        })
+        .collect();
+    for (id, comp) in limites {
+        if let Some(pos) = plano.pontos.get_mut(&id) {
+            *pos = pos.clamp(0.0, comp);
+        }
+    }
+}
+
+/// Quantos pontos do plano mudam de lugar (mais de `TOL_MM_DO_PONTO` do gravado).
+fn pontos_que_mudam(projeto: &Projeto, plano: &Plano) -> usize {
+    let mut n = 0;
+    for (id, pos) in &plano.pontos {
+        if let Some(ApoioDoPonto::Parede { posicao, .. }) =
+            projeto.pontos().obter(*id).map(|p| &p.apoio)
+            && (posicao - pos).abs() > TOL_MM_DO_PONTO
+        {
+            n += 1;
+        }
+    }
+    for (id, q) in &plano.pontos_em_planta {
+        if let Some(ApoioDoPonto::Piso { ponto, .. } | ApoioDoPonto::Forro { ponto, .. }) =
+            projeto.pontos().obter(*id).map(|p| &p.apoio)
+            && ((ponto.x - q.x).abs() > TOL_MM_DO_PONTO || (ponto.y - q.y).abs() > TOL_MM_DO_PONTO)
+        {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Comprimento, em mm, até o qual uma parede conta como de comprimento zero (o do modelo, R2).
@@ -302,6 +354,7 @@ pub(crate) fn planejar_mover(
     projeto: &Projeto,
     itens: &[Item],
     d: (f64, f64),
+    como: ComoVeioOPonto,
 ) -> Result<Plano, String> {
     let mut plano = Plano::default();
     let movidas: BTreeSet<Id<Parede>> = itens
@@ -352,7 +405,8 @@ pub(crate) fn planejar_mover(
         }
     }
     compensar_inicio(projeto, &mut plano, &movidas);
-    avisar_comodos_e_moveis(projeto, &mut plano);
+    avisar_comodos(projeto, &mut plano);
+    acompanhar_moveis(projeto, &mut plano, &movidas, d, &movels_do_pedido(itens));
     for item in itens {
         match item {
             Item::Parede(_) => {}
@@ -379,15 +433,121 @@ pub(crate) fn planejar_mover(
                 let nova = base + t;
                 plano.aberturas.insert(*a, nova);
             }
+            Item::Ponto(p) => {
+                let Some(pt) = projeto.pontos().obter(*p) else {
+                    continue;
+                };
+                match &pt.apoio {
+                    // Na parede, o ponto vai com a parede se ela se move; senão anda no eixo dela.
+                    // Sem prender: o que sair da parede é recusado por `conferir_pontos`.
+                    ApoioDoPonto::Parede {
+                        parede, posicao, ..
+                    } => {
+                        if movidas.contains(parede) {
+                            continue;
+                        }
+                        let Some((ini, fim)) = cantos_depois(projeto, &plano, *parede) else {
+                            continue;
+                        };
+                        let comp = comprimento(ini, fim);
+                        if comp <= TOL_MM {
+                            continue;
+                        }
+                        let u = ((fim.x - ini.x) / comp, (fim.y - ini.y) / comp);
+                        let t = d.0 * u.0 + d.1 * u.1;
+                        let base = plano.pontos.get(p).copied().unwrap_or(*posicao);
+                        let nova = base + t;
+                        // Um ponto que não muda não entra no plano (não conta, não é gravado).
+                        // Se a parede dele está no plano (ela estica ou anda), o ponto entra sempre: a
+                        // conferência recusa o que sairia da parede. Senão, só entra se mudou.
+                        let parede_no_plano = plano.paredes.contains_key(parede);
+                        if parede_no_plano || (nova - *posicao).abs() > TOL_MM_DO_PONTO {
+                            plano.pontos.insert(*p, nova);
+                        } else {
+                            plano.pontos.remove(p);
+                        }
+                    }
+                    // No piso e no forro, o ponto anda em X e Y e tem de ficar no mesmo cômodo.
+                    ApoioDoPonto::Piso { comodo, ponto }
+                    | ApoioDoPonto::Forro { comodo, ponto } => {
+                        let Some(c) = projeto.comodos().obter(*comodo) else {
+                            continue;
+                        };
+                        let base = plano.pontos_em_planta.get(p).copied().unwrap_or(*ponto);
+                        let novo = PontoPlanta {
+                            x: base.x + d.0,
+                            y: base.y + d.1,
+                        };
+                        if !ponto_no_poligono(novo, &c.contorno) {
+                            // Com parede na seleção, o ponto fica onde estava e o aviso diz qual.
+                            if movidas.is_empty() {
+                                return Err("O ponto sairia do cômodo.".to_owned());
+                            }
+                            plano.pontos_em_planta.remove(p);
+                            plano.avisos.push(format!(
+                                "O ponto ({}) ficou onde estava: ele sairia do cômodo.",
+                                pt.tipo.sigla()
+                            ));
+                            continue;
+                        }
+                        if (novo.x - ponto.x).abs() > TOL_MM_DO_PONTO
+                            || (novo.y - ponto.y).abs() > TOL_MM_DO_PONTO
+                        {
+                            plano.pontos_em_planta.insert(*p, novo);
+                        } else {
+                            plano.pontos_em_planta.remove(p);
+                        }
+                    }
+                }
+            }
+            Item::Movel(_) => {}
             outro => plano.avisos.push(format!(
                 "{} não se move pela planta: use o painel do objeto.",
                 nome_do_tipo(*outro)
             )),
         }
     }
+    // Os móveis vêm depois das paredes: o encosto é conferido na parede como ela fica no plano.
+    if d != (0.0, 0.0) {
+        let novos = {
+            let cantos = |p: Id<Parede>| cantos_depois(projeto, &plano, p);
+            let mut novos = Vec::new();
+            for item in itens {
+                let Item::Movel(m) = item else { continue };
+                let Some(antes) = projeto.moveis().obter(*m) else {
+                    continue;
+                };
+                let Some(depois) = mover_movel(projeto, *m, d, como, &movidas, &cantos) else {
+                    continue;
+                };
+                let anda = (depois.posicao.translacao[0] - antes.posicao.translacao[0]).abs()
+                    > TOL_MM_DO_PONTO
+                    || (depois.posicao.translacao[1] - antes.posicao.translacao[1]).abs()
+                        > TOL_MM_DO_PONTO;
+                let vinculo_mudou = depois.encostado_em != antes.encostado_em;
+                if !anda && !vinculo_mudou {
+                    continue;
+                }
+                let aviso = vinculo_mudou.then(|| match depois.encostado_em {
+                    Some(_) => format!("O móvel «{}» encostou na parede.", antes.nome),
+                    None => format!(
+                        "O móvel «{}» não está mais encostado: ele sai da elevação da parede.",
+                        antes.nome
+                    ),
+                });
+                novos.push((*m, depois, aviso));
+            }
+            novos
+        };
+        for (m, movido, aviso) in novos {
+            plano.moveis.insert(m, movido);
+            plano.avisos.extend(aviso);
+        }
+    }
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -474,10 +634,19 @@ pub(crate) fn planejar_esticar(
         return Err("Nenhuma parede selecionada para esticar.".to_owned());
     }
     compensar_inicio(projeto, &mut plano, &BTreeSet::new());
-    avisar_comodos_e_moveis(projeto, &mut plano);
+    avisar_comodos(projeto, &mut plano);
+    acompanhar_moveis(
+        projeto,
+        &mut plano,
+        &BTreeSet::new(),
+        (0.0, 0.0),
+        // O esticar não move móvel (D3c): nenhum móvel sai da conta do passo de paredes.
+        &BTreeSet::new(),
+    );
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -571,6 +740,7 @@ pub(crate) fn planejar_troca_de_lado(
     compensar_inicio(projeto, &mut plano, &BTreeSet::from([parede]));
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;
+    prender_pontos(projeto, &mut plano);
     Ok(plano)
 }
 
@@ -592,6 +762,18 @@ pub(crate) fn escrever_plano(tx: &mut Tx<'_>, plano: &Plano) -> Result<(), model
             }
         })?;
     }
+    for (id, movido) in &plano.moveis {
+        tx.alterar(*id, |m: &mut Movel| {
+            m.posicao = movido.posicao;
+            m.encostado_em = movido.encostado_em;
+        })?;
+    }
+    for (id, pos) in &plano.pontos_em_planta {
+        tx.alterar(*id, |p: &mut Ponto| match &mut p.apoio {
+            ApoioDoPonto::Piso { ponto, .. } | ApoioDoPonto::Forro { ponto, .. } => *ponto = *pos,
+            ApoioDoPonto::Parede { .. } => {}
+        })?;
+    }
     Ok(())
 }
 
@@ -601,8 +783,9 @@ pub(crate) fn aplicar_plano(
     plano: &Plano,
     nome: &str,
 ) -> Result<usize, String> {
+    let pontos = pontos_que_mudam(mundo.projeto, plano);
     mundo.transacao(nome, |tx| escrever_plano(tx, plano))?;
-    Ok(plano.paredes.len() + plano.aberturas.len() + plano.pontos.len())
+    Ok(plano.paredes.len() + plano.aberturas.len() + pontos + plano.moveis.len())
 }
 
 /// Os objetos do modelo que a planta apaga (os da seleção da sessão que ela desenha).
@@ -671,6 +854,33 @@ fn sem_os_que_a_parede_leva(projeto: &Projeto, itens: Vec<Item>) -> Vec<Item> {
         .collect()
 }
 
+/// Frase da regra 4 (E6a): M, S, copiar e girar não mexem no eletroduto, que acompanha os pontos.
+const MSG_ACOMPANHA_ELETRODUTO: &str =
+    "O eletroduto acompanha os pontos. Para mudar a curva, arraste o meio dele.";
+
+/// O eletroduto sai na cascata (E6a) se um dos dois pontos dele está em `itens`, ou a parede de um
+/// deles. Ele não é marcado antes: o modelo o tira junto com o ponto.
+fn eletroduto_sai_na_cascata(
+    projeto: &Projeto,
+    eletroduto: Id<Eletroduto>,
+    itens: &[Item],
+) -> bool {
+    let Some(e) = projeto.eletrodutos().obter(eletroduto) else {
+        return false;
+    };
+    [e.a, e.b].into_iter().any(|ponto| {
+        let parede_do_ponto = projeto.pontos().obter(ponto).and_then(|pt| match pt.apoio {
+            ApoioDoPonto::Parede { parede, .. } => Some(parede),
+            _ => None,
+        });
+        itens.iter().any(|i| match i {
+            Item::Ponto(p) => *p == ponto,
+            Item::Parede(w) => parede_do_ponto == Some(*w),
+            _ => false,
+        })
+    })
+}
+
 /// Apaga um objeto na transação. A parede leva as aberturas e os pontos apoiados nela (cascata do
 /// modelo), e solta os móveis encostados.
 fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
@@ -682,7 +892,10 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Viga(v) => tx.remover(v).map(|_| ()),
         Item::Laje(l) => tx.remover(l).map(|_| ()),
         Item::Escada(e) => tx.remover(e).map(|_| ()),
-        Item::Ponto(p) => tx.remover(p).map(|_| ()),
+        Item::Ponto(p) => tx.remover_ponto_em_cascata(p),
+        Item::Eletroduto(e) => tx
+            .alterar(e, |x| x.estado = EstadoDoEletroduto::Recusado)
+            .map(|_| ()),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
         Item::Decoracao(d) => crate::sessao::apagar_eletro_no_tx(tx, d),
         Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),
@@ -740,6 +953,7 @@ fn nome_do_tipo(item: Item) -> &'static str {
         Item::Laje(_) => "laje",
         Item::Escada(_) => "escada",
         Item::Ponto(_) => "ponto",
+        Item::Eletroduto(_) => "eletroduto",
         Item::Cobertura(_) => "cobertura",
         Item::Decoracao(_) => "eletrodoméstico",
         Item::ModeloLivre(_) => "modelo livre",
@@ -782,6 +996,18 @@ impl Planta {
         verbo: NomeDoComando,
     ) -> Option<String> {
         let itens = self.itens_apagaveis_visiveis(mundo);
+        if itens.is_empty()
+            && matches!(
+                verbo,
+                NomeDoComando::Copiar
+                    | NomeDoComando::Girar
+                    | NomeDoComando::Mover
+                    | NomeDoComando::Esticar
+            )
+            && !self.eletrodutos_visiveis(mundo).is_empty()
+        {
+            return Some(MSG_ACOMPANHA_ELETRODUTO.to_owned());
+        }
         let primeiro = *itens.first()?;
         let so_eletros = itens.iter().all(|i| matches!(i, Item::Decoracao(_)));
         let com_eletro = itens.iter().any(|i| matches!(i, Item::Decoracao(_)));
@@ -829,11 +1055,48 @@ impl Planta {
         }
     }
 
+    /// Os eletrodutos da seleção que a planta está mostrando agora (E6a). Apagar um marca `Recusado`.
+    pub(super) fn eletrodutos_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
+        let itens: Vec<Item> = mundo
+            .selecao_do_modelo
+            .as_deref()
+            .map(|s| {
+                s.itens()
+                    .filter(|i| matches!(i, Item::Eletroduto(_)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if itens.is_empty() || !self.e_planta_gerada() {
+            return Vec::new();
+        }
+        self.garantir_caches(mundo);
+        let Some((_, v)) = self.cache_gerada.as_ref() else {
+            return Vec::new();
+        };
+        itens
+            .into_iter()
+            .filter(|i| {
+                i.uuid_do_modelo()
+                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+            })
+            .collect()
+    }
+
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não
     /// havia nenhum (aí quem chama segue com o desenho livre).
     pub(super) fn apagar_objetos_do_modelo(&mut self, mundo: &mut Mundo<'_>) -> bool {
         let visiveis = self.itens_apagaveis_visiveis(mundo);
-        let itens = sem_os_que_a_parede_leva(mundo.projeto, visiveis);
+        let eletros = self.eletrodutos_visiveis(mundo);
+        // O eletroduto que sai na cascata do ponto (ou da parede dele) não é marcado antes (E6a).
+        let fora_da_cascata: Vec<Item> = eletros
+            .into_iter()
+            .filter(|i| match i {
+                Item::Eletroduto(e) => !eletroduto_sai_na_cascata(mundo.projeto, *e, &visiveis),
+                _ => true,
+            })
+            .collect();
+        let mut itens = sem_os_que_a_parede_leva(mundo.projeto, visiveis.clone());
+        itens.extend(fora_da_cascata);
         if itens.is_empty() {
             return false;
         }
@@ -1008,30 +1271,56 @@ impl Planta {
             Comando::Esticar { ids, .. } => (ids, "Esticar"),
             _ => return false,
         };
-        let Some(itens) = self.itens_das_entidades(mundo, ids) else {
+        let Some(todos) = self.itens_das_entidades(mundo, ids) else {
             return false;
         };
+        // O eletroduto não entra no M/S (regra 4): se a seleção era só dele, a frase diz por que.
+        let havia_eletroduto = todos.iter().any(|i| matches!(i, Item::Eletroduto(_)));
+        let itens: Vec<Item> = todos
+            .into_iter()
+            .filter(|i| !matches!(i, Item::Eletroduto(_)))
+            .collect();
+        if itens.is_empty() && havia_eletroduto {
+            self.linha.erro(MSG_ACOMPANHA_ELETRODUTO.to_owned());
+            return true;
+        }
+        let so_movel = itens.iter().all(|i| matches!(i, Item::Movel(_)));
         let resultado = match comando {
             Comando::Mover { de, para, .. } => {
                 let d = (para.x - de.x, para.y - de.y);
-                planejar_mover(mundo.projeto, &itens, d).and_then(|plano| {
+                let como = if self.ponto_digitado {
+                    ComoVeioOPonto::Digitado
+                } else {
+                    ComoVeioOPonto::Mouse
+                };
+                planejar_mover(mundo.projeto, &itens, d, como).and_then(|plano| {
                     let n = aplicar_plano(mundo, &plano, &format!("{nome} objeto do modelo"))?;
-                    Ok((n, plano.avisos))
+                    // Só móvel, do mouse, nada gravado e o pedido andava: ele colou de volta na mesma parede.
+                    let colou_de_volta =
+                        n == 0 && so_movel && como == ComoVeioOPonto::Mouse && d != (0.0, 0.0);
+                    Ok((n, plano.avisos, colou_de_volta))
                 })
             }
             Comando::Esticar { base, destino, .. } => {
                 planejar_esticar(mundo.projeto, &itens, *base, *destino).and_then(|plano| {
                     let n = aplicar_plano(mundo, &plano, &format!("{nome} parede"))?;
-                    Ok((n, plano.avisos))
+                    Ok((n, plano.avisos, false))
                 })
             }
             _ => return false,
         };
         match resultado {
-            Ok((n, avisos)) => {
+            Ok((n, avisos, colou_de_volta)) => {
                 self.mudancas += 1;
-                self.linha
-                    .info(format!("{n} objeto(s) do modelo alterado(s)."));
+                if colou_de_volta {
+                    self.linha.info(
+                        "O móvel já está encostado; para afastar menos de 20 mm, digite a distância."
+                            .to_owned(),
+                    );
+                } else {
+                    self.linha
+                        .info(format!("{n} objeto(s) do modelo alterado(s)."));
+                }
                 for a in avisos {
                     self.linha.aviso(a);
                 }

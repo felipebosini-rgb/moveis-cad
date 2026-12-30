@@ -121,7 +121,9 @@ fn sem_corte_nao_aparece_tampa() {
     let (cor, _) = quadro(&mut r, ModoVista::Sombreado, None);
     let tampas = cor
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| perto_da_tampa([p[0], p[1], p[2]]))
         .count();
     assert_eq!(tampas, 0, "sem corte não pode haver pixel da cor da tampa");
@@ -144,7 +146,9 @@ fn corte_no_meio_da_caixa_mostra_a_tampa_no_centro() {
     assert_eq!(ids[100 * 200 + 100], 1);
     assert!(
         cor.dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| perto_da_tampa([p[0], p[1], p[2]]))
     );
 }
@@ -220,7 +224,9 @@ fn raio_x_com_corte_nao_pinta_tampa_na_cena_inteira() {
     );
     let tampas = cor
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| perto_da_tampa([p[0], p[1], p[2]]))
         .count();
     assert_eq!(tampas, 0, "no Raio X a tampa não se aplica");

@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use croqui::elevacao::LadoDoTrecho;
 use croqui_movel::{IdDaPeca, TipoDeMovel};
 use leptos::prelude::*;
 
@@ -23,6 +24,11 @@ use crate::movel_tocado::{
 };
 use crate::peca_tocada::{NAO_CABE_DIVISORIA, NAO_CABE_PRATELEIRA, PainelDaPeca};
 use crate::ponto_da_parede::{ATE_O_CENTRO, CampoDoPonto, GRUPOS_DE_TIPOS, PainelDoPonto};
+use crate::tubulacao::{
+    FAZ_CURVA, LADOS, NAO_INFORMADO, TIRAR_CURVA, TITULO, VIRA_PARA, caminho_por_extenso,
+    lados_da_curva, nome_do_lado, pergunta_de_tirar, verbo_do_trecho,
+};
+use modelo::CURVAS_MAXIMAS_DO_CANO;
 
 use super::painel::{Acao, Quando, botao, moldura, teclado};
 
@@ -355,6 +361,16 @@ fn conteudo_do_ponto(
         .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
     let aviso = aviso_do_miolo(recado, ponto.aviso.as_ref());
     let com_aviso = aviso.is_some();
+    // Com a pergunta "Tirar o caminho…" na tela, o miolo mostra só o erro, o recado e a pergunta.
+    if let Some(lado) = ponto.tirando {
+        let curvas = ponto.caminho(lado).map_or(0, |c| c.len().saturating_sub(1));
+        return view! {
+            {erro}
+            {aviso}
+            <p class="painel-frase"><strong>{pergunta_de_tirar(curvas)}</strong></p>
+        }
+        .into_any();
+    }
     let bloqueado = ponto.bloqueado();
     let bloqueio = aviso_do_bloqueio(bloqueado, ir_para_a_planta);
     // Sem a linha do canto direito (parede solta ou espaço sem cômodo), o esquerdo ocupa a largura toda. A altura
@@ -388,15 +404,19 @@ fn conteudo_do_ponto(
         .partir_da_esquerda
         .map(|frase| view! { <p class="painel-rotulo">{frase}</p> });
     // Bloqueado, sem teclado, como na abertura. Sem campo em edição (ponto já medido), a dica no lugar do teclado.
-    let teclado_ou_dica = if bloqueado {
+    // Com trecho aberto, o teclado é o do trecho (dentro da seção): não há outro, nem a dica.
+    let teclado_ou_dica = if bloqueado || ponto.trecho.is_some() {
         None
     } else if ponto.ativo.is_some() {
         Some(view! { <div class="teclado-compacto">{teclado(quando)}</div> }.into_any())
     } else {
         Some(view! { <p class="painel-rotulo">"Toque numa medida para corrigir."</p> }.into_any())
     };
-    let ate_o_centro = (ponto.erro.is_none() && !com_aviso && !bloqueado)
+    // Com trecho aberto, a frase não aparece: o painel é do trecho.
+    let ate_o_centro = (ponto.erro.is_none() && !com_aviso && !bloqueado && ponto.trecho.is_none())
         .then(|| view! { <p class="painel-rotulo">{ATE_O_CENTRO}</p> });
+    // Ponto novo: a seção não entra. O painel dele não cabe sem rolar em 1180x746 (bloco 37); a regra fica aqui.
+    let secao = (ponto.id.is_some()).then(|| secao_da_tubulacao(ponto, quando));
     view! {
         {erro}
         {aviso}
@@ -405,17 +425,252 @@ fn conteudo_do_ponto(
         {partir}
         {teclado_ou_dica}
         {ate_o_centro}
+        {secao}
+    }
+    .into_any()
+}
+
+/// A seção "A tubulação passa por:" do ponto gravado: os quatro lados (ligados ou não), um bloco por caminho ligado
+/// (`caminho_do_lado`) e, com caminho que não se desenha, a frase do motivo (`sem_desenho`).
+fn secao_da_tubulacao(ponto: &PainelDoPonto, quando: &Quando) -> AnyView {
+    let botoes: Vec<AnyView> = LADOS
+        .iter()
+        .map(|&lado| {
+            let quando = Rc::clone(quando);
+            let ligado = if ponto.ligado(lado) { "true" } else { "false" };
+            view! {
+                <button type="button" class="escolha" aria-pressed=ligado on:click=move |_| quando(Acao::Lado(lado))>
+                    {nome_do_lado(lado)}
+                </button>
+            }
+            .into_any()
+        })
+        .collect();
+    let mut caminhos: Vec<AnyView> = LADOS
+        .iter()
+        .filter(|&&lado| ponto.ligado(lado))
+        .map(|&lado| caminho_do_lado(ponto, lado, quando))
+        .collect();
+    if caminhos.is_empty() {
+        caminhos.push(view! { <p class="painel-rotulo">{NAO_INFORMADO}</p> }.into_any());
+    }
+    let fora = ponto
+        .sem_desenho
+        .map(|frase| view! { <p class="painel-rotulo">{frase}</p> });
+    view! {
+        <div class="tubulacao-do-ponto">
+            <p class="painel-rotulo">{TITULO}</p>
+            <div class="lados-da-tubulacao" role="group" aria-label="Lados por onde a tubulação passa">
+                {botoes}
+            </div>
+            {caminhos}
+            {fora}
+        </div>
+    }
+    .into_any()
+}
+
+/// Um caminho ligado (`lado`): na primeira linha, o texto com "Faz curva" e "Tirar curva"; com a escolha aberta,
+/// "Vira para:" e os dois lados da curva; depois, um botão por trecho que termina em curva, com a nota dele (se há)
+/// e, no trecho aberto, o erro e o teclado.
+fn caminho_do_lado(ponto: &PainelDoPonto, lado: LadoDoTrecho, quando: &Quando) -> AnyView {
+    let Some(caminho) = ponto.caminho(lado) else {
+        return ().into_any();
+    };
+    let nome = nome_do_lado(lado);
+    let linha = format!("{nome}: {}", caminho_por_extenso(caminho));
+    // A nota de cada trecho: `notas[i]` é a do caminho `i` de `cano`, e a lista de cada caminho segue a ordem dos
+    // trechos (um por curva).
+    let notas = ponto
+        .cano
+        .iter()
+        .position(|c| c.first().is_some_and(|t| t.lado == lado))
+        .and_then(|i| ponto.notas.get(i));
+    let trechos: Vec<AnyView> = (0..caminho.len().saturating_sub(1))
+        .map(|indice| {
+            let aberto = ponto
+                .trecho
+                .as_ref()
+                .filter(|t| t.lado == lado && t.indice == indice);
+            let valor = match aberto {
+                Some(t) => t.valor.clone(),
+                None => crate::medir_parede::campo_de(caminho[indice].comprimento),
+            };
+            let botao = botao_do_trecho(
+                quando,
+                lado,
+                indice,
+                caminho[indice].lado,
+                &valor,
+                aberto.is_some(),
+            );
+            // A nota fica logo abaixo do botão do trecho, e o erro (se há) por cima dela, no mesmo lugar (`nota-e-erro`).
+            // Quando a nota não vale (trecho com número digitado ou curva seguinte do caminho), ela fica escondida, sem
+            // tirar o espaço: o teclado não sobe. Com o trecho aberto, o teclado vem depois.
+            let visivel = ponto.nota_visivel(lado, indice);
+            let nota = notas.and_then(|n| n.get(indice)).map(|nota| {
+                let classe = match (nota.alerta, visivel) {
+                    (true, true) => "nota-da-curva alerta",
+                    (false, true) => "nota-da-curva",
+                    (true, false) => "nota-da-curva alerta escondida",
+                    (false, false) => "nota-da-curva escondida",
+                };
+                let papel = (nota.alerta && visivel).then_some("status");
+                let oculta = (!visivel).then_some("true");
+                view! { <p class=classe role=papel aria-hidden=oculta>{nota.texto.clone()}</p> }
+                    .into_any()
+            });
+            let erro = aberto
+                .and_then(|t| t.erro.clone())
+                .map(|texto| view! { <p class="painel-erro" role="alert">{texto}</p> });
+            let tem_nota_ou_erro = nota.is_some() || erro.is_some();
+            let nota_e_erro = tem_nota_ou_erro
+                .then(|| view! { <div class="nota-e-erro">{nota}{erro}</div> }.into_any());
+            match aberto {
+                Some(_) => view! {
+                    <div class="trecho-em-edicao">
+                        {botao}
+                        {nota_e_erro}
+                        <div class="teclado-compacto">{teclado(quando)}</div>
+                    </div>
+                }
+                .into_any(),
+                None => view! {
+                    {botao}
+                    {nota_e_erro}
+                }
+                .into_any(),
+            }
+        })
+        .collect();
+    let curvas_ok = caminho.len() <= CURVAS_MAXIMAS_DO_CANO;
+    let com_curva = caminho.len() >= 2;
+    let faz = curvas_ok.then(|| {
+        let quando = Rc::clone(quando);
+        let aberta = ponto.virando == Some(lado);
+        let rotulo = format!("Faz curva no caminho {nome}");
+        view! {
+            <button type="button" class="escolha" aria-expanded=if aberta { "true" } else { "false" }
+                aria-label=rotulo on:click=move |_| quando(Acao::FazCurva(lado))>
+                {FAZ_CURVA}
+            </button>
+        }
+        .into_any()
+    });
+    let tirar = com_curva.then(|| {
+        let quando = Rc::clone(quando);
+        let rotulo = format!("Tirar curva do caminho {nome}");
+        view! {
+            <button type="button" class="escolha" aria-label=rotulo on:click=move |_| quando(Acao::TirarCurva(lado))>
+                {TIRAR_CURVA}
+            </button>
+        }
+        .into_any()
+    });
+    let virando = (ponto.virando == Some(lado)).then(|| {
+        let ultimo = caminho.last().map_or(lado, |t| t.lado);
+        let lados: Vec<AnyView> = lados_da_curva(ultimo)
+            .into_iter()
+            .map(|para| {
+                let quando = Rc::clone(quando);
+                let rotulo = format!("Vira para {}", nome_do_lado(para));
+                view! {
+                    <button type="button" class="escolha" aria-label=rotulo on:click=move |_| quando(Acao::Vira(para))>
+                        {nome_do_lado(para)}
+                    </button>
+                }
+                .into_any()
+            })
+            .collect();
+        view! {
+            <div class="linha-do-caminho vira-para">
+                <p class="painel-rotulo">{VIRA_PARA}</p>
+                <div class="acoes-do-caminho">{lados}</div>
+            </div>
+        }
+        .into_any()
+    });
+    // Ordem: a linha do caminho com as ações ("Faz curva" e "Tirar curva") na mesma linha do texto; a escolha
+    // "Vira para:", se aberta; depois os trechos, cada um com a nota logo abaixo do botão dele.
+    view! {
+        <div class="caminho-do-lado" data-lado=dado_do_lado(lado)>
+            <div class="linha-do-caminho">
+                <p class="painel-rotulo">{linha}</p>
+                <div class="acoes-do-caminho">{faz}{tirar}</div>
+            </div>
+            {virando}
+            {trechos}
+        </div>
+    }
+    .into_any()
+}
+
+/// O valor de `data-lado` de um caminho: `cima`, `baixo`, `esquerda` ou `direita`.
+fn dado_do_lado(lado: LadoDoTrecho) -> &'static str {
+    match lado {
+        LadoDoTrecho::Cima => "cima",
+        LadoDoTrecho::Baixo => "baixo",
+        LadoDoTrecho::Esquerda => "esquerda",
+        LadoDoTrecho::Direita => "direita",
+    }
+}
+
+/// A medida de um trecho do caminho `lado` (o trecho `indice`), como um campo: "{verbo do trecho} (mm)" e o valor, ou
+/// "–" cinza sem medida. Toque: `Acao::Trecho`. `do_trecho` é o lado do próprio trecho (o verbo sai dele).
+fn botao_do_trecho(
+    quando: &Quando,
+    lado: LadoDoTrecho,
+    indice: usize,
+    do_trecho: LadoDoTrecho,
+    valor: &CampoDeValor,
+    ativo: bool,
+) -> AnyView {
+    let (texto, _) = valor.aparencia();
+    let texto = texto.to_owned();
+    let cinza = if valor.texto().is_empty() {
+        "painel-cinza"
+    } else {
+        ""
+    };
+    let classe = if ativo {
+        "campo-medida ativo"
+    } else {
+        "campo-medida"
+    };
+    let nome = format!("{} (mm)", verbo_do_trecho(do_trecho));
+    let quando = Rc::clone(quando);
+    view! {
+        <button type="button" class=classe aria-pressed=if ativo { "true" } else { "false" }
+            on:click=move |_| quando(Acao::Trecho(lado, indice))>
+            <span>{nome}</span>
+            <strong class=cinza>{texto}</strong>
+        </button>
     }
     .into_any()
 }
 
 /// O rodapé de um ponto. Novo: "Cancelar" e "Confirmar". Gravado: "Apagar", "Cancelar" e "Confirmar".
 fn acoes_do_ponto(ponto: &PainelDoPonto, quando: &Quando) -> AnyView {
+    if ponto.tirando.is_some() {
+        return view! {
+            <div class="painel-acoes">
+                {botao(quando, "Voltar", Acao::Voltar, "botao secundario botao-voltar")}
+                {botao(quando, "Tirar", Acao::ConfirmarApagar, "botao botao-perigo")}
+            </div>
+        }
+        .into_any();
+    }
     if ponto.id.is_some() {
+        // Gravado e sem número digitado pendente, o "Cancelar" vira "Fechar".
+        let cancelar = if ponto.diz_fechar() {
+            "Fechar"
+        } else {
+            "Cancelar"
+        };
         view! {
             <div class="painel-acoes">
                 {botao(quando, "Apagar", Acao::Apagar, "botao secundario")}
-                {botao(quando, "Cancelar", Acao::Fechar, "botao secundario")}
+                {botao(quando, cancelar, Acao::Fechar, "botao secundario")}
                 {botao(quando, "Confirmar", Acao::Aplicar, "botao")}
             </div>
         }

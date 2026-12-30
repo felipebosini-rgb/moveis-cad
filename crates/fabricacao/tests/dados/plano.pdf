@@ -19,7 +19,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
 endobj
 7 0 obj
-<< /Length 1573 >>
+<< /Length 1598 >>
 stream
 BT /F2 14 Tf 28.35 552.76 Td (Plano de corte - Casa dos Silva) Tj ET
 BT /F1 9 Tf 28.35 535.75 Td (Perfil: Lista OpenCutList - serra de 4 mm) Tj ET
@@ -50,7 +50,7 @@ BT /F1 9 Tf 538.58 449.29 Td (1) Tj ET
 BT /F1 9 Tf 595.28 449.29 Td (3) Tj ET
 BT /F1 9 Tf 657.64 449.29 Td (16,3 %) Tj ET
 BT /F2 10 Tf 28.35 415.28 Td (Total: 3 chapa\(s\) inteira\(s\) - aproveitamento geral 20,3 %) Tj ET
-BT /F1 8 Tf 28.35 398.27 Td (Aproveitamento = área das peças dividida pela área útil \(chapa inteira menos o refilo\). Plano por faixas, não ótimo.) Tj ET
+BT /F1 8 Tf 28.35 398.27 Td (Aproveitamento = área das peças dividida pela área útil \(chapa inteira menos o refilo\). Plano com menos chapas entre dois métodos, não ótimo.) Tj ET
 BT /F1 7 Tf 770.35 17.01 Td (Página 1 de 4) Tj ET
 endstream
 endobj
@@ -152,14 +152,14 @@ xref
 0000000340 00000 n 
 0000000425 00000 n 
 0000000567 00000 n 
-0000002191 00000 n 
-0000002333 00000 n 
-0000002925 00000 n 
-0000003069 00000 n 
-0000004308 00000 n 
-0000004452 00000 n 
+0000002216 00000 n 
+0000002358 00000 n 
+0000002950 00000 n 
+0000003094 00000 n 
+0000004333 00000 n 
+0000004477 00000 n 
 trailer
 << /Size 14 /Root 1 0 R /Info 5 0 R >>
 startxref
-5303
+5328
 %%EOF

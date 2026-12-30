@@ -1,0 +1,1453 @@
+versao_formato: 30
+
+arquivo Cabecalho.criado_em: DataHora
+arquivo Cabecalho.formato: String
+arquivo Cabecalho.id_gravacao: Option<Uuid>
+arquivo Cabecalho.id_projeto: Uuid
+arquivo Cabecalho.id_sessao: Uuid
+arquivo Cabecalho.projeto_base: Option<Projeto>
+arquivo Cabecalho.versao: u32
+arquivo Cabecalho.versao_formato: u32
+arquivo DataHora.segundos: i64
+arquivo LinhaPasso.registro: Registro
+arquivo LinhaPasso.seq: u64
+arquivo Manifesto.criado_em: DataHora
+arquivo Manifesto.formato: String
+arquivo Manifesto.gravado_em: DataHora
+arquivo Manifesto.id_gravacao: Uuid
+arquivo Manifesto.id_projeto: Uuid
+arquivo Manifesto.versao_formato: u32
+arquivo Manifesto.versao_programa: String
+modelo Abertura.altura: f64
+modelo Abertura.detalhe: Option<DetalheDaEsquadria>
+modelo Abertura.etiquetas: Vec<Id<Etiqueta>>
+modelo Abertura.fase: Fase
+modelo Abertura.largura: f64
+modelo Abertura.parede: Id<Parede>
+modelo Abertura.peitoril: f64
+modelo Abertura.posicao: f64
+modelo Abertura.sentido: Option<SentidoAbertura>
+modelo Abertura.tipo: TipoAbertura
+modelo AberturaDaLavadora #[rename_all = "snake_case"]
+modelo AberturaDaLavadora::Frontal
+modelo AberturaDaLavadora::Superior
+modelo AcabamentoDoObjeto #[rename_all = "snake_case"]
+modelo AcabamentoDoObjeto::Branco
+modelo AcabamentoDoObjeto::Cromado
+modelo AcabamentoDoObjeto::Inox
+modelo AcabamentoDoObjeto::Preto
+modelo Acabamentos.arremate: [Option<Arremate>; 3]
+modelo Acabamentos.tamponamento: [Option<Tamponamento>; 4]
+modelo Agua.aresta_baixa: (usize, usize)
+modelo Agua.caimento: Option<f64>
+modelo Ajuste.alvo: Alvo
+modelo Ajuste.mudanca: Mudanca
+modelo AlteracaoDesenho.documento: DiferencaDocumento
+modelo AlteracaoDesenho.dono: Option<Troca<DonoDesenho>>
+modelo AlteracaoDesenho.id: Id<Desenho2D>
+modelo AlteracaoDesenho.nome: Option<Troca<String>>
+modelo AlteracaoModeloLivre.ambiente: Option<Troca<Id<Ambiente>>>
+modelo AlteracaoModeloLivre.celulas: Vec<Celula>
+modelo AlteracaoModeloLivre.etiquetas: Option<Troca<Vec<Id<Etiqueta>>>>
+modelo AlteracaoModeloLivre.formato: Option<Troca<u32>>
+modelo AlteracaoModeloLivre.id: Id<ObjetoLivre>
+modelo AlteracaoModeloLivre.nome: Option<Troca<String>>
+modelo AlteracaoModeloLivre.posicao: Option<Troca<Transformacao>>
+modelo AlteracaoModeloLivre.secoes: Vec<SecaoInteira>
+modelo Alterado.de: usize
+modelo Alterado.delta: D
+modelo Alterado.em: usize
+modelo Alvo #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Alvo::Chapa.0: Chave
+modelo Alvo::Ferragem.0: ChaveFerragem
+modelo Ambiente.codigo: u32
+modelo Ambiente.etiquetas: Vec<Id<Etiqueta>>
+modelo Ambiente.nivel: Option<Id<Nivel>>
+modelo Ambiente.nome: String
+modelo Ambiente.ordem: u32
+modelo Ambiente.pe_direito: f64
+modelo AparenciaMaterial.acervo: Option<OrigemAcervo>
+modelo AparenciaMaterial.mapas: Option<MapasMaterial>
+modelo AparenciaMaterial.metalico: Option<f64>
+modelo AparenciaMaterial.padrao: Option<PadraoMaterial>
+modelo AparenciaMaterial.reflexo: Option<f64>
+modelo AparenciaMaterial.rugosidade: Option<f64>
+modelo AparenciaMaterial.tamanho_mm: Option<[f64; 2]>
+modelo AparenciaMaterial.transparencia: Option<f64>
+modelo ApoioDoPonto #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo ApoioDoPonto::Forro.comodo: Id<Comodo>
+modelo ApoioDoPonto::Forro.ponto: PontoPlanta
+modelo ApoioDoPonto::Parede.lado_referencia: bool
+modelo ApoioDoPonto::Parede.parede: Id<Parede>
+modelo ApoioDoPonto::Parede.posicao: f64
+modelo ApoioDoPonto::Piso.comodo: Id<Comodo>
+modelo ApoioDoPonto::Piso.ponto: PontoPlanta
+modelo Arco.angulo_fim: f64
+modelo Arco.angulo_inicio: f64
+modelo Arco.centro: Vetor3D
+modelo Arco.raio: f64
+modelo ArquivoRecebido.nome: String
+modelo ArquivoRecebido.sha256: String
+modelo ArquivoRecebido.tamanho: u64
+modelo Arremate.folga: Medida
+modelo Arremate.material: Option<Id<Material>>
+modelo Arremate.retorno: Option<Medida>
+modelo Arremate.sobra: Option<Medida>
+modelo Atributo.comuns: Propriedades
+modelo Atributo.etiqueta: String
+modelo Atributo.opcoes: i32
+modelo Atributo.texto: Texto
+modelo AvisoAceito.codigo: String
+modelo AvisoAceito.impressao: u64 #[deserialize_with = "u64_de_texto"] #[serialize_with = "u64_em_texto"]
+modelo AvisoAceito.objetos: Vec<RefObjeto>
+modelo BancadaVisual.avanco_frontal_mm: f64
+modelo BancadaVisual.espessura_mm: f64
+modelo BancadaVisual.material: Id<Material>
+modelo Base #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Base::Chao
+modelo Base::Pes.altura: Medida
+modelo Base::Pes.recuo_rodape: Medida
+modelo Base::Rodape.altura: Medida
+modelo Base::Rodape.recuo: Medida
+modelo Base::Suspenso
+modelo Bloco.anonimo: bool
+modelo Bloco.descricao: String
+modelo Bloco.entidades: Vec<Entidade2D>
+modelo Bloco.nome: String
+modelo Bloco.ponto_base: Vetor3D
+modelo Borda #[rename_all = "snake_case"]
+modelo Borda::C1
+modelo Borda::C2
+modelo Borda::L1
+modelo Borda::L2
+modelo BordaHachura #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo BordaHachura::Arco.angulo_fim: f64
+modelo BordaHachura::Arco.angulo_inicio: f64
+modelo BordaHachura::Arco.anti_horario: bool
+modelo BordaHachura::Arco.centro: Ponto2D
+modelo BordaHachura::Arco.raio: f64
+modelo BordaHachura::Elipse.angulo_fim: f64
+modelo BordaHachura::Elipse.angulo_inicio: f64
+modelo BordaHachura::Elipse.anti_horario: bool
+modelo BordaHachura::Elipse.centro: Ponto2D
+modelo BordaHachura::Elipse.eixo_maior: Ponto2D
+modelo BordaHachura::Elipse.razao: f64
+modelo BordaHachura::Linha.fim: Ponto2D
+modelo BordaHachura::Linha.inicio: Ponto2D
+modelo BordaHachura::Spline.controle: Vec<Ponto2D>
+modelo BordaHachura::Spline.grau: i32
+modelo BordaHachura::Spline.nos: Vec<f64>
+modelo BordaHachura::Spline.periodica: bool
+modelo BordaHachura::Spline.pesos: Vec<f64>
+modelo BordaHachura::Spline.racional: bool
+modelo BordasComFita #[rename_all = "snake_case"]
+modelo BordasComFita::Nenhuma
+modelo BordasComFita::SoFrente
+modelo BordasComFita::Todas
+modelo BordasComFita::TodasMenosTraseira
+modelo BordasDePainel #[rename_all = "snake_case"]
+modelo BordasDePainel::CimaEPontas
+modelo BordasDePainel::Nenhuma
+modelo BordasDePainel::SoCima
+modelo BordasDePainel::Todas
+modelo Caixa.altura: Medida
+modelo Caixa.base: Base
+modelo Caixa.largura: Medida
+modelo Caixa.lateral_a_vista: [bool; 2]
+modelo Caixa.material_caixa: Id<Material>
+modelo Caixa.material_fita_caixa: Option<Id<Material>>
+modelo Caixa.material_fita_frente: Option<Id<Material>>
+modelo Caixa.material_frente: Id<Material>
+modelo Caixa.material_fundo: Id<Material>
+modelo Caixa.profundidade: Medida
+modelo Caixa.tampo: Tampo
+modelo Camada.congelada: bool
+modelo Camada.cor: i32
+modelo Camada.cor_rgb: Option<u32>
+modelo Camada.espessura: i32
+modelo Camada.imprime: bool
+modelo Camada.ligada: bool
+modelo Camada.nome: String
+modelo Camada.tipo_linha: String
+modelo Camada.travada: bool
+modelo Camera.alvo: [f64; 3]
+modelo Camera.cima: [f64; 3]
+modelo Camera.posicao: [f64; 3]
+modelo Camera.projecao: Projecao
+modelo CaminhoDaEscada #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo CaminhoDaEscada::EmL.canto: PontoPlanta
+modelo CaminhoDaEscada::EmL.fim: PontoPlanta
+modelo CaminhoDaEscada::EmL.inicio: PontoPlanta
+modelo CaminhoDaEscada::EmL.patamar: f64
+modelo CaminhoDaEscada::EmU.canto1: PontoPlanta
+modelo CaminhoDaEscada::EmU.canto2: PontoPlanta
+modelo CaminhoDaEscada::EmU.fim: PontoPlanta
+modelo CaminhoDaEscada::EmU.inicio: PontoPlanta
+modelo CaminhoDaEscada::EmU.patamar: f64
+modelo CaminhoDaEscada::Reta.fim: PontoPlanta
+modelo CaminhoDaEscada::Reta.inicio: PontoPlanta
+modelo CaminhoDoCano.trechos: Vec<TrechoDoCano>
+modelo Campo #[rename_all = "snake_case"]
+modelo Campo::Comprimento
+modelo Campo::Largura
+modelo Canto.passa: Passa
+modelo Canto.regua: Medida
+modelo Canto.tipo: TipoDeCanto
+modelo Canto.virada: Lado
+modelo Carimbo.campos: BTreeMap<String, String>
+modelo Carimbo.data: Option<String>
+modelo Carimbo.modelo: ModeloDoCarimbo
+modelo Carimbo.revisao: String
+modelo Celula.antes: Option<ValorLivre> #[deserialize_with = "presente"]
+modelo Celula.chave: String
+modelo Celula.depois: Option<ValorLivre> #[deserialize_with = "presente"]
+modelo Celula.secao: String
+modelo Cena.ambiente: Option<Id<Ambiente>>
+modelo Cena.camera: Camera
+modelo Cena.etiquetas_visiveis: Vec<Id<Etiqueta>>
+modelo Cena.nome: String
+modelo CeuDoProjeto.acervo: Option<String>
+modelo CeuDoProjeto.rotacao_graus: f64
+modelo Chamada.altura_anotacao: f64
+modelo Chamada.anotacao: Option<Id<Entidade2D>>
+modelo Chamada.caminho: i32
+modelo Chamada.com_gancho: bool
+modelo Chamada.cor_da_chamada: i32
+modelo Chamada.deslocamento_da_anotacao: Vetor3D
+modelo Chamada.deslocamento_do_bloco: Vetor3D
+modelo Chamada.direcao_gancho: i32
+modelo Chamada.direcao_horizontal: Vetor3D
+modelo Chamada.estilo: String
+modelo Chamada.largura_anotacao: f64
+modelo Chamada.seta: bool
+modelo Chamada.tipo_anotacao: i32
+modelo Chamada.vertices: Vec<Vetor3D>
+modelo Chapa.comprimento: Medida
+modelo Chapa.espessura: Medida
+modelo Chapa.etiquetas: Vec<Id<Etiqueta>>
+modelo Chapa.fitas: Fitas
+modelo Chapa.largura: Medida
+modelo Chapa.material: Id<Material>
+modelo Chapa.movel: Id<Movel>
+modelo Chapa.nome: Option<String>
+modelo Chapa.numero: u32
+modelo Chapa.origem: Origem
+modelo Chapa.papel: Papel
+modelo Chapa.posicao: Transformacao
+modelo Chapa.usinagens: Vec<Usinagem>
+modelo Chapa.veio: Veio
+modelo ChapasDaFerragem.primeira: Chave
+modelo ChapasDaFerragem.segunda: Option<Chave>
+modelo Chave.indice: u16
+modelo Chave.no: u32
+modelo Chave.papel: Papel
+modelo Chave.trecho: u8
+modelo ChaveDoLaudo.hash_recurso: String
+modelo ChaveDoLaudo.mm_por_unidade: f64
+modelo ChaveDoLaudo.versao_regras: u32
+modelo ChaveFerragem.chapas: ChapasDaFerragem
+modelo ChaveFerragem.indice: u16
+modelo ChaveFerragem.tipo: TipoFerragem
+modelo Circulo.centro: Vetor3D
+modelo Circulo.raio: f64
+modelo Cobertura.acabamento: String
+modelo Cobertura.aguas: Vec<Agua>
+modelo Cobertura.beiral: f64
+modelo Cobertura.contorno: Vec<PontoPlanta>
+modelo Cobertura.etiquetas: Vec<Id<Etiqueta>>
+modelo Cobertura.fase: Fase
+modelo Cobertura.material: Option<Id<Material>>
+modelo Cobertura.nivel: Id<Nivel>
+modelo Cobertura.platibanda: Option<f64>
+modelo Comodo.ambiente: Option<Id<Ambiente>>
+modelo Comodo.contorno: Vec<PontoPlanta>
+modelo Comodo.etiquetas: Vec<Id<Etiqueta>>
+modelo Comodo.medidas_travadas: Vec<MedidaTravada>
+modelo Comodo.nivel: Id<Nivel>
+modelo Comodo.nome: String
+modelo Comodo.pe_direito: Option<f64>
+modelo Conferencia.data: String
+modelo Conferencia.por: String
+modelo ConstrucaoDoGaveteiro.altura_minima: Option<Medida>
+modelo ConstrucaoDoGaveteiro.folga_entre_frentes: Option<Medida>
+modelo ConstrucaoDoGaveteiro.folga_vao: Option<Medida>
+modelo ConstrucaoDoGaveteiro.material_caixa: Option<Id<Material>>
+modelo ConstrucaoDoGaveteiro.material_fundo: Option<Id<Material>>
+modelo ConstrucaoDoGaveteiro.recuo_baixo: Option<Medida>
+modelo ConstrucaoDoGaveteiro.recuo_cima: Option<Medida>
+modelo ConstrucaoDoGaveteiro.recuo_frontal: Option<Medida>
+modelo ConstrucaoGaveta.altura_minima: Medida
+modelo ConstrucaoGaveta.folga_vao: Medida
+modelo ConstrucaoGaveta.fundo: FixacaoFundoGaveta
+modelo ConstrucaoGaveta.recuo_baixo: Medida
+modelo ConstrucaoGaveta.recuo_cima: Medida
+modelo Conteudo #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Conteudo::Dividido.partes: Vec<Parte>
+modelo Conteudo::Dividido.sentido: Sentido
+modelo Conteudo::Livre.0: Vec<Item>
+modelo ConteudoDaMarcenaria #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo ConteudoDaMarcenaria::Corte.posicao: Option<Medida>
+modelo ConteudoDaMarcenaria::Corte.trecho: u8
+modelo ConteudoDaMarcenaria::Externa
+modelo ConteudoDaMarcenaria::FichaDePeca.chapa: Id<Chapa>
+modelo ConteudoDaMarcenaria::Interna.trecho: u8
+modelo ConteudoDaMarcenaria::QuadroDeFerragens.pagina: u16
+modelo ConteudoDaMarcenaria::QuadroDePecas.pagina: u16
+modelo ConteudoDaPlanta #[rename_all = "snake_case"]
+modelo ConteudoDaPlanta::DadosETv #[rename = "dados_e_tv"]
+modelo ConteudoDaPlanta::DemolirEConstruir
+modelo ConteudoDaPlanta::Forca
+modelo ConteudoDaPlanta::Hidraulica
+modelo ConteudoDaPlanta::Luz
+modelo ConteudoDaPlanta::Pontos
+modelo ConteudoDaPlanta::SemMoveis
+modelo ContornoHachura.bordas: Vec<BordaHachura>
+modelo ContornoHachura.fechado: bool
+modelo ContornoHachura.flags: i32
+modelo ContornoHachura.vertices: Vec<VerticePoli>
+modelo Cota.ajustes: Vec<VariavelCota>
+modelo Cota.anexo: i32
+modelo Cota.comprimento_guia: f64
+modelo Cota.desatualizada: bool
+modelo Cota.estilo: String
+modelo Cota.ligacao_espaco: i32
+modelo Cota.ligacao_rotacao: i32
+modelo Cota.ligacoes: [LigacaoCota; 4]
+modelo Cota.medida: f64
+modelo Cota.nome_bloco: String
+modelo Cota.ordenada_em_x: bool
+modelo Cota.ponto13: Vetor3D
+modelo Cota.ponto14: Vetor3D
+modelo Cota.ponto15: Vetor3D
+modelo Cota.ponto16: Vetor3D
+modelo Cota.ponto_definicao: Vetor3D
+modelo Cota.ponto_texto: Vetor3D
+modelo Cota.rotacao: f64
+modelo Cota.rotacao_texto: f64
+modelo Cota.texto: String
+modelo Cota.texto_movido: bool
+modelo Cota.tipo: TipoCota
+modelo CreditoDoObjeto.alterado: String
+modelo CreditoDoObjeto.autor: String
+modelo CreditoDoObjeto.aviso: Option<String>
+modelo CreditoDoObjeto.fonte: String
+modelo CreditoDoObjeto.licenca: String
+modelo CreditoDoObjeto.titulo: String
+modelo CreditoDoObjeto.url: String
+modelo Dados.aberturas: Tabela<Abertura>
+modelo Dados.ambientes: Tabela<Ambiente>
+modelo Dados.avisos_aceitos: Tabela<AvisoAceito>
+modelo Dados.cenas: Tabela<Cena>
+modelo Dados.chapas: Tabela<Chapa>
+modelo Dados.coberturas: Tabela<Cobertura>
+modelo Dados.comodos: Tabela<Comodo>
+modelo Dados.desenhos: Tabela<Desenho2D>
+modelo Dados.eletrodutos: Tabela<Eletroduto>
+modelo Dados.escadas: Tabela<Escada>
+modelo Dados.etiquetas: Tabela<Etiqueta>
+modelo Dados.ferragens: Tabela<FerragemAplicada>
+modelo Dados.forros: Tabela<Forro>
+modelo Dados.itens_ferragem: Tabela<ItemFerragem>
+modelo Dados.lajes: Tabela<Laje>
+modelo Dados.malhas: Tabela<ObjetoMalha>
+modelo Dados.materiais: Tabela<Material>
+modelo Dados.meta: Meta
+modelo Dados.modelos_livres: Tabela<ObjetoLivre>
+modelo Dados.moveis: Tabela<Movel>
+modelo Dados.niveis: Tabela<Nivel>
+modelo Dados.paredes: Tabela<Parede>
+modelo Dados.pilares: Tabela<Pilar>
+modelo Dados.pisos: Tabela<Piso>
+modelo Dados.pontos: Tabela<Ponto>
+modelo Dados.pranchas: Tabela<Prancha>
+modelo Dados.recursos: Tabela<Recurso>
+modelo Dados.vigas: Tabela<Viga>
+modelo Dados.vistas: Tabela<DefinicaoDeVista>
+modelo DefinicaoAtributo.etiqueta: String
+modelo DefinicaoAtributo.opcoes: i32
+modelo DefinicaoAtributo.pergunta: String
+modelo DefinicaoAtributo.texto: Texto
+modelo DefinicaoDeVista.escala: EscalaDaVista
+modelo DefinicaoDeVista.nome: String
+modelo DefinicaoDeVista.tipo: TipoDaVista
+modelo DeltaBloco.anonimo: Option<Troca<bool>>
+modelo DeltaBloco.descricao: Option<Troca<String>>
+modelo DeltaBloco.entidades: DiferencaLista<Entidade2D>
+modelo DeltaBloco.ponto_base: Option<Troca<Vetor3D>>
+modelo DeltaFolha.entidades: DiferencaLista<Entidade2D>
+modelo DeltaFolha.grupos: Option<Troca<Vec<GrupoDxf>>>
+modelo DeltaFolha.ordem: Option<Troca<i32>>
+modelo Desenho2D.documento: Documento2D
+modelo Desenho2D.dono: DonoDesenho
+modelo Desenho2D.nome: String
+modelo Desenho2D.origem: OrigemDesenho
+modelo DetalheDaEsquadria.acabamento: String
+modelo DetalheDaEsquadria.codigo: Option<String>
+modelo DetalheDaEsquadria.folha: TipoDeFolha
+modelo DetalheDaEsquadria.folhas: u8
+modelo DetalheDaEsquadria.material: Option<Id<Material>>
+modelo DicasChapa.comprimento: f64
+modelo DicasChapa.eixo_espessura: Eixo
+modelo DicasChapa.espessura: f64
+modelo DicasChapa.largura: f64
+modelo DicasChapa.material: Option<String>
+modelo DiferencaDocumento.blocos: DiferencaLista<Bloco>
+modelo DiferencaDocumento.camada_atual: Option<Troca<Option<String>>>
+modelo DiferencaDocumento.camadas: DiferencaLista<Camada>
+modelo DiferencaDocumento.escala_tipos_linha: Option<Troca<f64>>
+modelo DiferencaDocumento.estilos_cota: DiferencaLista<EstiloCota>
+modelo DiferencaDocumento.estilos_texto: DiferencaLista<EstiloTexto>
+modelo DiferencaDocumento.folha_ativa: Option<Troca<Option<usize>>>
+modelo DiferencaDocumento.folhas: DiferencaLista<Folha>
+modelo DiferencaDocumento.legado_texto: Option<Troca<Option<String>>>
+modelo DiferencaDocumento.modelo: DiferencaLista<Entidade2D>
+modelo DiferencaDocumento.tem_associacao: Option<Troca<bool>>
+modelo DiferencaDocumento.tipos_linha: DiferencaLista<TipoLinha>
+modelo DiferencaDocumento.unidade: Option<Troca<i32>>
+modelo DiferencaDocumento.versao_lida: Option<Troca<String>>
+modelo DiferencaLista.alterados: Vec<Alterado<T::Delta>>
+modelo DiferencaLista.antes: usize
+modelo DiferencaLista.depois: usize
+modelo DiferencaLista.inseridos: Vec<Inserido<T>>
+modelo DiferencaLista.removidos: Vec<Removido<T>>
+modelo Dimensoes.comprimento: Medida
+modelo Dimensoes.espessura: Medida
+modelo Dimensoes.largura: Medida
+modelo DirecaoCardeal #[rename_all = "snake_case"]
+modelo DirecaoCardeal::Leste
+modelo DirecaoCardeal::Norte
+modelo DirecaoCardeal::Oeste
+modelo DirecaoCardeal::Sul
+modelo Documento2D.blocos: Vec<Bloco>
+modelo Documento2D.camada_atual: Option<String> #[deserialize_with = "camada_atual_sem_zero"]
+modelo Documento2D.camadas: Vec<Camada>
+modelo Documento2D.escala_tipos_linha: f64
+modelo Documento2D.estilos_cota: Vec<EstiloCota>
+modelo Documento2D.estilos_texto: Vec<EstiloTexto>
+modelo Documento2D.folha_ativa: Option<usize>
+modelo Documento2D.folhas: Vec<Folha>
+modelo Documento2D.legado_texto: Option<String>
+modelo Documento2D.modelo: Vec<Entidade2D>
+modelo Documento2D.tem_associacao: bool
+modelo Documento2D.tipos_linha: Vec<TipoLinha>
+modelo Documento2D.unidade: i32
+modelo Documento2D.versao_lida: String
+modelo DonoDesenho #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo DonoDesenho::Ambiente.ambiente: Id<Ambiente>
+modelo DonoDesenho::Prancha.prancha: Id<Prancha>
+modelo DonoDesenho::Projeto
+modelo DonoDesenho::Vista.vista: Id<DefinicaoDeVista>
+modelo Eixo #[rename_all = "snake_case"]
+modelo Eixo::X
+modelo Eixo::Y
+modelo Eixo::Z
+modelo Eletroduto.a: Id<Ponto>
+modelo Eletroduto.b: Id<Ponto>
+modelo Eletroduto.estado: EstadoDoEletroduto
+modelo Eletroduto.flecha: f64
+modelo Eletroduto.percurso: PercursoDoEletroduto
+modelo Entidade2D.comuns: Propriedades
+modelo Entidade2D.forma: Forma2D #[flatten]
+modelo Entidade2D.id: Id<Entidade2D>
+modelo Entrada.antes: Option<T>
+modelo Entrada.depois: Option<T>
+modelo Entrada.id: Id<T>
+modelo Escada.caminho: CaminhoDaEscada
+modelo Escada.degraus: u32
+modelo Escada.etiquetas: Vec<Id<Etiqueta>>
+modelo Escada.fase: Fase
+modelo Escada.largura: f64
+modelo Escada.nivel_chegada: Id<Nivel>
+modelo Escada.nivel_saida: Id<Nivel>
+modelo Escada.tipo: TipoDeEscada
+modelo EscalaDaVista.0: u32
+modelo EscopoDaVista #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo EscopoDaVista::Ambiente.ambiente: Id<Ambiente>
+modelo EscopoDaVista::Nivel.nivel: Option<Id<Nivel>>
+modelo EscopoDaVista::Predio
+modelo EstadoDoEletroduto #[rename_all = "snake_case"]
+modelo EstadoDoEletroduto::Manual
+modelo EstadoDoEletroduto::Recusado
+modelo EstadoDoEletroduto::Sugerido
+modelo EstiloCota.estilo_texto: String
+modelo EstiloCota.nome: String
+modelo EstiloCota.variaveis: Vec<VariavelCota>
+modelo EstiloTexto.altura: f64
+modelo EstiloTexto.fator_largura: f64
+modelo EstiloTexto.fonte: String
+modelo EstiloTexto.fonte_grande: String
+modelo EstiloTexto.geracao: i32
+modelo EstiloTexto.inclinacao: f64
+modelo EstiloTexto.nome: String
+modelo EstiloTexto.ultima_altura: f64
+modelo Etiqueta.cor: [u8; 3]
+modelo Etiqueta.nome: String
+modelo Etiqueta.visivel: bool
+modelo Face #[rename_all = "snake_case"]
+modelo Face::C1
+modelo Face::C2
+modelo Face::L1
+modelo Face::L2
+modelo Face::Principal
+modelo Face::Verso
+modelo FaceParede #[rename_all = "snake_case"]
+modelo FaceParede::Direita
+modelo FaceParede::Esquerda
+modelo FaixaQuantidade.ate: Option<Medida>
+modelo FaixaQuantidade.quantidade: u8
+modelo Fase #[rename_all = "snake_case"]
+modelo Fase::Construir
+modelo Fase::Demolir
+modelo Fase::Existente
+modelo FerragemAplicada.afastamento: Option<Medida>
+modelo FerragemAplicada.chapas: Vec<Id<Chapa>>
+modelo FerragemAplicada.comprimento_nominal: Option<Medida>
+modelo FerragemAplicada.etiquetas: Vec<Id<Etiqueta>>
+modelo FerragemAplicada.item: Id<ItemFerragem>
+modelo FerragemAplicada.movel: Id<Movel>
+modelo FerragemAplicada.origem: Origem<ChaveFerragem>
+modelo FerragemAplicada.posicao: Medida
+modelo Fitas.c1: Option<Id<Material>>
+modelo Fitas.c2: Option<Id<Material>>
+modelo Fitas.l1: Option<Id<Material>>
+modelo Fitas.l2: Option<Id<Material>>
+modelo FixacaoDeCanto #[rename_all = "snake_case"]
+modelo FixacaoDeCanto::BaseETampo
+modelo FixacaoDeCanto::LateralDaAbertura
+modelo FixacaoFundoGaveta #[rename_all = "snake_case"]
+modelo FixacaoFundoGaveta::PregadoPorBaixo
+modelo FixacaoTrilho #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo FixacaoTrilho::Canal.largura: Medida
+modelo FixacaoTrilho::Canal.profundidade: Medida
+modelo FixacaoTrilho::Parafusos.diametro: Medida
+modelo FixacaoTrilho::Parafusos.distancia_pontas: Medida
+modelo FixacaoTrilho::Parafusos.espacamento_maximo: Medida
+modelo FixacaoTrilho::Parafusos.profundidade: Medida
+modelo Folgas.borda_externa: Medida
+modelo Folgas.entre_gavetas: Medida
+modelo Folgas.entre_portas: Medida
+modelo FolgasPrateleira.fundo: Medida
+modelo FolgasPrateleira.lateral: Medida
+modelo Folha.entidades: Vec<Entidade2D>
+modelo Folha.grupos: Vec<GrupoDxf>
+modelo Folha.nome: String
+modelo Folha.ordem: i32
+modelo FolhasDeCorrer.larguras: Vec<Tamanho>
+modelo FolhasDeCorrer.montagem: MontagemCorrer
+modelo FolhasDeCorrer.roldanas: Option<Id<ItemFerragem>>
+modelo FolhasDeCorrer.trilho: Option<Id<ItemFerragem>>
+modelo Forma2D #[rename_all = "snake_case"] #[tag = "forma"]
+modelo Forma2D::Arco.0: Arco
+modelo Forma2D::Chamada.0: Chamada
+modelo Forma2D::Circulo.0: Circulo
+modelo Forma2D::Cota.0: Cota
+modelo Forma2D::DefinicaoAtributo.0: DefinicaoAtributo
+modelo Forma2D::Guardada.grupos: Vec<GrupoDxf>
+modelo Forma2D::Guardada.tipo: String
+modelo Forma2D::Hachura.0: Hachura
+modelo Forma2D::Insercao.0: Insercao
+modelo Forma2D::Janela.0: Janela
+modelo Forma2D::Linha.0: Linha
+modelo Forma2D::Polilinha.0: Polilinha
+modelo Forma2D::Ponto.0: PontoCad
+modelo Forma2D::Solido.0: Solido
+modelo Forma2D::Texto.0: Texto
+modelo Forma2D::TextoMultilinha.0: TextoMultilinha
+modelo FormaDaCuba #[rename_all = "snake_case"]
+modelo FormaDaCuba::ApoioRedonda
+modelo FormaDaCuba::ApoioRetangular
+modelo FormaDaCuba::Embutir
+modelo FormaFerragem.afastamento: Option<Medida>
+modelo FormaFerragem.altura: Option<Medida>
+modelo FormaFerragem.comprimento: Option<Medida>
+modelo FormaFerragem.comprimento_braco: Option<Medida>
+modelo FormaFerragem.diametro: Option<Medida>
+modelo FormaFerragem.espessura: Option<Medida>
+modelo FormaFerragem.largura: Option<Medida>
+modelo FormaFerragem.perfil: Option<PerfilPuxador>
+modelo FormaFerragem.secao: Option<Medida>
+modelo FormatoDaPrancha #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo FormatoDaPrancha::Normalizado.orientacao: Orientacao
+modelo FormatoDaPrancha::Normalizado.serie: SerieDePapel
+modelo FormatoDaPrancha::Personalizado.altura: f64
+modelo FormatoDaPrancha::Personalizado.largura: f64
+modelo Forro.acabamento: String
+modelo Forro.altura: f64
+modelo Forro.comodo: Id<Comodo>
+modelo Forro.contorno: Option<Vec<PontoPlanta>>
+modelo Forro.espessura: f64
+modelo Forro.etiquetas: Vec<Id<Etiqueta>>
+modelo Forro.fase: Fase
+modelo Forro.material: Option<Id<Material>>
+modelo Frente.cobre: Vec<u32>
+modelo Frente.correr: Option<FolhasDeCorrer>
+modelo Frente.dobradica: Option<Id<ItemFerragem>>
+modelo Frente.ligacao: Option<Id<ItemFerragem>>
+modelo Frente.no: u32
+modelo Frente.pistao: Option<Id<ItemFerragem>>
+modelo Frente.puxador: Option<Id<ItemFerragem>>
+modelo Frente.sobreposicao: Sobreposicao
+modelo Frente.tipo: TipoFrente
+modelo Fundo #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Fundo::Rasgo.folga_largura: Medida
+modelo Fundo::Rasgo.folga_profundidade: Medida
+modelo Fundo::Rasgo.profundidade: Medida
+modelo Fundo::Rasgo.recuo: Medida
+modelo Fundo::SemFundo
+modelo Fundo::Sobreposto
+modelo GeometriaLivre.formato: u32
+modelo GeometriaLivre.secoes: BTreeMap<String, Secao>
+modelo GrupoDxf.codigo: i32
+modelo GrupoDxf.valor: String
+modelo Hachura.angulo: f64
+modelo Hachura.associativa: bool
+modelo Hachura.contornos: Vec<ContornoHachura>
+modelo Hachura.dupla: bool
+modelo Hachura.elevacao: f64
+modelo Hachura.escala: f64
+modelo Hachura.estilo: i32
+modelo Hachura.linhas: Vec<LinhaPadrao>
+modelo Hachura.nome_padrao: String
+modelo Hachura.sementes: Vec<Ponto2D>
+modelo Hachura.solida: bool
+modelo Hachura.tipo_padrao: i32
+modelo Id.tipo: PhantomData<fn() -> T>
+modelo Id.uuid: Uuid
+modelo IdQualquer.id: Uuid
+modelo IdQualquer.tabela: NomeTabela
+modelo ImpressaoDaParte.caixa: Option<[i64; 6]>
+modelo ImpressaoDaParte.parte: ParteDaMalha
+modelo ImpressaoDaParte.triangulos: u32
+modelo Insercao.atributos: Vec<Atributo>
+modelo Insercao.escala: Vetor3D
+modelo Insercao.nome_bloco: String
+modelo Insercao.posicao: Vetor3D
+modelo Insercao.rotacao: f64
+modelo Inserido.em: usize
+modelo Inserido.valor: T
+modelo Item #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Item::Cabideiro.distancia_topo: Option<Medida>
+modelo Item::Cabideiro.no: u32
+modelo Item::Cabideiro.suporte: Option<Id<ItemFerragem>>
+modelo Item::Cabideiro.tubo: Id<ItemFerragem>
+modelo Item::FerragemDeCanto.item: Id<ItemFerragem>
+modelo Item::FerragemDeCanto.no: u32
+modelo Item::Gaveteiro.construcao: ConstrucaoDoGaveteiro
+modelo Item::Gaveteiro.corredica: Id<ItemFerragem>
+modelo Item::Gaveteiro.frentes: Vec<Tamanho>
+modelo Item::Gaveteiro.no: u32
+modelo Item::Gaveteiro.puxador: Option<Id<ItemFerragem>>
+modelo Item::PrateleiraFixa.altura: Tamanho
+modelo Item::PrateleiraFixa.no: u32
+modelo Item::PrateleirasRegulaveis.no: u32
+modelo Item::PrateleirasRegulaveis.quantidade: u8
+modelo Item::PrateleirasRegulaveis.recuo: Medida
+modelo ItemFerragem.codigo: String
+modelo ItemFerragem.codigos_externos: BTreeMap<String, String>
+modelo ItemFerragem.conferido_em: Option<Conferencia>
+modelo ItemFerragem.forma: FormaFerragem
+modelo ItemFerragem.nome: String
+modelo ItemFerragem.pecas_por_unidade: u32
+modelo ItemFerragem.regra: RegraFuracao
+modelo ItemFerragem.revisao: u32
+modelo ItemFerragem.tipo: String
+modelo ItemFerragem.unidade: String
+modelo ItensPadrao.cavilha: Option<Id<ItemFerragem>>
+modelo ItensPadrao.minifix: Option<Id<ItemFerragem>>
+modelo ItensPadrao.parafuso: Option<Id<ItemFerragem>>
+modelo ItensPadrao.suporte_cabideiro: Option<Id<ItemFerragem>>
+modelo ItensPadrao.suporte_prateleira: Option<Id<ItemFerragem>>
+modelo ItensPadrao.tubo_cabideiro: Option<Id<ItemFerragem>>
+modelo Janela.altura: f64
+modelo Janela.altura_vista: f64
+modelo Janela.alvo: Vetor3D
+modelo Janela.camadas_congeladas: Vec<String>
+modelo Janela.centro: Vetor3D
+modelo Janela.centro_vista: Vetor3D
+modelo Janela.contorno: Option<Id<Entidade2D>>
+modelo Janela.direcao: Vetor3D
+modelo Janela.estado: i32
+modelo Janela.giro: f64
+modelo Janela.grupos: Vec<GrupoDxf>
+modelo Janela.largura: f64
+modelo Janela.numero: i32
+modelo Janela.travada: bool
+modelo Janela.vista: Option<Id<DefinicaoDeVista>>
+modelo JuncaoCaixa #[rename_all = "snake_case"]
+modelo JuncaoCaixa::Cavilha
+modelo JuncaoCaixa::MinifixCavilha
+modelo JuncaoCaixa::Parafuso
+modelo Lado #[rename_all = "snake_case"]
+modelo Lado::Direita
+modelo Lado::Esquerda
+modelo LadoDeReferencia #[rename_all = "snake_case"]
+modelo LadoDeReferencia::Abertura
+modelo LadoDeReferencia::Canto
+modelo LadoDoArremate #[rename_all = "snake_case"]
+modelo LadoDoArremate::Direito
+modelo LadoDoArremate::Esquerdo
+modelo LadoDoArremate::Superior
+modelo LadoDoOlhar #[rename_all = "snake_case"]
+modelo LadoDoOlhar::ParaDireita
+modelo LadoDoOlhar::ParaEsquerda
+modelo LadoDoTamponamento #[rename_all = "snake_case"]
+modelo LadoDoTamponamento::Direito
+modelo LadoDoTamponamento::Esquerdo
+modelo LadoDoTamponamento::Inferior
+modelo LadoDoTamponamento::Superior
+modelo LadoPorta #[rename_all = "snake_case"]
+modelo LadoPorta::Direita
+modelo LadoPorta::Esquerda
+modelo LadoReferencia #[rename_all = "snake_case"]
+modelo LadoReferencia::Centro
+modelo LadoReferencia::Direito
+modelo LadoReferencia::Esquerdo
+modelo Laje.aberturas: Vec<Vec<PontoPlanta>>
+modelo Laje.ambiente: Option<Id<Ambiente>>
+modelo Laje.contorno: Vec<PontoPlanta>
+modelo Laje.elevacao_topo: f64
+modelo Laje.espessura: f64
+modelo Laje.etiquetas: Vec<Id<Etiqueta>>
+modelo Laje.fase: Fase
+modelo Laje.material: Option<Id<Material>>
+modelo Laje.nivel: Id<Nivel>
+modelo Laje.nome: String
+modelo LigacaoCota.entidade: Option<Id<Entidade2D>>
+modelo LigacaoCota.marcador: i32
+modelo LigacaoCota.objeto: Option<LigacaoObjeto>
+modelo LigacaoCota.osnap: i32
+modelo LigacaoCota.parametro: f64
+modelo LigacaoCota.ponto: Vetor3D
+modelo LigacaoCota.subentidade: i32
+modelo LigacaoCota.ultimo: i32
+modelo LigacaoObjeto.objeto: crate::objeto::IdQualquer
+modelo LigacaoObjeto.referencia: ReferenciaObjeto
+modelo LigacaoObjeto.vista: u8
+modelo Limites.distancia_minima_furo_borda: Medida
+modelo Limites.espessura_maxima_chapa: Medida
+modelo Limites.espessura_minima_chapa: Medida
+modelo Limites.largura_maxima_porta: Medida
+modelo Limites.medida_minima_peca: Option<Medida>
+modelo Limites.sobra_minima_furo_borda: Medida
+modelo Limites.vao_maximo_prateleira: Vec<VaoMaximoPrateleira>
+modelo Linha.fim: Vetor3D
+modelo Linha.inicio: Vetor3D
+modelo LinhaPadrao.angulo: f64
+modelo LinhaPadrao.base: Ponto2D
+modelo LinhaPadrao.deslocamento: Ponto2D
+modelo LinhaPadrao.tracos: Vec<f64>
+modelo MapasMaterial.relevo: Option<Id<Recurso>>
+modelo MapasMaterial.rugosidade: Option<Id<Recurso>>
+modelo MargensDaPrancha.direita: f64
+modelo MargensDaPrancha.esquerda: f64
+modelo MargensDaPrancha.inferior: f64
+modelo MargensDaPrancha.superior: f64
+modelo Material.aparencia: Option<AparenciaMaterial>
+modelo Material.codigo: String
+modelo Material.codigos_externos: BTreeMap<String, String>
+modelo Material.cor: Option<[u8; 3]>
+modelo Material.nome: String
+modelo Material.revisao: u32
+modelo Material.textura: Option<Id<Recurso>>
+modelo Material.tipo: TipoMaterial
+modelo Medida.0: i32
+modelo MedidaTravada.ate: PontoPlanta
+modelo MedidaTravada.de: PontoPlanta
+modelo Meta.ceu_realista: Option<CeuDoProjeto>
+modelo Meta.cliente: Option<String>
+modelo Meta.codigos_externos: BTreeMap<String, String>
+modelo Meta.dados_e_tv_em_folha_propria: bool
+modelo Meta.endereco: Option<String>
+modelo Meta.nome: String
+modelo Meta.proximo_codigo_ambiente: u32
+modelo Meta.proximo_numero_movel: u32
+modelo Meta.responsavel: Option<String>
+modelo Meta.versao_formato: u32
+modelo ModeloDoCarimbo #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo ModeloDoCarimbo::AxiordosPadrao
+modelo ModeloDoCarimbo::Bloco.nome: String
+modelo Montagem #[rename_all = "snake_case"]
+modelo Montagem::LateraisInteiras
+modelo MontagemCorrer #[rename_all = "snake_case"]
+modelo MontagemCorrer::Externa
+modelo MontagemCorrer::Interna
+modelo MontagemDaTorneira #[rename_all = "snake_case"]
+modelo MontagemDaTorneira::BancadaAlta
+modelo MontagemDaTorneira::BancadaBaixa
+modelo MontagemDaTorneira::Parede
+modelo Movel.ajustes: Vec<Ajuste>
+modelo Movel.ambiente: Id<Ambiente>
+modelo Movel.bancada: Option<BancadaVisual>
+modelo Movel.encostado_em: Option<Id<Parede>>
+modelo Movel.etiquetas: Vec<Id<Etiqueta>>
+modelo Movel.nome: String
+modelo Movel.numero: u32
+modelo Movel.posicao: Transformacao
+modelo Movel.proximo_numero_peca: u32
+modelo Movel.receita: Option<Receita>
+modelo Mudanca #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Mudanca::Deslocar.dx: Medida
+modelo Mudanca::Deslocar.dy: Medida
+modelo Mudanca::Deslocar.dz: Medida
+modelo Mudanca::Fita.borda: Borda
+modelo Mudanca::Fita.fita: Option<Id<Material>>
+modelo Mudanca::Material.0: Id<Material>
+modelo Mudanca::Medida.campo: Campo
+modelo Mudanca::Medida.valor: Valor
+modelo Mudanca::Nota.0: String
+modelo Mudanca::Reposicionar.0: Medida
+modelo Mudanca::Suprimir
+modelo Mudanca::TrocarItem.0: Id<ItemFerragem>
+modelo Mudanca::UsinagemExtra.0: Usinagem
+modelo Mudanca::Veio.0: Veio
+modelo Nivel.elevacao: f64
+modelo Nivel.etiquetas: Vec<Id<Etiqueta>>
+modelo Nivel.nome: String
+modelo Nivel.ordem: u32
+modelo Nivel.pe_direito: f64
+modelo ObjetoLivre.ambiente: Id<Ambiente>
+modelo ObjetoLivre.etiquetas: Vec<Id<Etiqueta>>
+modelo ObjetoLivre.geometria: GeometriaLivre
+modelo ObjetoLivre.nome: String
+modelo ObjetoLivre.posicao: Transformacao
+modelo ObjetoMalha.ambiente: Id<Ambiente>
+modelo ObjetoMalha.arquivo_original: Option<ArquivoRecebido>
+modelo ObjetoMalha.credito: Option<CreditoDoObjeto> #[deserialize_with = "ler_credito"]
+modelo ObjetoMalha.dicas: Option<DicasChapa>
+modelo ObjetoMalha.etiquetas: Vec<Id<Etiqueta>>
+modelo ObjetoMalha.impressoes_das_partes: Vec<ImpressaoDaParte>
+modelo ObjetoMalha.impressoes_das_partes_em_quarentena: Vec<ImpressaoDaParte>
+modelo ObjetoMalha.laudo: Option<ChaveDoLaudo>
+modelo ObjetoMalha.liberado_pela_pessoa: bool
+modelo ObjetoMalha.mm_por_unidade: Option<f64>
+modelo ObjetoMalha.nome: String
+modelo ObjetoMalha.parametrico: Option<ObjetoParametrico> #[deserialize_with = "ler_parametrico"]
+modelo ObjetoMalha.partes_em_quarentena: Vec<ParteDaMalha>
+modelo ObjetoMalha.partes_ocultas: Vec<ParteDaMalha>
+modelo ObjetoMalha.posicao: Transformacao
+modelo ObjetoMalha.quarentena: Option<Quarentena>
+modelo ObjetoMalha.recurso: Id<Recurso>
+modelo ObjetoMalha.recurso_original: Option<Id<Recurso>>
+modelo ObjetoParametrico.acabamento: AcabamentoDoObjeto
+modelo ObjetoParametrico.folga_mm: [f64; 3]
+modelo ObjetoParametrico.medida_mm: [f64; 3]
+modelo ObjetoParametrico.tipo: TipoParametrico
+modelo Orientacao #[rename_all = "snake_case"]
+modelo Orientacao::Paisagem
+modelo Orientacao::Retrato
+modelo Origem #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Origem::Gerada.chave: K
+modelo Origem::Manual
+modelo OrigemAcervo.id: String
+modelo OrigemAcervo.licenca: String
+modelo OrigemAcervo.revisao: u32
+modelo OrigemDesenho #[rename_all = "snake_case"]
+modelo OrigemDesenho::Livre
+modelo OrigemDesenho::VistaDeCorte
+modelo OrigemUsinagem #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo OrigemUsinagem::Ferragem.0: Id<FerragemAplicada>
+modelo OrigemUsinagem::Manual
+modelo OrigemUsinagem::Receita
+modelo PadraoConstrutivo.base: Base
+modelo PadraoConstrutivo.correr: PadraoCorrer
+modelo PadraoConstrutivo.fita: RegraFita
+modelo PadraoConstrutivo.folga_de_encaixe: Medida
+modelo PadraoConstrutivo.folgas: Folgas
+modelo PadraoConstrutivo.fundo: Fundo
+modelo PadraoConstrutivo.gaveta: ConstrucaoGaveta
+modelo PadraoConstrutivo.itens: ItensPadrao
+modelo PadraoConstrutivo.juncao: JuncaoCaixa
+modelo PadraoConstrutivo.largura_travessa: Medida
+modelo PadraoConstrutivo.limites: Limites
+modelo PadraoConstrutivo.montagem: Montagem
+modelo PadraoConstrutivo.prateleira: FolgasPrateleira
+modelo PadraoConstrutivo.puxador: PosicaoPuxador
+modelo PadraoConstrutivo.recuo_prateleira: Medida
+modelo PadraoConstrutivo.reforco_de_canto: Medida
+modelo PadraoConstrutivo.regua_de_canto: Medida
+modelo PadraoCorrer.folga_interior: Medida
+modelo PadraoCorrer.folga_lateral: Medida
+modelo PadraoCorrer.folhas_padrao: u8
+modelo PadraoCorrer.montagem_padrao: MontagemCorrer
+modelo PadraoCorrer.sobreposicao_folhas: Medida
+modelo PadraoMaterial #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo PadraoMaterial::Azulejo.cor_peca: [u8; 3]
+modelo PadraoMaterial::Azulejo.cor_rejunte: [u8; 3]
+modelo PadraoMaterial::Azulejo.peca_mm: [f64; 2]
+modelo PadraoMaterial::Azulejo.rejunte_mm: f64
+modelo PadraoMaterial::Azulejo.semente: u32
+modelo PadraoMaterial::Concreto.cor: [u8; 3]
+modelo PadraoMaterial::Concreto.semente: u32
+modelo PadraoMaterial::Laminado.cor: [u8; 3]
+modelo PadraoMaterial::Laminado.semente: u32
+modelo PadraoMaterial::Madeira.cor_clara: [u8; 3]
+modelo PadraoMaterial::Madeira.cor_escura: [u8; 3]
+modelo PadraoMaterial::Madeira.espacamento_mm: f64
+modelo PadraoMaterial::Madeira.semente: u32
+modelo PadraoMaterial::MetalEscovado.cor: [u8; 3]
+modelo PadraoMaterial::MetalEscovado.semente: u32
+modelo PadraoMaterial::Pedra.cor_base: [u8; 3]
+modelo PadraoMaterial::Pedra.cor_clara: [u8; 3]
+modelo PadraoMaterial::Pedra.cor_escura: [u8; 3]
+modelo PadraoMaterial::Pedra.grao_mm: f64
+modelo PadraoMaterial::Pedra.semente: u32
+modelo PadraoMaterial::Piso.cor: [u8; 3]
+modelo PadraoMaterial::Piso.cor_junta: [u8; 3]
+modelo PadraoMaterial::Piso.junta_mm: f64
+modelo PadraoMaterial::Piso.peca_mm: [f64; 2]
+modelo PadraoMaterial::Piso.semente: u32
+modelo Papel #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Papel::Base
+modelo Papel::ContrafrenteGaveta
+modelo Papel::Divisoria
+modelo Papel::Fechamento
+modelo Papel::FrenteFixa
+modelo Papel::FrenteGaveta
+modelo Papel::Fundo
+modelo Papel::FundoGaveta
+modelo Papel::LateralDireita
+modelo Papel::LateralEsquerda
+modelo Papel::LateralGaveta
+modelo Papel::Outro.0: String
+modelo Papel::Porta
+modelo Papel::PortaCorrer
+modelo Papel::PrateleiraFixa
+modelo Papel::PrateleiraRegulavel
+modelo Papel::ReforcoDeCanto
+modelo Papel::Regua
+modelo Papel::Rodape
+modelo Papel::Tampo
+modelo Papel::Tamponamento
+modelo Papel::TraseiraGaveta
+modelo Papel::TravessaFrontal
+modelo Papel::TravessaTraseira
+modelo Parede.altura: f64
+modelo Parede.ambiente: Id<Ambiente>
+modelo Parede.espessura: f64
+modelo Parede.etiquetas: Vec<Id<Etiqueta>>
+modelo Parede.fase: Fase
+modelo Parede.fim: PontoPlanta
+modelo Parede.inicio: PontoPlanta
+modelo Parede.lado_referencia: LadoReferencia
+modelo Parede.material_face_direita: Option<Id<Material>>
+modelo Parede.material_face_esquerda: Option<Id<Material>>
+modelo Parede.nivel: Option<Id<Nivel>>
+modelo Parte.tamanho: Tamanho
+modelo Parte.vao: Vao
+modelo ParteDaMalha.corpo: Option<usize>
+modelo ParteDaMalha.no: usize
+modelo Passa #[rename_all = "snake_case"]
+modelo Passa::Primeiro
+modelo Passa::Segundo
+modelo PercursoDoEletroduto #[rename_all = "snake_case"]
+modelo PercursoDoEletroduto::Parede
+modelo PercursoDoEletroduto::Piso
+modelo PercursoDoEletroduto::Teto
+modelo PerfilPilar #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo PerfilPilar::Circular.centro: PontoPlanta
+modelo PerfilPilar::Circular.raio: f64
+modelo PerfilPilar::Retangular.angulo_graus: f64
+modelo PerfilPilar::Retangular.centro: PontoPlanta
+modelo PerfilPilar::Retangular.largura: f64
+modelo PerfilPilar::Retangular.profundidade: f64
+modelo PerfilPuxador #[rename_all = "snake_case"]
+modelo PerfilPuxador::Alca
+modelo PerfilPuxador::Barra
+modelo PerfilPuxador::Botao
+modelo PerfilPuxador::Concha
+modelo Pilar.altura: f64
+modelo Pilar.ambiente: Option<Id<Ambiente>>
+modelo Pilar.elevacao_base: f64
+modelo Pilar.etiquetas: Vec<Id<Etiqueta>>
+modelo Pilar.fase: Fase
+modelo Pilar.material: Option<Id<Material>>
+modelo Pilar.nivel: Id<Nivel>
+modelo Pilar.nome: String
+modelo Pilar.perfil: PerfilPilar
+modelo Piso.acabamento: String
+modelo Piso.comodo: Id<Comodo>
+modelo Piso.contorno: Option<Vec<PontoPlanta>>
+modelo Piso.espessura: f64
+modelo Piso.etiquetas: Vec<Id<Etiqueta>>
+modelo Piso.fase: Fase
+modelo Piso.material: Option<Id<Material>>
+modelo Polilinha.elevacao: f64
+modelo Polilinha.fechada: bool
+modelo Polilinha.largura_constante: f64
+modelo Polilinha.vertices: Vec<VerticePoli>
+modelo Ponto.altura: Option<f64>
+modelo Ponto.apoio: ApoioDoPonto
+modelo Ponto.cano: Vec<CaminhoDoCano>
+modelo Ponto.circuito: Option<String>
+modelo Ponto.comandos: Vec<String>
+modelo Ponto.etiquetas: Vec<Id<Etiqueta>>
+modelo Ponto.fase: Fase
+modelo Ponto.observacao: String
+modelo Ponto.potencia_w: Option<u32>
+modelo Ponto.tipo: TipoDePonto
+modelo Ponto2.x: Medida
+modelo Ponto2.y: Medida
+modelo Ponto2D.x: f64
+modelo Ponto2D.y: f64
+modelo Ponto3.x: Medida
+modelo Ponto3.y: Medida
+modelo Ponto3.z: Medida
+modelo PontoCad.posicao: Vetor3D
+modelo PontoPlanta.x: f64
+modelo PontoPlanta.y: f64
+modelo PortasDaGeladeira #[rename_all = "snake_case"]
+modelo PortasDaGeladeira::Duplex
+modelo PortasDaGeladeira::Inversa
+modelo PortasDaGeladeira::LadoALado
+modelo PortasDaGeladeira::Uma
+modelo PosicaoPuxador.altura_maxima_porta: Option<Medida>
+modelo PosicaoPuxador.distancia_da_borda: Medida
+modelo PosicaoPuxador.gaveta: PuxadorGaveta
+modelo PosicaoPuxador.porta: PuxadorPorta
+modelo Prancha.carimbo: Carimbo
+modelo Prancha.formato: FormatoDaPrancha
+modelo Prancha.margens: MargensDaPrancha
+modelo Prancha.nome: String
+modelo Prancha.numero: u32
+modelo Prancha.tabela_de_penas: Option<String>
+modelo ProfundidadeTambor.espessura_minima: Medida
+modelo ProfundidadeTambor.profundidade: Medida
+modelo Projecao #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Projecao::Ortogonal.altura: f64
+modelo Projecao::Perspectiva.campo_de_visao: f64
+modelo Projeto.dados: Dados
+modelo Propriedades.camada: String
+modelo Propriedades.cor: i32
+modelo Propriedades.cor_rgb: Option<u32>
+modelo Propriedades.escala_tipo: f64
+modelo Propriedades.espessura: i32
+modelo Propriedades.extrusao: Vetor3D
+modelo Propriedades.invisivel: bool
+modelo Propriedades.tipo_linha: String
+modelo PuxadorGaveta #[rename_all = "snake_case"]
+modelo PuxadorGaveta::Centralizado
+modelo PuxadorPorta #[rename_all = "snake_case"]
+modelo PuxadorPorta::CantoOpostoADobradica
+modelo Quarentena.codigos: Vec<String>
+modelo Receita.cantos: Vec<Canto>
+modelo Receita.motor: u32
+modelo Receita.padrao: PadraoConstrutivo
+modelo Receita.proximo_no: u32
+modelo Receita.trechos: Vec<Trecho>
+modelo Recurso.extensao: String
+modelo Recurso.hash: String
+modelo Recurso.nome_original: String
+modelo RefObjeto #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo RefObjeto::Chapa.0: Id<Chapa>
+modelo RefObjeto::Ferragem.0: Id<FerragemAplicada>
+modelo RefObjeto::Movel.0: Id<Movel>
+modelo ReferenciaDeProfundidade #[rename_all = "snake_case"]
+modelo ReferenciaDeProfundidade::Frente
+modelo ReferenciaDeProfundidade::Fundo
+modelo ReferenciaObjeto #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo ReferenciaObjeto::Abertura.face: u8
+modelo ReferenciaObjeto::Abertura.fim: bool
+modelo ReferenciaObjeto::Abertura.topo: bool
+modelo ReferenciaObjeto::Chapa.x_max: bool
+modelo ReferenciaObjeto::Chapa.y_max: bool
+modelo ReferenciaObjeto::Chapa.z_max: bool
+modelo ReferenciaObjeto::Cobertura.fim: bool
+modelo ReferenciaObjeto::Cobertura.topo: bool
+modelo ReferenciaObjeto::Forro.fim: bool
+modelo ReferenciaObjeto::Forro.topo: bool
+modelo ReferenciaObjeto::Laje.fim: bool
+modelo ReferenciaObjeto::Laje.topo: bool
+modelo ReferenciaObjeto::Movel.x_max: bool
+modelo ReferenciaObjeto::Movel.y_max: bool
+modelo ReferenciaObjeto::Movel.z_max: bool
+modelo ReferenciaObjeto::Nivel.fim: bool
+modelo ReferenciaObjeto::Nivel.topo: bool
+modelo ReferenciaObjeto::Parede.face: u8
+modelo ReferenciaObjeto::Parede.fim: bool
+modelo ReferenciaObjeto::Parede.topo: bool
+modelo ReferenciaObjeto::ParedeNoMeio.face: u8
+modelo Registro.alteracoes: Vec<Alteracao>
+modelo Registro.nome: String
+modelo RegraCavilha.comprimento: Medida
+modelo RegraCavilha.diametro: Medida
+modelo RegraCavilha.distancia_do_minifix: Medida
+modelo RegraCavilha.profundidade_borda: Medida
+modelo RegraCavilha.profundidade_face: Medida
+modelo RegraCorredicaTelescopica.altura_linha_furos: Medida
+modelo RegraCorredicaTelescopica.comprimento_maximo: Medida
+modelo RegraCorredicaTelescopica.comprimento_minimo: Medida
+modelo RegraCorredicaTelescopica.diametro_furo: Medida
+modelo RegraCorredicaTelescopica.distancia_entre_furos: Medida
+modelo RegraCorredicaTelescopica.distancia_linha_furos: Medida
+modelo RegraCorredicaTelescopica.folga_lateral: Medida
+modelo RegraCorredicaTelescopica.folga_traseira: Medida
+modelo RegraCorredicaTelescopica.incremento: Medida
+modelo RegraCorredicaTelescopica.passo: Medida
+modelo RegraCorredicaTelescopica.profundidade_furo: Medida
+modelo RegraDobradicaCaneco.diametro_caneco: Medida
+modelo RegraDobradicaCaneco.diametro_furo_calco: Medida
+modelo RegraDobradicaCaneco.distancia_calco_borda: Medida
+modelo RegraDobradicaCaneco.distancia_caneco_borda: Medida
+modelo RegraDobradicaCaneco.distancia_entre_furos_calco: Medida
+modelo RegraDobradicaCaneco.distancia_extremas: Medida
+modelo RegraDobradicaCaneco.profundidade_caneco: Medida
+modelo RegraDobradicaCaneco.profundidade_furo_calco: Medida
+modelo RegraDobradicaCaneco.quantidade: TabelaQuantidade
+modelo RegraDobradicaCaneco.sobreposicao: Sobreposicao
+modelo RegraDobradicaDeLigacao.diametro_caneco: Medida
+modelo RegraDobradicaDeLigacao.diametro_furo_base: Medida
+modelo RegraDobradicaDeLigacao.distancia_base_borda: Medida
+modelo RegraDobradicaDeLigacao.distancia_caneco_borda: Medida
+modelo RegraDobradicaDeLigacao.distancia_entre_furos_base: Medida
+modelo RegraDobradicaDeLigacao.distancia_extremas: Medida
+modelo RegraDobradicaDeLigacao.profundidade_caneco: Medida
+modelo RegraDobradicaDeLigacao.profundidade_furo_base: Medida
+modelo RegraDobradicaDeLigacao.quantidade: TabelaQuantidade
+modelo RegraFerragemDeCanto.altura_minima: Medida
+modelo RegraFerragemDeCanto.altura_primeiro_furo: Medida
+modelo RegraFerragemDeCanto.diametro_furo: Medida
+modelo RegraFerragemDeCanto.distancia_entre_furos: Medida
+modelo RegraFerragemDeCanto.distancia_lado: Medida
+modelo RegraFerragemDeCanto.distancia_profundidade: Medida
+modelo RegraFerragemDeCanto.fixacao: FixacaoDeCanto
+modelo RegraFerragemDeCanto.furos: u8
+modelo RegraFerragemDeCanto.lado: LadoDeReferencia
+modelo RegraFerragemDeCanto.largura_minima: Medida
+modelo RegraFerragemDeCanto.profundidade: ReferenciaDeProfundidade
+modelo RegraFerragemDeCanto.profundidade_furo: Medida
+modelo RegraFerragemDeCanto.profundidade_minima: Medida
+modelo RegraFerragemDeCanto.tipo: TipoFerragemDeCanto
+modelo RegraFita.caixa: BordasComFita
+modelo RegraFita.desconta_a_partir_de: Option<Medida>
+modelo RegraFita.frentes: BordasComFita
+modelo RegraFita.lateral_a_vista: BordasComFita
+modelo RegraFita.pecas_gaveta: BordasDePainel
+modelo RegraFita.rodape: BordasDePainel
+modelo RegraFuracao #[rename_all = "snake_case"] #[tag = "modelo"]
+modelo RegraFuracao::Cavilha.0: RegraCavilha
+modelo RegraFuracao::CorredicaTelescopica.0: RegraCorredicaTelescopica
+modelo RegraFuracao::DobradicaCaneco.0: RegraDobradicaCaneco
+modelo RegraFuracao::DobradicaDeLigacao.0: RegraDobradicaDeLigacao
+modelo RegraFuracao::FerragemDeCanto.0: RegraFerragemDeCanto
+modelo RegraFuracao::Minifix.0: RegraMinifix
+modelo RegraFuracao::ParafusoMontagem.0: RegraParafusoMontagem
+modelo RegraFuracao::Pistao.0: RegraPistao
+modelo RegraFuracao::Puxador.0: RegraPuxador
+modelo RegraFuracao::SemUsinagem
+modelo RegraFuracao::SuporteCabideiro.0: RegraSuporteCabideiro
+modelo RegraFuracao::SuportePrateleira.0: RegraSuportePrateleira
+modelo RegraFuracao::Trilho.0: RegraTrilho
+modelo RegraFuracao::TuboCabideiro.0: RegraTuboCabideiro
+modelo RegraMinifix.diametro_haste: Medida
+modelo RegraMinifix.diametro_pino: Medida
+modelo RegraMinifix.diametro_tambor: Medida
+modelo RegraMinifix.distancia_centro_borda: Medida
+modelo RegraMinifix.distancia_extremas: Medida
+modelo RegraMinifix.profundidade_haste: Medida
+modelo RegraMinifix.profundidade_pino: Medida
+modelo RegraMinifix.profundidade_tambor: Vec<ProfundidadeTambor>
+modelo RegraMinifix.quantidade: TabelaQuantidade
+modelo RegraParafusoMontagem.diametro_guia: Medida
+modelo RegraParafusoMontagem.diametro_passante: Medida
+modelo RegraParafusoMontagem.escareado: bool
+modelo RegraParafusoMontagem.profundidade_guia: Medida
+modelo RegraPistao.diametro_furo: Medida
+modelo RegraPistao.distancia_entre_furos: Medida
+modelo RegraPistao.distancia_frente_borda: Medida
+modelo RegraPistao.distancia_lateral_frente: Medida
+modelo RegraPistao.distancia_topo_frente: Medida
+modelo RegraPistao.distancia_topo_lateral: Medida
+modelo RegraPistao.profundidade_furo_frente: Medida
+modelo RegraPistao.profundidade_furo_lateral: Medida
+modelo RegraPuxador.diametro: Medida
+modelo RegraPuxador.entre_furos: Medida
+modelo RegraSuporteCabideiro.diametro_furo: Medida
+modelo RegraSuporteCabideiro.distancia_entre_furos: Medida
+modelo RegraSuporteCabideiro.furos: u8
+modelo RegraSuporteCabideiro.profundidade_furo: Medida
+modelo RegraSuportePrateleira.diametro: Medida
+modelo RegraSuportePrateleira.distancia_frente: Medida
+modelo RegraSuportePrateleira.distancia_fundo: Medida
+modelo RegraSuportePrateleira.furos_abaixo: u8
+modelo RegraSuportePrateleira.furos_acima: u8
+modelo RegraSuportePrateleira.passo: Medida
+modelo RegraSuportePrateleira.profundidade: Medida
+modelo RegraSuportePrateleira.queda: Medida
+modelo RegraTrilho.comprimento_desconto: Medida
+modelo RegraTrilho.desconto_altura: Medida
+modelo RegraTrilho.distancia_entre_planos: Medida
+modelo RegraTrilho.fixacao: FixacaoTrilho
+modelo RegraTrilho.largura: Medida
+modelo RegraTrilho.planos: u8
+modelo RegraTrilho.recuo_frontal: Medida
+modelo RegraTuboCabideiro.altura_minima_livre: Medida
+modelo RegraTuboCabideiro.altura_secao: Medida
+modelo RegraTuboCabideiro.comprimento_desconto: Medida
+modelo RegraTuboCabideiro.distancia_topo: Medida
+modelo RegraTuboCabideiro.largura_maxima_sem_apoio: Medida
+modelo RegraTuboCabideiro.largura_secao: Medida
+modelo RegraTuboCabideiro.profundidade_minima: Medida
+modelo Removido.de: usize
+modelo Removido.valor: T
+modelo Secao::Tabela.0: Arc<BTreeMap<String, ValorLivre>>
+modelo Secao::Valor.0: ValorLivre
+modelo SecaoInteira.antes: Option<Secao> #[deserialize_with = "presente"]
+modelo SecaoInteira.depois: Option<Secao> #[deserialize_with = "presente"]
+modelo SecaoInteira.nome: String
+modelo Sentido #[rename_all = "snake_case"]
+modelo Sentido::Horizontal
+modelo Sentido::Vertical
+modelo SentidoAbertura.abre_para_referencia: bool
+modelo SentidoAbertura.dobradica: LadoPorta
+modelo SentidoDoCano #[rename_all = "snake_case"]
+modelo SentidoDoCano::Baixo
+modelo SentidoDoCano::Cima
+modelo SentidoDoCano::Fim
+modelo SentidoDoCano::Inicio
+modelo SerieDePapel #[rename_all = "snake_case"]
+modelo SerieDePapel::A0
+modelo SerieDePapel::A1
+modelo SerieDePapel::A2
+modelo SerieDePapel::A3
+modelo SerieDePapel::A4
+modelo Sobreposicao #[rename_all = "snake_case"]
+modelo Sobreposicao::Embutida
+modelo Sobreposicao::Meia
+modelo Sobreposicao::Total
+modelo Solido.cantos: [Vetor3D; 4]
+modelo Tabela #[transparent]
+modelo Tabela.itens: BTreeMap<Id<T>, T>
+modelo TabelaQuantidade #[transparent]
+modelo TabelaQuantidade.0: Vec<FaixaQuantidade>
+modelo Tamanho #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Tamanho::Fixo.0: Medida
+modelo Tamanho::Proporcao.0: u16
+modelo Tampo #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Tampo::Inteiro
+modelo Tampo::Nenhum
+modelo Tampo::Travessas.largura: Medida
+modelo Tamponamento.avanco_frontal: Option<Medida>
+modelo Tamponamento.material: Option<Id<Material>>
+modelo Texto.alinhamento_h: i32
+modelo Texto.alinhamento_v: i32
+modelo Texto.altura: f64
+modelo Texto.espelho: i32
+modelo Texto.estilo: String
+modelo Texto.fator_largura: f64
+modelo Texto.inclinacao: f64
+modelo Texto.ponto_alinhamento: Vetor3D
+modelo Texto.posicao: Vetor3D
+modelo Texto.rotacao: f64
+modelo Texto.valor: String
+modelo TextoMultilinha.altura: f64
+modelo TextoMultilinha.anexo: i32
+modelo TextoMultilinha.direcao: i32
+modelo TextoMultilinha.estilo: String
+modelo TextoMultilinha.estilo_espacamento: i32
+modelo TextoMultilinha.fator_espacamento: f64
+modelo TextoMultilinha.largura_caixa: f64
+modelo TextoMultilinha.posicao: Vetor3D
+modelo TextoMultilinha.rotacao: f64
+modelo TextoMultilinha.valor: String
+modelo TipoAbertura #[rename_all = "snake_case"]
+modelo TipoAbertura::Janela
+modelo TipoAbertura::Porta
+modelo TipoAbertura::Vao
+modelo TipoCota #[rename_all = "snake_case"]
+modelo TipoCota::Alinhada
+modelo TipoCota::Angular2Linhas
+modelo TipoCota::Angular3Pontos
+modelo TipoCota::Diametro
+modelo TipoCota::Linear
+modelo TipoCota::Ordenada
+modelo TipoCota::Raio
+modelo TipoDaVista #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo TipoDaVista::Cobertura
+modelo TipoDaVista::Corte.ate: PontoPlanta
+modelo TipoDaVista::Corte.de: PontoPlanta
+modelo TipoDaVista::Corte.escopo: EscopoDaVista
+modelo TipoDaVista::Corte.olhar: LadoDoOlhar
+modelo TipoDaVista::Detalhe.movel: Id<Movel>
+modelo TipoDaVista::DetalheDeMarcenaria.conteudo: ConteudoDaMarcenaria
+modelo TipoDaVista::DetalheDeMarcenaria.movel: Id<Movel>
+modelo TipoDaVista::Elevacao.olhando_para: DirecaoCardeal
+modelo TipoDaVista::Elevacao.parede: Id<Parede>
+modelo TipoDaVista::Fachada.olhando_para: DirecaoCardeal
+modelo TipoDaVista::PaginacaoDePiso.altura_mm: f64
+modelo TipoDaVista::PaginacaoDePiso.escopo: EscopoDaVista
+modelo TipoDaVista::PaginacaoDePiso.largura_mm: f64
+modelo TipoDaVista::Planta.escopo: EscopoDaVista
+modelo TipoDaVista::PlantaDeForro.escopo: EscopoDaVista
+modelo TipoDaVista::PlantaDoCaderno.conteudo: ConteudoDaPlanta
+modelo TipoDaVista::PlantaDoCaderno.escopo: EscopoDaVista
+modelo TipoDaVista::Situacao
+modelo TipoDeCanto #[rename_all = "snake_case"]
+modelo TipoDeCanto::Aberto
+modelo TipoDeCanto::Cego
+modelo TipoDeCanto::Diagonal
+modelo TipoDeEscada #[rename_all = "snake_case"]
+modelo TipoDeEscada::Escada
+modelo TipoDeEscada::Rampa
+modelo TipoDeFolha #[rename_all = "snake_case"]
+modelo TipoDeFolha::Basculante
+modelo TipoDeFolha::Correr
+modelo TipoDeFolha::Fixa
+modelo TipoDeFolha::Giro
+modelo TipoDeFolha::MaximAr
+modelo TipoDeFolha::Pivotante
+modelo TipoDeFolha::Sanfonada
+modelo TipoDePonto #[rename_all = "snake_case"]
+modelo TipoDePonto::AguaFria
+modelo TipoDePonto::AguaQuente
+modelo TipoDePonto::ArCondicionado
+modelo TipoDePonto::Arandela
+modelo TipoDePonto::Dados
+modelo TipoDePonto::Esgoto
+modelo TipoDePonto::Gas
+modelo TipoDePonto::Interruptor
+modelo TipoDePonto::InterruptorParalelo
+modelo TipoDePonto::LuzDeParede
+modelo TipoDePonto::LuzDeTeto
+modelo TipoDePonto::Quadro
+modelo TipoDePonto::Ralo
+modelo TipoDePonto::RegistroDeAgua
+modelo TipoDePonto::RegistroDeGas
+modelo TipoDePonto::TomadaAlta
+modelo TipoDePonto::TomadaBaixa
+modelo TipoDePonto::TomadaDeUsoEspecifico
+modelo TipoDePonto::TomadaMedia
+modelo TipoDePonto::Tv
+modelo TipoFerragem #[rename_all = "snake_case"]
+modelo TipoFerragem::Cavilha
+modelo TipoFerragem::Corredica
+modelo TipoFerragem::Dobradica
+modelo TipoFerragem::DobradicaDeLigacao
+modelo TipoFerragem::FerragemDeCanto
+modelo TipoFerragem::Minifix
+modelo TipoFerragem::Parafuso
+modelo TipoFerragem::Pistao
+modelo TipoFerragem::Puxador
+modelo TipoFerragem::Roldana
+modelo TipoFerragem::Suporte
+modelo TipoFerragem::SuporteCabideiro
+modelo TipoFerragem::Trilho
+modelo TipoFerragem::TuboCabideiro
+modelo TipoFerragemDeCanto #[rename_all = "snake_case"]
+modelo TipoFerragemDeCanto::CantoMagico
+modelo TipoFerragemDeCanto::Carrossel
+modelo TipoFerragemDeCanto::MeiaLua
+modelo TipoFrente #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo TipoFrente::Aberto
+modelo TipoFrente::Basculante
+modelo TipoFrente::Correr
+modelo TipoFrente::Fixa
+modelo TipoFrente::ParDePortas
+modelo TipoFrente::Porta.lado: LadoPorta
+modelo TipoFrente::PortaDeCanto
+modelo TipoLinha.descricao: String
+modelo TipoLinha.elementos: Vec<f64>
+modelo TipoLinha.nome: String
+modelo TipoMaterial #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo TipoMaterial::Chapa.comprimento: Medida
+modelo TipoMaterial::Chapa.espessura: Medida
+modelo TipoMaterial::Chapa.largura: Medida
+modelo TipoMaterial::Chapa.refilo: Medida
+modelo TipoMaterial::Chapa.tem_veio: bool
+modelo TipoMaterial::Fita.combina_com: Option<String>
+modelo TipoMaterial::Fita.espessura: Medida
+modelo TipoMaterial::Fita.largura: Medida
+modelo TipoMaterial::Outro
+modelo TipoParametrico #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo TipoParametrico::ArCondicionado
+modelo TipoParametrico::Bacia.com_caixa: bool
+modelo TipoParametrico::Banheira.de_embutir: bool
+modelo TipoParametrico::BoxDeVidro.de_canto: bool
+modelo TipoParametrico::Chuveiro.de_parede: bool
+modelo TipoParametrico::Coifa.ilha: bool
+modelo TipoParametrico::Cooktop.bocas: u8
+modelo TipoParametrico::Cooktop.inducao: bool
+modelo TipoParametrico::CubaDeBanheiro.forma: FormaDaCuba
+modelo TipoParametrico::Fogao.bocas: u8
+modelo TipoParametrico::Forno
+modelo TipoParametrico::Geladeira.portas: PortasDaGeladeira
+modelo TipoParametrico::LavaLoucas
+modelo TipoParametrico::Lavadora.abertura: AberturaDaLavadora
+modelo TipoParametrico::Lavatorio.com_coluna: bool
+modelo TipoParametrico::MicroOndas
+modelo TipoParametrico::PiaDeCozinha.duas_cubas: bool
+modelo TipoParametrico::Secadora
+modelo TipoParametrico::Tanque.com_coluna: bool
+modelo TipoParametrico::Televisor.com_pe: bool
+modelo TipoParametrico::Torneira.montagem: MontagemDaTorneira
+modelo Transformacao.rotacao: [[f64; 3]; 3]
+modelo Transformacao.translacao: [f64; 3]
+modelo Trecho.acabamentos: Acabamentos
+modelo Trecho.caixa: Caixa
+modelo Trecho.frentes: Vec<Frente>
+modelo Trecho.interior: Vao
+modelo TrechoDoCano.comprimento: Option<f64>
+modelo TrechoDoCano.sentido: SentidoDoCano
+modelo Troca.antes: T
+modelo Troca.depois: T
+modelo Usinagem #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Usinagem::Furo.diametro: Medida
+modelo Usinagem::Furo.escareado: bool
+modelo Usinagem::Furo.face: Face
+modelo Usinagem::Furo.origem: OrigemUsinagem
+modelo Usinagem::Furo.passante: bool
+modelo Usinagem::Furo.profundidade: Medida
+modelo Usinagem::Furo.x: Medida
+modelo Usinagem::Furo.y: Medida
+modelo Usinagem::Rasgo.ate: Ponto2
+modelo Usinagem::Rasgo.de: Ponto2
+modelo Usinagem::Rasgo.face: Face
+modelo Usinagem::Rasgo.largura: Medida
+modelo Usinagem::Rasgo.origem: OrigemUsinagem
+modelo Usinagem::Rasgo.profundidade: Medida
+modelo Usinagem::Rebaixo.contorno: Vec<Ponto2>
+modelo Usinagem::Rebaixo.face: Face
+modelo Usinagem::Rebaixo.origem: OrigemUsinagem
+modelo Usinagem::Rebaixo.profundidade: Medida
+modelo Usinagem::Recorte.contorno: Vec<Ponto2>
+modelo Usinagem::Recorte.fita: Option<Id<Material>>
+modelo Usinagem::Recorte.origem: OrigemUsinagem
+modelo Valor #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo Valor::Fixar.0: Medida
+modelo Valor::Somar.0: Medida
+modelo ValorLivre.0: Arc<str>
+modelo Vao.conteudo: Conteudo
+modelo Vao.no: u32
+modelo VaoMaximoPrateleira.espessura: Medida
+modelo VaoMaximoPrateleira.vao_maximo: Medida
+modelo VariavelCota.codigo: i32
+modelo VariavelCota.valor: String
+modelo Veio #[rename_all = "snake_case"]
+modelo Veio::Comprimento
+modelo Veio::Indiferente
+modelo Veio::Largura
+modelo VerticePoli.bojo: f64
+modelo VerticePoli.largura_fim: f64
+modelo VerticePoli.largura_inicio: f64
+modelo VerticePoli.x: f64
+modelo VerticePoli.y: f64
+modelo Vetor3D.x: f64
+modelo Vetor3D.y: f64
+modelo Vetor3D.z: f64
+modelo Viga.altura: f64
+modelo Viga.ambiente: Option<Id<Ambiente>>
+modelo Viga.elevacao_base: f64
+modelo Viga.etiquetas: Vec<Id<Etiqueta>>
+modelo Viga.fase: Fase
+modelo Viga.fim: PontoPlanta
+modelo Viga.inicio: PontoPlanta
+modelo Viga.largura: f64
+modelo Viga.material: Option<Id<Material>>
+modelo Viga.nivel: Id<Nivel>
+modelo Viga.nome: String
+modelo macro tabelas! Alteracao #[rename_all = "snake_case"] #[tag = "tabela"]
+modelo macro tabelas! Alteracao::DiferencaDesenho.0: Box<AlteracaoDesenho>
+modelo macro tabelas! Alteracao::DiferencaModeloLivre.0: Box<AlteracaoModeloLivre>
+modelo macro tabelas! Alteracao::Meta.antes: Box<Meta>
+modelo macro tabelas! Alteracao::Meta.depois: Box<Meta>
+modelo macro tabelas! NomeTabela #[rename_all = "snake_case"]
+modelo macro tabelas! NomeTabela::Meta

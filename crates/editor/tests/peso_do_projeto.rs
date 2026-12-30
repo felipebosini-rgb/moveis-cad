@@ -12,7 +12,9 @@ use arquivo::{
 use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
 use editor::peso::peso_do_projeto_com_teto;
 use editor::recurso_arquivo::hash_sha256;
-use editor::{FaixaDePeso, Item, PesoDoBloco, Sessao, TETO_TOTAL_TRIANGULOS, peso_do_projeto};
+use editor::{
+    FaixaDePeso, Item, PesoDoBloco, PesoDoProjeto, Sessao, TETO_TOTAL_TRIANGULOS, peso_do_projeto,
+};
 use importador::Formato;
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No, Textura};
@@ -324,6 +326,12 @@ fn aceite_1_vinte_copias_do_mesmo_bloco_contam_bytes_uma_vez_e_triangulos_vinte_
     assert!(!bloco.em_quarentena);
     assert_eq!(peso.faixa, FaixaDePeso::Normal);
     assert!(peso.texto_aviso_status().is_none());
+    assert_eq!(peso.teto_triangulos, TETO_TOTAL_TRIANGULOS);
+    assert_eq!(TETO_TOTAL_TRIANGULOS, 8_000_000);
+    assert!(
+        peso.texto_resumo_topo()
+            .contains("milhões de triângulos de 8")
+    );
 
     // Linha única para móveis: "Móveis (N chapas)".
     assert!(peso.moveis.quantidade_chapas > 0);
@@ -339,13 +347,31 @@ fn aceite_1_vinte_copias_do_mesmo_bloco_contam_bytes_uma_vez_e_triangulos_vinte_
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: 9,5 milhões de triângulos")]
 fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
     let _vez = vez_dos_pesados();
-    // Monta um projeto com chapas + 3 blocos cujos triângulos passam de 8 milhões:
-    // - Bloco A: 5.000.000 triângulos (deve sair primeiro)
-    // - Bloco B: 3.500.000 triângulos (com A fora, sobram 3.5M + 1.0M + chapas < 8M, então B fica!)
-    // - Bloco C: 1.000.000 triângulos (fica)
-    // Total = 9.500.000 + chapas (> 8.000.000).
+    confere_excesso(
+        [5_000_000, 3_500_000, 1_000_000],
+        TETO_TOTAL_TRIANGULOS,
+        peso_do_projeto,
+    );
+}
+
+#[test]
+fn aceite_2_em_escala_pequena_bate_com_o_excesso() {
+    confere_excesso([5_000, 3_500, 1_000], TETO_PEQUENO, |s| {
+        peso_do_projeto_com_teto(s, TETO_PEQUENO)
+    });
+}
+
+/// Conta do aceite 2 com três blocos de `tamanhos` triângulos e o `teto` do desenho. `peso` é a conta testada
+/// (a real, ou a de teto pequeno): o bloco A sai da vista, e o peso tem de bater com `ExcessoDeMalha`.
+fn confere_excesso(tamanhos: [usize; 3], teto: u64, peso: fn(&Sessao) -> PesoDoProjeto) {
+    // Monta um projeto com chapas + os blocos A, B e C, cuja soma passa do teto:
+    // - Bloco A: o maior, deve sair primeiro
+    // - Bloco B: com A fora, B e C com as chapas cabem no teto, então B fica
+    // - Bloco C: fica
+    // Total = A + B + C + chapas passa do teto.
     let mut projeto = projeto_de_exemplo();
     let ambiente = projeto
         .ambientes()
@@ -393,16 +419,15 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
         .expect("transação");
 
     let mut sessao = Sessao::com_projeto(projeto);
-    // Registra cenas sintéticas diretamente (sem gastar tempo escrevendo/lendo GLB de 9.5M tris).
-    let tamanhos = [5_000_000usize, 3_500_000usize, 1_000_000usize];
+    // Registra cenas sintéticas diretamente (sem gastar tempo escrevendo/lendo GLB do tamanho real).
     for ((id_rec, _), &n) in ids_e_recs.iter().zip(&tamanhos) {
         sessao.registrar_cena_importada(ChaveCena::nova(*id_rec, None), cena_sintetica(n, None));
     }
 
     // 1. Calcula o peso ANTES de montar a cena completa (caminho rápido sem CenaVista).
-    let peso_sem_cena = peso_do_projeto(&sessao);
+    let peso_sem_cena = peso(&sessao);
     assert_eq!(peso_sem_cena.faixa, FaixaDePeso::Excesso);
-    assert!(peso_sem_cena.total_triangulos > TETO_TOTAL_TRIANGULOS);
+    assert!(peso_sem_cena.total_triangulos > teto);
     assert!(peso_sem_cena.percentual_do_teto > 100.0);
     assert_eq!(peso_sem_cena.blocos_fora_do_desenho, 1);
     assert_eq!(peso_sem_cena.objetos_fora_do_desenho, vec![ids_e_recs[0].1]);
@@ -415,7 +440,7 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
         "Não aparece na vista: o projeto passou do limite de triângulos"
     );
 
-    // Verifica que apenas o bloco de 5M está marcado como `fora_do_desenho`.
+    // Verifica que apenas o bloco A está marcado como `fora_do_desenho`.
     assert_eq!(peso_sem_cena.blocos[0].nome, "Sofá pesado");
     assert!(peso_sem_cena.blocos[0].fora_do_desenho);
     assert!(!peso_sem_cena.blocos[1].fora_do_desenho);
@@ -423,8 +448,8 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
 
     // 2. Compara diretamente com `vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`.
     let cena = sessao.cena();
-    let (_, excesso) = ajustar_ao_teto_de_triangulos(Arc::clone(&cena), TETO_TOTAL_TRIANGULOS);
-    let excesso = excesso.expect("cena acima de 8M precisa gerar ExcessoDeMalha");
+    let (_, excesso) = ajustar_ao_teto_de_triangulos(Arc::clone(&cena), teto);
+    let excesso = excesso.expect("cena acima do teto precisa gerar ExcessoDeMalha");
 
     let omitidos_excesso: Vec<Id<ObjetoMalha>> = excesso
         .omitidos
@@ -447,7 +472,7 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
     assert_eq!(peso_sem_cena.total_triangulos, excesso.triangulos);
 
     // 3. Recalcula com cena já montada em cache e confirma igualdade exata.
-    let peso_com_cena = peso_do_projeto(&sessao);
+    let peso_com_cena = peso(&sessao);
     assert_eq!(peso_sem_cena, peso_com_cena);
 }
 
@@ -656,8 +681,24 @@ fn aceite_4_peso_estimado_de_3_projetos_dentro_de_15_porcento_do_axarq_real() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "rodada diária: 6,4 milhões de triângulos")]
 fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
     let _vez = vez_dos_pesados();
+    let peso = confere_faixas(6_400_000, peso_do_projeto);
+    assert!(
+        peso.texto_resumo_topo()
+            .contains("milhões de triângulos de 8")
+    );
+}
+
+#[test]
+fn faixas_de_peso_em_escala_pequena() {
+    confere_faixas(6_400, |s| peso_do_projeto_com_teto(s, TETO_PEQUENO));
+}
+
+/// Faixa amarela (80% do teto) e quarentena de uma parte, com a conta `peso` (a real, ou a de teto pequeno).
+/// Devolve o peso antes da quarentena, para o teste do tamanho real conferir o texto do resumo.
+fn confere_faixas(triangulos: usize, peso: fn(&Sessao) -> PesoDoProjeto) -> PesoDoProjeto {
     let mut projeto = projeto_de_exemplo();
     let ambiente = projeto
         .ambientes()
@@ -698,28 +739,25 @@ fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
         .0;
 
     let mut sessao = Sessao::com_projeto(projeto);
-    // 6.400.000 triângulos = 80% de 8M -> FaixaDePeso::Atencao (amarela > 75%).
+    // 80% do teto (8 milhões ou 8 mil) -> FaixaDePeso::Atencao (amarela > 75%).
     sessao.registrar_cena_importada(
         ChaveCena::nova(id_rec, None),
-        cena_sintetica(6_400_000, None),
+        cena_sintetica(triangulos, None),
     );
-    let peso = peso_do_projeto(&sessao);
-    assert_eq!(peso.faixa, FaixaDePeso::Atencao);
-    assert!(peso.percentual_do_teto > 75.0 && peso.percentual_do_teto <= 100.0);
-    assert!(!peso.blocos[0].fora_do_desenho);
-    assert!(
-        peso.texto_resumo_topo()
-            .contains("milhões de triângulos de 8")
-    );
+    let peso_antes = peso(&sessao);
+    assert_eq!(peso_antes.faixa, FaixaDePeso::Atencao);
+    assert!(peso_antes.percentual_do_teto > 75.0 && peso_antes.percentual_do_teto <= 100.0);
+    assert!(!peso_antes.blocos[0].fora_do_desenho);
 
     // Põe a parte única (nó 0) em quarentena: triângulos desenhados caem para 0 e flag em_quarentena = true.
     sessao
         .por_partes_em_quarentena(id_obj, vec![ParteDaMalha { no: 0, corpo: None }])
         .expect("quarentena parcial");
-    let peso_quar = peso_do_projeto(&sessao);
+    let peso_quar = peso(&sessao);
     assert!(peso_quar.blocos[0].em_quarentena);
     assert_eq!(peso_quar.blocos[0].triangulos, 0);
     assert_eq!(peso_quar.faixa, FaixaDePeso::Normal);
+    peso_antes
 }
 
 #[test]

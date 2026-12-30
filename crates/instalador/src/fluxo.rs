@@ -92,7 +92,7 @@ pub struct Credito {
 
 /// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Cycles e Open
 /// Image Denoise (render final, opcionais) não vão no pacote: voltam aqui quando o componente for incluído.
-pub const CREDITOS: [Credito; 13] = [
+pub const CREDITOS: [Credito; 15] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -136,6 +136,16 @@ pub const CREDITOS: [Credito; 13] = [
     Credito {
         nome: "SketchCraft",
         uso: "Vista 2D do corte 3D",
+        licenca: "MIT",
+    },
+    Credito {
+        nome: "manifold-rust",
+        uso: "União de peças com curvas e furos",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "bin-packing",
+        uso: "Plano de corte com menos chapas",
         licenca: "MIT",
     },
     Credito {
@@ -2087,10 +2097,10 @@ mod testes {
     #[test]
     fn creditos_tem_os_do_desenho_e_do_acervo() {
         // Confere a lista de dados; a tela mostra todos (a captura `03-licenca-creditos` confere).
-        assert_eq!(CREDITOS.len(), 13);
+        assert_eq!(CREDITOS.len(), 15);
         // Os objetos de Sweet Home 3D / BlendSwap (CC0, 61 do pacote de objetos) são creditados no fim do acervo.
-        assert_eq!(CREDITOS[12].nome, "Sweet Home 3D / BlendSwap");
-        assert_eq!(CREDITOS[12].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[14].nome, "Sweet Home 3D / BlendSwap");
+        assert_eq!(CREDITOS[14].licenca, "CC0-1.0");
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[2].nome, "acadrust");
         assert_eq!(CREDITOS[3].nome, "ifc-lite");
@@ -2105,12 +2115,19 @@ mod testes {
         // O SketchCraft (MIT) entra logo depois da OpenSKP: o corte 3D tem a licença no pacote do programa (R9).
         assert_eq!(CREDITOS[8].nome, "SketchCraft");
         assert_eq!(CREDITOS[8].licenca, "MIT");
-        assert_eq!(CREDITOS[9].nome, "Poly Haven");
-        assert_eq!(CREDITOS[9].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[10].nome, "ambientCG");
-        assert_eq!(CREDITOS[10].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[11].nome, "Physically Based");
+        // A manifold-rust (Apache-2.0, União de peças com curvas e furos) entra logo depois do SketchCraft.
+        assert_eq!(CREDITOS[9].nome, "manifold-rust");
+        assert_eq!(CREDITOS[9].licenca, "Apache-2.0");
+        // A bin-packing (MIT, Plano de corte com menos chapas) entra logo depois da manifold-rust.
+        assert_eq!(CREDITOS[10].nome, "bin-packing");
+        assert_eq!(CREDITOS[10].uso, "Plano de corte com menos chapas");
+        assert_eq!(CREDITOS[10].licenca, "MIT");
+        assert_eq!(CREDITOS[11].nome, "Poly Haven");
         assert_eq!(CREDITOS[11].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[12].nome, "ambientCG");
+        assert_eq!(CREDITOS[12].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[13].nome, "Physically Based");
+        assert_eq!(CREDITOS[13].licenca, "CC0-1.0");
         // Cycles e Open Image Denoise não vão no pacote, então não creditamos.
         assert!(
             CREDITOS

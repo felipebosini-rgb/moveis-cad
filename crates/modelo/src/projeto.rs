@@ -11,6 +11,7 @@ use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
 use crate::construcao::{Cobertura, Comodo, Escada, Forro, Laje, Nivel, Pilar, Piso, Ponto, Viga};
+use crate::eletroduto::Eletroduto;
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::livre::ObjetoLivre;
@@ -47,7 +48,18 @@ use crate::vista::DefinicaoDeVista;
 /// A versão 28 traz a pintura do modelo livre: a face cita um material do projeto pelo nome
 /// `mat-projeto:<id>` na geometria ([`crate::PREFIXO_DO_MATERIAL_DO_PROJETO`]). Um programa antigo não
 /// sabe que a face cita o material: a Faxina dele o apagaria, e a pintura se perderia.
-pub const VERSAO_FORMATO: u32 = 28;
+///
+/// A versão 29 traz o caminho da tubulação do ponto (`Ponto::cano`) e os tipos `RegistroDeAgua` e
+/// `RegistroDeGas`. Um programa antigo ignoraria o caminho e o apagaria ao salvar, e não conhece os tipos;
+/// a subida faz a recusa ser clara, pela versão.
+///
+/// A versão 30 traz a tabela de eletrodutos (`Dados::eletrodutos`, ligação de dois pontos na planta), a
+/// potência e as letras de comando do ponto (`Ponto::potencia_w` e `Ponto::comandos`), o tipo de ponto
+/// `Quadro` (QD), os quatro conteúdos de planta `luz`, `forca`, `dados_e_tv` e `hidraulica` e a opção do caderno de
+/// dados e TV em folha própria. Um programa antigo ignoraria esses
+/// campos e os apagaria ao salvar, e não conhece o tipo `quadro`; a subida faz a recusa ser clara, pela
+/// versão.
+pub const VERSAO_FORMATO: u32 = 30;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +101,14 @@ pub struct Meta {
     /// quando o projeto não escolheu nada, então um projeto sem céu grava o mesmo JSON de antes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceu_realista: Option<CeuDoProjeto>,
+    /// Opção do caderno: dados e TV saem numa folha própria. Desligada (padrão), dados e TV saem na folha
+    /// de força. Decisão do Felipe, em 28/12/2026. Ausente no JSON vale `false`, e `false` não é gravado.
+    #[serde(default, skip_serializing_if = "folha_propria_desligada")]
+    pub dados_e_tv_em_folha_propria: bool,
+}
+
+fn folha_propria_desligada(ligada: &bool) -> bool {
+    !*ligada
 }
 
 /// O céu do modo Realista que o projeto guarda: só o id do item do acervo (a imagem do céu não vai
@@ -161,6 +181,10 @@ pub struct Dados {
     /// Modelos livres (ver [`ObjetoLivre`]). Ausente no JSON vale vazia; vazia não é gravada.
     #[serde(default, skip_serializing_if = "Tabela::is_empty")]
     pub(crate) modelos_livres: Tabela<ObjetoLivre>,
+    /// Eletrodutos entre pontos de instalação (ver [`Eletroduto`]). Ausente no JSON vale vazia; vazia não é
+    /// gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) eletrodutos: Tabela<Eletroduto>,
 }
 
 /// O projeto: uma obra inteira, com todas as tabelas de objetos.
@@ -192,6 +216,7 @@ impl Projeto {
                     endereco: None,
                     responsavel: None,
                     ceu_realista: None,
+                    dados_e_tv_em_folha_propria: false,
                 },
                 niveis: Tabela::default(),
                 ambientes: Tabela::default(),
@@ -220,6 +245,7 @@ impl Projeto {
                 vistas: Tabela::default(),
                 pranchas: Tabela::default(),
                 modelos_livres: Tabela::default(),
+                eletrodutos: Tabela::default(),
             },
         }
     }
@@ -381,6 +407,11 @@ impl Projeto {
     /// Os modelos livres do projeto.
     pub fn modelos_livres(&self) -> &Tabela<ObjetoLivre> {
         &self.dados.modelos_livres
+    }
+
+    /// Os eletrodutos do projeto.
+    pub fn eletrodutos(&self) -> &Tabela<Eletroduto> {
+        &self.dados.eletrodutos
     }
 
     /// Cópia do projeto com a geometria dos modelos livres vazia. É o que o `projeto.json` leva: a
@@ -571,6 +602,7 @@ impl<'a> VistaProjeto<'a> {
             vistas: _,
             pranchas: _,
             modelos_livres,
+            eletrodutos: _,
         } = self.dados;
 
         let mut citados = BTreeSet::new();
@@ -677,6 +709,10 @@ impl<'a> VistaProjeto<'a> {
     /// Os modelos livres do projeto.
     pub fn modelos_livres(self) -> &'a Tabela<ObjetoLivre> {
         &self.dados.modelos_livres
+    }
+    /// Os eletrodutos do projeto.
+    pub fn eletrodutos(self) -> &'a Tabela<Eletroduto> {
+        &self.dados.eletrodutos
     }
 
     /// O desenho livre da vista (o de dono [`DonoDesenho::Vista`](crate::DonoDesenho::Vista)),

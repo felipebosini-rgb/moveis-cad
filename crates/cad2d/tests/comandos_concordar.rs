@@ -304,10 +304,12 @@ fn cota_ligada_acompanha_o_canto_vivo() {
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(0.0, 0.0),
             entidade: Some(a),
+            objeto: None,
         },
         cad2d::comandos::desenho::PontoDaCota {
             ponto: p(80.0, 0.0),
             entidade: Some(a),
+            objeto: None,
         },
         p(40.0, -20.0),
         "Standard",

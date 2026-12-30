@@ -145,6 +145,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique no ponto fixo, clique num ponto de referência e clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. As setas escalam num eixo só. Ctrl, apertado e solto sozinho, copia em vez de escalar.",
             medida: "Fator ou medida",
         },
+        Ferramenta::Pintar => InfoFerramenta {
+            id: "pintar",
+            nome: "Aplicar material",
+            dica: "Clique numa face para pintar. Shift pinta a peça inteira, Alt copia o material da face.",
+            medida: "Medidas",
+        },
         Ferramenta::Borracha => InfoFerramenta {
             id: "borracha",
             nome: "Borracha",
@@ -171,6 +177,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "mover" => Ferramenta::Mover,
         "girar" => Ferramenta::Girar,
         "escala" => Ferramenta::Escala,
+        "pintar" => Ferramenta::Pintar,
         _ => return None,
     })
 }
@@ -318,6 +325,19 @@ mod testes {
             "{}",
             escala.dica
         );
+    }
+
+    #[test]
+    fn pintar_tem_o_id_da_paleta_e_a_medida_de_medidas() {
+        // O Pintar (B) é o botão "pintar" da paleta; a caixa do rodapé diz "Medidas", como a do Selecionar.
+        assert_eq!(ferramenta_do_id("pintar"), Some(Ferramenta::Pintar));
+        let info = info(Ferramenta::Pintar, EsquemaMouse::SketchUp);
+        assert_eq!(
+            (info.id, info.nome, info.medida),
+            ("pintar", "Aplicar material", "Medidas")
+        );
+        assert!(info.dica.contains("Shift"), "{}", info.dica);
+        assert!(info.dica.contains("Alt"), "{}", info.dica);
     }
 
     #[test]

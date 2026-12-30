@@ -377,7 +377,7 @@ impl Quadro {
                         .map(|(a, b)| a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0)),
                 );
                 cruzam.sort_by(f32::total_cmp);
-                for par in cruzam.chunks_exact(2) {
+                for par in cruzam.as_chunks::<2>().0 {
                     let peso = if simples { 255 } else { 64 };
                     self.vao(y, par[0], par[1], peso, !simples);
                 }

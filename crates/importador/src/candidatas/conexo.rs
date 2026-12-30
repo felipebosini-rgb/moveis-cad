@@ -97,7 +97,7 @@ pub(super) fn arestas_com_no_maximo_dois_triangulos(uteis: &[Util<'_>], tol: &To
         return false;
     };
     let mut arestas: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
-    for v in ids.chunks_exact(3) {
+    for v in ids.as_chunks::<3>().0 {
         if v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
             continue;
         }

@@ -33,6 +33,11 @@
 //! mesma regra, [`orientacoes_que_cabem`]; aqui só se defende com [`ErroPlano::NaoCabe`]. Medida
 //! de corte zero ou negativa é o `FB001`; aqui, [`ErroPlano::MedidaInvalida`].
 //!
+//! Depois desse plano, o segundo cálculo ([`crate::segundo_plano`], com a biblioteca `bin-packing`)
+//! calcula outro arranjo das mesmas peças, e o plano usa o novo só se gastar **menos chapas** e passar
+//! na conferência. No empate fica o de hoje. Se o novo falhar, fica o de hoje e a informação vai no
+//! `Plano`. O `por_material` e os aproveitamentos usam o arranjo escolhido.
+//!
 //! Coordenadas: origem no canto inferior esquerdo da **área útil** (dentro do refilo), `x` ao
 //! longo do comprimento da chapa e `y` ao longo da largura.
 
@@ -40,8 +45,10 @@ use std::fmt;
 
 use modelo::{Id, Material, Medida, Projeto, TipoMaterial, Veio};
 
+use crate::conferencia_do_plano::{Regras, Separacao};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
+use crate::segundo_plano::{melhorar, texto};
 
 /// Uma peça posicionada numa chapa do plano.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +118,8 @@ pub struct Plano {
     pub por_material: Vec<ResumoDoMaterial>,
     /// Área de todas as peças dividida pela área útil de todas as chapas, de 0 a 1.
     pub aproveitamento_total: f64,
+    /// Informações para quem exporta, sem pedir ciência. Vazio = nada a dizer.
+    pub informacoes: Vec<String>,
 }
 
 /// Por que o plano não saiu.
@@ -612,6 +621,8 @@ pub fn planejar(
     perfil: &Perfil,
     pecas: &[PecaFabricacao],
 ) -> Result<Plano, ErroPlano> {
+    #[cfg(test)]
+    contagem::somar();
     // Com `plano.nesting` o espaço entre peças é a fresa mais a folga; sem ele, a serra.
     let nesting = match perfil.plano.nesting {
         Some(n) => {
@@ -655,6 +666,7 @@ pub fn planejar(
 
     let mut chapas = Vec::new();
     let mut por_material = Vec::new();
+    let mut informacoes: Vec<String> = Vec::new();
     for (material, esp, indices) in grupos {
         let primeira = &pecas[indices[0]];
         let Some(TipoMaterial::Chapa {
@@ -691,6 +703,20 @@ pub fn planejar(
         let distribuicao = arranjo.map_err(|k| ErroPlano::NaoCabe {
             numero: pecas[indices[k]].numero.clone(),
         })?;
+        let regras = Regras {
+            util_c,
+            util_l,
+            espaco: serra,
+            separacao: if nesting.is_some() {
+                Separacao::Fresa
+            } else {
+                Separacao::Serra
+            },
+        };
+        let (distribuicao, motivo) = melhorar(&regras, &itens, distribuicao);
+        if let Some(motivo) = motivo {
+            informacoes.push(texto(&motivo, &nome_de(material), medida(i64::from(esp))));
+        }
         let nome_material = nome_de(material);
         let area_util = i128::from(util_c) * i128::from(util_l);
         let mut area_do_material: i128 = 0;
@@ -756,11 +782,34 @@ pub fn planejar(
         chapas,
         por_material,
         aproveitamento_total: razao(area_pecas, area_util),
+        informacoes,
     })
 }
 
 fn razao(a: i128, b: i128) -> f64 {
     if b <= 0 { 0.0 } else { a as f64 / b as f64 }
+}
+
+/// Quantas vezes o [`planejar`] roda numa chamada de teste. Só existe em `cfg(test)`: o programa não
+/// conta nada. Cada thread de teste tem o seu contador, então testes em paralelo não se misturam.
+#[cfg(test)]
+pub(crate) mod contagem {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VEZES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn somar() {
+        VEZES.with(|v| v.set(v.get() + 1));
+    }
+
+    /// Zera o contador, roda `f` e devolve quantas vezes o [`planejar`] rodou nela.
+    pub(crate) fn zerar_e_contar(f: impl FnOnce()) -> usize {
+        VEZES.with(|v| v.set(0));
+        f();
+        VEZES.with(Cell::get)
+    }
 }
 
 #[cfg(test)]

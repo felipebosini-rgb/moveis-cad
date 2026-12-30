@@ -24,6 +24,11 @@ use modelo::{
     Prancha, Projeto, Registro,
 };
 
+/// A recusa de desenhar numa vista indisponível: a mesma mensagem no comando e na alça.
+pub(super) fn recusa_vista_indisponivel(nome: &str, motivo: &str) -> String {
+    format!("A vista «{nome}» está indisponível ({motivo}): não dá para desenhar nela.")
+}
+
 /// Como um registro chegou ao projeto numa chamada da planta ou da prancha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sentido {
@@ -332,7 +337,23 @@ pub fn executar_lote_em(
         _ => None,
     };
     let desenho: Option<Id<Desenho2D>> = match destino {
-        DestinoDoLote::Livre(d) => d,
+        DestinoDoLote::Livre(d) => {
+            let desenho = d.and_then(|id| mundo.projeto.desenhos().obter(id));
+            ctx = match desenho {
+                // Sem desenho ainda, ou o desenho livre do projeto: a cota à mão sai em `AX-COTA-LIVRE`.
+                None => ctx.no_desenho_livre(),
+                Some(dd) if desenho_livre_do_projeto(dd) => ctx.no_desenho_livre(),
+                // Vista de corte escolhida no seletor: o `AX-COTA` da escala dela, como a vista mostra.
+                Some(dd) if dd.origem == modelo::OrigemDesenho::VistaDeCorte => {
+                    match escala_da_vista_de_corte(&dd.documento) {
+                        Some(escala) => ctx.na_escala_da_vista(escala),
+                        None => ctx,
+                    }
+                }
+                Some(_) => ctx,
+            };
+            d
+        }
         DestinoDoLote::Papel { desenho, folha } => {
             ctx = ctx.na_folha(folha);
             Some(desenho)
@@ -351,9 +372,7 @@ pub fn executar_lote_em(
                 cad2d::vistas::LimitesDaVista::default(),
             );
             if let EstadoDaVista::Indisponivel(motivo) = estado {
-                return Err(format!(
-                    "A vista «{nome_novo}» está indisponível ({motivo}): não dá para desenhar nela."
-                ));
+                return Err(recusa_vista_indisponivel(&nome_novo, &motivo));
             }
             let existente = mundo
                 .projeto
@@ -366,26 +385,32 @@ pub fn executar_lote_em(
     };
     match desenho {
         Some(id) => {
+            // A partida é o desenho religado às posições atuais do projeto (o religado da vista, ou o do
+            // desenho livre do projeto), ou o gravado. Os comandos rodam nela ANTES da transação: se nada
+            // muda, nada é gravado (nem a religação).
+            let (partida, de_planta) = partida_da_edicao(mundo.projeto, id, &destino, religado)?;
+            let mut copia = partida;
             let mut mem = memoria.clone();
-            let religado = religado;
-            let resultado = mundo.transacao(nome, |tx| {
-                let aplicado = tx.alterar(id, |d: &mut Desenho2D| {
-                    if let Some(r) = &religado {
-                        // A religação das cotas (e a convenção da escala) entram junto do comando.
-                        d.documento = r.clone();
-                    }
-                    aplicar_lote(&mut d.documento, comandos, &ctx, &mut mem)
-                })?;
-                // Desenho feito direto na folha de uma prancha do caderno gerado: a prancha
-                // passa a editada na mesma transação, para a próxima geração não a substituir.
-                if let (true, Some(prancha)) = (aplicado.mudou, prancha_do_papel) {
-                    cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
-                }
-                Ok(aplicado)
-            })?;
+            let resultado = aplicar_lote(&mut copia, comandos, &ctx, &mut mem);
             if !resultado.mudou {
                 return Err(texto_da_recusa(&resultado));
             }
+            if de_planta {
+                // A cota ligada que a pessoa moveu fica solta (ver `soltar_cotas_arrastadas`).
+                cad2d::vistas::soltar_cotas_arrastadas(mundo.projeto, &mut copia);
+            }
+            let prancha = prancha_do_papel;
+            mundo.transacao(nome, |tx| {
+                tx.alterar(id, |d: &mut Desenho2D| {
+                    d.documento = copia;
+                })?;
+                // Desenho feito direto na folha de uma prancha do caderno gerado: a prancha
+                // passa a editada na mesma transação, para a próxima geração não a substituir.
+                if let Some(prancha) = prancha {
+                    cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
+                }
+                Ok(())
+            })?;
             *memoria = mem;
             Ok(Executado {
                 desenho: id,
@@ -420,6 +445,59 @@ pub fn executar_lote_em(
                 avisos: resultado.avisos,
             })
         }
+    }
+}
+
+/// O documento de partida de uma edição de desenho gravado, e se é desenho de planta (onde a cota
+/// ligada a objeto se solta quando a pessoa a move). No destino vista, o `religado` da vista; no
+/// livre do projeto, o religado às posições atuais; senão, o gravado.
+fn partida_da_edicao(
+    projeto: &Projeto,
+    id: Id<Desenho2D>,
+    destino: &DestinoDoLote,
+    religado_da_vista: Option<Documento2D>,
+) -> Result<(Documento2D, bool), String> {
+    let d = projeto
+        .desenhos()
+        .obter(id)
+        .ok_or_else(|| "O desenho não existe mais.".to_owned())?;
+    let partida = match destino {
+        DestinoDoLote::Vista { .. } => religado_da_vista.unwrap_or_else(|| d.documento.clone()),
+        DestinoDoLote::Livre(_) if desenho_livre_do_projeto(d) => {
+            cad2d::vistas::desenho_livre_religado(projeto, &d.documento)
+                .unwrap_or_else(|| d.documento.clone())
+        }
+        _ => d.documento.clone(),
+    };
+    Ok((partida, e_desenho_de_planta(projeto, d)))
+}
+
+/// A escala de uma vista de corte: o DIMSCALE do `AX-COTA` do documento, arredondado. `None` se não há o
+/// estilo ou o número não serve (não finito, ou menor que 1): a cota sai no `Standard`, como antes.
+fn escala_da_vista_de_corte(doc: &Documento2D) -> Option<u32> {
+    let dimscale = doc
+        .estilo_cota(cad2d::vistas::ESTILO_DE_COTA)?
+        .numero(40, f64::NAN);
+    (dimscale.is_finite() && dimscale >= 1.0).then(|| dimscale.round() as u32)
+}
+
+/// O desenho livre do projeto (dono projeto e origem livre), o que a planta edita.
+fn desenho_livre_do_projeto(d: &Desenho2D) -> bool {
+    matches!(d.dono, DonoDesenho::Projeto) && d.origem == modelo::OrigemDesenho::Livre
+}
+
+/// O desenho é de planta: o livre do projeto, ou o de uma vista de planta (não o de corte, o de
+/// elevação nem o de papel).
+pub(super) fn e_desenho_de_planta(projeto: &Projeto, d: &Desenho2D) -> bool {
+    match &d.dono {
+        DonoDesenho::Projeto => d.origem == modelo::OrigemDesenho::Livre,
+        DonoDesenho::Vista { vista } => projeto.obter(*vista).is_some_and(|v| {
+            matches!(
+                v.tipo,
+                modelo::TipoDaVista::Planta { .. } | modelo::TipoDaVista::PlantaDoCaderno { .. }
+            )
+        }),
+        _ => false,
     }
 }
 

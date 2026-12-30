@@ -3,6 +3,17 @@
 // giram em torno do centro da caixa do modelo. Os valores vêm de `decoracao_ui.rs`.
 
 import { Paleta, Botao, Digitacao } from "estilo.slint";
+import { ListView } from "std-widgets.slint";
+import { AcervoUi } from "acervo.slint";
+import { VirarChapaUi } from "virar_chapa.slint";
+
+// Uma linha da lista do Pintar (P9b): "Sem material" (`sem`, sem cor) ou um material do projeto; `ativo` marca o balde.
+export struct MaterialDoBaldeUi {
+    nome: string,
+    cor: color,
+    sem: bool,
+    ativo: bool,
+}
 
 export global DecoracaoUi {
     // Só com uma decoração com modelo selecionada; sem o modelo (arquivo ilegível), o painel fica desligado.
@@ -54,6 +65,12 @@ export global DecoracaoUi {
     in property <string> grupo-aberto-texto: "";
     callback abrir-grupo();
     callback fechar-grupo();
+
+    // O balde do Pintar (P9b): a lista de materiais e o texto do balde. Só com a ferramenta Pintar.
+    in property <bool> pintando: false;
+    in property <string> balde-texto: "";
+    in property <[MaterialDoBaldeUi]> materiais-do-balde;
+    callback escolher-material(int);
     // Abre o diálogo "Guardar na biblioteca da empresa" para a decoração selecionada (biblioteca_ui.rs).
     callback guardar-na-biblioteca();
 }
@@ -114,6 +131,70 @@ export component PainelDaDecoracao inherits VerticalLayout {
     }
     if DecoracaoUi.em-edicao-livre: VerticalLayout {
         spacing: 6px;
+        if DecoracaoUi.pintando: VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: "Material no balde";
+                font-family: Paleta.sans;
+                font-size: 15px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            // Altura de duas linhas, para a lista não descer quando o nome quebra.
+            Text {
+                text: DecoracaoUi.balde-texto;
+                font-family: Paleta.mono;
+                font-size: 14px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+                height: 40px;
+                overflow: elide;
+                vertical-alignment: top;
+            }
+            ListView {
+                height: 260px;
+                for linha[i] in DecoracaoUi.materiais-do-balde: Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: linha.ativo ? Paleta.petroleo : Paleta.borda;
+                    background: linha.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+                    accessible-role: button;
+                    accessible-label: linha.nome;
+                    area := TouchArea {
+                        clicked => { DecoracaoUi.escolher-material(i); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-width: 1px;
+                                border-color: Paleta.borda;
+                                background: linha.sem ? transparent : linha.cor;
+                            }
+                        }
+                        Text {
+                            text: linha.nome;
+                            font-family: Paleta.sans;
+                            font-size: 12px;
+                            color: linha.ativo ? Paleta.papel : Paleta.texto;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+            Botao {
+                texto: "Do acervo…";
+                clicado => { AcervoUi.abrir-tela(); }
+            }
+        }
         Text {
             text: DecoracaoUi.escolha-titulo;
             font-family: Paleta.sans;
@@ -143,7 +224,7 @@ export component PainelDaDecoracao inherits VerticalLayout {
             color: Paleta.texto;
             wrap: word-wrap;
         }
-        Text {
+        if !DecoracaoUi.pintando: Text {
             text: DecoracaoUi.escolha-dica;
             font-family: Paleta.sans;
             font-size: 12px;
@@ -154,6 +235,14 @@ export component PainelDaDecoracao inherits VerticalLayout {
             Botao {
                 texto: "Juntar";
                 clicado => { DecoracaoUi.juntar(); }
+            }
+            Rectangle { }
+        }
+        // Virar chapa no modo de edição: linha própria, perto do Juntar (o comando é o mesmo do menu Móveis).
+        if VirarChapaUi.pode-abrir && DecoracaoUi.em-edicao-livre: HorizontalLayout {
+            Botao {
+                texto: "Virar chapa";
+                clicado => { VirarChapaUi.abrir(); }
             }
             Rectangle { }
         }
@@ -200,6 +289,14 @@ export component PainelDaDecoracao inherits VerticalLayout {
         if DecoracaoUi.pode-apagar: Botao {
             texto: "Apagar";
             clicado => { DecoracaoUi.apagar(); }
+        }
+        Rectangle { }
+    }
+    // Virar chapa com o modelo livre selecionado (fora do modo): linha própria, abaixo de Editar e Apagar.
+    if VirarChapaUi.pode-abrir && !DecoracaoUi.em-edicao-livre: HorizontalLayout {
+        Botao {
+            texto: "Virar chapa";
+            clicado => { VirarChapaUi.abrir(); }
         }
         Rectangle { }
     }

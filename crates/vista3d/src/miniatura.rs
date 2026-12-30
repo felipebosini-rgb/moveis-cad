@@ -261,7 +261,7 @@ pub fn conferir_mascara(objeto: &[bool]) -> Result<(), ErroMiniatura> {
 /// área da redução é o que suaviza a borda entre o objeto e o fundo.
 pub fn compor_sobre_fundo(cor: &ImagemCor, objeto: &[bool], fundo: [u8; 3]) -> ImagemCor {
     let mut dados = cor.dados.clone();
-    for (pixel, &do_objeto) in dados.chunks_exact_mut(4).zip(objeto) {
+    for (pixel, &do_objeto) in dados.as_chunks_mut::<4>().0.iter_mut().zip(objeto) {
         if !do_objeto {
             pixel[0] = fundo[0];
             pixel[1] = fundo[1];
@@ -341,7 +341,9 @@ fn faixa(i: u32, partes: u32, total: u32) -> u32 {
 pub fn codificar_jpeg(imagem: &ImagemCor, qualidade: u8) -> Result<Vec<u8>, ErroMiniatura> {
     let rgb: Vec<u8> = imagem
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut saida = Vec::new();
@@ -455,7 +457,7 @@ mod testes {
             &[10, 20, 30, 255],
             "objeto mantém a cor"
         );
-        for pixel in composta.dados[4..].chunks_exact(4) {
+        for pixel in composta.dados[4..].as_chunks::<4>().0.iter() {
             assert_eq!(pixel, &[247, 242, 233, 255], "fundo da paleta");
         }
     }
@@ -470,7 +472,14 @@ mod testes {
         };
         let pequena = reduzir_para_miniatura(&grande);
         assert_eq!((pequena.largura, pequena.altura), (256, 256));
-        assert!(pequena.dados.chunks_exact(4).all(|p| p == [200; 4]));
+        assert!(
+            pequena
+                .dados
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p == &[200; 4])
+        );
     }
 
     #[test]

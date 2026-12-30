@@ -2116,11 +2116,23 @@ fn situacao_agora(
 /// vistas das pranchas do caderno e os do registro (`MOVEIS_DO_CADERNO`) que ainda existem, com peças ou não.
 /// O registro de um móvel está em todas as pranchas dele, editadas ou não. Móvel "mudou" (uma pendência por móvel) se
 /// alguma prancha NÃO editada dele tem digital diferente da de agora, ou se nenhum registro é igual a ela (M5b,
-/// correções 3, item 1). Senão, está em dia: a prancha editada que ficou para trás mede a janela das vistas dele, só
+/// correções 3, item 1). Senão, está em dia. Numa prancha editada que ficou para trás, a janela das vistas dele só
 /// acusa a vista que não cabe mais ou que ficou vazia, e confere se o caderno mostra todas as vistas do tipo dela
 /// (página do quadro, trecho). Móvel do registro que não existe mais é "apagado" (ver as regras no corpo). O "não
 /// cabe" gravado é refeito, com a vista de agora, numa prancha editada.
 pub(super) fn pendencias_do_caderno_dos_moveis(projeto: &Projeto) -> Vec<Pendencia> {
+    pendencias_e_indice_velho(projeto).0
+}
+
+/// O índice dos móveis está velho: o que o caderno dos móveis (a janela e a conferência do registro) manda gerar
+/// de novo. Não olha as pendências da folha editada à mão que cita móvel apagado: só o móvel que mudou e o
+/// que apagado numa folha não editada (ver `pendencias_e_indice_velho`).
+pub(super) fn indice_dos_moveis_velho(projeto: &Projeto) -> bool {
+    pendencias_e_indice_velho(projeto).1
+}
+
+/// As pendências do caderno dos móveis, e se o índice está velho (`mudou` ou `gerar_de_novo` não vazios).
+fn pendencias_e_indice_velho(projeto: &Projeto) -> (Vec<Pendencia>, bool) {
     let vista = projeto.vista();
     let editadas = super::nucleo::editadas_do_caderno(vista, TipoDeCaderno::Marcenaria);
     // O desenho de cada prancha num mapa, numa passada (o `desenho_da_prancha` varre todos os desenhos).
@@ -2608,7 +2620,8 @@ pub(super) fn pendencias_do_caderno_dos_moveis(projeto: &Projeto) -> Vec<Pendenc
             prancha: nome,
         });
     }
-    lista
+    let velho = !mudou.is_empty() || !gerar_de_novo.is_empty();
+    (lista, velho)
 }
 
 // ---------------------------------------------------------------------------------------

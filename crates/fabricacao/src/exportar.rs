@@ -88,6 +88,8 @@ pub struct Exportacao {
     /// coube (nome de camada inválido, ou o plano não saiu: as chapas saem do mesmo plano). Só as
     /// chapas caem: o resto sai.
     pub erro_chapas: Option<String>,
+    /// Informações do plano de corte (ver `Plano::informacoes`); vazias se nenhuma saída do plano saiu.
+    pub informacoes: Vec<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -391,8 +393,13 @@ pub fn exportar(
     }
 
     // O plano de corte não depende da usinagem: só os erros gerais (que bloqueiam `plano`) o seguram.
-    // As chapas saem do mesmo plano: se ele não sai, elas também não saem.
-    let planejado = (livres.plano || livres.chapas).then(|| planejar(projeto, perfil, &pecas));
+    // As chapas saem do mesmo plano: se ele não sai, elas também não saem. Com o G-code ligado, o plano
+    // já veio dele: é o mesmo projeto, perfil e peças, e o PDF tem de mostrar o plano que a fresa corta.
+    // Se lá o plano deu erro, a conta é refeita aqui para dizer por quê.
+    let planejado = match saida_gcode.as_mut().and_then(|s| s.plano.take()) {
+        Some(plano) => Some(Ok(plano)),
+        None => (livres.plano || livres.chapas).then(|| planejar(projeto, perfil, &pecas)),
+    };
 
     // Um DXF por chapa do plano. Se o plano não saiu, as chapas também não saem.
     let mut erro_chapas = None;
@@ -484,6 +491,9 @@ pub fn exportar(
         })
         .collect();
 
+    // As informações do plano saem se alguma saída feita dele saiu (com `livres` já final).
+    let informacoes =
+        informacoes_da_exportacao(planejado.as_ref().and_then(|r| r.as_ref().ok()), livres);
     let dados = DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
@@ -500,6 +510,7 @@ pub fn exportar(
         plano: resumo_plano.as_ref(),
         chapas: resumo_chapas.as_ref(),
         ferragens_que_furam: &furadas,
+        informacoes_do_plano: &informacoes,
         arquivos: &arquivos,
     };
     let resumo = escrever_resumo_com_gcode(&dados, resumo_gcode.as_ref());
@@ -512,7 +523,18 @@ pub fn exportar(
         erro_etiquetas,
         erro_plano,
         erro_chapas,
+        informacoes,
     })
+}
+
+/// As informações do plano: saem se alguma saída feita dele (PDF, chapas ou G-code) foi gerada.
+fn informacoes_da_exportacao(plano: Option<&Plano>, geradas: Saidas) -> Vec<String> {
+    match plano {
+        Some(plano) if geradas.plano || geradas.chapas || geradas.gcode => {
+            plano.informacoes.clone()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn resumo_do_plano(plano: &crate::plano_corte::Plano) -> ResumoPlano {
@@ -850,8 +872,12 @@ fn saida_do_plano(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::arquivo_de_maquina::ler_arquivo_de_maquina;
+    use crate::maquina_no_perfil::perfil_da_maquina;
     use crate::perfil::perfis_de_fabrica;
-    use crate::testes_comuns::cena;
+    use crate::perfis_da_empresa::CatalogoDePerfis;
+    use crate::plano_corte::contagem::zerar_e_contar;
+    use crate::testes_comuns::{cena, chapa_mat, mm};
 
     fn perfil() -> Perfil {
         perfis_de_fabrica().remove(0)
@@ -927,6 +953,7 @@ mod testes {
             erro_etiquetas: None,
             erro_plano: None,
             erro_chapas: None,
+            informacoes: Vec::new(),
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -964,6 +991,7 @@ mod testes {
             erro_etiquetas: None,
             erro_plano: None,
             erro_chapas: None,
+            informacoes: Vec::new(),
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -1003,6 +1031,7 @@ mod testes {
                 erro_etiquetas: None,
                 erro_plano: None,
                 erro_chapas: None,
+                informacoes: Vec::new(),
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);
@@ -1097,5 +1126,311 @@ mod testes {
         };
         assert!(pdf.starts_with(b"%PDF"));
         assert!(resumo.chapas >= 1);
+    }
+
+    // O plano de corte sai uma vez só: a máquina genérica, como em `tests/gcode_na_exportacao.rs`.
+
+    const MAQUINA_GENERICA: &[u8] = include_bytes!("../tests/dados/maquina-generica.axmaq");
+    const DATA_DE_TESTE: &str = "2026-12-29";
+
+    /// O perfil da máquina genérica importada, com as saídas que o teste ligar.
+    fn com_saidas(lista: bool, plano: bool, chapas: bool, gcode: bool) -> Perfil {
+        let arquivo =
+            ler_arquivo_de_maquina(MAQUINA_GENERICA).expect("a máquina genérica é aceita");
+        let mut p = perfil_da_maquina(&arquivo, &CatalogoDePerfis::novo(), "Router da oficina")
+            .expect("a máquina genérica vira perfil");
+        let s = &mut p.identificacao.saidas;
+        s.lista = lista;
+        s.etiquetas = false;
+        s.dxf = false;
+        s.orcamento = false;
+        s.plano = plano;
+        s.chapas = chapas;
+        s.gcode = gcode;
+        p
+    }
+
+    /// Projeto com duas chapas de 600 x 400 x 18 mm, sem usinagem, num móvel sem receita (como em
+    /// `tests/comum`). A `cena()` não serve: o móvel dela tem receita, e as peças postas à mão dão
+    /// CH027, que bloqueia a exportação.
+    fn duas_chapas() -> Projeto {
+        let mut p = Projeto::novo("Obra de teste");
+        p.transacao("duas chapas", |tx| {
+            let mdf = tx.inserir(chapa_mat("MDF 18", 18.0));
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 0,
+                nivel: None,
+                nome: "Cozinha".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let movel = tx.inserir_movel(modelo::Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Armário".into(),
+                posicao: modelo::Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                bancada: None,
+            });
+            for i in 0..2u16 {
+                tx.inserir(modelo::Chapa {
+                    numero: 0,
+                    movel,
+                    nome: Some(format!("Peça {}", i + 1)),
+                    origem: modelo::Origem::Manual,
+                    papel: modelo::Papel::Base,
+                    comprimento: mm(600.0),
+                    largura: mm(400.0),
+                    espessura: mm(18.0),
+                    material: mdf,
+                    veio: modelo::Veio::Indiferente,
+                    fitas: modelo::Fitas::default(),
+                    usinagens: vec![],
+                    posicao: modelo::Transformacao::identidade(),
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("montar o projeto de teste");
+        p
+    }
+
+    /// Roda `exportar` com os avisos de `verificar_exportacao` aceitos e diz quantas vezes o
+    /// `planejar` rodou nessa chamada. A conferência de `verificar_exportacao` fica fora da conta.
+    fn exportar_contando(projeto: &Projeto, perfil: &Perfil) -> (usize, Exportacao) {
+        let ciencias: BTreeSet<String> = verificar_exportacao(projeto, perfil)
+            .iter()
+            .filter(|v| v.nivel == Nivel::Aviso)
+            .map(chave_do_aviso)
+            .collect();
+        let mut saida = None;
+        let vezes = zerar_e_contar(|| {
+            saida = Some(exportar(projeto, perfil, DATA_DE_TESTE, &ciencias));
+        });
+        (vezes, saida.expect("a exportação rodou").expect("exporta"))
+    }
+
+    #[test]
+    fn com_gcode_plano_e_chapas_o_plano_e_montado_uma_vez() {
+        let c = duas_chapas();
+        let p = com_saidas(true, true, true, true);
+        let (vezes, e) = exportar_contando(&c, &p);
+        assert_eq!(vezes, 1);
+        assert!(
+            e.geradas.gcode && e.geradas.plano && e.geradas.chapas,
+            "{:?}",
+            e.geradas
+        );
+    }
+
+    #[test]
+    fn so_o_gcode_ligado_sai_com_o_plano_montado_uma_vez() {
+        let c = duas_chapas();
+        let p = com_saidas(true, false, false, true);
+        let (vezes, e) = exportar_contando(&c, &p);
+        assert_eq!(vezes, 1);
+        assert!(e.geradas.gcode, "{:?}", e.geradas);
+        assert!(e.arquivos.keys().any(|k| k.starts_with("cnc/")));
+        assert!(!e.arquivos.contains_key("plano.pdf"));
+        assert!(!e.arquivos.keys().any(|k| k.starts_with("chapas/")));
+    }
+
+    #[test]
+    fn sem_gcode_plano_e_chapas_montam_o_plano_uma_vez() {
+        let c = duas_chapas();
+        let p = com_saidas(true, true, true, false);
+        let (vezes, e) = exportar_contando(&c, &p);
+        assert_eq!(vezes, 1);
+        assert!(
+            e.geradas.plano && e.geradas.chapas && !e.geradas.gcode,
+            "{:?}",
+            e.geradas
+        );
+    }
+
+    #[test]
+    fn maquina_de_exemplo_nao_gera_gcode_e_o_plano_sai_com_uma_conta() {
+        let c = duas_chapas();
+        let mut p = com_saidas(true, true, true, true);
+        p.maquina.as_mut().expect("o perfil tem máquina").de_exemplo = true;
+        let (vezes, e) = exportar_contando(&c, &p);
+        assert_eq!(vezes, 1);
+        assert!(
+            !e.geradas.gcode && e.geradas.plano && e.geradas.chapas,
+            "{:?}",
+            e.geradas
+        );
+        assert!(e.verificacoes.iter().any(|v| v.codigo == "PF005"));
+    }
+
+    #[test]
+    fn so_a_lista_nao_monta_o_plano() {
+        let c = duas_chapas();
+        let p = com_saidas(true, false, false, false);
+        let (vezes, e) = exportar_contando(&c, &p);
+        assert_eq!(vezes, 0);
+        assert!(e.geradas.lista, "{:?}", e.geradas);
+    }
+
+    #[test]
+    fn o_plano_do_gcode_e_o_mesmo_do_planejar() {
+        let c = duas_chapas();
+        let p = com_saidas(true, false, false, true);
+        let pecas = pecas_do_projeto(&c, &p);
+        let esperado = planejar(&c, &p, &pecas).expect("plano");
+        assert_eq!(gcode_do_projeto(&c, &p).plano, Some(esperado));
+    }
+
+    #[test]
+    fn informacoes_saem_so_com_uma_saida_do_plano() {
+        let c = duas_chapas();
+        let p = com_saidas(true, false, false, false);
+        let mut plano = planejar(&c, &p, &pecas_do_projeto(&c, &p)).expect("plano");
+        plano.informacoes = vec!["x".to_owned()];
+        let um_x = vec!["x".to_owned()];
+        let so = |geradas: Saidas| informacoes_da_exportacao(Some(&plano), geradas);
+        assert_eq!(
+            so(Saidas {
+                gcode: true,
+                ..Saidas::NENHUMA
+            }),
+            um_x
+        );
+        assert_eq!(
+            so(Saidas {
+                plano: true,
+                ..Saidas::NENHUMA
+            }),
+            um_x
+        );
+        assert_eq!(
+            so(Saidas {
+                chapas: true,
+                ..Saidas::NENHUMA
+            }),
+            um_x
+        );
+        assert!(so(Saidas::NENHUMA).is_empty());
+        assert!(
+            so(Saidas {
+                lista: true,
+                ..Saidas::NENHUMA
+            })
+            .is_empty()
+        );
+        assert!(informacoes_da_exportacao(None, Saidas::TODAS).is_empty());
+    }
+
+    /// Projeto com 130 peças livres de MDF 18: (1400 + i) x 1000 mm, i de 0 a 129. São 130 medidas
+    /// diferentes, então o segundo cálculo do plano de corte não roda (ver `segundo_plano`).
+    fn cento_e_trinta_pecas() -> Projeto {
+        let mut p = Projeto::novo("Obra de teste");
+        p.transacao("cento e trinta peças", |tx| {
+            let mdf = tx.inserir(chapa_mat("MDF 18", 18.0));
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 0,
+                nivel: None,
+                nome: "Cozinha".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let movel = tx.inserir_movel(modelo::Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Armário".into(),
+                posicao: modelo::Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                bancada: None,
+            });
+            for i in 0..130u16 {
+                tx.inserir(modelo::Chapa {
+                    numero: 0,
+                    movel,
+                    nome: Some(format!("Peça {}", i + 1)),
+                    origem: modelo::Origem::Manual,
+                    papel: modelo::Papel::Base,
+                    comprimento: mm(1400.0 + f64::from(i)),
+                    largura: mm(1000.0),
+                    espessura: mm(18.0),
+                    material: mdf,
+                    veio: modelo::Veio::Indiferente,
+                    fitas: modelo::Fitas::default(),
+                    usinagens: vec![],
+                    posicao: modelo::Transformacao::identidade(),
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .expect("montar o projeto de teste");
+        p
+    }
+
+    const FRASE_DO_SEGUNDO_CALCULO: &str = "pedido grande demais para o segundo cálculo";
+
+    #[test]
+    fn so_o_gcode_ligado_leva_a_frase_do_segundo_calculo_ao_resumo() {
+        let c = cento_e_trinta_pecas();
+        let p = com_saidas(true, false, false, true);
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
+        let resumo = e
+            .arquivos
+            .get("resumo.txt")
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        assert!(resumo.contains(FRASE_DO_SEGUNDO_CALCULO), "{resumo}");
+    }
+
+    #[test]
+    fn maquina_de_exemplo_nao_leva_a_frase_do_segundo_calculo() {
+        let c = cento_e_trinta_pecas();
+        let mut p = com_saidas(true, false, false, true);
+        p.maquina.as_mut().expect("o perfil tem máquina").de_exemplo = true;
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            !e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
+        let resumo = e
+            .arquivos
+            .get("resumo.txt")
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        assert!(!resumo.contains(FRASE_DO_SEGUNDO_CALCULO), "{resumo}");
+    }
+
+    #[test]
+    fn plano_ligado_sem_gcode_leva_a_frase_do_segundo_calculo() {
+        let c = cento_e_trinta_pecas();
+        let p = com_saidas(true, true, false, false);
+        let (_, e) = exportar_contando(&c, &p);
+        assert!(
+            e.informacoes
+                .iter()
+                .any(|i| i.contains(FRASE_DO_SEGUNDO_CALCULO)),
+            "{:?}",
+            e.informacoes
+        );
     }
 }

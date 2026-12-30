@@ -715,6 +715,9 @@ fn r5_sem_niveis_demolir_e_pontos_saem_no_escopo_sem_nivel() {
                 lado_referencia: true,
             },
             altura: Some(300.0),
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -733,7 +736,10 @@ fn r5_sem_niveis_demolir_e_pontos_saem_no_escopo_sem_nivel() {
         sem_nivel("Demolir e construir"),
         "demolir sem nível: {plantas:?}"
     );
-    assert!(sem_nivel("Pontos"), "pontos sem nível: {plantas:?}");
+    assert!(
+        sem_nivel("Força"),
+        "pontos sem nível (tomada baixa, na folha de força): {plantas:?}"
+    );
     let plano = gerar(&p, &OpcoesDoCaderno::default());
     assert!(
         plano.vistas.iter().any(|v| matches!(

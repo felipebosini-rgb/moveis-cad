@@ -267,9 +267,9 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   diz o que muda ("Voltar" e "Aplicar assim mesmo"). As outras medidas que mudaram aparecem em "Também mudou".
   Quem decide é o `croqui`: a tela só mostra.
 - **Ferramentas:** Parede, Porta, Janela, Vão e Apagar (radiogroup). Porta, janela e vão são colocados por
-  toque sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
+  toque ou arraste sobre a parede; depois de criar uma, a ferramenta volta a Parede e o painel da abertura abre. Apagar
   pergunta antes só se algo sai junto (aberturas, pontos, móveis, vistas ou cômodos).
-- **Parede nova:** o botão "Parede …" abre o painel com espessura e altura (2400 a 3000 mm).
+- **Parede nova:** dois botões na barra, "Espessura" e "Altura" (nome em cima, valor embaixo; `botoes_da_parede_nova`). Cada um abre o seu painel: as espessuras de `ESPESSURAS`, ou a altura, com "A do nível" e de 2400 a 3000 mm (`ALTURAS_DA_PAREDE_NOVA`).
 - **Destaque:** as outras medidas que a correção mudou ficam marcadas (círculos `destaque-ponto`) por 6 s
   (`DESTAQUE_MS`), e a faixa diz quais ("Também mudou: ..."). Desfazer ou um novo ajuste limpa o destaque.
 - **Estado de ferramenta e painel:** ficam na folha. Trocar de aba (Planta, 3D) zera a ferramenta para Parede
@@ -316,13 +316,13 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
   saiu, pelo passo que se desfez). Vale só enquanto a
   revisão e o nível são os do gesto (`era_parede_vale` em `src/croqui_tela.rs`). Também aparece na pergunta do
   Apagar, e na recusa de porta ou janela.
-- **Ferramenta Porta:** continua como antes; o traço não vira gesto.
+- **Ferramenta Porta:** com Porta, Janela ou Vão ligada, arrastar sobre a parede cria a abertura com a largura do traço.
 - **Dica e ajuda:** a folha vazia diz "Arco na parede vira porta, retângulo vira janela, rabisco apaga." (texto em
   `TEXTO_DOS_GESTOS`). O botão "?" (44 px, "Como desenhar") abre o painel com quatro linhas e um desenho de
   64×40 px cada (traço, arco, retângulo, rabisco; `LINHAS_DA_AJUDA`).
 - **Dedo:** com "Desenhar com o dedo" ligado, o dedo também faz gesto, do mesmo jeito que a caneta.
-- **Barra:** `.croqui-barra` tem `gap: 6px` (era 8). Com o "?" e "Salvar alterações", a barra continua em uma linha
-  no iPad na horizontal (1180×820); na vertical quebra em duas, como já era permitido.
+- **Barra:** `.croqui-barra` tem `gap: 4px` (era 6), e os botões têm padding de 9 px (Espessura e Altura usam 7 px; até 480 px de largura, 6 px nos botões e 5 px nesses dois). Com o "?" e "Salvar alterações", num projeto de um nível, a barra fica em uma linha
+  no iPad na horizontal (1180×820); o celular usa a barra de baixo (`celular.rs`); no iPad em pé (820×1180), quebra em duas, como já era permitido.
 - **Testes:** `cargo test -p web` (lógica pura de `src/croqui_tela.rs`, módulo `testes_de_gestos`) e, no
   navegador, `node testes/croqui.mjs` (blocos "PR6b ...").
 
@@ -373,7 +373,7 @@ e no pé-direito, nada acontece. A frase some na próxima ação do painel e qua
 - `src/vista_3d.rs`: a vista 3D (T0-c2): o `vista3d` desenha com WebGPU numa textura e um passe copia para o `<canvas>`. Só no alvo do navegador (wasm). A cena é leve: chapas e obra, sem decorações importadas, sombreado com arestas (sem Realista nem luz indireta).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/abertos.rs`: as regras das abas (ordem, quem fica na frente ao fechar, nome repetido, teto de quantidade e de memória). Função pura.
-- `src/tela/folha.rs`: a folha do croqui (svg, pointer events, barra, dica e faixa de avisos). `testes/croqui.mjs`: o teste de navegador do croqui.
+- `src/tela/folha.rs`: a folha do croqui (svg, pointer events, dica e faixa de avisos). `src/tela/barra.rs`: a barra dela (nível, ferramentas, desfazer, refazer, salvar). `src/tela/celular.rs`: quando a janela é de celular (largura até 600 px, ou altura até 500 px numa tela de toque), a barra de baixo e o painel "Mais"; `src/tela/cabecalho.rs`: o cabeçalho (o de sempre e o de uma linha do celular); `src/tela/icones.rs`: os ícones em SVG. `src/tela/barra_da_parede.rs`: a barra da parede de frente (no celular, a de baixo, com "Marcar ponto", "Móvel", "Outro lado" e "Mais"; o cabeçalho pede Voltar, Desfazer, Refazer e Salvar à vista por `PedidoDaVista`). `testes/croqui.mjs`: o teste de navegador do croqui.
 - `src/passagem.rs`: a passagem do croqui para a parede de frente, só a conta (sem tela e sem `web_sys`): as poses, os `d` dos traços, a `matrix` do piso (`texto_da_matriz`, com precisão para 50 m) e os toques que a camada engole. Testada no Linux.
 - `src/tela/passagem.rs`: a camada da passagem sobre a folha (a ida e a volta): o relógio do quadro, as caixas medidas no DOM e os ouvintes da janela. `testes/parede.mjs`, bloco 40, é o teste de navegador dela.
 - `src/tela/parede.rs`: a parede vista de frente (`VistaDaParede`: a barra, a câmera própria, o desenho, as cotas, os pontos e a miniatura). `src/elevacao_tela.rs`: as contas dela (cotas, enquadramento, silhueta, desenho do `cad2d`). `src/ponto_da_parede.rs`: o painel de um ponto de instalação na vista (P3), sem tela. `testes/parede.mjs`: o teste de navegador da vista.

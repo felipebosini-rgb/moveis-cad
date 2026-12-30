@@ -17,12 +17,13 @@ use super::geo::{
     contorno_da_uniao_retangular, cruz, dist, dot, mul, norma, soma, sub,
 };
 use super::ids::TipoDeVista;
+use super::legenda::desenhar_legenda_da_planta;
 use super::movel::{
     CaixaDoMovel, caixa_das_chapas, caixa_do_movel, contorno_na_planta, faixa_z, gira_so_em_z,
 };
 use super::parede::{
-    ParedeGeo, Vao, e_de_comprimento_zero, intervalos_dos_vaos, parede_do_nivel, paredes_do_nivel,
-    pecas_da_parede, vaos_por_parede,
+    ParedeGeo, Vao, e_de_comprimento_zero, intervalos_dos_vaos, juntar_com, parede_do_nivel,
+    paredes_do_nivel, paredes_sem_juncao, pecas_da_parede, vaos_por_parede,
 };
 use super::rotulos::{
     ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato, escrever_etiquetas,
@@ -174,10 +175,10 @@ pub fn gerar_planta_com_caixas_p99(
         &mut c.avisos,
     );
     let conjunto: HashSet<Id<Ambiente>> = ambientes.iter().copied().collect();
-    let desenhadas: Vec<&ParedeGeo> = todas
-        .iter()
-        .filter(|g| conjunto.contains(&g.ambiente))
-        .collect();
+    // As fatias de nó das paredes de outro ambiente vão para a desenhada de menor índice do nó.
+    let desenhadas_donas =
+        modelo::juncao::no::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
+    let desenhadas: Vec<&ParedeGeo> = desenhadas_donas.iter().collect();
     let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
     let mut n_aberturas = 0usize;
 
@@ -382,6 +383,7 @@ pub fn gerar_planta_do_caderno(
             modelo::ConteudoDaPlanta::SemMoveis => None,
             outro => Some(outro),
         },
+        instalacoes: Some(conteudo),
         ..parametros.clone()
     };
     gerar_planta(projeto, escopo, &do_caderno)
@@ -434,7 +436,9 @@ pub(crate) fn area_da_projecao_das_paredes(
     limites: &super::LimitesDaVista,
 ) -> Result<Option<f64>, FalhaDaProjecao> {
     let mut avisos = Vec::new();
-    let paredes = paredes_do_nivel(projeto, nivel, None, limites, &mut avisos);
+    // A área do carimbo fica com a regra de antes (sem a conta de nó): a correção do nó não a muda.
+    let mut paredes = paredes_sem_juncao(projeto, nivel, None, limites, &mut avisos);
+    juntar_com(&mut paredes, &mut avisos, false);
     if avisos
         .iter()
         .any(|a| matches!(a.codigo, CodigoDeAviso::LimiteDeObjetos))
@@ -460,75 +464,6 @@ pub(crate) fn area_da_projecao_das_paredes(
         return Err(FalhaDaProjecao::ContornoAberto);
     }
     Ok(Some(area))
-}
-
-/// Legenda da planta do caderno (D7, itens 4 e 5): uma linha por item, com um trecho na camada do
-/// item e o texto ao lado. Fica à direita das paredes do nível, de cima para baixo, em mm de papel
-/// (o tamanho do texto é o mínimo de 2,5 mm de papel).
-fn desenhar_legenda_da_planta(
-    c: &mut Construtor<'_>,
-    projeto: &Projeto,
-    nivel: Option<Id<modelo::Nivel>>,
-    conteudo: modelo::ConteudoDaPlanta,
-) {
-    let itens: Vec<(&str, String)> = match conteudo {
-        modelo::ConteudoDaPlanta::SemMoveis => return,
-        modelo::ConteudoDaPlanta::DemolirEConstruir => vec![
-            (camadas::PAREDE, "Existente".to_owned()),
-            (camadas::PAREDE_DEMOLIR, "Demolir".to_owned()),
-            (camadas::PAREDE_CONSTRUIR, "Construir".to_owned()),
-        ],
-        modelo::ConteudoDaPlanta::Pontos => {
-            let mut tipos: Vec<(&str, &str)> = pontos_do_nivel(projeto, nivel)
-                .iter()
-                .map(|pt| (pt.tipo.sigla(), pt.tipo.nome()))
-                .collect();
-            // Ordem fixa (a da sigla): a tabela de pontos não tem ordem estável entre execuções.
-            tipos.sort_unstable();
-            tipos.dedup();
-            tipos
-                .into_iter()
-                .map(|(sigla, nome)| (camadas::PONTOS, format!("{sigla} - {nome}")))
-                .collect()
-        }
-    };
-    if itens.is_empty() {
-        return;
-    }
-    let esc = c.p.escala_valida();
-    let altura = super::rotulos::ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc;
-    let passo = altura * 2.0;
-    let comprimento = altura * 6.0;
-    let mut x_max = f64::NEG_INFINITY;
-    let mut y_max = f64::NEG_INFINITY;
-    for (_, p) in projeto.paredes().iter() {
-        if nivel_de_planta_da_parede(projeto, p) != nivel {
-            continue;
-        }
-        for q in [p.inicio, p.fim] {
-            x_max = x_max.max(q.x);
-            y_max = y_max.max(q.y);
-        }
-    }
-    if !x_max.is_finite() || !y_max.is_finite() {
-        (x_max, y_max) = (0.0, 0.0);
-    }
-    let x0 = x_max + 30.0 * esc;
-    let base = nivel.map_or_else(modelo::Uuid::nil, |n| n.uuid());
-    for (k, (camada, texto)) in itens.iter().enumerate() {
-        let y = y_max - (k as f64) * passo;
-        let amostra = c.id(base, "legenda.amostra", k as u32);
-        c.linha(amostra, camada, (x0, y), (x0 + comprimento, y));
-        let rotulo = c.id(base, "legenda.texto", k as u32);
-        c.texto(
-            rotulo,
-            (x0 + comprimento + altura, y),
-            altura,
-            texto,
-            0.0,
-            (0, 2),
-        );
-    }
 }
 
 /// Desenha pilares, vigas e lajes do nível em planta.

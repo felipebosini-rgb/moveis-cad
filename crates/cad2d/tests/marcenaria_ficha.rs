@@ -1279,24 +1279,26 @@ fn altura_na_borda_sai_em_faixa_quando_o_y_varia() {
     }
 }
 
-/// Correção 5: recorte que a união ignora (losango) sai na principal com letra e, espelhado e sem
-/// letra, na oposta.
+/// Correção 5: recorte que a união ignora (contorno que se cruza, em 8) sai na principal com letra
+/// e, espelhado e sem letra, na oposta.
 #[test]
 fn recorte_ignorado_sai_na_principal_e_espelhado_na_oposta_sem_letra() {
     let mut p = Projeto::novo("t");
     let (m, base) = movel_com_base(&mut p);
-    let losango = vec![
-        ponto(300.0, 200.0),
-        ponto(350.0, 250.0),
-        ponto(300.0, 300.0),
-        ponto(250.0, 250.0),
+    // Contorno em 8: não tem os quatro cantos de um retângulo (senão conta como retângulo).
+    // As arestas (250,200)-(350,300) e (350,220)-(250,300) se cruzam em (305,6; 255,6).
+    let em_oito = vec![
+        ponto(250.0, 200.0),
+        ponto(350.0, 300.0),
+        ponto(350.0, 220.0),
+        ponto(250.0, 300.0),
     ];
     usinar(
         &mut p,
         base,
         vec![
             Usinagem::Recorte {
-                contorno: losango,
+                contorno: em_oito,
                 origem: OrigemUsinagem::Manual,
                 fita: None,
             },
@@ -1312,18 +1314,86 @@ fn recorte_ignorado_sai_na_principal_e_espelhado_na_oposta_sem_letra() {
     };
     let todas = polilinhas(&v, camadas::CHAPA);
     assert!(
-        todas.iter().any(|pl| contem_x(pl, &[250.0, 300.0, 350.0])),
-        "losango na principal: {todas:?}"
+        todas.iter().any(|pl| contem_x(pl, &[250.0, 350.0])),
+        "contorno em 8 na principal: {todas:?}"
     );
     assert!(
-        todas.iter().any(|pl| contem_x(pl, &[370.0, 420.0, 470.0])),
-        "losango espelhado na oposta (720 - x): {todas:?}"
+        todas.iter().any(|pl| contem_x(pl, &[370.0, 470.0])),
+        "contorno em 8 espelhado na oposta (720 - x): {todas:?}"
     );
     let letra_a = textos(&v)
         .iter()
         .filter(|t| t.camada == camadas::TEXTO && t.valor == "A" && (t.altura - 9.0).abs() < 1e-6)
         .count();
     assert_eq!(letra_a, 1, "o recorte tem letra só na principal");
+}
+
+/// Losango no meio da peça: a união o recorta (não é mais recorte ignorado), então as quatro
+/// arestas dele saem no contorno da peça, sem polilinha de recorte e sem o aviso de limite.
+#[test]
+fn losango_no_meio_faz_parte_do_contorno_da_peca() {
+    let mut p = Projeto::novo("t");
+    let (m, base) = movel_com_base(&mut p);
+    let losango = vec![
+        ponto(300.0, 200.0),
+        ponto(350.0, 250.0),
+        ponto(300.0, 300.0),
+        ponto(250.0, 250.0),
+    ];
+    usinar(
+        &mut p,
+        base,
+        vec![Usinagem::Recorte {
+            contorno: losango,
+            origem: OrigemUsinagem::Manual,
+            fita: None,
+        }],
+    );
+    let v = ficha(&p, m, base, E5);
+    assert!(
+        v.avisos
+            .iter()
+            .all(|a| a.codigo != CodigoDeAviso::LimiteDeTrabalho),
+        "{:?}",
+        v.avisos
+    );
+    // Nenhuma polilinha de quatro pontos é o losango como recorte ignorado.
+    let losango_como_polilinha = polilinhas(&v, camadas::CHAPA)
+        .iter()
+        .any(|pl| pl.1 && pl.0.len() == 4 && pl.0.iter().any(|q| (q.0 - 250.0).abs() < 1e-6));
+    assert!(
+        !losango_como_polilinha,
+        "losango saiu como recorte ignorado"
+    );
+    // As quatro arestas do losango estão no contorno (ponta com ponta, nos dois sentidos).
+    let arestas = linhas(&v, camadas::MOVEL);
+    let tem = |a: (f64, f64), b: (f64, f64)| {
+        arestas.iter().any(|&(x, y)| {
+            (x == a && y == b)
+                || (x == b && y == a)
+                || ((x.0 - a.0).abs() < 1e-6
+                    && (x.1 - a.1).abs() < 1e-6
+                    && (y.0 - b.0).abs() < 1e-6
+                    && (y.1 - b.1).abs() < 1e-6)
+                || ((x.0 - b.0).abs() < 1e-6
+                    && (x.1 - b.1).abs() < 1e-6
+                    && (y.0 - a.0).abs() < 1e-6
+                    && (y.1 - a.1).abs() < 1e-6)
+        })
+    };
+    let pontos = [
+        (300.0, 200.0),
+        (350.0, 250.0),
+        (300.0, 300.0),
+        (250.0, 250.0),
+    ];
+    for k in 0..4 {
+        let (a, b) = (pontos[k], pontos[(k + 1) % 4]);
+        assert!(
+            tem(a, b),
+            "aresta do losango {a:?}-{b:?} faltando no contorno"
+        );
+    }
 }
 
 /// Correção 6 (com o item 8): teste de rebaixo na principal, com letra e legenda.

@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use croqui::elevacao::AlvoDaFace;
+use croqui::elevacao::{AlvoDaFace, LadoDoTrecho};
 use croqui::itens::Item;
 use croqui::medidas::{Cota, Previa, Situacao, Trava};
 use croqui_movel::TipoDeMovel;
@@ -20,6 +20,7 @@ use modelo::{Abertura, Id, Nivel, Parede, TipoAbertura, TipoDePonto};
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
+use super::icones::{Icone, icone};
 use crate::croqui_tela::{
     self as ct, AVISO_DA_TRAVA_QUE_NAO_CASA, CampoDeValor, Ferramenta, PosicaoDoPainel,
     TeclaDoValor,
@@ -70,10 +71,14 @@ pub(super) enum Painel {
         frases: Vec<String>,
         traco: Option<crate::tela::abas::TracoDoGesto>,
     },
-    /// A parede nova: espessura e altura da próxima parede que o traço criar.
-    NovaParede,
+    /// A espessura da parede nova: a da próxima parede que o traço criar.
+    EspessuraNova,
+    /// A altura da parede nova: a da próxima parede que o traço criar (`None` é "A do nível").
+    AlturaNova,
     /// "Como desenhar": os quatro gestos da caneta, com o desenho de cada um.
     Ajuda,
+    /// O painel "Mais" do celular (`celular::painel_mais`): a folha o desenha, porque precisa de `ctx` e do id.
+    Mais,
 }
 
 impl Painel {
@@ -84,7 +89,17 @@ impl Painel {
             | Painel::Abertura { rev, .. }
             | Painel::Parede { rev, .. }
             | Painel::Apagar { rev, .. } => Some(*rev),
-            Painel::NovaParede | Painel::Ajuda => None,
+            Painel::EspessuraNova | Painel::AlturaNova | Painel::Ajuda | Painel::Mais => None,
+        }
+    }
+
+    /// Se a pessoa mexeu num campo de medida ou de abertura (digitou ou apagou): o recém-aberto não conta. Segura o
+    /// "Salvar", o "Desfazer" e o "Refazer" do celular (ver `cabecalho.rs` e `CroquiSinais::medida_digitada`).
+    pub(super) fn tem_digitado(&self) -> bool {
+        match self {
+            Painel::Medida { campo, .. } => campo_mexido(campo),
+            Painel::Abertura { campos, .. } => campos.iter().any(campo_mexido),
+            _ => false,
         }
     }
 
@@ -104,10 +119,19 @@ impl Painel {
     }
 }
 
+/// Um campo que a pessoa mexeu (digitou ou apagou). O `primeiro` do campo vale até a primeira tecla; um campo
+/// vazio foi apagado (o recém-aberto tem o valor atual).
+fn campo_mexido(campo: &CampoDeValor) -> bool {
+    campo.texto().is_empty() || !campo.aparencia().1
+}
+
 /// O que a pessoa tocou num painel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Acao {
     Tecla(TeclaDoValor),
+    /// Um dígito do teclado físico: age como `Tecla`, mas o painel do ponto o deixa passar no toque duplo (ver
+    /// `tecla_passa_na_volta` em `parede.rs`).
+    TeclaFisica(TeclaDoValor),
     /// Escolhe o campo que o teclado mexe (abertura).
     Campo(usize),
     /// "Aplicar" da medida ou da abertura.
@@ -124,6 +148,16 @@ pub(super) enum Acao {
     Apagar,
     /// "Detalhar parede": abre a parede vista de frente (`VistaDaParede`).
     DetalharParede,
+    /// Um lado da grade "A tubulação passa por:" do ponto: liga ou desliga o caminho que começa nele.
+    Lado(LadoDoTrecho),
+    /// "Faz curva" de um caminho do ponto gravado: abre a escolha do lado da curva (ou fecha).
+    FazCurva(LadoDoTrecho),
+    /// "Tirar curva" de um caminho do ponto gravado: tira a última curva.
+    TirarCurva(LadoDoTrecho),
+    /// Um lado da escolha "Vira para:": a curva vira para ele (`virar`).
+    Vira(LadoDoTrecho),
+    /// A medida do trecho `(caminho, índice)` do ponto gravado, para digitar.
+    Trecho(LadoDoTrecho, usize),
     /// "Apagar" da confirmação.
     ConfirmarApagar,
     /// "Medidas do móvel" do painel da peça: troca para o painel do móvel dela (M3b-2).
@@ -136,12 +170,22 @@ pub(super) enum Acao {
     /// A parede nova: espessura e altura.
     Espessura(f64),
     Altura(Option<f64>),
-    /// Abre o painel da parede nova (o botão da barra).
-    AbrirNovaParede,
+    /// Abre o painel da espessura da parede nova, ou o fecha se ele já está aberto (o botão "Espessura 150").
+    AbrirEspessuraNova,
+    /// Abre o painel da altura da parede nova, ou o fecha se ele já está aberto (o botão "Altura do nível").
+    AbrirAlturaNova,
     /// "Era parede" da confirmação de apagar (o gesto ainda não mudou nada).
     EraParede,
     /// Abre ou fecha "Como desenhar" (o botão "?" da barra).
     AbrirAjuda,
+    /// Abre ou fecha o painel "Mais" (o botão "Mais" da barra do celular).
+    AbrirMais,
+    /// "Ajustar" do painel "Mais": enquadra a folha e fecha o painel.
+    Ajustar,
+    /// "Desenhar com o dedo" do painel "Mais": liga ou desliga, sem fechar.
+    AlternarDedo,
+    /// "Exportar" do painel "Mais": exporta o projeto e fecha o painel.
+    Exportar,
     /// Um tipo escolhido na grade "Marcar ponto" da vista da parede: arma o tipo e fecha a grade (P3).
     MarcarTipo(TipoDePonto),
     /// Um tipo escolhido na grade do "Móvel novo" da vista da parede: troca o tipo da prévia (M3a-1).
@@ -287,18 +331,30 @@ pub(super) fn painel_view(
                 acoes,
             )
         }
-        Painel::NovaParede => {
-            let (conteudo, acoes) =
-                nova_parede_partes(&quando, espessura_da_parede, altura_da_parede);
+        Painel::EspessuraNova => {
+            let (conteudo, acoes) = espessura_partes(&quando, espessura_da_parede);
             moldura(
-                "Parede nova",
-                "Parede nova",
+                "Espessura da parede nova (mm)",
+                "Espessura da parede nova (mm)",
                 posicao,
                 rolagem,
                 conteudo,
                 acoes,
             )
         }
+        Painel::AlturaNova => {
+            let (conteudo, acoes) = altura_partes(&quando, altura_da_parede);
+            moldura(
+                "Altura da parede nova (mm)",
+                "Altura da parede nova (mm)",
+                posicao,
+                rolagem,
+                conteudo,
+                acoes,
+            )
+        }
+        // O "Mais" é desenhado pela folha (precisa de `ctx` e do id, ver `celular::painel_mais`): aqui não há nada.
+        Painel::Mais => "".into_any(),
         Painel::Ajuda => {
             let (conteudo, acoes) = ajuda_partes(&quando);
             moldura(
@@ -639,7 +695,8 @@ fn ajuda_partes(quando: &Quando) -> (AnyView, AnyView) {
     (conteudo, acoes)
 }
 
-fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (AnyView, AnyView) {
+/// O painel da espessura da parede nova: as espessuras da barra. Tocar numa grava e o painel continua aberto.
+fn espessura_partes(quando: &Quando, espessura: f64) -> (AnyView, AnyView) {
     let espessuras: Vec<AnyView> = crate::tela::folha::ESPESSURAS
         .iter()
         .map(|e| {
@@ -655,6 +712,19 @@ fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (
             .into_any()
         })
         .collect();
+    let conteudo = view! { <div class="escolhas">{espessuras}</div> }.into_any();
+    let acoes = view! {
+        <div class="painel-acoes">
+            {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
+        </div>
+    }
+    .into_any();
+    (conteudo, acoes)
+}
+
+/// O painel da altura da parede nova: "A do nível" primeiro, depois as alturas da barra. Tocar numa grava e o
+/// painel continua aberto.
+fn altura_partes(quando: &Quando, altura: Option<f64>) -> (AnyView, AnyView) {
     let mut alturas: Vec<AnyView> = Vec::new();
     for opcao in std::iter::once(None).chain(ct::ALTURAS_DA_PAREDE_NOVA.iter().map(|h| Some(*h))) {
         let quando = Rc::clone(quando);
@@ -673,13 +743,7 @@ fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (
             .into_any(),
         );
     }
-    let conteudo = view! {
-        <p class="painel-rotulo">"Espessura (mm)"</p>
-        <div class="escolhas">{espessuras}</div>
-        <p class="painel-rotulo">"Altura (mm)"</p>
-        <div class="escolhas">{alturas}</div>
-    }
-    .into_any();
+    let conteudo = view! { <div class="escolhas">{alturas}</div> }.into_any();
     let acoes = view! {
         <div class="painel-acoes">
             {botao(quando, "Fechar", Acao::Fechar, "botao secundario")}
@@ -689,10 +753,23 @@ fn nova_parede_partes(quando: &Quando, espessura: f64, altura: Option<f64>) -> (
     (conteudo, acoes)
 }
 
-/// A ferramenta da barra (um botão ligado por vez, `role="radiogroup"`).
+/// O ícone de cada ferramenta da barra do celular.
+fn icone_da_ferramenta(f: Ferramenta) -> Icone {
+    match f {
+        Ferramenta::Parede => Icone::Parede,
+        Ferramenta::Porta => Icone::Porta,
+        Ferramenta::Janela => Icone::Janela,
+        Ferramenta::Vao => Icone::Vao,
+        Ferramenta::Apagar => Icone::Apagar,
+    }
+}
+
+/// A ferramenta da barra (um botão ligado por vez, `role="radiogroup"`). `com_icone`: o ícone antes do texto (a barra
+/// do celular); a barra de sempre passa `false`.
 pub(super) fn barra_de_ferramentas(
     ferramenta: RwSignal<Ferramenta>,
     escolher: Rc<dyn Fn(Ferramenta)>,
+    com_icone: bool,
 ) -> AnyView {
     let botoes: Vec<AnyView> = Ferramenta::TODAS
         .iter()
@@ -707,6 +784,7 @@ pub(super) fn barra_de_ferramentas(
                     aria-checked=move || if ferramenta.get() == f { "true" } else { "false" }
                     on:click=move |_| escolher(f)
                 >
+                    {com_icone.then(|| icone(icone_da_ferramenta(f)))}
                     {f.rotulo()}
                 </button>
             }
@@ -715,6 +793,47 @@ pub(super) fn barra_de_ferramentas(
         .collect();
     view! { <div class="ferramentas" role="radiogroup" aria-label="Ferramenta">{botoes}</div> }
         .into_any()
+}
+
+/// Os dois botões da parede nova, na barra, na ordem espessura e altura (ficam no lugar do antigo botão
+/// "Parede 150 × 2700"). `aberto` é o painel que está na folha: cada botão fica pressionado com o seu.
+pub(super) fn botoes_da_parede_nova(
+    quando: &Quando,
+    aberto: Option<&Painel>,
+    espessura: f64,
+    altura: Option<f64>,
+) -> AnyView {
+    let pressionado = |ligado: bool| if ligado { "true" } else { "false" };
+    let quando_espessura = Rc::clone(quando);
+    let quando_altura = Rc::clone(quando);
+    // O nome em cima e o valor embaixo (CSS `.botao-medida`): a barra cabe numa linha no iPad deitado.
+    let valor_da_altura = match altura {
+        Some(h) => format!("{} mm", ct::texto_do_valor(h, false)),
+        None => "do nível".to_owned(),
+    };
+    view! {
+        <button
+            type="button"
+            class="botao secundario botao-medida"
+            aria-label=ct::rotulo_da_espessura_nova(espessura)
+            aria-pressed=pressionado(matches!(aberto, Some(Painel::EspessuraNova)))
+            on:click=move |_| quando_espessura(Acao::AbrirEspessuraNova)
+        >
+            <span class="medida-nome">"Espessura"</span>
+            <span class="medida-valor">{format!("{} mm", ct::texto_do_valor(espessura, false))}</span>
+        </button>
+        <button
+            type="button"
+            class="botao secundario botao-medida"
+            aria-label=ct::rotulo_da_altura_nova(altura)
+            aria-pressed=pressionado(matches!(aberto, Some(Painel::AlturaNova)))
+            on:click=move |_| quando_altura(Acao::AbrirAlturaNova)
+        >
+            <span class="medida-nome">"Altura"</span>
+            <span class="medida-valor">{valor_da_altura}</span>
+        </button>
+    }
+    .into_any()
 }
 
 #[cfg(test)]
@@ -729,6 +848,28 @@ mod testes {
         assert_eq!(campo.aparencia(), ("4", false));
         campo.tecla(crate::croqui_tela::TeclaDoValor::Limpar);
         assert_eq!(campo.aparencia(), ("–", true));
+    }
+
+    #[test]
+    fn tem_digitado_so_depois_de_mexer_no_campo() {
+        let aberta = || Painel::Abertura {
+            rev: 1,
+            id: Id::<Abertura>::novo(),
+            tipo: TipoAbertura::Porta,
+            campos: vec![crate::croqui_tela::CampoDeValor::com_valor(900.0)],
+            ativo: 0,
+            erro: None,
+            a_conferir: false,
+        };
+        let mut painel = aberta();
+        assert!(!painel.tem_digitado());
+        let campo = painel.campo_ativo_mut().expect("campo");
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Digito(3));
+        assert!(painel.tem_digitado());
+        let mut so_apagou = aberta();
+        let campo = so_apagou.campo_ativo_mut().expect("campo");
+        campo.tecla(crate::croqui_tela::TeclaDoValor::Apagar);
+        assert!(so_apagou.tem_digitado());
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub mod abas;
 pub mod bandejas;
 pub mod biblioteca_empresa;
 pub mod caixa_de_medidas;
+pub mod chapa_livre;
 /// O formato da biblioteca da empresa (`biblioteca`), reexportado para a interface, que o usa sem depender dele
 /// direto (o editor já depende dele).
 pub use biblioteca;
@@ -75,8 +76,10 @@ pub mod recurso_arquivo;
 pub mod referencia_planta;
 pub mod selecao;
 pub mod sessao;
+pub use sessao::{Balde, MaterialParaPintar};
 pub mod simplificacao_bloco;
 mod vaos_largos;
+pub mod virar_chapa;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
@@ -122,7 +125,9 @@ pub use peso::{
     PesoDosMoveis, ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, VersaoReduzida,
     peso_do_projeto,
 };
+pub use planta::InstalacoesNaPlanta;
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::eletrodutos::{AvisoDaEletrica, ResumoDaSugestao, avisos_da_eletrica};
 pub use sessao::modulos::{ModulosInseridos, OfertaDeInsercao};
 pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
@@ -132,11 +137,11 @@ pub use sessao::{
     ErroModeloLivre, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
-    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,
+    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LugarDoPonto, LuminariaDaCena,
     ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS, PIXELS_POR_PASSO_DE_ZOOM,
     POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PropriedadesDaAbertura,
-    PropriedadesDaParede, PuloDeModelo, ResultadoCorrecaoBloco, ResumoDosCodigos,
-    SaidaCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
+    PropriedadesDaParede, PropriedadesDoPonto, PuloDeModelo, ResultadoCorrecaoBloco,
+    ResumoDosCodigos, SaidaCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };
@@ -151,7 +156,8 @@ pub use sessao::{
 };
 pub use sessao::{CampoDeCompletar, PedidoDeCompletar, ResultadoDeCompletar, SituacaoDoCampo};
 #[cfg(feature = "ifc_leitura")]
-pub use sessao::{ler_ifc, ler_ifc_do_revit, novos_a_conferir};
+pub use sessao::{ler_ifc, ler_ifc_do_disco, ler_ifc_do_revit, novos_a_conferir};
+pub use sessao::{ler_letras, ler_potencia, letras_do_tipo, tipo_tem_potencia};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

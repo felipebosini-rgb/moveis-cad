@@ -6,10 +6,11 @@
 //! esquerdo da face e `y` para cima a partir do piso.
 
 use croqui::elevacao::{
-    AberturaDaFace, AlturaDoPonto, AlvoDaFace, Canto, Face, MudancaDoPonto, PontoDaFace,
+    AberturaDaFace, AlturaDoPonto, AlvoDaFace, CaminhoNaFace, Canto, Face, FaixasDoPonto,
+    LadoDoTrecho, MudancaDoPonto, PontoDaFace, TrechoNaFace, faixas_do_ponto,
 };
 use croqui_movel::{IdDaPeca, MovelDaFace};
-use modelo::{Abertura, Id, Movel, TipoAbertura, TipoDePonto};
+use modelo::{Abertura, CURVAS_MAXIMAS_DO_CANO, Id, Movel, TipoAbertura, TipoDePonto};
 
 use crate::croqui_tela::{self as ct, Camera, CampoDeValor, TeclaDoValor, Tela};
 use crate::elevacao_tela::{
@@ -21,9 +22,17 @@ use crate::medir_parede::{
     sobra_com_tolerancia, toque_na_vista,
 };
 use crate::movel_tocado::{CampoDoMovel, CotaDoMovel, cota_do_movel_sob_toque, movel_sob_toque};
+use crate::tubulacao::{
+    LADOS, MEDIDA_INVALIDA, NotaDaCurva, PONTO_FORA, SEM_ALTURA, lados_da_curva, notas_das_curvas,
+};
 
 /// Meia largura, em px, da guia de um ponto sem altura: o toque que cai até aqui dela pega o ponto.
 const MEIA_LARGURA_DA_GUIA_PX: f64 = 22.0;
+
+/// Distância, em px, até a qual um toque cai "no mesmo lugar" do toque que abriu a volta. O segundo toque de um toque
+/// duplo cai a poucos px do primeiro, e o painel o ignora; 30 px cobre o dedo parado e fica abaixo da largura de um
+/// botão (44 px), então um dígito da tela longe do primeiro toque já age.
+const MESMO_LUGAR_PX: f64 = 30.0;
 
 /// Os tipos da grade, em grupos, na ordem da tela.
 pub const GRUPOS_DE_TIPOS: [(&str, &[TipoDePonto]); 3] = [
@@ -47,6 +56,8 @@ pub const GRUPOS_DE_TIPOS: [(&str, &[TipoDePonto]); 3] = [
             TipoDePonto::AguaQuente,
             TipoDePonto::Esgoto,
             TipoDePonto::Gas,
+            TipoDePonto::RegistroDeAgua,
+            TipoDePonto::RegistroDeGas,
         ],
     ),
     (
@@ -80,6 +91,18 @@ pub struct LinhaDoPonto {
     pub digitado: bool,
 }
 
+/// A medida de um trecho que está sendo digitada.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrechoAberto {
+    /// O caminho do trecho: o lado do primeiro trecho dele.
+    pub lado: LadoDoTrecho,
+    /// Posição do trecho no caminho (o último não tem medida).
+    pub indice: usize,
+    pub valor: CampoDeValor,
+    pub digitado: bool,
+    pub erro: Option<String>,
+}
+
 /// O painel de um ponto novo ou gravado.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PainelDoPonto {
@@ -101,6 +124,43 @@ pub struct PainelDoPonto {
     altura: Option<f64>,
     /// Largura da face, em mm.
     largura_da_face: f64,
+    /// O caminho da tubulação: o gravado do ponto, ou o rascunho do ponto novo.
+    pub cano: Vec<CaminhoNaFace>,
+    /// O lado da pergunta "Tirar o caminho…" (`None`: sem pergunta).
+    pub tirando: Option<LadoDoTrecho>,
+    /// A medida de um trecho em digitação (`None`: nenhum).
+    pub trecho: Option<TrechoAberto>,
+    /// O caminho com a escolha do lado da curva aberta (`None`: fechada).
+    pub virando: Option<LadoDoTrecho>,
+    /// As notas das curvas, uma lista por caminho; vazia sem altura ou fora da face.
+    pub notas: Vec<Vec<NotaDaCurva>>,
+    /// Quais medidas da face são estimadas: a frase das notas muda por isso.
+    estimados: Estimados,
+    /// Já gravou algum lado do ponto gravado: o rodapé diz "Fechar".
+    pub gravou: bool,
+    /// Por que a tubulação não é desenhada, com caminho: o ponto passa da parede (`PONTO_FORA`) ou não tem altura
+    /// (`SEM_ALTURA`). `None` sem caminho e quando há faixas.
+    pub sem_desenho: Option<&'static str>,
+    /// Quando a última pergunta "Tirar o caminho…" fechou ou um "Tirar" gravou (ms do relógio): um toque rápido
+    /// no rodapé não age no painel que ficou. Nasce `None`.
+    pub voltou_em_ms: Option<f64>,
+    /// Quando a pergunta "Tirar o caminho…" abriu (ms do relógio): nos primeiros 500 ms, um toque na vista não age.
+    /// Nasce `None`.
+    pub perguntou_em_ms: Option<f64>,
+    /// Onde estava o toque na tela (px) quando a volta foi marcada: `tecla_da_tela_age` compara o toque seguinte com ele.
+    /// Nasce `None`.
+    pub toque_da_volta: Option<(f64, f64)>,
+}
+
+/// O que um toque num lado da grade de botões pede à tela.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToqueNoLado {
+    /// Ponto novo: o caminho já está no painel; a tela só redesenha.
+    NoPainel,
+    /// Ponto gravado: a lista nova inteira, para gravar agora.
+    Gravar(Vec<CaminhoNaFace>),
+    /// Ponto gravado, desligar um caminho com curva: a tela pergunta antes.
+    Pergunta,
 }
 
 /// O que "Confirmar" pede ao `croqui` para o ponto.
@@ -204,6 +264,9 @@ impl PainelDoPonto {
             Some(_) => None,
             None => painel.indice(CampoDoPonto::Altura),
         };
+        painel.cano = ponto.cano.clone();
+        painel.sem_desenho = sem_desenho(face, ponto);
+        painel.notas = notas_das_curvas(face, ponto, estimados);
         Some(painel)
     }
 
@@ -254,6 +317,17 @@ impl PainelDoPonto {
             distancia,
             altura,
             largura_da_face: face.largura,
+            cano: Vec::new(),
+            tirando: None,
+            trecho: None,
+            virando: None,
+            notas: Vec::new(),
+            estimados,
+            gravou: false,
+            sem_desenho: None,
+            voltou_em_ms: None,
+            perguntou_em_ms: None,
+            toque_da_volta: None,
         }
     }
 
@@ -276,6 +350,8 @@ impl PainelDoPonto {
         let Some(campo) = self.linhas.get(i).map(|l| l.campo) else {
             return;
         };
+        self.trecho = None;
+        self.virando = None;
         self.erro = None;
         self.ativo = Some(i);
         if self.bloqueia(campo) {
@@ -294,6 +370,13 @@ impl PainelDoPonto {
     /// Digitar uma distância a confirma e recalcula a outra: a largura da face menos esta.
     pub fn tecla(&mut self, tecla: TeclaDoValor) {
         self.erro = None;
+        // Com a medida de um trecho aberta, a tecla é dela: as linhas do ponto não mudam.
+        if let Some(trecho) = self.trecho.as_mut() {
+            trecho.valor.tecla(tecla);
+            trecho.digitado = true;
+            trecho.erro = None;
+            return;
+        }
         if self.bloqueado() {
             return;
         }
@@ -357,6 +440,8 @@ impl PainelDoPonto {
     /// Se alguma linha tem valor digitado.
     pub fn tem_digitado(&self) -> bool {
         self.linhas.iter().any(|l| l.digitado)
+            || (self.id.is_none() && !self.cano.is_empty())
+            || self.trecho.as_ref().is_some_and(|t| t.digitado)
     }
 
     /// O valor do canto esquerdo como a tela mostra (`None` se a linha está vazia). Digitar no direito
@@ -382,6 +467,313 @@ impl PainelDoPonto {
             Canto::Esquerdo => self.distancia,
             Canto::Direito => sobra_com_tolerancia(self.largura_da_face - self.distancia),
         }
+    }
+
+    /// Se algum caminho da tubulação começa por `lado`.
+    pub fn ligado(&self, lado: LadoDoTrecho) -> bool {
+        self.caminho(lado).is_some()
+    }
+
+    /// O caminho que começa por `lado`, se há.
+    pub fn caminho(&self, lado: LadoDoTrecho) -> Option<&CaminhoNaFace> {
+        self.cano
+            .iter()
+            .find(|c| c.first().is_some_and(|t| t.lado == lado))
+    }
+
+    /// Um toque num lado da grade. Sempre limpa o erro. Ligar acrescenta o caminho reto (um trecho, sem
+    /// medida). Ponto novo: muda o rascunho no painel. Ponto gravado: o painel não muda; devolve a lista
+    /// inteira para gravar, ou pergunta antes de desligar um caminho com curva.
+    pub fn tocar_lado(&mut self, lado: LadoDoTrecho) -> ToqueNoLado {
+        self.erro = None;
+        self.tirando = None;
+        let mut nova = self.cano.clone();
+        match nova
+            .iter()
+            .position(|c| c.first().is_some_and(|t| t.lado == lado))
+        {
+            Some(i) => {
+                if self.id.is_some() && nova[i].len() > 1 {
+                    self.tirando = Some(lado);
+                    return ToqueNoLado::Pergunta;
+                }
+                nova.remove(i);
+            }
+            None => {
+                nova.push(vec![TrechoNaFace {
+                    lado,
+                    comprimento: None,
+                }]);
+                ordenar_por_lado(&mut nova);
+            }
+        }
+        if self.id.is_none() {
+            self.cano = nova;
+            ToqueNoLado::NoPainel
+        } else {
+            ToqueNoLado::Gravar(nova)
+        }
+    }
+
+    /// Abre a medida do trecho `indice` do caminho `lado`, para digitar. Só se o trecho tem medida (não é o
+    /// último). Já aberto o mesmo, não faz nada: o digitado fica.
+    pub fn abrir_trecho(&mut self, lado: LadoDoTrecho, indice: usize) {
+        let Some(caminho) = self.caminho(lado) else {
+            return;
+        };
+        if indice + 1 >= caminho.len() {
+            return;
+        }
+        let comprimento = caminho[indice].comprimento;
+        if self
+            .trecho
+            .as_ref()
+            .is_some_and(|t| t.lado == lado && t.indice == indice)
+        {
+            return;
+        }
+        self.trecho = Some(TrechoAberto {
+            lado,
+            indice,
+            valor: campo_de(comprimento),
+            digitado: false,
+            erro: None,
+        });
+        self.ativo = None;
+        self.virando = None;
+        self.erro = None;
+    }
+
+    /// A lista com a medida do trecho `indice` do caminho `lado` trocada por `medida`. `None` se o caminho ou o
+    /// trecho não existe.
+    fn com_medida(
+        &self,
+        lado: LadoDoTrecho,
+        indice: usize,
+        medida: Option<f64>,
+    ) -> Option<Vec<CaminhoNaFace>> {
+        let mut nova = self.cano.clone();
+        let caminho = nova
+            .iter_mut()
+            .find(|c| c.first().is_some_and(|t| t.lado == lado))?;
+        caminho.get_mut(indice)?.comprimento = medida;
+        Some(nova)
+    }
+
+    /// Fecha a medida do trecho aberto. Sem digitação, ou igual à medida gravada (diferença até a tolerância;
+    /// vazia com gravada vazia), só fecha: `Ok(None)`. Vazia com medida gravada, ou de 1 a 100000 mm: devolve a
+    /// lista nova. O trecho continua aberto ali; quem o fecha é `depois_do_cano`, depois da gravação. Qualquer
+    /// outro valor: `MEDIDA_INVALIDA` vai para o trecho, que segue aberto, e devolve `Err`.
+    pub fn fechar_trecho(&mut self) -> Result<Option<Vec<CaminhoNaFace>>, &'static str> {
+        let Some(trecho) = self.trecho.as_ref() else {
+            return Ok(None);
+        };
+        let (lado, indice) = (trecho.lado, trecho.indice);
+        let digitado = trecho.digitado;
+        let vazio = trecho.valor.texto().is_empty();
+        let valor = trecho.valor.valor();
+        let gravado = self
+            .caminho(lado)
+            .and_then(|c| c.get(indice))
+            .and_then(|t| t.comprimento);
+        let igual = match (valor, gravado) {
+            (Some(v), Some(g)) => (v - g).abs() <= TOLERANCIA_DO_DIGITADO_MM,
+            (None, None) => vazio,
+            _ => false,
+        };
+        if !digitado || igual {
+            self.trecho = None;
+            return Ok(None);
+        }
+        let medida = if vazio {
+            None
+        } else {
+            match valor {
+                Some(v) if (1.0..=100_000.0).contains(&v) => Some(v),
+                _ => {
+                    if let Some(t) = self.trecho.as_mut() {
+                        t.erro = Some(MEDIDA_INVALIDA.to_owned());
+                    }
+                    return Err(MEDIDA_INVALIDA);
+                }
+            }
+        };
+        match self.com_medida(lado, indice, medida) {
+            Some(nova) => {
+                if let Some(t) = self.trecho.as_mut() {
+                    t.erro = None;
+                }
+                Ok(Some(nova))
+            }
+            None => {
+                self.trecho = None;
+                Ok(None)
+            }
+        }
+    }
+
+    /// "Faz curva" no caminho `lado`. Só com o ponto gravado e com o caminho de menos de `CURVAS_MAXIMAS_DO_CANO`
+    /// curvas (um caminho de `n` trechos tem `n - 1` curvas). Abre a escolha do lado da curva; de novo, fecha.
+    pub fn tocar_faz_curva(&mut self, lado: LadoDoTrecho) {
+        self.erro = None;
+        if self.id.is_none() {
+            return;
+        }
+        let cabe = self
+            .caminho(lado)
+            .is_some_and(|c| c.len() <= CURVAS_MAXIMAS_DO_CANO);
+        if !cabe {
+            return;
+        }
+        self.virando = if self.virando == Some(lado) {
+            None
+        } else {
+            Some(lado)
+        };
+    }
+
+    /// Vira a curva para `para`, no caminho com a escolha aberta. Devolve a lista nova: o último trecho fica
+    /// como está (sem medida) e entra depois dele um trecho para `para`, sem medida. Devolve também o caminho e o
+    /// índice do trecho que ficou sem medida, para `abrir_trecho` depois da gravação. `None` sem escolha aberta,
+    /// ou se `para` não é um dos lados da curva.
+    pub fn virar(&self, para: LadoDoTrecho) -> Option<(Vec<CaminhoNaFace>, LadoDoTrecho, usize)> {
+        let lado = self.virando?;
+        let caminho = self.caminho(lado)?;
+        let ultimo = caminho.last()?.lado;
+        if !lados_da_curva(ultimo).contains(&para) {
+            return None;
+        }
+        let indice = caminho.len() - 1;
+        let mut nova = self.cano.clone();
+        let c = nova
+            .iter_mut()
+            .find(|c| c.first().is_some_and(|t| t.lado == lado))?;
+        c.push(TrechoNaFace {
+            lado: para,
+            comprimento: None,
+        });
+        Some((nova, lado, indice))
+    }
+
+    /// "Tirar curva" do caminho `lado`, com o número do trecho aberto (se há): o último trecho sai, e o novo último
+    /// perde a medida (passa a ir até a borda). `Ok(None)`: caminho inexistente ou reto,
+    /// sem mexer no trecho. O número do trecho que perde a medida (o penúltimo, `len - 2`) é descartado: a lista sai
+    /// sem ele. O número de outro trecho entra na mesma lista (`fechar_trecho`); inválido devolve `Err`, com a frase
+    /// no trecho, que segue aberto.
+    pub fn tirar_curva_com_o_digitado(
+        &mut self,
+        lado: LadoDoTrecho,
+    ) -> Result<Option<Vec<CaminhoNaFace>>, &'static str> {
+        let Some(caminho) = self.caminho(lado) else {
+            return Ok(None);
+        };
+        if caminho.len() < 2 {
+            return Ok(None);
+        }
+        let perde_a_medida = self
+            .trecho
+            .as_ref()
+            .is_some_and(|t| t.digitado && t.lado == lado && t.indice + 2 == caminho.len());
+        if perde_a_medida {
+            self.trecho = None;
+            return Ok(sem_a_ultima_curva(&self.cano, lado));
+        }
+        let base = self.fechar_trecho()?;
+        let lista = base.as_deref().unwrap_or(self.cano.as_slice());
+        Ok(sem_a_ultima_curva(lista, lado))
+    }
+
+    /// O caminho do trecho aberto, se a medida dele foi digitada.
+    pub fn rascunho_de(&self) -> Option<LadoDoTrecho> {
+        self.trecho.as_ref().filter(|t| t.digitado).map(|t| t.lado)
+    }
+
+    /// Põe a hora da volta da pergunta "Tirar o caminho…" (um "Tirar" que gravou ou deu erro) e onde estava o toque na
+    /// tela (px), que `tecla_da_tela_age` compara com o toque seguinte.
+    pub fn marcar_volta(&mut self, agora_ms: f64, toque: Option<(f64, f64)>) {
+        self.voltou_em_ms = Some(agora_ms);
+        self.toque_da_volta = toque;
+    }
+
+    /// A pergunta "Tirar o caminho…" fecha ("Voltar" ou Esc): tira a pergunta e o erro, e marca a volta (com `toque`).
+    pub fn fechar_pergunta(&mut self, agora_ms: f64, toque: Option<(f64, f64)>) {
+        self.tirando = None;
+        self.erro = None;
+        self.marcar_volta(agora_ms, toque);
+    }
+
+    /// Se um dígito do teclado da tela age agora. Passados os 500 ms da volta, sempre age. Dentro deles, só age se o
+    /// toque caiu a mais de `MESMO_LUGAR_PX` do toque da volta; sem um dos dois toques, não age.
+    pub fn tecla_da_tela_age(&self, agora_ms: f64, toque: Option<(f64, f64)>) -> bool {
+        if !self.voltou_agora(agora_ms) {
+            return true;
+        }
+        match (toque, self.toque_da_volta) {
+            (Some((x, y)), Some((vx, vy))) => (x - vx).hypot(y - vy) > MESMO_LUGAR_PX,
+            _ => false,
+        }
+    }
+
+    /// Se a nota da curva do trecho `indice` do caminho `lado` aparece. Não aparece a nota do trecho com número
+    /// digitado nem a das curvas seguintes do mesmo caminho (sem recalcular ao vivo).
+    pub fn nota_visivel(&self, lado: LadoDoTrecho, indice: usize) -> bool {
+        !self
+            .trecho
+            .as_ref()
+            .is_some_and(|t| t.digitado && t.lado == lado && t.indice <= indice)
+    }
+
+    /// O rodapé do ponto gravado diz "Fechar" (e não "Cancelar"): já gravou, e não há número digitado pendente.
+    pub fn diz_fechar(&self) -> bool {
+        self.gravou && !self.tem_digitado()
+    }
+
+    /// Se a pergunta fechou há menos de 500 ms: o toque que chega agora não age no painel (`aplicar_cedo_demais`).
+    pub fn voltou_agora(&self, agora_ms: f64) -> bool {
+        ct::aplicar_cedo_demais(self.voltou_em_ms, agora_ms)
+    }
+
+    /// Guarda a hora em que a pergunta "Tirar o caminho…" abriu.
+    pub fn marcar_pergunta(&mut self, agora_ms: f64) {
+        self.perguntou_em_ms = Some(agora_ms);
+    }
+
+    /// Se a pergunta abriu há menos de 500 ms: um toque na vista não age (`aplicar_cedo_demais`).
+    pub fn pergunta_recem_aberta(&self, agora_ms: f64) -> bool {
+        ct::aplicar_cedo_demais(self.perguntou_em_ms, agora_ms)
+    }
+
+    /// A lista sem o caminho do lado da pergunta; `None` sem pergunta.
+    pub fn tirar(&self) -> Option<Vec<CaminhoNaFace>> {
+        let lado = self.tirando?;
+        Some(
+            self.cano
+                .iter()
+                .filter(|c| c.first().is_none_or(|t| t.lado != lado))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Relê o caminho do ponto gravado na `face`, depois de gravar. `false` se o ponto não está mais
+    /// nesta face (ou se é ponto novo): o painel fecha. Os campos, o digitado, o campo ativo e o aviso
+    /// ficam como estão.
+    pub fn depois_do_cano(&mut self, face: &Face) -> bool {
+        let Some(id) = self.id else {
+            return false;
+        };
+        let Some(ponto) = face.pontos.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        self.cano = ponto.cano.clone();
+        self.sem_desenho = sem_desenho(face, ponto);
+        self.notas = notas_das_curvas(face, ponto, self.estimados);
+        self.gravou = true;
+        self.tirando = None;
+        self.trecho = None;
+        self.virando = None;
+        self.erro = None;
+        true
     }
 
     /// O que "Confirmar" pede ao `croqui`. `Err`: um campo digitado sem valor.
@@ -444,6 +836,45 @@ impl PainelDoPonto {
             PedidoDoPonto::Alterar(mudanca)
         })
     }
+}
+
+/// A lista sem a última curva do caminho `lado`: o último trecho sai, e o novo último perde a medida (passa a ir até a
+/// borda). `None` se o caminho não existe ou é reto.
+fn sem_a_ultima_curva(lista: &[CaminhoNaFace], lado: LadoDoTrecho) -> Option<Vec<CaminhoNaFace>> {
+    let mut nova = lista.to_vec();
+    let c = nova
+        .iter_mut()
+        .find(|c| c.first().is_some_and(|t| t.lado == lado))?;
+    if c.len() < 2 {
+        return None;
+    }
+    c.pop();
+    if let Some(ultimo) = c.last_mut() {
+        ultimo.comprimento = None;
+    }
+    Some(nova)
+}
+
+/// O motivo de a tubulação não ser desenhada, com caminho: o ponto passa da parede, ou não tem altura. Sem caminho,
+/// ou com faixas, `None`.
+fn sem_desenho(face: &Face, ponto: &PontoDaFace) -> Option<&'static str> {
+    if ponto.cano.is_empty() {
+        return None;
+    }
+    match faixas_do_ponto(face, ponto) {
+        FaixasDoPonto::ForaDaFace => Some(PONTO_FORA),
+        FaixasDoPonto::SemAltura => Some(SEM_ALTURA),
+        FaixasDoPonto::Faixas(_) => None,
+    }
+}
+
+/// Põe os caminhos na ordem de `LADOS` (cima, baixo, esquerda, direita); o vazio vai para o fim.
+fn ordenar_por_lado(cano: &mut [CaminhoNaFace]) {
+    cano.sort_by_key(|c| {
+        c.first()
+            .and_then(|t| LADOS.iter().position(|l| *l == t.lado))
+            .unwrap_or(LADOS.len())
+    });
 }
 
 /// O canto de um campo de distância; `None` para a altura.
@@ -721,6 +1152,7 @@ mod testes {
             fase: Fase::Existente,
             distancia,
             altura,
+            cano: Vec::new(),
         }
     }
 
@@ -873,13 +1305,287 @@ mod testes {
     }
 
     #[test]
-    fn grade_tem_os_15_tipos_em_3_grupos() {
+    fn grade_tem_os_17_tipos_em_3_grupos() {
         let nomes: Vec<&str> = GRUPOS_DE_TIPOS.iter().map(|(n, _)| *n).collect();
         assert_eq!(nomes, ["Elétrica", "Água e gás", "Outros"]);
         let total: usize = GRUPOS_DE_TIPOS.iter().map(|(_, t)| t.len()).sum();
-        assert_eq!(total, 15);
+        assert_eq!(total, 17);
+        assert_eq!(
+            GRUPOS_DE_TIPOS[1].1,
+            [
+                TipoDePonto::AguaFria,
+                TipoDePonto::AguaQuente,
+                TipoDePonto::Esgoto,
+                TipoDePonto::Gas,
+                TipoDePonto::RegistroDeAgua,
+                TipoDePonto::RegistroDeGas,
+            ]
+        );
     }
 
+    fn tr(lado: LadoDoTrecho, comprimento: Option<f64>) -> TrechoNaFace {
+        TrechoNaFace { lado, comprimento }
+    }
+
+    /// Um ponto de parede com o caminho `cano` (o id é o da nova montagem).
+    fn com_cano(distancia: f64, altura: Option<f64>, cano: Vec<CaminhoNaFace>) -> PontoDaFace {
+        PontoDaFace {
+            cano,
+            ..pt(distancia, altura)
+        }
+    }
+
+    #[test]
+    fn ligar_e_desligar_no_ponto_novo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let mut p = novo_em(300.0, &face, FIRME);
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Baixo), ToqueNoLado::NoPainel);
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::NoPainel);
+        assert_eq!(
+            p.cano,
+            vec![
+                vec![tr(LadoDoTrecho::Cima, None)],
+                vec![tr(LadoDoTrecho::Baixo, None)]
+            ],
+            "ligados na ordem de LADOS"
+        );
+        assert!(
+            p.tem_digitado(),
+            "ponto novo com lado ligado conta como digitado"
+        );
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::NoPainel);
+        assert!(!p.ligado(LadoDoTrecho::Cima));
+        assert!(p.ligado(LadoDoTrecho::Baixo));
+        p.tocar_lado(LadoDoTrecho::Baixo);
+        assert!(p.cano.is_empty());
+        assert!(!p.tem_digitado());
+    }
+
+    #[test]
+    fn no_gravado_o_toque_grava_a_lista_na_ordem_e_o_painel_fica() {
+        let gravado = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ];
+        let ponto = com_cano(300.0, Some(1100.0), vec![gravado.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(p.cano, vec![gravado.clone()], "o existente traz o cano");
+        let antes = p.clone();
+        assert_eq!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(vec![gravado, vec![tr(LadoDoTrecho::Baixo, None)]])
+        );
+        assert_eq!(p.cano, antes.cano, "o painel do gravado não muda");
+        assert_eq!(p.tirando, None);
+    }
+
+    #[test]
+    fn ligar_baixo_com_cima_500_direita_no_gravado_mantem_o_primeiro_inteiro() {
+        let primeiro = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ];
+        let ponto = com_cano(300.0, Some(1100.0), vec![primeiro.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        match p.tocar_lado(LadoDoTrecho::Baixo) {
+            ToqueNoLado::Gravar(lista) => {
+                assert_eq!(lista.len(), 2);
+                assert_eq!(lista[0], primeiro, "o caminho de cima segue inteiro");
+            }
+            outro => panic!("esperava gravar, veio {outro:?}"),
+        }
+    }
+
+    #[test]
+    fn pergunta_com_2_curvas_e_tirar_so_o_lado() {
+        let duas_curvas = vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, Some(800.0)),
+            tr(LadoDoTrecho::Cima, None),
+        ];
+        let baixo = vec![tr(LadoDoTrecho::Baixo, None)];
+        let ponto = com_cano(300.0, Some(1100.0), vec![duas_curvas, baixo.clone()]);
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::Pergunta);
+        assert_eq!(p.tirando, Some(LadoDoTrecho::Cima));
+        assert_eq!(p.cano.len(), 2, "a pergunta não mexe na lista");
+        assert_eq!(
+            p.tirar(),
+            Some(vec![baixo]),
+            "tirar leva só o lado da pergunta"
+        );
+        assert_eq!(
+            crate::tubulacao::pergunta_de_tirar(2),
+            "Tirar o caminho com 2 curvas?"
+        );
+        // Reto desliga direto, sem pergunta.
+        assert_eq!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(vec![p.cano[0].clone()])
+        );
+    }
+
+    #[test]
+    fn depois_do_cano_mantem_a_altura_digitada() {
+        let ponto = com_cano(300.0, None, Vec::new());
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        escolhe(&mut p, CampoDoPonto::Altura);
+        digita(&mut p, "1100");
+        assert_eq!(texto(&p, CampoDoPonto::Altura), "1100");
+        let relido = PontoDaFace {
+            id: ponto.id,
+            cano: vec![vec![tr(LadoDoTrecho::Cima, None)]],
+            ..com_cano(300.0, None, Vec::new())
+        };
+        let depois = com_comodo(Vec::new(), vec![relido]);
+        assert!(p.depois_do_cano(&depois), "o ponto segue na face");
+        assert_eq!(p.cano, vec![vec![tr(LadoDoTrecho::Cima, None)]]);
+        assert!(p.gravou, "já gravou: o rodapé diz Fechar");
+        assert_eq!(
+            texto(&p, CampoDoPonto::Altura),
+            "1100",
+            "a altura digitada fica"
+        );
+        assert!(p.linhas[indice(&p, CampoDoPonto::Altura)].digitado);
+        let sem = com_comodo(Vec::new(), Vec::new());
+        assert!(!p.depois_do_cano(&sem), "fora da face, o painel fecha");
+    }
+
+    #[test]
+    fn sem_desenho_so_com_caminho_e_ponto_que_nao_se_desenha() {
+        let dentro_da_face = com_cano(
+            300.0,
+            Some(1100.0),
+            vec![vec![tr(LadoDoTrecho::Cima, None)]],
+        );
+        let face = com_comodo(Vec::new(), vec![dentro_da_face.clone()]);
+        let p = PainelDoPonto::existente(dentro_da_face.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho, None,
+            "a 300, com cima, a tubulação cabe: há faixas"
+        );
+
+        let fora_com_caminho = com_cano(
+            4500.0,
+            Some(1100.0),
+            vec![vec![tr(LadoDoTrecho::Cima, None)]],
+        );
+        let face = com_comodo(Vec::new(), vec![fora_com_caminho.clone()]);
+        let p = PainelDoPonto::existente(fora_com_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho,
+            Some(PONTO_FORA),
+            "a 4500, com cima, passa da parede"
+        );
+
+        let sem_altura = com_cano(300.0, None, vec![vec![tr(LadoDoTrecho::Cima, None)]]);
+        let face = com_comodo(Vec::new(), vec![sem_altura.clone()]);
+        let p =
+            PainelDoPonto::existente(sem_altura.id, &face, FIRME).expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho,
+            Some(SEM_ALTURA),
+            "sem altura, com cima, não há de onde partir"
+        );
+
+        let sem_altura_sem_caminho = com_cano(300.0, None, Vec::new());
+        let face = com_comodo(Vec::new(), vec![sem_altura_sem_caminho.clone()]);
+        let p = PainelDoPonto::existente(sem_altura_sem_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(
+            p.sem_desenho, None,
+            "sem altura e sem caminho, não há o que desenhar"
+        );
+
+        let fora_sem_caminho = com_cano(4500.0, Some(1100.0), Vec::new());
+        let face = com_comodo(Vec::new(), vec![fora_sem_caminho.clone()]);
+        let mut p = PainelDoPonto::existente(fora_sem_caminho.id, &face, FIRME)
+            .expect("o ponto está na face");
+        assert_eq!(p.sem_desenho, None, "sem caminho, não há o que desenhar");
+
+        // Ligar um lado e recarregar a face: a revisão nova do ponto já diz que passa.
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Cima),
+            ToqueNoLado::Gravar(_)
+        ));
+        let relido = PontoDaFace {
+            cano: vec![vec![tr(LadoDoTrecho::Cima, None)]],
+            ..fora_sem_caminho.clone()
+        };
+        let depois = com_comodo(Vec::new(), vec![relido]);
+        assert!(p.depois_do_cano(&depois));
+        assert_eq!(
+            p.sem_desenho,
+            Some(PONTO_FORA),
+            "depois de gravar o caminho, o painel mostra que passa"
+        );
+    }
+
+    #[test]
+    fn volta_e_pergunta_valem_so_500_ms_e_so_quando_a_pergunta_fecha() {
+        let ponto = com_cano(
+            300.0,
+            Some(1100.0),
+            vec![vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Esquerda, Some(800.0)),
+                tr(LadoDoTrecho::Cima, None),
+            ]],
+        );
+        let face = com_comodo(Vec::new(), vec![ponto.clone()]);
+        let mut p = PainelDoPonto::existente(ponto.id, &face, FIRME).expect("o ponto está na face");
+        assert!(!p.voltou_agora(0.0), "nasce sem volta");
+        assert!(!p.pergunta_recem_aberta(0.0), "nasce sem pergunta");
+
+        // Um toque comum num lado não marca a volta (o "Cima" seguido rápido de "Baixo" não perde o segundo).
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Baixo),
+            ToqueNoLado::Gravar(_)
+        ));
+        assert!(!p.voltou_agora(0.0), "tocar num lado não marca a volta");
+
+        // Desligar o "Cima" com curvas pergunta; abrir a pergunta marca a hora dela, não a volta.
+        assert!(matches!(
+            p.tocar_lado(LadoDoTrecho::Cima),
+            ToqueNoLado::Pergunta
+        ));
+        p.marcar_pergunta(1000.0);
+        assert!(p.pergunta_recem_aberta(1000.0) && p.pergunta_recem_aberta(1499.0));
+        assert!(
+            !p.pergunta_recem_aberta(1500.0),
+            "500 ms depois, a vista volta a agir"
+        );
+        assert!(!p.voltou_agora(1000.0), "a pergunta abrir não é a volta");
+
+        // "Voltar" (ou Esc) fecha a pergunta e marca a volta: vale até 500 ms depois.
+        p.fechar_pergunta(2000.0, None);
+        assert!(p.tirando.is_none());
+        assert!(p.voltou_agora(2000.0) && p.voltou_agora(2499.0));
+        assert!(!p.voltou_agora(2500.0), "500 ms depois, age");
+        assert!(
+            !p.voltou_agora(1999.0),
+            "relógio que voltou não conta como espera"
+        );
+
+        // Um "Tirar" que gravou ou deu erro marca a volta do mesmo jeito.
+        p.marcar_volta(3000.0, None);
+        assert!(p.voltou_agora(3000.0) && !p.voltou_agora(3500.0));
+    }
+
+    #[test]
+    fn tem_digitado_so_com_lado_ligado_no_ponto_novo() {
+        let face = com_comodo(Vec::new(), Vec::new());
+        let mut p = novo_em(300.0, &face, FIRME);
+        assert!(!p.tem_digitado());
+        p.tocar_lado(LadoDoTrecho::Esquerda);
+        assert!(p.tem_digitado());
+    }
     #[test]
     fn novo_arredonda_a_distancia_e_prende_no_intervalo() {
         let face = com_comodo(Vec::new(), Vec::new());
@@ -2212,6 +2918,554 @@ mod testes {
                 campo: None
             }),
             "6: o móvel"
+        );
+    }
+
+    // ----- tubulação: medida do trecho, curvas e gravação -------------------------------------
+
+    /// Grava `cano` no ponto da `face`, como a tela faz depois do croqui, e relê o painel.
+    fn gravar(p: &mut PainelDoPonto, face: &mut Face, cano: Vec<CaminhoNaFace>) -> bool {
+        let id = p.id.expect("ponto gravado");
+        let ponto = face
+            .pontos
+            .iter_mut()
+            .find(|q| q.id == id)
+            .expect("ponto na face");
+        ponto.cano = cano;
+        p.depois_do_cano(face)
+    }
+
+    /// Um ponto gravado a 600 do canto e 1100 do piso, com `cano`, numa face de 4000 por 2700.
+    fn gravado_com(cano: Vec<CaminhoNaFace>) -> (PainelDoPonto, Face) {
+        let ponto = com_cano(600.0, Some(1100.0), cano);
+        let id = ponto.id;
+        let face = com_comodo(Vec::new(), vec![ponto]);
+        let p = PainelDoPonto::existente(id, &face, FIRME).expect("o ponto está na face");
+        (p, face)
+    }
+
+    /// Um ponto gravado com [sobe 500, vai para a direita sem medida] e o trecho de cima aberto.
+    fn com_trecho_aberto() -> PainelDoPonto {
+        let (mut p, _face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        p
+    }
+
+    #[test]
+    fn exemplo_do_plano_grava_cada_curva_e_a_medida_do_trecho() {
+        let (mut p, mut face) = gravado_com(Vec::new());
+        // Ligar Cima e gravar.
+        assert_eq!(
+            p.tocar_lado(LadoDoTrecho::Cima),
+            ToqueNoLado::Gravar(vec![vec![tr(LadoDoTrecho::Cima, None)]])
+        );
+        assert!(gravar(
+            &mut p,
+            &mut face,
+            vec![vec![tr(LadoDoTrecho::Cima, None)]]
+        ));
+        // Faz curva; vira para a direita; o trecho de cima abre, digita 500 e fecha.
+        p.tocar_faz_curva(LadoDoTrecho::Cima);
+        assert_eq!(p.virando, Some(LadoDoTrecho::Cima));
+        let (lista, lado, indice) = p.virar(LadoDoTrecho::Direita).expect("vira para a direita");
+        assert_eq!((lado, indice), (LadoDoTrecho::Cima, 0));
+        assert!(gravar(&mut p, &mut face, lista));
+        assert_eq!(p.virando, None, "depois da gravação, a escolha fecha");
+        p.abrir_trecho(lado, indice);
+        digita(&mut p, "500");
+        let lista = p
+            .fechar_trecho()
+            .expect("medida válida")
+            .expect("há lista nova");
+        assert!(gravar(&mut p, &mut face, lista));
+        // Faz curva de novo; vira para cima; o trecho da direita abre, digita 800 e fecha.
+        p.tocar_faz_curva(LadoDoTrecho::Cima);
+        let (lista, lado, indice) = p.virar(LadoDoTrecho::Cima).expect("vira para cima");
+        assert_eq!((lado, indice), (LadoDoTrecho::Cima, 1));
+        assert!(gravar(&mut p, &mut face, lista));
+        p.abrir_trecho(lado, indice);
+        digita(&mut p, "800");
+        let lista = p
+            .fechar_trecho()
+            .expect("medida válida")
+            .expect("há lista nova");
+        assert!(gravar(&mut p, &mut face, lista));
+        assert_eq!(
+            p.cano,
+            vec![vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Direita, Some(800.0)),
+                tr(LadoDoTrecho::Cima, None),
+            ]]
+        );
+        assert!(p.trecho.is_none(), "a gravação fecha o trecho");
+    }
+
+    #[test]
+    fn fechar_trecho_sem_digitar_e_igual_so_fecha() {
+        let mut p = com_trecho_aberto();
+        assert_eq!(p.fechar_trecho(), Ok(None), "sem digitar, só fecha");
+        assert!(p.trecho.is_none());
+        let mut p = com_trecho_aberto();
+        digita(&mut p, "500");
+        assert_eq!(p.fechar_trecho(), Ok(None), "igual ao gravado, só fecha");
+        assert!(p.trecho.is_none());
+        // Vazio sem medida gravada: também só fecha.
+        let (mut p, _face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, None),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        p.tecla(TeclaDoValor::Limpar);
+        assert_eq!(p.fechar_trecho(), Ok(None), "vazio com gravado vazio");
+        assert!(p.trecho.is_none());
+    }
+
+    #[test]
+    fn fechar_trecho_valores_validos_e_o_resto_segura_com_a_frase() {
+        // Vazio com medida gravada: a lista nova sem medida.
+        let mut p = com_trecho_aberto();
+        p.tecla(TeclaDoValor::Limpar);
+        assert_eq!(
+            p.fechar_trecho(),
+            Ok(Some(vec![vec![
+                tr(LadoDoTrecho::Cima, None),
+                tr(LadoDoTrecho::Direita, None)
+            ]]))
+        );
+        assert!(
+            p.trecho.is_some(),
+            "o trecho segue aberto até depois_do_cano"
+        );
+        // 1 e 100000 passam, inclusive.
+        for valido in ["1", "100000"] {
+            let mut p = com_trecho_aberto();
+            digita(&mut p, valido);
+            let medida: f64 = valido.parse().expect("número");
+            assert_eq!(
+                p.fechar_trecho(),
+                Ok(Some(vec![vec![
+                    tr(LadoDoTrecho::Cima, Some(medida)),
+                    tr(LadoDoTrecho::Direita, None)
+                ]])),
+                "{valido}"
+            );
+        }
+        // 0, 0,5 e 999999 não passam: a frase vai para o trecho, que segue aberto e digitado.
+        for invalido in ["0", "0,5", "999999"] {
+            let mut p = com_trecho_aberto();
+            digita(&mut p, invalido);
+            assert_eq!(p.fechar_trecho(), Err(MEDIDA_INVALIDA), "{invalido}");
+            let trecho = p.trecho.as_ref().expect("segue aberto");
+            assert_eq!(trecho.erro.as_deref(), Some(MEDIDA_INVALIDA), "{invalido}");
+            assert!(trecho.digitado, "{invalido}");
+        }
+    }
+
+    #[test]
+    fn escolher_outra_linha_fecha_o_trecho() {
+        let mut p = com_trecho_aberto();
+        digita(&mut p, "700");
+        p.escolher(0);
+        assert!(p.trecho.is_none());
+    }
+
+    #[test]
+    fn abrir_trecho_so_com_medida_e_caminho_existente_e_o_digitado_fica() {
+        let (mut p, _face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        p.abrir_trecho(LadoDoTrecho::Cima, 1);
+        assert!(p.trecho.is_none(), "o último trecho não tem medida");
+        p.abrir_trecho(LadoDoTrecho::Baixo, 0);
+        assert!(p.trecho.is_none(), "caminho que não existe");
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        assert!(
+            p.rascunho_de().is_some(),
+            "já aberto o mesmo: o digitado fica"
+        );
+        assert_eq!(
+            p.trecho.as_ref().map(|t| t.valor.texto().to_owned()),
+            Some("700".to_owned())
+        );
+    }
+
+    #[test]
+    fn virar_so_com_escolha_aberta_e_recusa_cima_depois_de_cima_e_baixo_depois_de_cima() {
+        let (mut p, _face) = gravado_com(vec![vec![tr(LadoDoTrecho::Cima, None)]]);
+        assert_eq!(p.virar(LadoDoTrecho::Direita), None, "sem escolha aberta");
+        p.tocar_faz_curva(LadoDoTrecho::Cima);
+        assert_eq!(p.virar(LadoDoTrecho::Cima), None);
+        assert_eq!(p.virar(LadoDoTrecho::Baixo), None);
+        assert!(p.virar(LadoDoTrecho::Esquerda).is_some());
+        assert!(p.virar(LadoDoTrecho::Direita).is_some());
+    }
+
+    #[test]
+    fn com_quatro_curvas_faz_curva_nao_abre_e_ponto_novo_nao_poe_curva() {
+        let quatro = vec![
+            tr(LadoDoTrecho::Cima, Some(300.0)),
+            tr(LadoDoTrecho::Direita, Some(300.0)),
+            tr(LadoDoTrecho::Cima, Some(300.0)),
+            tr(LadoDoTrecho::Direita, Some(300.0)),
+            tr(LadoDoTrecho::Cima, None),
+        ];
+        let (mut p, _face) = gravado_com(vec![quatro]);
+        p.tocar_faz_curva(LadoDoTrecho::Cima);
+        assert_eq!(p.virando, None, "quatro curvas: não abre");
+        let tres = vec![
+            tr(LadoDoTrecho::Cima, Some(300.0)),
+            tr(LadoDoTrecho::Direita, Some(300.0)),
+            tr(LadoDoTrecho::Cima, Some(300.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ];
+        let (mut p, _face) = gravado_com(vec![tres]);
+        p.tocar_faz_curva(LadoDoTrecho::Cima);
+        assert_eq!(p.virando, Some(LadoDoTrecho::Cima), "três curvas: abre");
+        let face = com_comodo(Vec::new(), Vec::new());
+        let mut novo = novo_em(300.0, &face, FIRME);
+        novo.tocar_lado(LadoDoTrecho::Cima);
+        novo.tocar_faz_curva(LadoDoTrecho::Cima);
+        assert_eq!(novo.virando, None, "ponto novo não põe curva");
+    }
+
+    #[test]
+    fn tirar_curva_de_2_para_1_tira_a_medida_do_novo_ultimo_e_reto_nao_tira() {
+        let (mut p, _face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, Some(800.0)),
+            tr(LadoDoTrecho::Cima, None),
+        ]]);
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Cima),
+            Ok(Some(vec![vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Direita, None),
+            ]]))
+        );
+        let (mut p, _face) = gravado_com(vec![vec![tr(LadoDoTrecho::Baixo, None)]]);
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Baixo),
+            Ok(None),
+            "caminho reto"
+        );
+    }
+
+    #[test]
+    fn digitado_no_trecho_conta_sobrevive_a_pergunta_e_some_com_a_gravacao() {
+        let (mut p, mut face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert!(p.tem_digitado());
+        assert_eq!(p.rascunho_de(), Some(LadoDoTrecho::Cima));
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::Pergunta);
+        assert!(p.tem_digitado(), "a pergunta não mexe no trecho");
+        p.fechar_pergunta(0.0, None);
+        assert_eq!(
+            p.trecho.as_ref().map(|t| t.valor.texto().to_owned()),
+            Some("700".to_owned()),
+            "Voltar traz o digitado de volta"
+        );
+        assert!(gravar(
+            &mut p,
+            &mut face,
+            vec![vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Direita, None),
+            ]]
+        ));
+        assert!(!p.tem_digitado(), "a gravação fecha o trecho");
+        assert_eq!(p.rascunho_de(), None);
+    }
+
+    #[test]
+    fn altura_digitada_900_sobrevive_ao_trecho_a_pergunta_e_a_gravacao() {
+        let (mut p, mut face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, Some(500.0)),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        escolhe(&mut p, CampoDoPonto::Altura);
+        digita(&mut p, "900");
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert_eq!(p.tocar_lado(LadoDoTrecho::Cima), ToqueNoLado::Pergunta);
+        p.fechar_pergunta(0.0, None);
+        let lista = p
+            .fechar_trecho()
+            .expect("medida válida")
+            .expect("há lista nova");
+        assert!(gravar(&mut p, &mut face, lista));
+        assert_eq!(texto(&p, CampoDoPonto::Altura), "900");
+        assert!(p.linhas[indice(&p, CampoDoPonto::Altura)].digitado);
+        assert!(p.trecho.is_none());
+    }
+
+    #[test]
+    fn notas_vem_do_caminho_e_mudam_com_a_gravacao() {
+        // Sobe sem medida: a nota de falta. Depois, sobe 2000 (3100 do piso, passa do teto de 2700).
+        let (mut p, mut face) = gravado_com(vec![vec![
+            tr(LadoDoTrecho::Cima, None),
+            tr(LadoDoTrecho::Direita, None),
+        ]]);
+        assert_eq!(p.notas.len(), 1);
+        assert_eq!(p.notas[0][0].texto, crate::tubulacao::CURVA_SEM_MEDIDA);
+        assert!(!p.notas[0][0].alerta);
+        assert!(gravar(
+            &mut p,
+            &mut face,
+            vec![vec![
+                tr(LadoDoTrecho::Cima, Some(2000.0)),
+                tr(LadoDoTrecho::Direita, None),
+            ]]
+        ));
+        assert_eq!(
+            p.notas,
+            vec![vec![NotaDaCurva {
+                texto:
+                    "A curva ficaria a 3100 mm do piso e a parede tem 2700 mm de altura. Confira."
+                        .to_owned(),
+                alerta: true,
+            }]]
+        );
+    }
+
+    // ----- curva com o número digitado, nota, "Fechar" e toque duplo ----------------------------
+
+    /// Dois caminhos: [sobe 500, vai para a direita 800, sobe] e [desce 300, vai para a esquerda 400, desce].
+    fn dois_caminhos() -> (PainelDoPonto, Face) {
+        gravado_com(vec![
+            vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Direita, Some(800.0)),
+                tr(LadoDoTrecho::Cima, None),
+            ],
+            vec![
+                tr(LadoDoTrecho::Baixo, Some(300.0)),
+                tr(LadoDoTrecho::Esquerda, Some(400.0)),
+                tr(LadoDoTrecho::Baixo, None),
+            ],
+        ])
+    }
+
+    #[test]
+    fn tirar_curva_com_o_digitado_no_trecho_que_continua_grava_o_numero_junto() {
+        let (mut p, _face) = dois_caminhos();
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Cima),
+            Ok(Some(vec![
+                vec![
+                    tr(LadoDoTrecho::Cima, Some(700.0)),
+                    tr(LadoDoTrecho::Direita, None),
+                ],
+                vec![
+                    tr(LadoDoTrecho::Baixo, Some(300.0)),
+                    tr(LadoDoTrecho::Esquerda, Some(400.0)),
+                    tr(LadoDoTrecho::Baixo, None),
+                ],
+            ])),
+            "700 no trecho 0 entra; a curva sai do fim"
+        );
+    }
+
+    #[test]
+    fn tirar_curva_com_o_digitado_no_trecho_que_perde_a_medida_descarta_o_numero() {
+        let (mut p, _face) = dois_caminhos();
+        p.abrir_trecho(LadoDoTrecho::Cima, 1);
+        digita(&mut p, "900");
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Cima),
+            Ok(Some(vec![
+                vec![
+                    tr(LadoDoTrecho::Cima, Some(500.0)),
+                    tr(LadoDoTrecho::Direita, None),
+                ],
+                vec![
+                    tr(LadoDoTrecho::Baixo, Some(300.0)),
+                    tr(LadoDoTrecho::Esquerda, Some(400.0)),
+                    tr(LadoDoTrecho::Baixo, None),
+                ],
+            ])),
+            "900 no trecho 1 some; a lista sai sem ele"
+        );
+        assert!(p.trecho.is_none(), "o número descartado fecha o trecho");
+    }
+
+    #[test]
+    fn tirar_curva_com_o_digitado_zero_segura_com_a_frase_e_nao_mexe_na_lista() {
+        let (mut p, _face) = dois_caminhos();
+        let antes = p.cano.clone();
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "0");
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Cima),
+            Err(MEDIDA_INVALIDA)
+        );
+        let trecho = p.trecho.as_ref().expect("o trecho segue aberto");
+        assert_eq!(trecho.erro.as_deref(), Some(MEDIDA_INVALIDA));
+        assert_eq!(p.cano, antes, "a lista não muda");
+    }
+
+    #[test]
+    fn tirar_curva_com_o_digitado_caminho_reto_ou_inexistente_nao_faz_nada() {
+        // Um caminho reto (só "Baixo", sem medida) e um trecho com número digitado no outro caminho.
+        let (mut p, _face) = gravado_com(vec![
+            vec![tr(LadoDoTrecho::Baixo, None)],
+            vec![
+                tr(LadoDoTrecho::Cima, Some(500.0)),
+                tr(LadoDoTrecho::Direita, None),
+            ],
+        ]);
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Baixo),
+            Ok(None),
+            "reto"
+        );
+        assert_eq!(
+            p.trecho.as_ref().map(|t| t.valor.texto().to_owned()),
+            Some("700".to_owned()),
+            "sem mexer no trecho: o número digitado fica"
+        );
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Esquerda),
+            Ok(None),
+            "inexistente"
+        );
+    }
+
+    #[test]
+    fn medir_e_virar_e_tirar_curva_no_segundo_caminho_com_o_primeiro_intacto() {
+        let (mut p, mut face) = dois_caminhos();
+        // Mede o trecho 0 do "Baixo" (450): só ele muda; o "Cima" fica igual.
+        p.abrir_trecho(LadoDoTrecho::Baixo, 0);
+        digita(&mut p, "450");
+        let lista = p
+            .fechar_trecho()
+            .expect("medida válida")
+            .expect("há lista nova");
+        assert!(gravar(&mut p, &mut face, lista));
+        assert_eq!(p.cano[1][0], tr(LadoDoTrecho::Baixo, Some(450.0)));
+        assert_eq!(
+            p.cano[0],
+            dois_caminhos().0.cano[0],
+            "o primeiro caminho fica igual"
+        );
+        // Faz curva no "Baixo" e vira para a direita: a curva nova entra no fim, sem medida.
+        p.tocar_faz_curva(LadoDoTrecho::Baixo);
+        let (lista, lado, indice) = p.virar(LadoDoTrecho::Direita).expect("vira para a direita");
+        assert_eq!((lado, indice), (LadoDoTrecho::Baixo, 2));
+        assert!(gravar(&mut p, &mut face, lista));
+        // 700 digitado no "Cima" e "Tirar curva" do "Baixo": os dois numa lista só.
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert_eq!(
+            p.tirar_curva_com_o_digitado(LadoDoTrecho::Baixo),
+            Ok(Some(vec![
+                vec![
+                    tr(LadoDoTrecho::Cima, Some(700.0)),
+                    tr(LadoDoTrecho::Direita, Some(800.0)),
+                    tr(LadoDoTrecho::Cima, None),
+                ],
+                vec![
+                    tr(LadoDoTrecho::Baixo, Some(450.0)),
+                    tr(LadoDoTrecho::Esquerda, Some(400.0)),
+                    tr(LadoDoTrecho::Baixo, None),
+                ],
+            ]))
+        );
+    }
+
+    #[test]
+    fn nota_visivel_some_com_o_numero_digitado_e_as_seguintes_do_caminho() {
+        let (mut p, _face) = dois_caminhos();
+        assert!(p.nota_visivel(LadoDoTrecho::Cima, 0) && p.nota_visivel(LadoDoTrecho::Cima, 1));
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Baixo, 0),
+            "sem digitar, tudo aparece"
+        );
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Cima, 0),
+            "aberto e sem digitar: aparece"
+        );
+        digita(&mut p, "700");
+        assert!(!p.nota_visivel(LadoDoTrecho::Cima, 0), "a própria some");
+        assert!(
+            !p.nota_visivel(LadoDoTrecho::Cima, 1),
+            "a seguinte do mesmo caminho some"
+        );
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Baixo, 0),
+            "o outro caminho fica"
+        );
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Baixo, 1),
+            "o outro caminho fica"
+        );
+        p.abrir_trecho(LadoDoTrecho::Cima, 1);
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Cima, 0),
+            "o trecho anterior fica (aberto, sem digitar)"
+        );
+        digita(&mut p, "900");
+        assert!(
+            p.nota_visivel(LadoDoTrecho::Cima, 0),
+            "o anterior fica com o número no seguinte"
+        );
+        assert!(!p.nota_visivel(LadoDoTrecho::Cima, 1), "a própria some");
+    }
+
+    #[test]
+    fn diz_fechar_so_depois_de_gravar_e_sem_numero_digitado() {
+        let (mut p, mut face) = dois_caminhos();
+        assert!(!p.diz_fechar(), "sem gravar: Cancelar");
+        let cano = p.cano.clone();
+        assert!(gravar(&mut p, &mut face, cano));
+        assert!(p.diz_fechar(), "gravou e sem número: Fechar");
+        p.abrir_trecho(LadoDoTrecho::Cima, 0);
+        digita(&mut p, "700");
+        assert!(!p.diz_fechar(), "gravou, mas com número digitado: Cancelar");
+    }
+
+    #[test]
+    fn tecla_da_tela_age_so_ignora_o_toque_no_mesmo_lugar_nos_500_ms() {
+        let (mut p, _face) = dois_caminhos();
+        let mesmo = Some((100.0, 100.0));
+        p.marcar_volta(1000.0, mesmo);
+        assert!(
+            !p.tecla_da_tela_age(1499.0, mesmo),
+            "499 ms, mesmo lugar: não age"
+        );
+        assert!(p.tecla_da_tela_age(1500.0, mesmo), "500 ms: age");
+        assert!(
+            !p.tecla_da_tela_age(1499.0, Some((130.0, 100.0))),
+            "30 px: é o mesmo lugar"
+        );
+        assert!(
+            p.tecla_da_tela_age(1499.0, Some((131.0, 100.0))),
+            "31 px: age"
+        );
+        assert!(!p.tecla_da_tela_age(1499.0, None), "sem toque: não age");
+        p.marcar_volta(1000.0, None);
+        assert!(
+            !p.tecla_da_tela_age(1499.0, mesmo),
+            "sem toque da volta: não age"
+        );
+        assert!(
+            p.tecla_da_tela_age(1500.0, None),
+            "fora dos 500 ms, age sempre"
         );
     }
 }

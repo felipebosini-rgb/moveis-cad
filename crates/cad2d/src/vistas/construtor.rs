@@ -42,10 +42,16 @@ pub mod camadas {
     pub const ELETRO_DETALHE: &str = "AX-ELETRO-DETALHE";
     pub const ELETRO_ACIMA: &str = "AX-ELETRO-ACIMA";
     pub const ELETRO_DETALHE_ACIMA: &str = "AX-ELETRO-DETALHE-ACIMA";
+    /// Eletroduto da planta de instalações (E2a): contínuo no teto e na parede, tracejado no piso.
+    pub const ELETRODUTO: &str = "AX-ELETRODUTO";
 }
 
 /// Nome do estilo de cota das vistas.
 pub const ESTILO_DE_COTA: &str = "AX-COTA";
+
+/// O estilo das cotas à mão no desenho livre da planta (sem vista): a mesma letra e as mesmas setas
+/// das cotas automáticas, na escala padrão (ver [`preparar_cota_livre`](super::preparar_cota_livre)).
+pub const ESTILO_DE_COTA_LIVRE: &str = "AX-COTA-LIVRE";
 
 /// Nome do tipo de linha tracejado das vistas.
 pub const TRACEJADO: &str = "DASHED";
@@ -86,7 +92,7 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
 
 /// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
 /// byte a byte o DXF de projetos sem esses elementos.
-const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 13] = [
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 14] = [
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
     (camadas::PONTOS, 6, "Continuous", 18),
@@ -101,6 +107,8 @@ const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 13] = [
     (camadas::ELETRO_DETALHE, 8, "Continuous", 13),
     (camadas::ELETRO_ACIMA, 8, TRACEJADO, 18),
     (camadas::ELETRO_DETALHE_ACIMA, 8, TRACEJADO, 13),
+    // Eletroduto da planta de instalações (E2a): só sai quando a planta o desenha.
+    (camadas::ELETRODUTO, 5, "Continuous", 18),
 ];
 
 impl<'a> Construtor<'a> {
@@ -124,7 +132,8 @@ impl<'a> Construtor<'a> {
             c.espessura = espessura;
             doc.camadas.push(c);
         }
-        doc.estilos_cota.push(estilo_de_cota(p.escala_valida()));
+        doc.estilos_cota
+            .push(estilo_de_cota(ESTILO_DE_COTA, p.escala_valida()));
         Construtor {
             doc,
             avisos: Vec::new(),
@@ -446,6 +455,13 @@ impl<'a> Construtor<'a> {
         }
     }
 
+    /// Põe a entidade já desenhada no tipo de linha tracejado (o eletroduto do piso, E2a).
+    pub(crate) fn tracejar(&mut self, id: Id<Entidade2D>) {
+        if let Some(e) = self.doc.modelo.iter_mut().rev().find(|e| e.id == id) {
+            e.comuns.tipo_linha = TRACEJADO.to_owned();
+        }
+    }
+
     pub(crate) fn texto(
         &mut self,
         id: Id<Entidade2D>,
@@ -515,11 +531,11 @@ pub(crate) enum Padrao {
     Concreto { espacamento: f64 },
 }
 
-/// O estilo de cota das vistas: o padrão do programa em mm de papel (setas e texto de 2,5 mm),
-/// `DIMSCALE` igual à escala, setas cheias (o desenho de tique, DIMTSZ, o programa ainda não faz) e
-/// números inteiros em mm.
-pub(crate) fn estilo_de_cota(escala: f64) -> EstiloCota {
-    let mut e = EstiloCota::padrao(ESTILO_DE_COTA);
+/// Um estilo de cota `nome` das vistas: o padrão do programa em mm de papel (setas e texto de 2,5
+/// mm), `DIMSCALE` igual à escala, setas cheias (o desenho de tique, DIMTSZ, o programa ainda não
+/// faz) e números inteiros em mm.
+pub(crate) fn estilo_de_cota(nome: &str, escala: f64) -> EstiloCota {
+    let mut e = EstiloCota::padrao(nome);
     e.definir(40, format!("{escala}")); // DIMSCALE
     e.definir(271, "0"); // DIMDEC: milímetros inteiros
     e

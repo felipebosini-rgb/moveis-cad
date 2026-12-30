@@ -218,7 +218,7 @@ impl Sessao {
     /// pode fazer. Só lê o projeto.
     pub fn linhas_a_definir(&self) -> Vec<LinhaADefinir> {
         let projeto = &self.projeto;
-        caderno::pendencias(projeto)
+        let mut linhas: Vec<LinhaADefinir> = caderno::pendencias(projeto)
             .into_iter()
             .map(|pendencia| {
                 let objeto = pendencia.objeto;
@@ -247,7 +247,39 @@ impl Sessao {
                     qual,
                 }
             })
-            .collect()
+            .collect();
+        // Quadro velho da arquitetura: uma linha sem objeto, como as pendências sem objeto (ver `quadros_velhos`).
+        // O índice dos móveis não entra aqui: é da marcenaria.
+        let arquitetura: Vec<_> = projeto
+            .vista()
+            .pranchas_em_ordem()
+            .into_iter()
+            .filter(|(_, p)| {
+                caderno::caderno_da_prancha(&p.carimbo) == Some(caderno::TipoDeCaderno::Arquitetura)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        linhas.extend(
+            caderno::quadros_velhos_de(projeto, &arquitetura)
+                .into_iter()
+                .map(|q| LinhaADefinir {
+                    pendencia: Pendencia {
+                        tipo: TipoDePendencia::QuadroDesatualizado,
+                        objeto: None,
+                        campo: "quadro".to_owned(),
+                        descricao: q.mensagem(),
+                        motivo: "quadro gerado que não confere mais com o projeto".to_owned(),
+                        prancha: q.nome_da_prancha.clone(),
+                    },
+                    nivel: None,
+                    selecionavel: false,
+                    abre_propriedades: false,
+                    a_conferir: false,
+                    confirmar: None,
+                    qual: None,
+                }),
+        );
+        linhas
     }
 
     /// O valor que "Confirmar" grava sem mudar: a altura ou o peitoril de uma abertura que leva a
@@ -474,6 +506,9 @@ mod testes {
                         lado_referencia: true,
                     },
                     altura: Some(300.0),
+                    cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,

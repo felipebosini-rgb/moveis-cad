@@ -82,7 +82,7 @@ pub struct ComodoParaRevestimento {
 }
 
 /// Um item do acervo que vai virar aparência: tem de existir e ser material (com imagem de cor).
-fn material_do_acervo_escolhido<'a>(
+pub(super) fn material_do_acervo_escolhido<'a>(
     acervo: &'a Acervos,
     id: &str,
 ) -> Result<&'a acervo::Item, ErroEdicao> {
@@ -520,6 +520,7 @@ impl Sessao {
                 | Item::Abertura(_)
                 | Item::Escada(_)
                 | Item::Ponto(_)
+                | Item::Eletroduto(_)
                 | Item::Cobertura(_) => return None,
             }
         }

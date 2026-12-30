@@ -25,8 +25,11 @@ use std::time::{Duration, Instant};
 
 use editor::planta::TeclaDeComando;
 use editor::planta::desenho2d::{ConversorDeQuadro, OpcoesDoDesenho, PIXELS_POR_MM};
-use editor::planta::{BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha};
-use editor::{Item, Modificadores, Sessao};
+use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
+use editor::planta::{
+    BotaoDoMouse, Ferramenta2D, ModoAlternavel, OpcaoDeVista, TipoDeLinha, Verbo,
+};
+use editor::{Contexto, Item, Modificadores, Sessao};
 use modelo::{Id, Movel, Ponto2D};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
 
@@ -118,6 +121,51 @@ pub fn seletor_de_desenhos(sessao: &Sessao) -> (Vec<String>, i32) {
     (nomes, atual as i32)
 }
 
+/// O seletor de instalações da planta: as opções de `InstalacoesNaPlanta::opcoes` e a em vigor. Só
+/// aparece na vista Planta (não no corte, na elevação nem no desenho livre).
+pub fn seletor_de_instalacoes(sessao: &Sessao) -> Option<(Vec<String>, i32)> {
+    let planta = sessao.planta();
+    if OpcaoDeVista::de(&planta.que_mostrar()) != OpcaoDeVista::Planta {
+        return None;
+    }
+    let projeto = sessao.projeto();
+    let em_vigor = planta.instalacoes(projeto);
+    let opcoes = editor::InstalacoesNaPlanta::opcoes(projeto);
+    let atual = opcoes.iter().position(|o| *o == em_vigor).unwrap_or(0);
+    let nomes = opcoes.iter().map(|o| o.rotulo().to_owned()).collect();
+    Some((nomes, atual as i32))
+}
+
+/// A faixa da Comanda: as teclas do interruptor em curso e a em vigor (a tecla que a Comanda guarda).
+/// `None` sem a Comanda ativa. "Tecla nova" é a tecla que o interruptor ainda não tem.
+pub fn seletor_de_teclas(sessao: &Sessao) -> Option<(Vec<String>, i32)> {
+    let planta = sessao.planta();
+    let em_curso = planta.comanda_em_curso()?;
+    let teclas = planta.teclas_da_comanda(sessao.projeto());
+    if teclas.is_empty() {
+        return None;
+    }
+    let atual = teclas
+        .iter()
+        .position(|t| *t == em_curso.tecla)
+        .unwrap_or(0);
+    let nomes = teclas
+        .iter()
+        .map(|t| match t {
+            None => "Tecla nova".to_owned(),
+            Some(letra) => format!("Tecla {letra}"),
+        })
+        .collect();
+    Some((nomes, atual as i32))
+}
+
+/// Grava na caixa "Tecla" o índice que vale no editor (mesmo que igual): a caixa nunca mostra opção que não vale.
+pub fn regravar_tecla_da_comanda(app: &crate::Janela, sessao: &Sessao) {
+    if let Some((_, atual)) = seletor_de_teclas(sessao) {
+        app.set_planta_tecla_da_comanda(atual);
+    }
+}
+
 /// Escreve na janela o que mudou desde `anterior`: a barra de baixo, a linha de comando, os modos,
 /// os botões e os campos da entrada dinâmica. As listas só são trocadas quando mudam (trocar o
 /// modelo recria os itens).
@@ -145,6 +193,27 @@ pub fn espelhar(
                 .collect::<Vec<_>>(),
         )))
     );
+    se_mudou!(instalacoes, {
+        let (nomes, atual) = r.instalacoes.clone().unwrap_or_default();
+        app.set_planta_instalacoes(ModelRc::new(VecModel::from(
+            nomes
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect::<Vec<_>>(),
+        )));
+        app.set_planta_instalacao(atual);
+    });
+    se_mudou!(comanda, {
+        let (nomes, atual) = r.comanda.clone().unwrap_or_default();
+        app.set_planta_comanda_ativa(r.comanda.is_some());
+        app.set_planta_teclas_da_comanda(ModelRc::new(VecModel::from(
+            nomes
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect::<Vec<_>>(),
+        )));
+        app.set_planta_tecla_da_comanda(atual);
+    });
     se_mudou!(desenho_atual, app.set_planta_desenho_atual(r.desenho_atual));
     se_mudou!(escala, app.set_planta_escala(r.escala.as_str().into()));
     se_mudou!(cursor, app.set_planta_cursor(r.cursor.as_str().into()));
@@ -228,6 +297,37 @@ pub fn espelhar(
         app.set_planta_cursor_x(x);
         app.set_planta_cursor_y(y);
     });
+    se_mudou!(ponto_novo, {
+        app.set_planta_ponto_ativo(r.ponto_novo.is_some());
+        match &r.ponto_novo {
+            None => app.set_planta_ponto_aviso("".into()),
+            Some((tipo, altura)) => {
+                app.set_planta_ponto_tipos(ModelRc::new(VecModel::from(
+                    TIPOS_DE_PONTO
+                        .iter()
+                        .map(|t| SharedString::from(t.nome()))
+                        .collect::<Vec<_>>(),
+                )));
+                // A faixa acabou de abrir, ou trocou de tipo em relação ao quadro anterior: a altura é a da planta.
+                let anterior_ponto = anterior.and_then(|a| a.ponto_novo.as_ref());
+                let abriu = anterior_ponto.is_none();
+                let mudou_o_tipo = anterior_ponto.is_some_and(|(t, _)| t != tipo);
+                app.set_planta_ponto_tipo(*tipo);
+                // A pessoa pode estar digitando a altura: sem abrir nem trocar o tipo, o campo só recebe o
+                // texto se o que ele diz é outro valor (texto inválido conta como "sem altura").
+                let diz_o_mesmo = match ler_altura_do_ponto(app.get_planta_ponto_altura().as_str())
+                {
+                    Ok(valor) => valor.map(crate::obra_ui::mm_em_texto) == *altura,
+                    Err(()) => altura.is_none(),
+                };
+                if abriu || mudou_o_tipo || !diz_o_mesmo {
+                    app.set_planta_ponto_altura(altura.clone().unwrap_or_default().into());
+                    // Escrever no campo limpa o aviso; sem escrita, o aviso fica como está.
+                    app.set_planta_ponto_aviso("".into());
+                }
+            }
+        }
+    });
 }
 
 /// Uma linha da lista de mensagens da linha de comando, como a tela a mostra.
@@ -285,6 +385,14 @@ pub struct Rotulos {
     pub campos: Vec<CampoDaTela>,
     /// Onde o cursor está, em pixels físicos da área (para posicionar os campos).
     pub cursor_px: Option<(i32, i32)>,
+    /// A faixa do ponto de instalação: só com a ferramenta PTO ligada. O tipo é o índice em
+    /// `TIPOS_DE_PONTO` e a altura, texto em mm (`None` é A DEFINIR).
+    pub ponto_novo: Option<(i32, Option<String>)>,
+    /// O seletor de instalações da planta: (opções, a em vigor). `None` esconde o seletor (fora da
+    /// vista Planta, na aba Prancha).
+    pub instalacoes: Option<(Vec<String>, i32)>,
+    /// A faixa da Comanda: (teclas, a em vigor). `None` sem a Comanda ativa (ver [`seletor_de_teclas`]).
+    pub comanda: Option<(Vec<String>, i32)>,
 }
 
 /// O que muda de aba para aba nos [`Rotulos`]: o resto sai da [`Planta`] (a da aba Planta ou a da
@@ -301,6 +409,41 @@ pub struct DadosDosRotulos {
     /// O seletor de desenho (ver [`Rotulos::desenhos`]).
     pub desenhos: Vec<String>,
     pub desenho_atual: i32,
+    /// O seletor de instalações (ver [`Rotulos::instalacoes`]).
+    pub instalacoes: Option<(Vec<String>, i32)>,
+    /// A faixa da Comanda (ver [`Rotulos::comanda`]).
+    pub comanda: Option<(Vec<String>, i32)>,
+}
+
+/// A faixa do ponto de instalação: só com o comando PTO ativo. O tipo e a altura saem de
+/// `construcao().ponto`, a mesma fonte que a linha de comando usa.
+fn ponto_novo_da_planta(planta: &editor::planta::Planta) -> Option<(i32, Option<String>)> {
+    if planta.comando_ativo() != Some(Verbo::PontoDeInstalacao) {
+        return None;
+    }
+    let ponto = planta.construcao().ponto;
+    let indice = TIPOS_DE_PONTO
+        .iter()
+        .position(|t| *t == ponto.tipo)
+        .unwrap_or(0);
+    Some((indice as i32, ponto.altura.map(crate::obra_ui::mm_em_texto)))
+}
+
+/// A altura digitada na faixa do ponto, em mm: vazio é `None` (A DEFINIR); um número de 0 a 20 000
+/// (vírgula ou unidade, como em `ler_posicao`) é `Some`; o resto é `Err`.
+pub(crate) fn ler_altura_do_ponto(texto: &str) -> Result<Option<f64>, ()> {
+    let texto = texto.trim();
+    if texto.is_empty() {
+        return Ok(None);
+    }
+    let altura = editor::ler_posicao(texto).map_err(|_| ())?;
+    if altura.is_finite()
+        && (0.0..=editor::planta::maquina::limites::ALTURA_DO_PONTO.1).contains(&altura)
+    {
+        Ok(Some(altura))
+    } else {
+        Err(())
+    }
 }
 
 /// Os rótulos que a janela mostra, de uma [`Planta`] (a linha de comando, os modos, os botões).
@@ -339,6 +482,9 @@ pub fn rotulos_da_planta(
         cursor_px: d.cursor_px,
         desenhos: d.desenhos,
         desenho_atual: d.desenho_atual,
+        instalacoes: d.instalacoes,
+        comanda: d.comanda,
+        ponto_novo: ponto_novo_da_planta(planta),
     }
 }
 
@@ -358,11 +504,43 @@ pub struct Preparado {
     pub rotulos: Rotulos,
 }
 
+/// Os itens selecionados (na ordem em que saem) e o nível da seleção: o que a planta, o painel e a
+/// vista 3D mostram da seleção. Muda com a seleção, sem mudar o projeto.
+pub type ChaveDaSelecao = (Vec<Item>, Contexto);
+
+/// A seleção da sessão como a chave que se compara.
+pub fn chave_da_selecao(sessao: &Sessao) -> ChaveDaSelecao {
+    (
+        sessao.selecao().itens().collect(),
+        sessao.selecao().contexto(),
+    )
+}
+
+/// A seleção mudou desde `ultima`? Sem chave anterior (`None`), sim.
+pub fn selecao_mudou(ultima: Option<&ChaveDaSelecao>, sessao: &Sessao) -> bool {
+    ultima.is_none_or(|u| *u != chave_da_selecao(sessao))
+}
+
+/// Depois de a planta agir, a tela (painel e vista 3D) precisa ser refeita? Sim se o projeto tem
+/// registro pendente para o arquivo ou se a seleção mudou desde a última vez que a tela a mostrou
+/// (`na_tela`).
+pub fn precisa_refazer_a_tela(na_tela: Option<&ChaveDaSelecao>, sessao: &Sessao) -> bool {
+    sessao.tem_registros_pendentes() || selecao_mudou(na_tela, sessao)
+}
+
 /// O estado da aba Planta.
 #[derive(Default)]
 pub struct EstadoDaPlanta {
     /// O renderizador 2D, criado quando o Slint entrega o dispositivo (e solto ao desfazer).
     pub render: Option<Renderizador2D>,
+    /// A faixa dos eletrodutos como a janela a mostra (E6c); `None` até a primeira vez.
+    pub faixa_dos_eletrodutos: Option<crate::eletrodutos_ui::FaixaDosEletrodutos>,
+    /// Cache de "há eletroduto apagado" (ver `eletrodutos_ui::CacheDosApagados`).
+    pub apagados: crate::eletrodutos_ui::CacheDosApagados,
+    /// Os avisos da elétrica do nível em exibição, com cache (E6d; ver `avisos_da_eletrica_ui`).
+    pub avisos: crate::avisos_da_eletrica_ui::CacheDosAvisos,
+    /// A lista do diálogo "Avisos da elétrica" como foi aberta (a foto); `None` com o diálogo fechado.
+    pub lista_aberta: Option<Vec<editor::AvisoDaEletrica>>,
     conversor: ConversorDeQuadro,
     /// A planta precisa de um quadro novo (mouse, roda, seletor, redimensionamento).
     pub suja: bool,
@@ -370,6 +548,8 @@ pub struct EstadoDaPlanta {
     vista_inicial_em: Option<u64>,
     /// A versão do projeto do último quadro (a mudança do modelo pede quadro novo).
     versao_do_ultimo: Option<u64>,
+    /// A seleção do último quadro (a seleção muda o desenho sem mudar a versão do projeto).
+    selecao_do_ultimo: Option<ChaveDaSelecao>,
     /// O último tamanho desenhado.
     tamanho: Option<(u32, u32)>,
     ultimo_meio: Option<Instant>,
@@ -384,13 +564,14 @@ pub struct EstadoDaPlanta {
 }
 
 impl EstadoDaPlanta {
-    /// Precisa desenhar um quadro agora? (`versao`: o contador de mudanças do projeto;
+    /// Precisa desenhar um quadro agora? (`sessao`: o projeto e a seleção, que a planta mostra;
     /// `tamanho`: o da área em pixels.)
-    pub fn precisa_de_quadro(&self, versao: u64, tamanho: (u32, u32)) -> bool {
+    pub fn precisa_de_quadro(&self, sessao: &Sessao, tamanho: (u32, u32)) -> bool {
         self.suja
             || self.tamanho != Some(tamanho)
-            || self.versao_do_ultimo != Some(versao)
+            || self.versao_do_ultimo != Some(sessao.versao_do_projeto())
             || self.vista_inicial_em.is_none()
+            || selecao_mudou(self.selecao_do_ultimo.as_ref(), sessao)
     }
 
     /// Pede uma opção do seletor para logo depois da vista inicial do projeto (a planta). Só o
@@ -547,6 +728,35 @@ impl EstadoDaPlanta {
         }
     }
 
+    /// A faixa da Comanda: a tecla de índice `indice` da lista (fora da lista não faz nada). Refaz o pedido.
+    pub fn escolher_tecla_da_comanda(&mut self, sessao: &mut Sessao, indice: i32) {
+        let teclas = sessao.planta().teclas_da_comanda(sessao.projeto());
+        let Some(tecla) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| teclas.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        sessao.planta_com(|p, m| p.escolher_tecla_da_comanda(&*m.projeto, tecla));
+        self.suja = true;
+    }
+
+    /// O seletor de instalações: a opção de índice `indice` (fora da lista não faz nada). Muda só o
+    /// que a planta mostra; a tela segue na hora.
+    pub fn escolher_instalacao(&mut self, sessao: &mut Sessao, indice: i32) {
+        let opcoes = editor::InstalacoesNaPlanta::opcoes(sessao.projeto());
+        let Some(opcao) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| opcoes.get(i))
+            .copied()
+        else {
+            return;
+        };
+        sessao.planta_com(|p, m| p.mostrar_instalacoes(m, opcao));
+        self.suja = true;
+    }
+
     /// O botão extra de índice `i` da faixa PLANTA 2D ([`planta_botoes::extras`]).
     pub fn acionar_extra(&mut self, sessao: &mut Sessao, i: usize) -> bool {
         match planta_botoes::extras().get(i).copied() {
@@ -556,6 +766,35 @@ impl EstadoDaPlanta {
             }
             None => false,
         }
+    }
+
+    /// A faixa do ponto: o tipo escolhido pelo índice em `TIPOS_DE_PONTO`. Trocar o tipo apaga a
+    /// altura (a mesma regra da linha de comando); o mesmo tipo não muda nada.
+    pub fn escolher_tipo_do_ponto(&mut self, sessao: &mut Sessao, indice: i32) {
+        let Some(tipo) = usize::try_from(indice)
+            .ok()
+            .and_then(|i| TIPOS_DE_PONTO.get(i))
+            .copied()
+        else {
+            return;
+        };
+        if tipo != sessao.planta().construcao().ponto.tipo {
+            sessao.planta_com(|planta, _| planta.definir_ponto_novo(tipo, None));
+        }
+        self.suja = true;
+    }
+
+    /// A faixa do ponto: a altura digitada, em mm. Devolve o aviso da faixa ("" se a altura vale ou
+    /// está vazia; texto inválido ou fora de 0 a 20 000 sai A DEFINIR com aviso).
+    pub fn editar_altura_do_ponto(&mut self, sessao: &mut Sessao, texto: &str) -> String {
+        let (altura, aviso) = match ler_altura_do_ponto(texto) {
+            Ok(altura) => (altura, String::new()),
+            Err(()) => (None, "Altura inválida: o ponto sai A DEFINIR.".to_owned()),
+        };
+        let tipo = sessao.planta().construcao().ponto.tipo;
+        sessao.planta_com(|planta, _| planta.definir_ponto_novo(tipo, altura));
+        self.suja = true;
+        aviso
     }
 
     /// Uma opção do pedido (o botão no lugar da letra digitada).
@@ -646,6 +885,8 @@ impl EstadoDaPlanta {
         };
         let planta = sessao.planta();
         let (desenhos, desenho_atual) = seletor_de_desenhos(sessao);
+        let instalacoes = seletor_de_instalacoes(sessao);
+        let comanda = seletor_de_teclas(sessao);
         let rotulos = rotulos_da_planta(
             planta,
             sessao.somente_leitura(),
@@ -657,6 +898,8 @@ impl EstadoDaPlanta {
                 campos: quadro.campos.clone(),
                 desenhos,
                 desenho_atual,
+                instalacoes,
+                comanda,
                 cursor_px: quadro
                     .cursor
                     .map(|c| quadro.visao.para_tela(c))
@@ -666,6 +909,7 @@ impl EstadoDaPlanta {
         self.suja = false;
         self.tamanho = Some((largura, altura));
         self.versao_do_ultimo = Some(sessao.versao_do_projeto());
+        self.selecao_do_ultimo = Some(chave_da_selecao(sessao));
         Preparado {
             cena,
             janela,
@@ -815,7 +1059,7 @@ mod testes {
     fn o_primeiro_quadro_escolhe_a_planta_e_enquadra() {
         let mut s = sessao();
         let mut e = EstadoDaPlanta::default();
-        assert!(e.precisa_de_quadro(0, (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         let p = e.preparar(&mut s, 0, (1000, 700), 1.0);
         assert_eq!((p.largura, p.altura), (1000, 700));
         assert!(matches!(s.planta().que_mostrar(), QueMostrar::Planta(_)));
@@ -828,9 +1072,9 @@ mod testes {
         let v = s.planta().visao();
         assert!((v.escala() - 5.0).abs() > 1e-6);
         // Pronto: sem mudança, não precisa de quadro de novo.
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // Outro tamanho pede quadro; o projeto novo (outra troca) escolhe a vista de novo.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (900, 700)));
+        assert!(e.precisa_de_quadro(&s, (900, 700)));
     }
 
     #[test]
@@ -1021,10 +1265,155 @@ mod testes {
             e.render.is_none(),
             "o renderizador só vem com o dispositivo do Slint"
         );
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         // Sem renderizador não há textura, e o quadro nem é montado (nada de trabalho à toa).
         assert!(e.desenhar(&mut s, 0, (1000, 700), 1.0).is_none());
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    /// O primeiro móvel do exemplo e a primeira chapa dele.
+    fn primeira_chapa(s: &Sessao) -> (Id<Movel>, Id<modelo::Chapa>) {
+        let movel = s
+            .projeto()
+            .moveis()
+            .iter()
+            .map(|(id, _)| id)
+            .next()
+            .expect("o exemplo tem móvel");
+        let chapa = s
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .next()
+            .expect("o móvel de exemplo tem chapa");
+        (movel, chapa)
+    }
+
+    #[test]
+    fn depois_de_preparar_sem_mudanca_nao_pede_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn so_a_selecao_mudando_pede_quadro_e_o_quadro_limpa() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        let versao = s.versao_do_projeto();
+        let (movel, chapa) = primeira_chapa(&s);
+        s.selecionar_chapa(movel, chapa);
+        assert_eq!(
+            s.versao_do_projeto(),
+            versao,
+            "selecionar não muda o projeto"
+        );
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn limpar_a_selecao_e_trocar_um_item_pedem_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let (movel, chapa) = primeira_chapa(&s);
+        s.selecionar_chapa(movel, chapa);
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // O Esc sai do móvel (fica o próprio móvel); o segundo Esc limpa.
+        s.tecla_esc();
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        s.tecla_esc();
+        assert!(s.selecao().e_vazia());
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // Trocar um item por outro (outra chapa do mesmo móvel).
+        let outra = s
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .find(|c| *c != chapa)
+            .expect("o móvel de exemplo tem mais de uma chapa");
+        s.selecionar_chapa(movel, outra);
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn desfazer_com_a_planta_desenhada_pede_quadro() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        // Uma linha pela linha de comando: um passo de desfazer de verdade.
+        for texto in ["L", "0,0", "1000,0", ""] {
+            e.linha_enter(&mut s, texto);
+        }
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
+        assert!(s.desfazer().is_some(), "há um passo para desfazer");
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
+    }
+
+    #[test]
+    fn selecao_mudou_compara_com_a_ultima_chave_e_o_clique_na_parede_muda() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        assert!(
+            selecao_mudou(None, &s),
+            "sem chave anterior, a seleção é nova"
+        );
+        let agora = chave_da_selecao(&s);
+        assert!(!selecao_mudou(Some(&agora), &s), "igual não muda");
+        // Clicar na parede pela planta (aperta e solta): a seleção muda e o projeto não.
+        // A parede de baixo do exemplo cresce para y negativo (`LadoReferencia::Esquerdo`).
+        let (x, y) = s.planta().visao().para_tela(Ponto2D::novo(1000.0, -75.0));
+        assert!(e.ponteiro(&mut s, 0, 0, x, y, sem_mods(), Instant::now()));
+        assert!(e.ponteiro(&mut s, 0, 1, x, y, sem_mods(), Instant::now()));
+        assert!(
+            s.selecao().itens().any(|i| matches!(i, Item::Parede(_))),
+            "a parede clicada entrou na seleção"
+        );
+        assert!(!s.tem_registros_pendentes());
+        assert!(selecao_mudou(Some(&agora), &s));
+    }
+
+    #[test]
+    fn precisa_refazer_a_tela_cobre_selecao_e_registro_pendente() {
+        let mut s = sessao();
+        let mut e = EstadoDaPlanta::default();
+        let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
+        // 1. Nada mudou desde a última vez que a tela mostrou a seleção.
+        let na_tela = chave_da_selecao(&s);
+        assert!(!precisa_refazer_a_tela(Some(&na_tela), &s), "nada mudou");
+        // 2. Só o mouse andou pela planta: nem registro nem seleção.
+        let (x, y) = s.planta().visao().para_tela(Ponto2D::novo(1000.0, -75.0));
+        assert!(e.ponteiro(&mut s, 3, 2, x, y, sem_mods(), Instant::now()));
+        assert!(!s.tem_registros_pendentes());
+        assert!(
+            !precisa_refazer_a_tela(Some(&na_tela), &s),
+            "o mouse andar não refaz a tela"
+        );
+        // 3. Clicou numa parede: a seleção muda e nada é gravado.
+        assert!(e.ponteiro(&mut s, 0, 0, x, y, sem_mods(), Instant::now()));
+        assert!(e.ponteiro(&mut s, 0, 1, x, y, sem_mods(), Instant::now()));
+        assert!(!s.tem_registros_pendentes());
+        assert!(
+            precisa_refazer_a_tela(Some(&na_tela), &s),
+            "a parede clicada muda a seleção"
+        );
+        // 4. Criou uma linha pela linha de comando, sem mudar a seleção: há registro pendente.
+        let na_tela = chave_da_selecao(&s);
+        for texto in ["L", "0,0", "1000,0", ""] {
+            e.linha_enter(&mut s, texto);
+        }
+        assert!(s.tem_registros_pendentes());
+        assert!(
+            !selecao_mudou(Some(&na_tela), &s),
+            "a linha não mexeu na seleção"
+        );
+        assert!(precisa_refazer_a_tela(Some(&na_tela), &s));
     }
 
     #[test]
@@ -1032,11 +1421,10 @@ mod testes {
         let mut s = sessao();
         let mut e = EstadoDaPlanta::default();
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
-        let v = s.versao_do_projeto();
-        assert!(!e.precisa_de_quadro(v, (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // Qualquer transação do modelo sobe a versão e pede um quadro.
         s.marcar_como_alterado();
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
     }
 
     #[test]
@@ -1058,7 +1446,7 @@ mod testes {
         let inteira = e.preparar(&mut s, 0, (1200, 700), 1.0);
         let escala = s.planta().visao().escala();
         // A janela dividiu a área: a planta passa a ter metade da largura.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (600, 700)));
+        assert!(e.precisa_de_quadro(&s, (600, 700)));
         let metade = e.preparar(&mut s, 0, (600, 700), 1.0);
         assert_eq!((metade.largura, metade.altura), (600, 700));
         assert_eq!(s.planta().visao().tamanho(), (600.0, 700.0));
@@ -1153,10 +1541,10 @@ mod testes {
         assert!(!e.suja);
         assert!(e.roda(&mut s, 60.0, 100.0, 100.0));
         assert!(e.suja);
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(e.precisa_de_quadro(&s, (1000, 700)));
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
         assert!(!e.suja);
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (1000, 700)));
+        assert!(!e.precisa_de_quadro(&s, (1000, 700)));
         // A escala do rótulo acompanha o zoom (aproximar muda o 1:N).
         let a = e.preparar(&mut s, 0, (1000, 700), 1.0).rotulos.escala;
         assert!(e.roda(&mut s, 240.0, 500.0, 350.0));
@@ -1208,7 +1596,7 @@ mod testes {
         assert!(com_tinta > 2000, "a planta tem tinta ({com_tinta} px)");
         // Sem mudança: o quadro não é refeito (a janela nem chama), e o renderizador só enviou a
         // estática uma vez mesmo depois de um pan.
-        assert!(!e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        assert!(!e.precisa_de_quadro(&s, (800, 500)));
         assert!(e.ponteiro(&mut s, 1, 0, 400.0, 250.0, sem_mods(), Instant::now()));
         assert!(e.ponteiro(&mut s, 1, 2, 440.0, 250.0, sem_mods(), Instant::now()));
         let _ = e
@@ -1250,7 +1638,7 @@ mod testes {
         );
         assert!(!e.area_escondida(), "escondida de novo: nada a soltar");
         // Voltou: o mesmo tamanho e a mesma versão, mas o quadro é pedido.
-        assert!(e.precisa_de_quadro(s.versao_do_projeto(), (800, 500)));
+        assert!(e.precisa_de_quadro(&s, (800, 500)));
         let _ = e.desenhar(&mut s, 0, (800, 500), 1.0).expect("redesenho");
         assert_eq!(e.render.as_ref().unwrap().tamanho(), Some((800, 500)));
         let img = e.render.as_ref().unwrap().ler_imagem_cor().expect("imagem");

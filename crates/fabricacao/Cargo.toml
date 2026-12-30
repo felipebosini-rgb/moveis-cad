@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 cavalier_contours.workspace = true
+bin-packing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+arquivo.workspace = true

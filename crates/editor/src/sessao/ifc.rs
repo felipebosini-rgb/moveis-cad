@@ -27,6 +27,16 @@ pub fn ler_ifc(bytes: Vec<u8>) -> Result<Conversao, leitor_ifc::Erro> {
     )
 }
 
+/// Como [`ler_ifc`], mas lê o arquivo `caminho` do disco. Confere o tamanho antes de ler: um arquivo acima do limite
+/// do leitor é recusado sem entrar na memória.
+pub fn ler_ifc_do_disco(caminho: &std::path::Path) -> Result<Conversao, leitor_ifc::Erro> {
+    leitor_ifc::converter_arquivo(
+        caminho,
+        &leitor_ifc::Opcoes::default(),
+        &OpcoesConversao::default(),
+    )
+}
+
 /// Como [`ler_ifc`], para o IFC que o `leitor_rvt` escreveu a partir de um `.rvt`: liga as regras do Revit e
 /// marca "A CONFERIR" o que as `suspeitas` (o relatório daquela leitura) apontam.
 pub fn ler_ifc_do_revit(

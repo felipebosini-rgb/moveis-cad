@@ -365,6 +365,17 @@ const TEXTO_LAUDO_V28: &str = r#"{
 const SHA256_DO_EXEMPLO_V28: &str =
     "ff2fbbc2904521de5e7b0d036b9d7b4e6bc5d721287dd97cd466c581f2a59794";
 
+/// A versão que o manifesto grava. A leitura já devolve a versão atual, então o arquivo se confere aqui.
+fn versao_gravada(entradas: &[Entrada]) -> u64 {
+    let manifesto = entradas
+        .iter()
+        .find(|e| e.nome == NOME_MANIFESTO)
+        .expect("o exemplo tem manifesto");
+    serde_json::from_slice::<Value>(&manifesto.bytes).unwrap()["versao_formato"]
+        .as_u64()
+        .unwrap()
+}
+
 /// Lê as entradas da pasta do exemplo (nomes com `/`), em ordem de nome.
 fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
     fn visitar(raiz: &Path, pasta: &Path, saida: &mut Vec<Entrada>) {
@@ -401,7 +412,7 @@ fn exemplo_v28_abre_e_e_igual_ao_esperado() {
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v28 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(versao_gravada(&entradas), 28);
 }
 
 /// Gravar de novo o exemplo v28 dá o mesmo arquivo, byte a byte. O exemplo segue congelado: o rigor do
@@ -437,8 +448,15 @@ fn exemplo_v28_abre_como_documento_e_confere_vistas_e_ligacao() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v28")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v28());
-    // O exemplo já está na versão atual do programa: não há aviso de versão anterior.
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Abrir uma versão anterior avisa uma vez (o programa grava a versão atual ao salvar).
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 28, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     confere_os_dois_casos(&a.projeto);
     // As sete vistas de marcenaria vêm do arquivo, com o conteúdo e a escala de cada uma.
     for (n, (nome, definicao)) in vistas_do_exemplo().into_iter().enumerate() {
@@ -513,9 +531,10 @@ fn exemplo_v28_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     let esperadas = esperado().para_entradas().unwrap();
     let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
     assert_eq!(nomes, nomes_esperados);
+    let versao_do_arquivo = versao_gravada(&entradas);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v28 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(versao_do_arquivo, 28);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 

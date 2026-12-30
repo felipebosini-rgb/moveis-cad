@@ -29,6 +29,11 @@ mod acervo_tela;
 mod acervo_teste;
 mod acervo_ui;
 mod arquivo_ui;
+#[cfg(test)]
+mod avisos_da_eletrica_teste;
+mod avisos_da_eletrica_ui;
+#[cfg(test)]
+mod avisos_dialogo_teste;
 mod biblioteca_tela;
 mod biblioteca_ui;
 #[cfg(test)]
@@ -46,6 +51,7 @@ mod carimbo_disco;
 mod catalogo_ui;
 mod centralizacao_janela;
 mod ceu_ui;
+mod chapa_livre_ui;
 #[cfg(test)]
 mod codigos_sistema_teste;
 mod completar_ui;
@@ -57,9 +63,14 @@ mod dados_escritorio_teste;
 mod dados_escritorio_ui;
 mod dados_projeto_ui;
 mod decoracao_ui;
+#[cfg(test)]
+mod dialogo_na_frente_teste;
 mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;
+mod eletrodutos_ui;
+#[cfg(test)]
+mod eletrodutos_ui_teste;
 mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
@@ -73,6 +84,8 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+#[cfg(test)]
+mod instalacoes_ui_teste;
 #[cfg(feature = "rvt")]
 mod leitura_rvt;
 mod maquina_ui;
@@ -101,6 +114,8 @@ mod planta_simples;
 mod planta_teste;
 mod planta_ui;
 #[cfg(test)]
+mod ponto_de_instalacao_teste;
+#[cfg(test)]
 mod prancha_carimbo_teste;
 #[cfg(any(test, debug_assertions))]
 mod prancha_teste;
@@ -118,6 +133,9 @@ mod tabelas_disco;
 mod teclado;
 mod tipo_de_arquivo;
 mod trabalho_de_bloco;
+#[cfg(test)]
+mod virar_chapa_teste;
+mod virar_chapa_ui;
 mod vista_corte_ui;
 
 use std::cell::{Cell, RefCell};
@@ -193,6 +211,9 @@ struct Estado {
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
     chave_das_bandejas: Option<(u64, Vec<Item>, Contexto)>,
+    /// A seleção que o painel e a vista 3D mostram (`redesenhar` a grava). Quando a planta muda a
+    /// seleção, `depois_da_planta` compara com ela para refazer o painel. Nasce sem nada.
+    selecao_na_tela: Option<planta_ui::ChaveDaSelecao>,
     /// Opções do modo Realista (hora do sol, norte do projeto): preferência de vista, não do
     /// projeto. Qualidade de navegação; a imagem final fica para o PR 3.
     realista: OpcoesRealista,
@@ -254,6 +275,8 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Chapa livre" da bandeja direita (E1).
+    chapa_livre: chapa_livre_ui::EstadoDaChapaLivre,
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
@@ -268,6 +291,8 @@ struct Estado {
     insercao: inserir_ui::EstadoDeInsercao,
     /// O diálogo "Completar com o catálogo" (o que falta no móvel do iPad).
     completar: completar_ui::EstadoDeCompletar,
+    /// A janela "Virar chapa" (V3a): a escolha da pessoa; a conversão é a da `Sessao`.
+    virar_chapa: virar_chapa_ui::EstadoDeVirarChapa,
     /// O diálogo "Inserir eletrodoméstico" e a bandeja do eletrodoméstico selecionado (PR 5).
     eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -656,6 +681,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     let _ = e.projeto.sessao.versao_da_cena();
     app.set_aviso_ferragens_3d(e.projeto.sessao.resumo_avisos_ferragens_3d().into());
     peca_ui::espelhar(app, e);
+    chapa_livre_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
     peso_projeto_ui::espelhar(app, e);
@@ -678,7 +704,9 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     // O céu do Realista segue o projeto (escolha, giro, desfazer, abrir): antes da tela, que o mostra.
     ceu_ui::sincronizar(e);
     edicao_livre_ui::sincronizar(app, &mut e.projeto.sessao);
+    virar_chapa_ui::sincronizar(app, e);
     sincronizar(app, e);
+    e.selecao_na_tela = Some(planta_ui::chave_da_selecao(&e.projeto.sessao));
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
     // O caminho da fresa é do projeto de quando a janela abriu: com outro, ela fecha.
@@ -1024,8 +1052,8 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         redesenhar(app, e);
         return;
     }
-    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q e S trocam de ferramenta (linha,
-    // retângulo, círculo, borracha, puxar, contorno, mover, girar e escala). G e Shift + G são de grupo, e vêm antes.
+    // No modo de edição, com a caixa vazia e sem Ctrl, L, R, C, E, P, F, M, Q, S e B trocam de ferramenta (linha,
+    // retângulo, círculo, borracha, puxar, contorno, mover, girar, escala e pintar). G e Shift + G são de grupo, e vêm antes.
     // O Ctrl+S é o de salvar, e não entra aqui.
     if let Some(f) = edicao_livre_ui::ferramenta_da_letra(&e.projeto.sessao, texto)
         && !ctrl
@@ -1735,13 +1763,8 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         let excesso = com_excesso && codigo == Some(inspecao::Codigo::B12);
         if previa_leve {
             if let Some(t) = e.importacao.as_ref() {
-                let imp = t.importacao();
-                let (cena, nome, mm) = (
-                    std::sync::Arc::clone(imp.cena_compartilhada()),
-                    imp.nome().to_owned(),
-                    imp.mm_por_unidade(),
-                );
-                simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
+                let (cena, mm, nome) = simplificacao_ui::dados_para_a_previa(t.importacao());
+                simplificacao_ui::abrir_para_importacao(&app, e, cena, mm, nome);
             }
         } else if excesso {
             let mut erro = String::new();
@@ -1926,6 +1949,7 @@ fn main() {
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
+        selecao_na_tela: None,
         realista: OpcoesRealista::default(),
         cfg: cfg_arquivo,
         dialogo: None,
@@ -1958,6 +1982,7 @@ fn main() {
         },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        chapa_livre: chapa_livre_ui::EstadoDaChapaLivre::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
         vista_corte: vista_corte_ui::EstadoDaVistaCorte::default(),
@@ -1966,6 +1991,7 @@ fn main() {
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         completar: completar_ui::EstadoDeCompletar::default(),
+        virar_chapa: virar_chapa_ui::EstadoDeVirarChapa::default(),
         eletro: eletro_ui::EstadoDoEletro::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
         biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
@@ -2092,10 +2118,12 @@ fn main() {
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
+    chapa_livre_ui::ligar(&ctx);
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     completar_ui::ligar(&ctx);
+    virar_chapa_ui::ligar(&ctx);
     eletro_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     biblioteca_ui::ligar(&ctx);
@@ -2424,6 +2452,69 @@ fn main() {
                 .escolher_opcao(&mut e.projeto.sessao, letra.as_str());
         }
         depois_da_planta(&app, e);
+    });
+    // A faixa do ponto de instalação (só na aba Planta): o tipo e a altura do próximo ponto.
+    ligar!(on_planta_ponto_escolher_tipo, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta
+            .escolher_tipo_do_ponto(&mut e.projeto.sessao, indice);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_escolher_instalacao, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta.escolher_instalacao(&mut e.projeto.sessao, indice);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_escolher_tecla_comanda, |app, e, indice| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta
+            .escolher_tecla_da_comanda(&mut e.projeto.sessao, indice);
+        planta_ui::regravar_tecla_da_comanda(&app, &e.projeto.sessao);
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_ponto_editar_altura, |app, e, texto| {
+        if na_prancha(e) {
+            return;
+        }
+        let aviso = e
+            .planta
+            .editar_altura_do_ponto(&mut e.projeto.sessao, texto.as_str());
+        app.set_planta_ponto_aviso(aviso.into());
+        depois_da_planta(&app, e);
+    });
+    // Os avisos da elétrica (E6d): o botão, o diálogo (abrir, fechar, tocar).
+    avisos_da_eletrica_ui::ligar(&app, &estado);
+    // A faixa dos eletrodutos (E6c): cada botão chama `eletrodutos_ui`, que refaz a faixa.
+    ligar!(on_planta_eletrodutos_sugerir_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::sugerir(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_ligar_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::ligar(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_esquecer_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::esquecer_apagados(&app, e);
+        }
+    });
+    ligar!(on_planta_eletrodutos_escolher_percurso, |app, e, rotulo| {
+        if !na_prancha(e) {
+            eletrodutos_ui::escolher_percurso(&app, e, rotulo.as_str());
+        }
+    });
+    ligar!(on_planta_eletrodutos_apagar_clique, |app, e| {
+        if !na_prancha(e) {
+            eletrodutos_ui::apagar(&app, e);
+        }
     });
     ligar!(on_planta_executar, |app, e, id| {
         // O nome lógico do ícone (`apagar`, `selecionar-tudo`, `linha`...).
@@ -3193,10 +3284,11 @@ fn focar_aba(app: &Janela, e: &Estado) {
     }
 }
 
-/// Depois de a planta agir (mouse, teclado, botão): o que mudou no projeto vai para o arquivo e
-/// a janela pede um quadro.
+/// Depois de a planta agir (mouse, teclado, botão): o que mudou no projeto vai para o arquivo, a
+/// seleção que a planta mudou vai para o painel e a vista 3D (refazendo a tela), e a janela pede
+/// um quadro.
 fn depois_da_planta(app: &Janela, e: &mut Estado) {
-    if e.projeto.sessao.tem_registros_pendentes() {
+    if planta_ui::precisa_refazer_a_tela(e.selecao_na_tela.as_ref(), &e.projeto.sessao) {
         redesenhar(app, e);
     } else {
         app.window().request_redraw();
@@ -3499,6 +3591,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<CatalogoUi>().get_aberta()
         || app.global::<InserirUi>().get_aberta()
         || app.global::<CompletarUi>().get_aberta()
+        || app.global::<VirarChapaUi>().get_aberta()
         || app.global::<EletroUi>().get_aberta()
         || app.global::<AcervoUi>().get_aberta()
         || app.global::<CreditosUi>().get_aberta()
@@ -3513,6 +3606,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.global::<PropriedadesObjetoUi>().get_aberto()
         || app.global::<AConferirUi>().get_aberto()
         || app.global::<ADefinirUi>().get_aberto()
+        || app.global::<AvisosDaEletricaUi>().get_aberta()
         || app.global::<BibliotecaUi>().get_guardar_aberto()
         || app.global::<BibliotecaUi>().get_editar_aberto()
         || app.global::<BibliotecaUi>().get_excluir_aberto()
@@ -3849,8 +3943,7 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
         return;
     }
     let trocas = e.trocas_de_projeto;
-    let versao = e.projeto.sessao.versao_do_projeto();
-    if !e.planta.precisa_de_quadro(versao, tamanho) {
+    if !e.planta.precisa_de_quadro(&e.projeto.sessao, tamanho) {
         return;
     }
     let escala = f64::from(app.window().scale_factor());
@@ -3863,6 +3956,7 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
     if let Ok(imagem) = slint::Image::try_from(textura) {
         app.set_planta_textura(imagem);
     }
+    eletrodutos_ui::atualizar(app, e);
     let planta = &mut e.planta;
     planta_ui::espelhar(
         app,

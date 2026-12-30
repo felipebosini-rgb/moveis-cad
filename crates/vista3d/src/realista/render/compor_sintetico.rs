@@ -190,7 +190,9 @@ pub fn compor_sintetico(
     let bytes = crate::leitura::ler_regiao(device, queue, &destino, 8, 0, 0, e.largura, e.altura)
         .expect("leitura do HDR");
     bytes
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|p| {
             std::array::from_fn(|i| meia_para_f32(u16::from_le_bytes([p[2 * i], p[2 * i + 1]])))
         })

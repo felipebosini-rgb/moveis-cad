@@ -55,7 +55,7 @@ fn projeto_com_malha() -> (Projeto, Id<ObjetoMalha>, Id<Recurso>, Id<Recurso>) {
 
 #[test]
 fn versao_do_formato_subiu_para_20() {
-    assert_eq!(VERSAO_FORMATO, 28);
+    assert_eq!(VERSAO_FORMATO, 30);
 }
 
 #[test]

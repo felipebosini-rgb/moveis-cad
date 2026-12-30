@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_elevacao, gerar_planta, para_svg};
 use modelo::{
-    Ambiente, ApoioDoPonto, Comodo, Fase, Forma2D, LadoReferencia, Nivel, Parede, Ponto,
-    PontoPlanta, Projeto, TipoDePonto,
+    Ambiente, ApoioDoPonto, CaminhoDoCano, Comodo, Entidade2D, Fase, Forma2D, Id, LadoReferencia,
+    Nivel, Parede, Ponto, PontoPlanta, Projeto, SentidoDoCano, TipoDePonto, TrechoDoCano,
 };
 
 fn montar_cozinha_10_pontos() -> (Projeto, modelo::Id<Nivel>, modelo::Id<Parede>) {
@@ -156,6 +156,9 @@ fn montar_cozinha_10_pontos() -> (Projeto, modelo::Id<Nivel>, modelo::Id<Parede>
                     tipo,
                     apoio,
                     altura,
+                    cano: Vec::new(),
+                    potencia_w: None,
+                    comandos: Vec::new(),
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,
@@ -222,4 +225,159 @@ fn cozinha_10_pontos_gera_planta_e_elevacao_com_a_definir() {
         let _ = std::fs::write(dir.join("d5-cozinha-planta.svg"), svg_planta);
         let _ = std::fs::write(dir.join("d5-cozinha-elevacao.svg"), svg_elev);
     }
+}
+
+/// Registro na parede norte, com altura de 1100 mm (o ponto tem altura definida).
+fn ponto_registro(tipo: TipoDePonto, parede: Id<Parede>, cano: Vec<CaminhoDoCano>) -> Ponto {
+    Ponto {
+        tipo,
+        apoio: ApoioDoPonto::Parede {
+            parede,
+            posicao: 1000.0,
+            lado_referencia: true,
+        },
+        altura: Some(1100.0),
+        cano,
+        potencia_w: None,
+        comandos: Vec::new(),
+        circuito: None,
+        observacao: String::new(),
+        fase: Fase::Existente,
+        etiquetas: vec![],
+    }
+}
+
+/// Quantas válvulas (polilinha fechada de 4 vértices em AX-PONTOS) e quantos rótulos que começam com
+/// `prefixo` há.
+fn valvulas_e_rotulos<'a>(
+    entidades: impl Iterator<Item = &'a Entidade2D>,
+    prefixo: &str,
+) -> (usize, usize) {
+    let (mut valvulas, mut rotulos) = (0, 0);
+    for e in entidades {
+        match &e.forma {
+            Forma2D::Polilinha(pl)
+                if e.comuns.camada == "AX-PONTOS" && pl.fechada && pl.vertices.len() == 4 =>
+            {
+                valvulas += 1;
+            }
+            Forma2D::Texto(t) if t.valor.starts_with(prefixo) => rotulos += 1,
+            _ => {}
+        }
+    }
+    (valvulas, rotulos)
+}
+
+/// Registro de água (RA) e de gás (RG): cada um sai com a válvula na planta e na elevação, e com o rótulo da sigla.
+#[test]
+fn registros_de_parede_saem_com_valvula_na_planta_e_na_elevacao() {
+    for (tipo, prefixo) in [
+        (TipoDePonto::RegistroDeAgua, "RA "),
+        (TipoDePonto::RegistroDeGas, "RG "),
+    ] {
+        let (mut projeto, nivel, parede_norte) = montar_cozinha_10_pontos();
+        let params = ParametrosVista::default();
+        let planta_antes = gerar_planta(&projeto, Escopo::Nivel(Some(nivel)), &params);
+        let elev_antes = gerar_elevacao(&projeto, parede_norte, Olhar::ParaEsquerda, &params);
+        let (valvulas_planta_antes, _) =
+            valvulas_e_rotulos(planta_antes.documento.modelo.iter(), prefixo);
+        let (valvulas_elev_antes, _) =
+            valvulas_e_rotulos(elev_antes.documento.modelo.iter(), prefixo);
+
+        projeto
+            .transacao("registro", |tx| {
+                tx.inserir(ponto_registro(tipo, parede_norte, Vec::new()));
+                Ok::<_, modelo::Erro>(())
+            })
+            .expect("registro válido");
+
+        let planta = gerar_planta(&projeto, Escopo::Nivel(Some(nivel)), &params);
+        let elev = gerar_elevacao(&projeto, parede_norte, Olhar::ParaEsquerda, &params);
+        let (valvulas_planta, rotulos_planta) =
+            valvulas_e_rotulos(planta.documento.modelo.iter(), prefixo);
+        let (valvulas_elev, rotulos_elev) =
+            valvulas_e_rotulos(elev.documento.modelo.iter(), prefixo);
+
+        assert_eq!(
+            valvulas_planta,
+            valvulas_planta_antes + 1,
+            "{tipo:?}, planta: uma válvula a mais"
+        );
+        assert_eq!(
+            valvulas_elev,
+            valvulas_elev_antes + 1,
+            "{tipo:?}, elevação: uma válvula a mais"
+        );
+        assert_eq!(
+            rotulos_planta, 1,
+            "{tipo:?}, planta: rótulo que começa com {prefixo:?}"
+        );
+        assert_eq!(
+            rotulos_elev, 1,
+            "{tipo:?}, elevação: rótulo que começa com {prefixo:?}"
+        );
+    }
+}
+
+#[test]
+fn cano_preenchido_nao_muda_as_entidades_da_planta_nem_da_elevacao() {
+    let (mut projeto, nivel, parede_norte) = montar_cozinha_10_pontos();
+    let params = ParametrosVista::default();
+    let id_registro = Id::<Ponto>::novo();
+    projeto
+        .transacao("registro sem cano", |tx| {
+            tx.inserir_com_id(
+                id_registro,
+                ponto_registro(TipoDePonto::RegistroDeAgua, parede_norte, Vec::new()),
+            )?;
+            Ok::<_, modelo::Erro>(())
+        })
+        .expect("registro sem cano");
+    let planta_sem = gerar_planta(&projeto, Escopo::Nivel(Some(nivel)), &params);
+    let elev_sem = gerar_elevacao(&projeto, parede_norte, Olhar::ParaEsquerda, &params);
+
+    let caminho = CaminhoDoCano {
+        trechos: vec![
+            TrechoDoCano {
+                sentido: SentidoDoCano::Cima,
+                comprimento: Some(500.0),
+            },
+            TrechoDoCano {
+                sentido: SentidoDoCano::Inicio,
+                comprimento: Some(800.0),
+            },
+            TrechoDoCano {
+                sentido: SentidoDoCano::Cima,
+                comprimento: None,
+            },
+        ],
+    };
+    projeto
+        .transacao("registro com cano", |tx| {
+            tx.substituir(
+                id_registro,
+                ponto_registro(TipoDePonto::RegistroDeAgua, parede_norte, vec![caminho]),
+            )?;
+            Ok::<_, modelo::Erro>(())
+        })
+        .expect("registro com cano");
+    let planta_com = gerar_planta(&projeto, Escopo::Nivel(Some(nivel)), &params);
+    let elev_com = gerar_elevacao(&projeto, parede_norte, Olhar::ParaEsquerda, &params);
+
+    assert!(
+        planta_sem
+            .documento
+            .modelo
+            .iter()
+            .eq(planta_com.documento.modelo.iter()),
+        "o caminho da tubulação não pode mudar a planta"
+    );
+    assert!(
+        elev_sem
+            .documento
+            .modelo
+            .iter()
+            .eq(elev_com.documento.modelo.iter()),
+        "o caminho da tubulação não pode mudar a elevação"
+    );
 }

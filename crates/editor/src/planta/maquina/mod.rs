@@ -33,9 +33,11 @@ use cad2d::comandos::{
 };
 use modelo::{Entidade2D, Id, Ponto2D};
 
+use crate::planta::ponto_tecnico::tipo_pela_sigla;
+
 pub use construcao::{
-    MudancaDeParametro, ParametrosDaAbertura, ParametrosDeConstrucao, PedidoDeAbertura,
-    PedidoDeParede, limites,
+    MudancaDeParametro, ParametrosDaAbertura, ParametrosDeConstrucao, ParametrosDoPonto,
+    PedidoDeAbertura, PedidoDeParede, limites,
 };
 
 use super::modos::polar;
@@ -52,6 +54,8 @@ pub enum Evento {
     Ponto {
         ponto: Ponto2D,
         entidade: Option<Id<Entidade2D>>,
+        /// O objeto do projeto capturado (parede, abertura, móvel), se a cota deve segui-lo.
+        objeto: Option<modelo::LigacaoObjeto>,
     },
     /// Um objeto clicado, quando o pedido espera um só (`ModoDePedido::Objeto`).
     Objeto {
@@ -159,6 +163,14 @@ pub enum Acao {
     Parametro(MudancaDeParametro),
     Parede(PedidoDeParede),
     Abertura(PedidoDeAbertura),
+    /// Põe um ponto de instalação (o tipo e a altura vêm de `ParametrosDeConstrucao::ponto`).
+    PontoDeInstalacao(Ponto2D),
+    /// Um clique no comando Comanda: a `Planta` acha a luz sob o ponto e liga à tecla (E5b).
+    Comanda(Ponto2D),
+    /// A tecla digitada na opção `Tecla` da Comanda: a letra, ou `N`/`NOVA` (tecla nova).
+    TeclaDaComanda(String),
+    /// Um clique no comando Ligar: a `Planta` guarda o primeiro ponto ou cria o eletroduto (E6b).
+    Ligar(Ponto2D),
 }
 
 /// Como o comando termina.
@@ -238,6 +250,10 @@ pub struct ContextoDaMaquina<'a> {
     /// O denominador da vista em que se desenha (1 fora de vista): a escala padrão da hachura
     /// o acompanha, para o padrão sair como no papel (O5 do 6A).
     pub escala_da_vista: u32,
+    /// A comanda em curso (só o verbo Comanda lê): a tecla que vale aparece no pedido (E5b).
+    pub comanda: Option<&'a crate::planta::comanda::ComandaEmCurso>,
+    /// O Ligar em curso (só o verbo Ligar lê): o primeiro ponto escolhido muda o pedido (E6b).
+    pub ligar: Option<&'a crate::planta::ligar::LigarEmCurso>,
 }
 
 /// Uma pergunta menor feita por uma opção (`Raio`, `Diâmetro`, `Camada`...).
@@ -250,6 +266,8 @@ struct Sub {
 /// O que fazer com a resposta de uma [`Sub`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Destino {
+    /// A tecla digitada na opção `Tecla` da Comanda (E5b).
+    TeclaDaComanda,
     DiametroDoCirculo,
     RaioDoRetangulo,
     ComprimentoDoRetangulo,
@@ -315,6 +333,8 @@ pub struct Maquina {
     janela: Option<(Ponto2D, Ponto2D)>,
     pts: Vec<Ponto2D>,
     ents: Vec<Option<Id<Entidade2D>>>,
+    /// O objeto do projeto de cada ponto, ao lado de `ents` (a cota ligada a objeto usa).
+    objetos: Vec<Option<modelo::LigacaoObjeto>>,
     nums: Vec<f64>,
     texto: Option<String>,
     alvo: Option<(Id<Entidade2D>, Ponto2D)>,
@@ -350,6 +370,7 @@ impl Maquina {
             janela: None,
             pts: Vec::new(),
             ents: Vec::new(),
+            objetos: Vec::new(),
             nums: Vec::new(),
             texto: None,
             alvo: None,
@@ -380,6 +401,16 @@ impl Maquina {
 
     pub fn verbo(&self) -> Verbo {
         self.verbo
+    }
+
+    /// A máquina espera a origem de uma cota linear ou alinhada (o 1º ou o 2º ponto), fora de um
+    /// pedido auxiliar? Só então a captura liga a ponta da cota a um objeto do projeto.
+    pub(super) fn espera_origem_de_cota(&self) -> bool {
+        matches!(
+            self.verbo,
+            Verbo::Cad(NomeDoComando::CotaLinear | NomeDoComando::CotaAlinhada)
+        ) && self.etapa <= 1
+            && !self.em_sub()
     }
 
     /// Há uma pergunta menor em andamento (uma opção que pediu um valor)?
@@ -433,6 +464,8 @@ impl Maquina {
             estilo_de_cota: "",
             construcao: &c,
             escala_da_vista: 1,
+            comanda: None,
+            ligar: None,
         };
         Some(self.pergunta(&ctx))
     }
@@ -484,6 +517,9 @@ impl Maquina {
             ),
             Verbo::Parede => self.pergunta_parede(ctx),
             Verbo::Abertura => self.pergunta_abertura(ctx),
+            Verbo::PontoDeInstalacao => self.pergunta_ponto(ctx),
+            Verbo::Comanda => self.pergunta_comanda(ctx),
+            Verbo::Ligar => self.pergunta_ligar(ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -521,6 +557,9 @@ impl Maquina {
             Verbo::Selecionar => self.avancar_selecionar(ev),
             Verbo::Parede => self.avancar_parede(ev, ctx),
             Verbo::Abertura => self.avancar_abertura(ev, ctx),
+            Verbo::PontoDeInstalacao => self.avancar_ponto(ev, ctx),
+            Verbo::Comanda => self.avancar_comanda(ev, ctx),
+            Verbo::Ligar => self.avancar_ligar(ev, ctx),
             Verbo::SelecionarTudo
             | Verbo::Desfazer
             | Verbo::Refazer
@@ -581,6 +620,7 @@ impl Maquina {
             m.sub = Some(s);
         };
         match (sub.destino, &ev) {
+            (d, Evento::Texto(t)) => self.responder_texto_da_sub(d, t.clone(), sub, ctx),
             (Destino::DeslocamentoDoMover, Evento::Ponto { ponto, .. }) => {
                 self.marcas.por_deslocamento = true;
                 self.pts.push(*ponto);
@@ -601,7 +641,6 @@ impl Maquina {
                 self.pts.clear();
                 Saida::terminar_com(Acao::Zoom(PedidoDeZoom::Janela(a, *ponto)))
             }
-            (d, Evento::Texto(t)) => self.responder_texto_da_sub(d, t.clone(), sub),
             (d, Evento::Opcao(i)) => self.responder_opcao_da_sub(d, *i, sub, ctx),
             (d, Evento::Numero(v)) => self.responder_numero_da_sub(d, *v, ctx),
             _ => {
@@ -612,8 +651,32 @@ impl Maquina {
         }
     }
 
-    fn responder_texto_da_sub(&mut self, destino: Destino, texto: String, sub: Sub) -> Saida {
+    fn responder_texto_da_sub(
+        &mut self,
+        destino: Destino,
+        texto: String,
+        sub: Sub,
+        ctx: &ContextoDaMaquina<'_>,
+    ) -> Saida {
         match destino {
+            Destino::ParametroDeConstrucao(MudancaDeParametroPendente::TipoDoPonto) => {
+                let Some(tipo) = tipo_pela_sigla(&texto) else {
+                    self.sub = Some(sub);
+                    return Saida::aviso(format!("Sigla desconhecida: «{}».", texto.trim()));
+                };
+                // Trocar o tipo apaga a altura (a de uma tomada não serve a um interruptor); o mesmo
+                // tipo mantém a altura.
+                let atual = ctx.construcao.ponto;
+                let altura = if tipo == atual.tipo {
+                    atual.altura
+                } else {
+                    None
+                };
+                Saida::com(Acao::Parametro(MudancaDeParametro::Ponto(
+                    ParametrosDoPonto { tipo, altura },
+                )))
+            }
+            Destino::TeclaDaComanda => Saida::com(Acao::TeclaDaComanda(texto)),
             Destino::NomeDoPadrao => {
                 let n = super::verbos::normalizar(&texto);
                 let (padrao, nome) = match n.as_str() {
@@ -695,6 +758,7 @@ impl Maquina {
         let positivo = |v: f64| v.is_finite() && v > 0.0;
         match destino {
             Destino::DiametroDoCirculo => self.finalizar_circulo(v / 2.0),
+            Destino::TeclaDaComanda => Saida::continua(),
             Destino::RaioDoRetangulo => {
                 self.nums.clear();
                 self.nums.push(v.max(0.0));

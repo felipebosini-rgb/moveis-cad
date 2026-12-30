@@ -7,33 +7,29 @@ use std::time::{Duration, Instant};
 
 use glam::{DMat4, DVec3};
 use modelo_livre::desenho;
-use modelo_livre::juntar::{ErroJuntar, juntar};
+use modelo_livre::juntar::{ErroJuntar, chamadas_da_nova, zerar_chamadas_da_nova};
 use modelo_livre::peca_fechada::{area_pelo_contorno, conferir};
 use modelo_livre::puxar::puxar;
 use modelo_livre::transformar::transformar;
 use modelo_livre::{AlvoRef, ModeloLivre};
 use sketchcraft::model::Id;
 
+#[path = "comum/nos_dois_caminhos.rs"]
+mod nos_dois_caminhos;
+
+use nos_dois_caminhos::{juntar, juntar_ate_com_a_nova};
+
 /// Lado do cubinho (m): todo lado e toda posição do sorteio é múltiplo dele.
 const PASSO_M: f64 = 0.05;
 /// Volume (m³) de um cubinho.
 const CUBINHO_M3: f64 = 0.000125;
-/// Pares mínimos de cada prova.
-const MINIMO_DE_PARES: usize = 200;
+/// A quantidade de casos de cada prova não depende do relógio: 500 em debug e 10 mil em release.
+const PARES: usize = if cfg!(debug_assertions) { 500 } else { 10_000 };
 
 const SEMENTE_S1: u64 = 0x2E4_0001;
 const SEMENTE_S2: u64 = 0x2E4_0002;
 const SEMENTE_S3: u64 = 0x2E4_0003;
 const SEMENTE_S4: u64 = 0x2E4_0004;
-
-/// Tempo de cada prova: 30 s em debug; em release (com `--ignored`), 60 s.
-fn orcamento() -> Duration {
-    if cfg!(debug_assertions) {
-        Duration::from_secs(30)
-    } else {
-        Duration::from_secs(60)
-    }
-}
 
 /// Gerador xorshift64, com semente fixa (o mesmo de `puxar.rs`).
 struct Sorte(u64);
@@ -490,7 +486,7 @@ fn prova_de_grade(nome: &str, semente: u64, gera: fn(&mut Sorte) -> Vec<Caixa>) 
     // face que se toca num canto (2E-4c): quantas uniões Ok e quantas recusas de canto
     let (mut no_canto_ok, mut no_canto_recusa) = (0usize, 0usize);
     let mut recusas: BTreeMap<String, usize> = BTreeMap::new();
-    while pares < MINIMO_DE_PARES || inicio.elapsed() < orcamento() {
+    while pares < PARES {
         let caixas = gera(&mut r);
         let caso = descreve(&caixas);
         let mut m = ModeloLivre::novo();
@@ -567,7 +563,6 @@ fn prova_de_grade(nome: &str, semente: u64, gera: fn(&mut Sorte) -> Vec<Caixa>) 
             }
         }
     }
-    assert!(pares >= MINIMO_DE_PARES, "{nome}: só {pares} pares");
     eprintln!(
         "{nome}: semente {semente:#x}, pares {pares}, Ok {oks}, puxadas {puxadas} (sem conferir {puxados_sem_conferir}), recusas {recusas:?}, face que se toca num canto: Ok {no_canto_ok}, recusa de canto {no_canto_recusa} (SemPecaFechada, ou SoCanto com a grade boa), tempo {:.1} s",
         inicio.elapsed().as_secs_f64()
@@ -575,28 +570,16 @@ fn prova_de_grade(nome: &str, semente: u64, gera: fn(&mut Sorte) -> Vec<Caixa>) 
 }
 
 #[test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "sorteio de 60 s por prova: cargo test --release -- --ignored"
-)]
 fn s1_duas_caixas_contra_a_grade() {
     prova_de_grade("S1", SEMENTE_S1, gera_s1);
 }
 
 #[test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "sorteio de 60 s por prova: cargo test --release -- --ignored"
-)]
 fn s2_caixa_com_furo_contra_a_grade() {
     prova_de_grade("S2", SEMENTE_S2, gera_s2);
 }
 
 #[test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "sorteio de 60 s por prova: cargo test --release -- --ignored"
-)]
 fn s3_tres_em_sequencia_contra_a_grade() {
     prova_de_grade("S3", SEMENTE_S3, gera_s3);
 }
@@ -610,20 +593,22 @@ fn area_da_uniao(m: &ModeloLivre, faces: &BTreeSet<Id>) -> f64 {
         .sum()
 }
 
+/// Pares de S4 (uma união em cada ordem) que a conta nova junta e a de hoje não: em release, um par, duas ordens. Mais
+/// que isso quer dizer que a conta de hoje piorou e a nova escondeu. Em debug, o máximo é zero (contrato 5d).
+const PELA_NOVA_MAX: usize = if cfg!(debug_assertions) { 0 } else { 2 };
+
 /// S4: a segunda caixa girada, levada ao lugar. Sem grade: se o juntar uniu, a ordem trocada dá o mesmo volume, a menos
 /// da tolerância do `juntar` (25 µm na união, `25e-6 × área ÷ 3`), e a peça é fechada; se recusou, o modelo fica igual.
 #[test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "sorteio de 60 s por prova: cargo test --release -- --ignored"
-)]
 fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
     let mut r = Sorte::nova(SEMENTE_S4);
     let inicio = Instant::now();
     let (mut pares, mut oks, mut asimetricos) = (0usize, 0usize, 0usize);
+    // uniões Ok que só a conta nova juntou (a de hoje recusou), contadas por ordem
+    let mut pela_nova = 0usize;
     let mut maior_diferenca = 0.0f64;
     let mut recusas: BTreeMap<String, usize> = BTreeMap::new();
-    while pares < MINIMO_DE_PARES || inicio.elapsed() < orcamento() {
+    while pares < PARES {
         let a = caixa_sorteada(&mut r);
         let b = caixa_sorteada(&mut r);
         // 5 a 85 graus em Z; em metade dos casos, 0,3 rad em X antes
@@ -641,8 +626,16 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
         let antes_ba = fotografia(&ba);
         let alvos_ab = [primeira(&ab, ga), primeira(&ab, gb)];
         let alvos_ba = [primeira(&ba, gb), primeira(&ba, ga)];
-        let r_ab = juntar(&mut ab, &alvos_ab, Some(Duration::from_secs(5)));
-        let r_ba = juntar(&mut ba, &alvos_ba, Some(Duration::from_secs(5)));
+        zerar_chamadas_da_nova();
+        let r_ab = juntar_ate_com_a_nova(&mut ab, &alvos_ab, Some(Duration::from_secs(5)));
+        if r_ab.is_ok() && chamadas_da_nova() > 0 {
+            pela_nova += 1;
+        }
+        zerar_chamadas_da_nova();
+        let r_ba = juntar_ate_com_a_nova(&mut ba, &alvos_ba, Some(Duration::from_secs(5)));
+        if r_ba.is_ok() && chamadas_da_nova() > 0 {
+            pela_nova += 1;
+        }
         match (r_ab, r_ba) {
             (Ok(j1), Ok(j2)) => {
                 assert!(
@@ -696,11 +689,17 @@ fn s4_caixa_girada_ordem_trocada_da_o_mesmo_volume() {
             }
         }
     }
-    assert!(pares >= MINIMO_DE_PARES, "S4: só {pares} pares");
     eprintln!(
-        "S4: semente {SEMENTE_S4:#x}, pares {pares}, Ok {oks}, maior diferença entre as ordens {maior_diferenca:e} m³, ordem assimétrica {asimetricos}, recusas {recusas:?}, tempo {:.1} s",
+        "S4: semente {SEMENTE_S4:#x}, pares {pares}, Ok {oks}, maior diferença entre as ordens {maior_diferenca:e} m³, ordem assimétrica {asimetricos}, pela conta nova {pela_nova}, recusas {recusas:?}, tempo {:.1} s",
         inicio.elapsed().as_secs_f64()
     );
+    // com o caminho escolhido à mão pela variável, a contagem não é a do programa: não confere
+    if std::env::var_os("AXIORDOS_JUNTAR_CAMINHO").is_none() {
+        assert!(
+            (0..=PELA_NOVA_MAX).contains(&pela_nova),
+            "S4: {pela_nova} uniões só a conta nova juntou (máximo {PELA_NOVA_MAX}): a conta de hoje piorou e a nova escondeu"
+        );
+    }
 }
 
 /// S4: monta a caixa B em (0;0;0), gira (Z depois de X, se `tomba`) e leva ao canto `b.o`; depois monta a caixa A.

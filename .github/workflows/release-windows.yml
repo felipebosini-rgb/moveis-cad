@@ -123,11 +123,11 @@ jobs:
           # O GitHub acrescenta `exit $LASTEXITCODE` ao fim do passo; o último gh (404 do extra) não pode virar falha.
           exit 0
 
-      - name: Instalar Rust 1.97
+      - name: Instalar Rust 1.100
         shell: bash
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
           rustc --version
           cargo --version
 
@@ -138,7 +138,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/release
-          key: windows-release-1.97-v1${{ inputs.leitura_revit && '-revit' || '' }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: windows-release-1.100-v1${{ inputs.leitura_revit && '-revit' || '' }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
 
       - name: Definir versão do pacote
         id: versao

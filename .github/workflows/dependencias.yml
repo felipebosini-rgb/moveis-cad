@@ -16,9 +16,11 @@ on:
 permissions:
   contents: read
 
+# Como no ci.yml: na main cada commit tem o próprio grupo, e só num PR um envio novo cancela o anterior.
+# Cancelar uma rodada da main daria alarme falso no aviso de main vermelha.
 concurrency:
-  group: dependencias-${{ github.ref }}
-  cancel-in-progress: true
+  group: dependencias-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_DENY: 0.22.3
@@ -29,15 +31,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Instala o Rust 1.97
+      - name: Instala o Rust 1.100
         run: |
-          rustup toolchain install 1.97 --profile minimal
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
       - name: Cache do cargo-deny
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: cargo-deny-${{ runner.os }}-1.97-${{ env.CARGO_DENY }}
+          key: cargo-deny-${{ runner.os }}-1.100-${{ env.CARGO_DENY }}
       - name: Instala o cargo-deny
         run: command -v cargo-deny || cargo install --locked "cargo-deny@$CARGO_DENY"
       - name: Falhas de segurança e licenças

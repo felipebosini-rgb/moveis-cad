@@ -45,6 +45,42 @@ fn caixa(m: &mut ModeloLivre, o: DVec3, l: [f64; 3]) {
     .expect("agrupar a caixa");
 }
 
+/// Cilindro de 180 lados, raio 0,05 m e 0,5 m de comprimento, com a base no círculo de centro `c` e normal `eixo` (o
+/// comprimento vai no sentido de `eixo`), em grupo próprio, como as peças do Juntar.
+fn cilindro(m: &mut ModeloLivre, c: DVec3, eixo: DVec3) {
+    let antes: BTreeSet<_> = m.modelo().faces.keys().copied().collect();
+    let d = desenho::desenhar_circulo(m, None, c, eixo, v(0.0, 0.0, 1.0), 0.05, 180, None)
+        .expect("círculo do cilindro");
+    let face = d.faces[0];
+    let distancia = if m.modelo().normal(face).dot(eixo) > 0.0 {
+        0.5
+    } else {
+        -0.5
+    };
+    puxar::puxar(m, face, distancia, None).expect("puxar o cilindro");
+    let novas: Vec<_> = m
+        .modelo()
+        .faces
+        .keys()
+        .copied()
+        .filter(|f| !antes.contains(f))
+        .collect();
+    m.operar(None, |x| {
+        x.group(&novas, "Peca".into())?;
+        Ok(())
+    })
+    .expect("agrupar o cilindro");
+}
+
+/// U13: dois cilindros de 180 lados que se cruzam no meio, com os eixos x e y, como os de `juntar_prazo.rs`. A conta de
+/// hoje recusa este par.
+fn cilindros_cruzados() -> ModeloLivre {
+    let mut m = ModeloLivre::novo();
+    cilindro(&mut m, v(0.0, 0.25, 0.25), v(1.0, 0.0, 0.0));
+    cilindro(&mut m, v(0.25, 0.0, 0.25), v(0.0, 1.0, 0.0));
+    m
+}
+
 /// U1 a U3 e U6 a U10: a caixa de 0,6 × 0,5 × 0,7 m e a de 0,2 × 0,5 × 0,7 m encostada nela, na face x = 0,6.
 fn duas_encostadas() -> ModeloLivre {
     let mut m = ModeloLivre::novo();
@@ -549,4 +585,43 @@ fn u12_com_uma_operacao_no_meio_o_juntar_nao_pode() {
     ] {
         operacao_no_meio_nao_deixa_juntar(ferramenta, nome);
     }
+}
+
+/// U13: os dois cilindros que se cruzam viram uma peça num passo só. O volume fica entre o de um cilindro e a soma dos
+/// dois; desfazer volta a geometria de antes, e refazer devolve a união.
+#[test]
+fn u13_cilindros_cruzados_viram_uma_peca_num_passo() {
+    let (mut s, id) = sessao_com(&cilindros_cruzados());
+    let antes = geometria_de(&s, id);
+    let soma = volume_do_objeto(&s, id);
+    let um_cilindro = 0.5 * 180.0 * 0.05_f64.powi(2) * (std::f64::consts::TAU / 180.0).sin() * 0.5;
+    escolher(&mut s, id, v(0.5, 0.25, 0.25), false);
+    escolher(&mut s, id, v(0.25, 0.5, 0.25), true);
+    let passos = s.historico().passos_desfazer();
+    assert!(
+        s.juntar_livres(),
+        "o Juntar dos cilindros: {}",
+        s.mensagem()
+    );
+    assert!(
+        s.mensagem().contains("As peças agora são uma só."),
+        "status: {}",
+        s.mensagem()
+    );
+    assert_eq!(s.historico().passos_desfazer(), passos + 1, "um passo só");
+    assert_eq!(grupos_do_objeto(&s, id), 1, "um grupo só");
+    let volume = volume_do_objeto(&s, id);
+    assert!(
+        volume > um_cilindro && volume < soma,
+        "volume {volume} m³: tem de ficar entre {um_cilindro} m³ e {soma} m³"
+    );
+    let depois = geometria_de(&s, id);
+    assert!(s.desfazer().is_some(), "o Juntar é um passo");
+    assert_eq!(geometria_de(&s, id), antes, "a geometria volta como era");
+    assert!(s.refazer().is_some(), "o refazer devolve a união");
+    assert_eq!(
+        geometria_de(&s, id),
+        depois,
+        "o refazer devolve a mesma união"
+    );
 }

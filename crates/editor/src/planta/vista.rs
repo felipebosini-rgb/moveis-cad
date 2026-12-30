@@ -29,8 +29,8 @@ use cad2d::vistas::{
     gerar_paginacao_de_piso, gerar_planta_com_caixas_p99, gerar_planta_de_forro,
 };
 use modelo::{
-    Abertura, Desenho2D, Entidade2D, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto,
-    Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
+    Abertura, Desenho2D, Eletroduto, Entidade2D, Escada, EstadoDoEletroduto, Id, Laje, Movel,
+    ObjetoMalha, Parede, Pilar, Ponto, Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
 };
 
 use crate::selecao::Item;
@@ -165,6 +165,8 @@ pub(super) struct VistaGeradaPronta {
     pub avisos: Vec<String>,
     /// Os objetos do modelo que a vista mostra, por entidade (para selecionar clicando).
     pub objetos: Arc<ObjetosDaVista>,
+    /// Qual objeto do modelo gerou cada entidade da vista (só a planta tem; ver `Vista::origens`).
+    pub origens: Arc<BTreeMap<Id<Entidade2D>, Uuid>>,
 }
 
 /// Os objetos do modelo que a vista gerada mostra. Cotas e textos não contam: uma cota de parede
@@ -231,6 +233,15 @@ pub(crate) fn item_do_modelo(projeto: &Projeto, uuid: Uuid) -> Option<Item> {
     if projeto.pontos().contem(ponto) {
         return Some(Item::Ponto(ponto));
     }
+    // Eletroduto recusado (apagado) não é item: a planta não o desenha e não o seleciona (E6a).
+    let eletroduto: Id<Eletroduto> = Id::de_uuid(uuid);
+    if projeto
+        .eletrodutos()
+        .obter(eletroduto)
+        .is_some_and(|e| e.estado != EstadoDoEletroduto::Recusado)
+    {
+        return Some(Item::Eletroduto(eletroduto));
+    }
     // Eletrodoméstico gerado por código (PR 6): o símbolo da planta é do próprio objeto.
     let malha: Id<ObjetoMalha> = Id::de_uuid(uuid);
     if projeto
@@ -250,12 +261,15 @@ pub(super) struct DesenhoEmCache {
     pub fonte: Arc<FonteDeCaptura>,
     pub indice: Arc<IndiceEntidades>,
     pub mm_por_unidade: f64,
+    /// O desenho livre religado às posições atuais do projeto (cotas ligadas a objetos), se ele tem
+    /// alguma. A exibição, a fonte e o índice saem dele quando existe.
+    pub religado: Option<Arc<modelo::Documento2D>>,
 }
 
 pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
 /// A vista gerada depende do que mostra, da versão do projeto, das mudanças da planta e da geração
 /// das caixas P99 (ver [`Mundo::geracao_caixas`]).
-pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64);
+pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64, Option<modelo::ConteudoDaPlanta>);
 
 /// O escopo cujos desenhos de referência a vista mostra por trás (R8). Só a planta, o forro e a
 /// paginação de piso: as coordenadas delas são as da planta. Elevação, corte e detalhe não mostram.
@@ -298,12 +312,18 @@ pub(super) fn gerar(
     projeto: &Projeto,
     que: QueMostrar,
     caixas_p99: &BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
+    instalacoes: Option<modelo::ConteudoDaPlanta>,
 ) -> Result<VistaGeradaPronta, String> {
     let parametros = ParametrosVista::default();
     let vista = match que {
         QueMostrar::Desenho => return Err("O seletor está em desenho livre.".to_owned()),
         QueMostrar::Planta(escopo) => {
-            gerar_planta_com_caixas_p99(projeto, escopo, &parametros, caixas_p99)
+            let da_planta = ParametrosVista {
+                legenda: None,
+                instalacoes,
+                ..ParametrosVista::default()
+            };
+            gerar_planta_com_caixas_p99(projeto, escopo, &da_planta, caixas_p99)
         }
         QueMostrar::Elevacao {
             parede,
@@ -347,11 +367,16 @@ pub(super) fn gerar(
     let objetos = ObjetosDaVista::do_exibicao(&exibicao, &vista.origens);
     let mut avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
     avisos.extend(exibicao.avisos.iter().cloned());
+    let origens = match que {
+        QueMostrar::Planta(_) => vista.origens.clone(),
+        _ => BTreeMap::new(),
+    };
     Ok(VistaGeradaPronta {
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos,
         objetos: Arc::new(objetos),
+        origens: Arc::new(origens),
     })
 }
 
@@ -371,34 +396,75 @@ impl Planta {
     }
 }
 
-/// Monta o cache do desenho livre.
+/// Monta o cache do desenho livre. Mostra o desenho religado às posições atuais do projeto quando
+/// ele tem cotas ligadas a objetos (ver [`religado_do_desenho`]).
 pub(super) fn montar_livre(projeto: &Projeto, desenho: Option<Id<Desenho2D>>) -> DesenhoEmCache {
-    let doc = desenho
-        .and_then(|id| projeto.desenhos().obter(id))
-        .map(|d| &d.documento);
-    match doc {
-        Some(doc) => {
-            let exibicao = Exibicao::montar(doc, &OpcoesExibicao::default());
-            DesenhoEmCache {
-                exibicao: Arc::new(exibicao),
-                fonte: Arc::new(FonteDeCaptura::do_modelo(doc)),
-                indice: Arc::new(IndiceEntidades::novo(doc)),
-                mm_por_unidade: mm_por_unidade(doc.unidade),
-            }
-        }
-        None => {
-            let vazio = modelo::Documento2D::novo();
-            DesenhoEmCache {
-                exibicao: Arc::new(Exibicao::nova()),
-                fonte: Arc::new(FonteDeCaptura::do_modelo(&vazio)),
-                indice: Arc::new(IndiceEntidades::novo(&vazio)),
-                mm_por_unidade: 1.0,
-            }
-        }
+    let Some(d) = desenho.and_then(|id| projeto.desenhos().obter(id)) else {
+        let vazio = modelo::Documento2D::novo();
+        return DesenhoEmCache {
+            exibicao: Arc::new(Exibicao::nova()),
+            fonte: Arc::new(FonteDeCaptura::do_modelo(&vazio)),
+            indice: Arc::new(IndiceEntidades::novo(&vazio)),
+            mm_por_unidade: 1.0,
+            religado: None,
+        };
+    };
+    let religado = religado_do_desenho(projeto, d).map(Arc::new);
+    let doc: &modelo::Documento2D = religado.as_deref().unwrap_or(&d.documento);
+    DesenhoEmCache {
+        exibicao: Arc::new(Exibicao::montar(doc, &OpcoesExibicao::default())),
+        fonte: Arc::new(FonteDeCaptura::do_modelo(doc)),
+        indice: Arc::new(IndiceEntidades::novo(doc)),
+        mm_por_unidade: mm_por_unidade(doc.unidade),
+        religado,
     }
 }
 
+/// O desenho livre religado às posições atuais do projeto. O do projeto (dono projeto, origem livre)
+/// pelo `desenho_livre_religado`; o de uma vista, com cota ligada a objeto, pelo desenho livre que a
+/// prancha leva. `None` para os outros (ambiente, papel) e quando nada muda.
+fn religado_do_desenho(projeto: &Projeto, d: &Desenho2D) -> Option<modelo::Documento2D> {
+    match &d.dono {
+        modelo::DonoDesenho::Projeto if d.origem == modelo::OrigemDesenho::Livre => {
+            cad2d::vistas::desenho_livre_religado(projeto, &d.documento)
+        }
+        modelo::DonoDesenho::Vista { vista } if tem_cota_ligada_a_objeto(&d.documento) => {
+            cad2d::prancha::gerar_documentos_da_vista(
+                projeto,
+                *vista,
+                cad2d::vistas::LimitesDaVista::default(),
+            )
+            .livre
+        }
+        _ => None,
+    }
+}
+
+/// Alguma cota do documento tem uma ponta ligada a um objeto do projeto?
+fn tem_cota_ligada_a_objeto(doc: &modelo::Documento2D) -> bool {
+    doc.modelo.iter().any(|e| match &e.forma {
+        modelo::Forma2D::Cota(c) => (0..c.ligacoes.len())
+            .any(|p| cad2d::edicao::ligacao::ponta_ligada_a_objeto(c, p).is_some()),
+        _ => false,
+    })
+}
+
 impl Planta {
+    /// O documento do desenho livre que a tela mostra: o religado às posições atuais do projeto (o
+    /// do cache, quando existe), senão o gravado. Alças, prévias, seleção e captura leem este.
+    pub(super) fn documento_livre<'a>(
+        &'a self,
+        projeto: &'a Projeto,
+    ) -> Option<&'a modelo::Documento2D> {
+        if let Some((_, c)) = &self.cache_livre
+            && let Some(religado) = &c.religado
+        {
+            return Some(religado.as_ref());
+        }
+        let id = self.desenho_livre(projeto)?;
+        projeto.desenhos().obter(id).map(|d| &d.documento)
+    }
+
     /// O desenho livre que se edita: o escolhido no seletor, ou o primeiro desenho livre do projeto (dono projeto e
     /// origem `Livre`) por `Id`. As vistas de corte não entram aqui: só se abrem pelo seletor.
     /// `None` se o projeto não tem desenho livre (o primeiro comando de criação cria um) ou
@@ -479,6 +545,7 @@ impl Planta {
             self.que_mostrar = que;
             self.cache_gerada = None;
         }
+        self.conferir_escopo_do_ligar();
     }
 
     /// Joga fora os caches (use depois de mudar o projeto por fora da planta e sem subir
@@ -503,6 +570,7 @@ impl Planta {
                 mundo.versao,
                 self.mudancas,
                 mundo.geracao_caixas,
+                None,
             );
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
                 let v = gerada_da_vista(mundo.projeto, vista);
@@ -510,14 +578,24 @@ impl Planta {
                 self.cache_gerada = v.ok().map(|v| (chave, v));
             }
         } else if self.que_mostrar.e_gerada() && self.alvo.e_livre() {
+            let instalacoes = match self.que_mostrar {
+                QueMostrar::Planta(_) => self.instalacoes(mundo.projeto).conteudo(),
+                _ => None,
+            };
             let chave: ChaveGerada = (
                 self.que_mostrar,
                 mundo.versao,
                 self.mudancas,
                 mundo.geracao_caixas,
+                instalacoes,
             );
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
-                let v = gerar(mundo.projeto, self.que_mostrar, &mundo.caixas_p99);
+                let v = gerar(
+                    mundo.projeto,
+                    self.que_mostrar,
+                    &mundo.caixas_p99,
+                    instalacoes,
+                );
                 self.erro_da_vista = v.as_ref().err().cloned();
                 self.cache_gerada = v.ok().map(|v| (chave, v));
                 self.reconstrucoes_da_vista_gerada += 1;
@@ -544,7 +622,7 @@ impl Planta {
     pub(super) fn recusa_de_construcao(&self) -> Option<String> {
         if !self.alvo.e_livre() {
             return Some(
-                "PAREDE e ABERTURA só valem na aba Planta: aqui se desenha e se anota (linhas, \
+                "PAREDE, ABERTURA, PONTO DE INSTALAÇÃO, COMANDA e LIGAR só valem na aba Planta: aqui se desenha e se anota (linhas, \
                  textos, cotas)."
                     .to_owned(),
             );
@@ -560,8 +638,7 @@ impl Planta {
             return None;
         }
         Some(format!(
-            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA) só \
-             valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
+            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA, PONTO DE INSTALAÇÃO, COMANDA e LIGAR) só valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
             self.que_mostrar.rotulo()
         ))
     }
@@ -578,8 +655,379 @@ impl Planta {
         self.reconstrucoes_do_cache
     }
 
+    /// O desenho livre na tela está religado às posições atuais do projeto (há cota ligada a objeto
+    /// que se refez)? Para saber se a cota acompanhou sem ler o quadro.
+    pub fn desenho_livre_esta_religado(&self) -> bool {
+        self.cache_livre
+            .as_ref()
+            .is_some_and(|(_, c)| c.religado.is_some())
+    }
+
     /// O erro da última geração da vista (parede que sumiu, elevação paralela...).
     pub fn erro_da_vista(&self) -> Option<&str> {
         self.erro_da_vista.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use std::collections::BTreeMap;
+
+    use modelo::{
+        Ambiente, ApoioDoPonto, Comodo, ConteudoDaPlanta, Eletroduto, Erro, EstadoDoEletroduto,
+        Fase, LadoReferencia, Nivel, Parede, PercursoDoEletroduto, Ponto, TipoDePonto,
+    };
+
+    use super::*;
+
+    const LARGURA: f64 = 4000.0;
+    const PROFUNDIDADE: f64 = 3000.0;
+
+    /// Os sete pontos da sala de teste: LT no forro; LP, S, QD, TB, AF e DD nas quatro paredes.
+    struct Pontos {
+        lt: Id<Ponto>,
+        lp: Id<Ponto>,
+        s: Id<Ponto>,
+        qd: Id<Ponto>,
+        tb: Id<Ponto>,
+        dd: Id<Ponto>,
+        af: Id<Ponto>,
+    }
+
+    struct Sala {
+        projeto: Projeto,
+        nivel: Id<Nivel>,
+        pontos: Pontos,
+    }
+
+    fn ponto(tipo: TipoDePonto, apoio: ApoioDoPonto) -> Ponto {
+        Ponto {
+            tipo,
+            apoio,
+            altura: Some(1200.0),
+            cano: vec![],
+            potencia_w: None,
+            comandos: vec![],
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        }
+    }
+
+    fn inserir_ponto(projeto: &mut Projeto, ponto: Ponto) -> Id<Ponto> {
+        let (id, _) = projeto
+            .transacao("ponto", |tx| Ok::<_, Erro>(tx.inserir(ponto)))
+            .unwrap();
+        id
+    }
+
+    /// Uma sala de 4000 x 3000 mm, com as quatro paredes e os sete pontos. Dois eletrodutos
+    /// manuais: S com LP, e QD com TB (teto, flecha de 300 mm).
+    fn sala() -> Sala {
+        let mut projeto = Projeto::novo("Instalações");
+        let ((nivel, ambiente, comodo), _) = projeto
+            .transacao("obra", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".to_owned(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".to_owned(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                let comodo = tx.inserir(Comodo {
+                    nome: "Sala".to_owned(),
+                    nivel,
+                    ambiente: Some(ambiente),
+                    contorno: vec![
+                        PontoPlanta { x: 0.0, y: 0.0 },
+                        PontoPlanta { x: LARGURA, y: 0.0 },
+                        PontoPlanta {
+                            x: LARGURA,
+                            y: PROFUNDIDADE,
+                        },
+                        PontoPlanta {
+                            x: 0.0,
+                            y: PROFUNDIDADE,
+                        },
+                    ],
+                    pe_direito: None,
+                    etiquetas: vec![],
+                    medidas_travadas: vec![],
+                });
+                Ok::<_, Erro>((nivel, ambiente, comodo))
+            })
+            .unwrap();
+        let cantos = [
+            (
+                PontoPlanta { x: 0.0, y: 0.0 },
+                PontoPlanta { x: LARGURA, y: 0.0 },
+            ),
+            (
+                PontoPlanta { x: LARGURA, y: 0.0 },
+                PontoPlanta {
+                    x: LARGURA,
+                    y: PROFUNDIDADE,
+                },
+            ),
+            (
+                PontoPlanta {
+                    x: LARGURA,
+                    y: PROFUNDIDADE,
+                },
+                PontoPlanta {
+                    x: 0.0,
+                    y: PROFUNDIDADE,
+                },
+            ),
+            (
+                PontoPlanta {
+                    x: 0.0,
+                    y: PROFUNDIDADE,
+                },
+                PontoPlanta { x: 0.0, y: 0.0 },
+            ),
+        ];
+        let (paredes, _) = projeto
+            .transacao("paredes", |tx| {
+                let ids: Vec<Id<Parede>> = cantos
+                    .iter()
+                    .map(|&(inicio, fim)| {
+                        tx.inserir(Parede {
+                            ambiente,
+                            nivel: Some(nivel),
+                            inicio,
+                            fim,
+                            espessura: 150.0,
+                            altura: 2700.0,
+                            lado_referencia: LadoReferencia::Centro,
+                            fase: Fase::Existente,
+                            etiquetas: vec![],
+                            material_face_esquerda: None,
+                            material_face_direita: None,
+                        })
+                    })
+                    .collect();
+                Ok::<_, Erro>(ids)
+            })
+            .unwrap();
+        let na_parede = |i: usize, posicao: f64| ApoioDoPonto::Parede {
+            parede: paredes[i],
+            posicao,
+            lado_referencia: false,
+        };
+        let lt = inserir_ponto(
+            &mut projeto,
+            ponto(
+                TipoDePonto::LuzDeTeto,
+                ApoioDoPonto::Forro {
+                    comodo,
+                    ponto: PontoPlanta {
+                        x: 2000.0,
+                        y: 1500.0,
+                    },
+                },
+            ),
+        );
+        let lp = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::LuzDeParede, na_parede(2, 1000.0)),
+        );
+        let s = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::Interruptor, na_parede(1, 1000.0)),
+        );
+        let qd = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::Quadro, na_parede(0, 500.0)),
+        );
+        let tb = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::TomadaBaixa, na_parede(3, 1500.0)),
+        );
+        let dd = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::Dados, na_parede(1, 2000.0)),
+        );
+        let af = inserir_ponto(
+            &mut projeto,
+            ponto(TipoDePonto::AguaFria, na_parede(0, 3500.0)),
+        );
+        projeto
+            .transacao("eletrodutos", |tx| {
+                tx.inserir(Eletroduto {
+                    a: s,
+                    b: lp,
+                    percurso: PercursoDoEletroduto::Teto,
+                    flecha: 300.0,
+                    estado: EstadoDoEletroduto::Manual,
+                });
+                tx.inserir(Eletroduto {
+                    a: qd,
+                    b: tb,
+                    percurso: PercursoDoEletroduto::Teto,
+                    flecha: 300.0,
+                    estado: EstadoDoEletroduto::Manual,
+                });
+                Ok::<_, Erro>(())
+            })
+            .unwrap();
+        Sala {
+            projeto,
+            nivel,
+            pontos: Pontos {
+                lt,
+                lp,
+                s,
+                qd,
+                tb,
+                dd,
+                af,
+            },
+        }
+    }
+
+    /// Liga a opção "Dados e TV em folha própria" do projeto.
+    fn com_dados_em_folha(projeto: &mut Projeto) {
+        projeto
+            .transacao("opção", |tx| {
+                tx.alterar_meta(|m| m.dados_e_tv_em_folha_propria = true);
+                Ok::<_, Erro>(())
+            })
+            .unwrap();
+    }
+
+    fn vista(
+        projeto: &Projeto,
+        escopo: Escopo,
+        instalacoes: Option<ConteudoDaPlanta>,
+    ) -> VistaGeradaPronta {
+        let caixas = BTreeMap::new();
+        gerar(projeto, QueMostrar::Planta(escopo), &caixas, instalacoes).unwrap()
+    }
+
+    /// Quantas entidades da camada de eletroduto a planta com `instalacoes` desenha.
+    fn eletrodutos_na_planta(
+        projeto: &Projeto,
+        escopo: Escopo,
+        instalacoes: Option<ConteudoDaPlanta>,
+    ) -> usize {
+        let parametros = ParametrosVista {
+            instalacoes,
+            ..ParametrosVista::default()
+        };
+        let caixas = BTreeMap::new();
+        gerar_planta_com_caixas_p99(projeto, escopo, &parametros, &caixas)
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::ELETRODUTO)
+            .count()
+    }
+
+    /// Quais dos sete pontos a vista mostra, na ordem LT, LP, S, QD, TB, DD, AF.
+    fn quais(v: &VistaGeradaPronta, p: &Pontos) -> [bool; 7] {
+        [p.lt, p.lp, p.s, p.qd, p.tb, p.dd, p.af]
+            .map(|id| v.objetos.entidades.contains_key(&id.uuid()))
+    }
+
+    #[test]
+    fn so_simbolos_e_a_planta_de_antes() {
+        let s = sala();
+        let escopo = Escopo::Nivel(Some(s.nivel));
+        let nova = vista(&s.projeto, escopo, None);
+        let caixas = BTreeMap::new();
+        let antiga =
+            gerar_planta_com_caixas_p99(&s.projeto, escopo, &ParametrosVista::default(), &caixas);
+        let montada = Exibicao::montar(&antiga.documento, &OpcoesExibicao::default());
+        assert!(!montada.primitivas.is_empty());
+        assert_eq!(
+            format!("{:?}", nova.exibicao.primitivas),
+            format!("{:?}", montada.primitivas)
+        );
+        assert_eq!(
+            format!("{:?}", nova.origens),
+            format!("{:?}", antiga.origens)
+        );
+    }
+
+    #[test]
+    fn cada_opcao_mostra_so_os_pontos_dela() {
+        let s = sala();
+        let escopo = Escopo::Nivel(Some(s.nivel));
+        let p = &s.pontos;
+        // Ordem: LT, LP, S, QD, TB, DD, AF.
+        assert_eq!(
+            quais(&vista(&s.projeto, escopo, Some(ConteudoDaPlanta::Luz)), p),
+            [true, true, true, true, false, false, false]
+        );
+        assert_eq!(
+            quais(&vista(&s.projeto, escopo, Some(ConteudoDaPlanta::Forca)), p),
+            [false, false, false, true, true, true, false]
+        );
+        assert_eq!(
+            quais(
+                &vista(&s.projeto, escopo, Some(ConteudoDaPlanta::Hidraulica)),
+                p
+            ),
+            [false, false, false, false, false, false, true]
+        );
+        assert_eq!(
+            quais(&vista(&s.projeto, escopo, None), p),
+            [true, true, true, true, true, true, true]
+        );
+        assert_eq!(
+            eletrodutos_na_planta(&s.projeto, escopo, Some(ConteudoDaPlanta::Luz)),
+            1
+        );
+        assert_eq!(
+            eletrodutos_na_planta(&s.projeto, escopo, Some(ConteudoDaPlanta::Forca)),
+            1
+        );
+        assert_eq!(eletrodutos_na_planta(&s.projeto, escopo, None), 0);
+        assert_eq!(
+            eletrodutos_na_planta(&s.projeto, escopo, Some(ConteudoDaPlanta::Hidraulica)),
+            0
+        );
+
+        let mut com_folha = sala();
+        com_dados_em_folha(&mut com_folha.projeto);
+        let escopo_folha = Escopo::Nivel(Some(com_folha.nivel));
+        let pf = &com_folha.pontos;
+        assert_eq!(
+            quais(
+                &vista(
+                    &com_folha.projeto,
+                    escopo_folha,
+                    Some(ConteudoDaPlanta::Forca)
+                ),
+                pf
+            ),
+            [false, false, false, true, true, false, false]
+        );
+
+        let mut com_dados = sala();
+        com_dados_em_folha(&mut com_dados.projeto);
+        let escopo_dados = Escopo::Nivel(Some(com_dados.nivel));
+        let pd = &com_dados.pontos;
+        assert_eq!(
+            quais(
+                &vista(
+                    &com_dados.projeto,
+                    escopo_dados,
+                    Some(ConteudoDaPlanta::DadosETv)
+                ),
+                pd
+            ),
+            [false, false, false, true, false, true, false]
+        );
     }
 }

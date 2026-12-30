@@ -1,9 +1,11 @@
 //! Bindings dos objetos de obra do painel de obra (etapa B3 da fase B): laje, pilar, viga e ponto
 //! técnico do nível escolhido. Quem muda o projeto é a sessão (`sessao/obra_objetos.rs`); aqui
 //! se lê o que a pessoa digitou, se repassa e se devolve a mensagem. Os objetos são listados por
-//! nome e removidos pela posição na lista, que segue a mesma ordem nos dois lados.
+//! nome e removidos pela posição na lista, que segue a mesma ordem nos dois lados. A lista de tipos
+//! de ponto é a de `editor::planta::ponto_tecnico::TIPOS_DE_PONTO`.
 
 use editor::medida::{ler_medida, ler_posicao};
+use editor::planta::ponto_tecnico::TIPOS_DE_PONTO;
 use editor::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga, Sessao};
 use modelo::{
     ApoioDoPonto, Id, Laje, Nivel, PerfilPilar, Pilar, Ponto, PontoPlanta, Projeto, TipoDePonto,
@@ -14,27 +16,6 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::arquivo_ui::Ctx;
 use crate::obra_ui::{comodo_vigente, mm_em_texto, nivel_vigente};
 use crate::{Estado, ItemDeObraUi, Janela, ObraUi};
-
-/// Os tipos de ponto que a tela aceita, pela sigla que aparece nos quadros.
-const TIPOS_DE_PONTO: [TipoDePonto; 17] = [
-    TipoDePonto::TomadaBaixa,
-    TipoDePonto::TomadaMedia,
-    TipoDePonto::TomadaAlta,
-    TipoDePonto::TomadaDeUsoEspecifico,
-    TipoDePonto::Interruptor,
-    TipoDePonto::InterruptorParalelo,
-    TipoDePonto::LuzDeTeto,
-    TipoDePonto::LuzDeParede,
-    TipoDePonto::Arandela,
-    TipoDePonto::AguaFria,
-    TipoDePonto::AguaQuente,
-    TipoDePonto::Esgoto,
-    TipoDePonto::Ralo,
-    TipoDePonto::Gas,
-    TipoDePonto::ArCondicionado,
-    TipoDePonto::Dados,
-    TipoDePonto::Tv,
-];
 
 /// Lajes do nível, por nome (a ordem da lista e a da remoção são estas).
 fn lajes_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> Vec<(Id<Laje>, &Laje)> {
@@ -93,7 +74,7 @@ fn tipo_pela_sigla(texto: &str) -> Result<TipoDePonto, String> {
         .find(|t| t.sigla() == sigla)
         .ok_or_else(|| {
             format!(
-                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD ou TV.",
+                "Tipo \"{}\" não conhecido. Use uma sigla: TB, TM, TA, TUE, S, S3, LT, LP, AR, AF, AQ, ESG, RL, GAS, AC, DD, TV, RA, RG ou QD.",
                 texto.trim()
             )
         })
@@ -424,5 +405,25 @@ pub fn ligar(ctx: &Ctx) {
                 crate::sincronizar(app, e);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn sigla_de_registro_e_aceita_em_qualquer_caixa_e_com_espacos() {
+        assert_eq!(tipo_pela_sigla("ra"), Ok(TipoDePonto::RegistroDeAgua));
+        assert_eq!(tipo_pela_sigla(" RG "), Ok(TipoDePonto::RegistroDeGas));
+    }
+
+    #[test]
+    fn sigla_desconhecida_lista_os_registros() {
+        let erro = tipo_pela_sigla("XX").unwrap_err();
+        assert!(
+            erro.ends_with("AC, DD, TV, RA, RG ou QD."),
+            "mensagem: {erro}"
+        );
     }
 }

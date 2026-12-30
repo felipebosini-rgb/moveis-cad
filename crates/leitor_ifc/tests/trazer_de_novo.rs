@@ -466,6 +466,9 @@ fn com_tomada(p: &mut Projeto, parede: Id<Parede>, posicao: f64, referencia: boo
             observacao: String::new(),
             fase: Fase::Existente,
             etiquetas: Vec::new(),
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
         }))
     })
     .expect("tomada")

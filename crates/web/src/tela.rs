@@ -8,8 +8,13 @@
 //! (o CSS está em `index.html`), para a página não rolar nem dar zoom enquanto se desenha.
 
 mod abas;
+mod barra;
+mod barra_da_parede;
+mod cabecalho;
+mod celular;
 mod faixa;
 mod folha;
+mod icones;
 mod painel;
 mod painel_da_parede;
 mod parede;
@@ -44,6 +49,7 @@ use crate::relogio::RelogioNavegador;
 use crate::resumo::Resumo;
 
 use abas::Faixa;
+use icones::{Icone, icone};
 
 /// O que a tela mostra agora.
 #[derive(Clone, Debug)]
@@ -148,7 +154,12 @@ fn aviso_da_tela(ctx: Ctx) -> Option<AnyView> {
                 <button
                     class="botao"
                     disabled=move || ctx.ocupado.get()
-                    on:click=move |_| abas::abrir_varios(ctx, bases.clone(), ctx.frente.get_untracked())
+                    on:click=move |_| {
+                        // Com medida digitada na frente, o "Abrir" recusa: a frase aparece e o número fica.
+                        if !abas::segura_a_saida(ctx) {
+                            abas::abrir_varios(ctx, bases.clone(), ctx.frente.get_untracked());
+                        }
+                    }
                 >
                     {rotulo}
                 </button>
@@ -199,6 +210,8 @@ struct Ctx {
     caneta_vista: RwSignal<bool>,
     /// A aba da frente (o id), ou `None` quando a lista está na frente.
     frente: RwSignal<Option<u64>>,
+    /// Celular (até 600 px de largura, ou até 500 px de altura deitado e com toque): ver `celular.rs`.
+    celular: RwSignal<bool>,
     guarda: StoredValue<Option<ArmazenamentoOpfs>, LocalStorage>,
     /// Os projetos abertos nesta página, com a situação de cada um (ver `abas::Aberta`).
     abertos: StoredValue<Vec<abas::Aberta>, LocalStorage>,
@@ -724,6 +737,7 @@ pub fn App() -> impl IntoView {
         novo: RwSignal::new(None),
         caneta_vista: RwSignal::new(false),
         frente: RwSignal::new(None),
+        celular: RwSignal::new(false),
         guarda: StoredValue::new_local(None),
         abertos: StoredValue::new_local(Vec::new()),
         proximo_id: StoredValue::new_local(0),
@@ -735,6 +749,8 @@ pub fn App() -> impl IntoView {
         ctx.situacao.track();
         abas::atualizar_faixa(ctx);
     });
+
+    celular::acompanhar(ctx);
 
     // Sobe o armazenamento (worker e lista dos projetos) antes de qualquer abertura.
     let situacao = ctx.situacao;
@@ -760,43 +776,8 @@ pub fn App() -> impl IntoView {
         ctx.canal.set_value(Some(canal));
     }
 
-    let ao_escolher = move |ev: web_sys::Event| {
-        let Some(entrada) = ev
-            .target()
-            .and_then(|alvo| alvo.dyn_into::<web_sys::HtmlInputElement>().ok())
-        else {
-            return;
-        };
-        let arquivos: Vec<web_sys::File> = entrada
-            .files()
-            .map(|lista| (0..lista.length()).filter_map(|i| lista.get(i)).collect())
-            .unwrap_or_default();
-        // Limpa a escolha (os `File` já estão na mão): assim os mesmos arquivos podem ser escolhidos de
-        // novo, porque o `change` não dispara para um valor que não mudou.
-        entrada.set_value("");
-        if !arquivos.is_empty() {
-            importar(ctx, arquivos);
-        }
-    };
-
     view! {
-        <header class="barra">
-            <h1 class:sr-only=move || !ctx.faixa.get().is_empty()>"Axiordos Arq"</h1>
-            {faixa::barra_de_abas(ctx)}
-            <label class="botao" aria-label=move || (!ctx.faixa.get().is_empty()).then_some("Abrir projetos (.axarq)")>
-                {move || if ctx.faixa.get().is_empty() { "Abrir projetos (.axarq)" } else { "Abrir…" }}
-                <input
-                    type="file"
-                    accept=".axarq"
-                    multiple=true
-                    class="escolher"
-                    disabled=move || {
-                        ctx.ocupado.get() || ctx.estado.with(|estado| matches!(estado, Estado::Erro(_)))
-                    }
-                    on:change=ao_escolher
-                />
-            </label>
-        </header>
+        {cabecalho::cabecalho(ctx)}
         {move || {
             // Com a tela de erro do arranque (o armazenamento não subiu), ela já diz tudo.
             if matches!(ctx.estado.get(), Estado::Erro(_)) {
@@ -1261,6 +1242,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 aria-selected=move || marca(aba.get() == Aba::Croqui)
                 on:click=move |_| abas::mudar_aba(ctx, id, Aba::Croqui)
             >
+                {icone(Icone::Croqui)}
                 "Croqui"
             </button>
             <button
@@ -1268,8 +1250,13 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 role="tab"
                 class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Planta)
-                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Planta)
+                on:click=move |_| {
+                    if !abas::segura_a_saida(ctx) {
+                        abas::mudar_aba(ctx, id, Aba::Planta);
+                    }
+                }
             >
+                {icone(Icone::Planta)}
                 "Planta"
             </button>
             <button
@@ -1277,8 +1264,13 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 role="tab"
                 class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Tres)
-                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Tres)
+                on:click=move |_| {
+                    if !abas::segura_a_saida(ctx) {
+                        abas::mudar_aba(ctx, id, Aba::Tres);
+                    }
+                }
             >
+                {icone(Icone::Tres)}
                 "3D"
             </button>
         </nav>

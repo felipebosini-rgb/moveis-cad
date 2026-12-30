@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use acervo::{Acervos, Categoria, Item};
-use editor::{ModoSelecao, Sessao};
+use editor::{Ferramenta, ModoSelecao, Sessao};
 use modelo::FaceParede;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -328,6 +328,14 @@ impl EstadoDoAcervo {
     }
 }
 
+/// A aba com que a tela abre. Com o Pintar, céus e objetos não são material, então a tela abre em Madeira.
+fn aba_para_abrir(aba: Aba, pintando: bool) -> Aba {
+    match aba {
+        Aba::Ceus | Aba::Objetos if pintando => Aba::Categoria(Categoria::Madeira),
+        outra => outra,
+    }
+}
+
 /// Liga a tela do acervo e os créditos às janelas, e guarda o que o temporizador das miniaturas precisa.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
@@ -342,6 +350,9 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
+                // Com o Pintar, céus e objetos não são material: a tela abre em Madeira.
+                let pintando = e.projeto.sessao.ferramenta() == Ferramenta::Pintar;
+                e.acervo.aba = aba_para_abrir(e.acervo.aba, pintando);
                 e.acervo.abrir();
                 // A biblioteca da empresa é relida ao abrir: outra pessoa pode ter guardado algo na rede.
                 biblioteca_ui::recarregar(e);
@@ -355,6 +366,8 @@ pub fn ligar(ctx: &Ctx) {
             ctx.com_estado_e_janela(|app, e| {
                 e.acervo.fechar();
                 atualizar(app, e);
+                // A tela tomou o foco ao abrir e some com ele: sem isso, Ctrl+Z e as letras não chegam à vista.
+                app.invoke_focar_vista();
             });
         });
     }
@@ -469,6 +482,34 @@ pub fn ligar(ctx: &Ctx) {
                 }
                 atualizar(app, e);
                 crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_por_no_balde(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e.projeto.sessao.por_acervo_no_balde(&acervo, &id) {
+                    // O material já está no balde: a tela fecha e a pessoa volta direto à peça.
+                    Ok(_) => e.acervo.fechar(),
+                    Err(erro) => {
+                        e.acervo.mensagem = format!("Não foi possível pôr {nome} no balde: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+                // Só devolve o foco à vista se a tela fechou: no erro ela continua aberta e precisa do teclado.
+                if !e.acervo.aberta {
+                    app.invoke_focar_vista();
+                }
             });
         });
     }
@@ -1382,6 +1423,8 @@ fn espelhar(
     ui.set_mostra_aplicar(
         matches!(e.aba, Aba::Categoria(_)) && escolhido.is_some_and(|i| i.categoria.e_material()),
     );
+    // "Pôr no balde do Pintar" só com o Pintar ligado: o balde é do Pintar.
+    ui.set_mostra_balde(sessao.ferramenta() == Ferramenta::Pintar);
     // "Inserir no projeto" na aba dos objetos, com um objeto (do acervo ou da empresa) escolhido.
     ui.set_mostra_inserir(
         acervo_tela::pode_inserir_no_projeto(e.aba, escolhido.map(|i| i.categoria))
@@ -1798,5 +1841,91 @@ mod testes {
             e.em_voo.contains("item39"),
             "o que entrou na janela é pedido"
         );
+    }
+
+    /// O corpo de uma função: do `fn` até o `}` que a fecha (no começo da linha).
+    fn corpo_de<'a>(codigo: &'a str, inicio: &str) -> &'a str {
+        let resto = &codigo[codigo.find(inicio).expect("a função existe")..];
+        &resto[..resto.find("\n}\n").expect("fim da função")]
+    }
+
+    /// O corpo de um gancho `ui.on_...(`: até o `});` de fechamento, com a indentação da tela.
+    fn corpo_do_gancho<'a>(codigo: &'a str, inicio: &str) -> &'a str {
+        let resto = &codigo[codigo.find(inicio).expect("o gancho existe")..];
+        &resto[..resto.find("\n        });\n").expect("fim do gancho")]
+    }
+
+    #[test]
+    fn do_acervo_no_balde_fecha_a_tela_no_ok_e_avisa_no_erro() {
+        // Prova de fonte (P10, no molde de `painel_preenche_e_limpa_o_grupo_aberto`): o gancho chama a sessão, fecha a
+        // tela no Ok e avisa no Err; o foco volta à vista depois que a tela fecha; o Slint tem o botão do painel e o
+        // da tela, ligados ao gancho. Cada trecho é procurado só dentro do corpo certo, senão uma linha em outro
+        // lugar do arquivo (o próprio teste, por exemplo) segura a prova.
+        let codigo = include_str!("acervo_ui.rs");
+        let corpo = corpo_do_gancho(codigo, "ui.on_por_no_balde(");
+        for trecho in [
+            "por_acervo_no_balde(&acervo, &id)",
+            "Ok(_) => e.acervo.fechar(),",
+            "Não foi possível pôr {nome} no balde: {erro}",
+            "e.acervo.mensagem_aviso = true;",
+        ] {
+            assert!(corpo.contains(trecho), "o gancho não tem `{trecho}`");
+        }
+        let redesenhou = corpo
+            .find("crate::redesenhar(app, e);")
+            .expect("o gancho redesenha");
+        let focou = corpo
+            .find("app.invoke_focar_vista();")
+            .expect("o gancho devolve o foco à vista");
+        assert!(redesenhou < focou, "o foco volta depois de redesenhar");
+
+        let fechar = corpo_do_gancho(codigo, "ui.on_fechar(");
+        let atualizou = fechar
+            .find("atualizar(app, e);")
+            .expect("o fechar atualiza");
+        let focou_ao_fechar = fechar
+            .find("app.invoke_focar_vista();")
+            .expect("o fechar devolve o foco à vista");
+        assert!(
+            atualizou < focou_ao_fechar,
+            "o foco volta depois de atualizar"
+        );
+
+        // A tela abre na aba do Pintar: a troca vem antes de abrir, senão ela abre em céu ou objeto.
+        let abrir = corpo_do_gancho(codigo, "ui.on_abrir_tela(");
+        let troca_de_aba = abrir
+            .find("e.acervo.aba = aba_para_abrir(e.acervo.aba, pintando);")
+            .expect("o abrir troca a aba para a do Pintar");
+        let abre = abrir
+            .find("e.acervo.abrir();")
+            .expect("o abrir abre a tela");
+        assert!(troca_de_aba < abre, "a aba troca antes de abrir");
+
+        let espelhar = corpo_de(codigo, "fn espelhar(");
+        assert!(
+            espelhar.contains("ui.set_mostra_balde(sessao.ferramenta() == Ferramenta::Pintar);")
+        );
+
+        let acervo_slint = include_str!("../ui/acervo.slint");
+        assert!(acervo_slint.contains("callback por-no-balde();"));
+        assert!(acervo_slint.contains("clicado => { AcervoUi.por-no-balde(); }"));
+        assert!(acervo_slint.contains("in property <bool> mostra-balde: false;"));
+        assert!(acervo_slint.contains("texto: \"Pôr no balde do Pintar\";"));
+        let decoracao_slint = include_str!("../ui/decoracao.slint");
+        assert!(decoracao_slint.contains("texto: \"Do acervo…\";"));
+        assert!(decoracao_slint.contains("clicado => { AcervoUi.abrir-tela(); }"));
+    }
+
+    #[test]
+    fn aba_para_abrir_com_o_pintar_nao_deixa_a_tela_em_ceu_nem_objeto() {
+        let madeira = Aba::Categoria(Categoria::Madeira);
+        assert_eq!(aba_para_abrir(Aba::Ceus, true), madeira);
+        assert_eq!(aba_para_abrir(Aba::Objetos, true), madeira);
+        assert_eq!(
+            aba_para_abrir(Aba::Categoria(Categoria::Pedra), true),
+            Aba::Categoria(Categoria::Pedra)
+        );
+        assert_eq!(aba_para_abrir(Aba::Ceus, false), Aba::Ceus);
+        assert_eq!(aba_para_abrir(Aba::Objetos, false), Aba::Objetos);
     }
 }

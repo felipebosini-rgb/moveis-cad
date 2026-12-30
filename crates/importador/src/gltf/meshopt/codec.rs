@@ -92,7 +92,7 @@ pub(super) fn decodificar_atributos(
 fn decodificar_canal(leitura: &mut Leitura<'_>, canal: &mut [u8]) -> Result<(), String> {
     let grupos = canal.len() / 16;
     let cabecalho = leitura.bytes(grupos.div_ceil(4))?;
-    for (g, destino) in canal.chunks_exact_mut(16).enumerate() {
+    for (g, destino) in canal.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let codigo = (cabecalho[g / 4] >> ((g % 4) * 2)) & 3;
         match codigo {
             0 => destino.fill(0),

@@ -31,7 +31,11 @@ pub(super) fn barra_de_abas(ctx: Ctx) -> impl IntoView {
                     type="button"
                     class="projetos-lista"
                     aria-current=move || frente.is_none().then_some("page")
-                    on:click=move |_| abas::ir_para_lista(ctx)
+                    on:click=move |_| {
+                        if !abas::segura_a_saida(ctx) {
+                            abas::ir_para_lista(ctx);
+                        }
+                    }
                 >
                     "Projetos"
                 </button>
@@ -41,6 +45,23 @@ pub(super) fn barra_de_abas(ctx: Ctx) -> impl IntoView {
                     .collect_view()}
             </nav>
         })
+    }
+}
+
+/// A lista dos projetos abertos do celular: a mesma faixa, em coluna e sem o botão "Projetos" (que é o
+/// próprio botão de voltar da barra). Cada item é o de `item_da_faixa`.
+pub(super) fn lista_de_abertos(ctx: Ctx) -> impl IntoView {
+    move || {
+        let abas_abertas = ctx.faixa.get();
+        let frente = ctx.frente.get();
+        view! {
+            <nav class="projetos-abertos" aria-label="Projetos abertos">
+                {abas_abertas
+                    .into_iter()
+                    .map(|aba| item_da_faixa(ctx, aba, frente))
+                    .collect_view()}
+            </nav>
+        }
     }
 }
 
@@ -93,7 +114,12 @@ fn item_da_faixa(ctx: Ctx, aba: Faixa, frente: Option<u64>) -> impl IntoView {
                 class="projeto-aberto-nome"
                 aria-label=rotulo
                 aria-current=atual.then_some("page")
-                on:click=move |_| abas::trocar_para(ctx, id)
+                on:click=move |_| {
+                    // Também com o projeto da frente: tocar nele remontaria a tela e perderia a medida digitada.
+                    if !abas::segura_a_saida(ctx) {
+                        abas::trocar_para(ctx, id);
+                    }
+                }
             >
                 // O nome encolhe e corta com reticências; o "•" fica inteiro, mesmo com o nome cortado.
                 <span class="projeto-aberto-nome-texto">{nome}</span>
@@ -103,7 +129,11 @@ fn item_da_faixa(ctx: Ctx, aba: Faixa, frente: Option<u64>) -> impl IntoView {
                 type="button"
                 class="projeto-aberto-fechar"
                 aria-label=fechar
-                on:click=move |_| abas::pedir_fechar(ctx, id)
+                on:click=move |_| {
+                    if !(atual && abas::segura_a_saida(ctx)) {
+                        abas::pedir_fechar(ctx, id);
+                    }
+                }
             >
                 "×"
             </button>
@@ -162,7 +192,17 @@ pub(super) fn confirmacao_de_fechar(ctx: Ctx) -> impl IntoView {
                         format!("“{base}” tem alterações não salvas.")
                     }}</p>
                     <div class="acoes">
-                        <button class="botao" disabled=esperando on:click=move |_| abas::salvar_e_fechar(ctx, id)>
+                        <button
+                            class="botao"
+                            disabled=esperando
+                            on:click=move |_| {
+                                // Com medida digitada no projeto da frente, a saída recusa: a pergunta continua e o número fica.
+                                let segura = ctx.frente.get_untracked() == Some(id) && abas::segura_a_saida(ctx);
+                                if !segura {
+                                    abas::salvar_e_fechar(ctx, id);
+                                }
+                            }
+                        >
                             "Salvar e fechar"
                         </button>
                         <button class="botao secundario" disabled=esperando on:click=move |_| abas::fechar_sem_salvar(ctx, id)>

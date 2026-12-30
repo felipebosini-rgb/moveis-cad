@@ -40,7 +40,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 version = "0.1.0"
 publish = false
 
@@ -107,6 +107,17 @@ obvhs = "0.4.0"
 # Offset (compensação de contorno) e operações booleanas de polilinhas, em f64 (MIT/Apache-2.0, sem
 # features extras). Só a trajetória de corte (`fabricacao::trajetoria`) a usa, e converte para µm na saída.
 cavalier_contours = "0.9"
+# União exata de sólidos com curvas e furos, para o Juntar do modelo livre (Apache-2.0, Rust puro, `forbid(unsafe_code)`; porte da
+# Manifold). FIXADA em `=0.19.10`: biblioteca jovem; subir de versão é uma decisão, com os testes do Juntar rodados de novo. Só o
+# `modelo_livre` a usa, e fora do wasm. Sem a feature `parallel` (rayon: threads que o nosso prazo não controla). Traz clipper2-rust
+# (BSL-1.0), dashu-base, dashu-int e dashu-ratio (MIT/Apache-2.0) e num-modular (Apache-2.0). Aprovada pelo Felipe em 29/12/2026.
+manifold-rust = { version = "=0.19.10", default-features = false }
+# Empacotamento de retângulos em chapas (bin-packing, MIT, Doublesharp; só o recurso `two-d`). Só o `fabricacao`
+# a usa, no segundo cálculo do plano de corte (`fabricacao::segundo_plano`), que só fica com o resultado se gastar
+# menos chapas que o de hoje e passar na conferência. FIXADA em `=0.9.1`: versão nova pode mudar o arranjo e, com
+# ele, o plano de corte. Aprovada pelo Felipe em 29/12/2026. O sorteio dela vem do `rand`, que só o `Cargo.lock`
+# prende: subiu o `rand`, os testes de arranjo guardado dizem se o plano mudou.
+bin-packing = { version = "=0.9.1", default-features = false, features = ["two-d"] }
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.
@@ -168,6 +179,7 @@ web-sys = { version = "0.3.107", default-features = false }
 # executor do CI 3,5x mais lento (o limite por arquivo do teste é 15 s). Como o teste roda duas vezes no Linux (normal e com
 # pilha reduzida), o 1 sai perdendo lá, e no Windows o ganho líquido é pequeno; o 2 fica. A compilação lenta do Windows foi
 # resolvida tirando o `leitor_dwg` do `cargo test --workspace` (job próprio no CI).
+# Desde 28/12/2026 a CI roda uma passada só; o nível não foi medido de novo.
 [profile.dev.package.acadrust]
 opt-level = 2
 
@@ -183,6 +195,16 @@ opt-level = 2
 [profile.dev.package.rvt]
 opt-level = 2
 
+# União exata do Juntar: a `manifold-rust` (e a `dashu`, que faz as contas dela) em debug leva 3,6 s para unir duas chapas de 100
+# furos, contra menos de 0,5 s otimizada, e o Juntar tem prazo de 5 s. O código dela fica otimizado também no `cargo test`; o nosso
+# continua em debug.
+[profile.dev.package.manifold-rust]
+opt-level = 2
+[profile.dev.package.dashu-int]
+opt-level = 2
+[profile.dev.package.dashu-ratio]
+opt-level = 2
+
 # Offset e booleanas da trajetória de corte (`cavalier_contours`, só o `fabricacao` a usa). Em debug, um
 # `debug_assert` do `pline_view.rs` dela entrava em pânico em cerca de 1% das ovais varridas (ex.: oval de
 # 68 x 82 mm com 64 pontos), e derrubava testes e o app. A asserção é da biblioteca: desligada só para ela,
@@ -196,8 +218,14 @@ debug-assertions = false
 # Escolha do nível, medida (4 núcleos, Linux; compilação do pacote com os testes, e os três alvos somados):
 #   opt-level 1: compila em 56 s; os testes levam 109 s.
 #   opt-level 2: compila em 95 s; os testes levam 57 s (29 s depois de aliviar as contas do simulador). Como eles rodam
-# duas vezes no Linux, o 2 sai na frente.
+# duas vezes no Linux, o 2 sai na frente. Desde 28/12/2026 a CI roda uma passada só; o nível não foi medido de novo.
 [profile.dev.package.fabricacao]
+opt-level = 2
+
+# Empacotamento do segundo cálculo do plano de corte (`bin-packing`, só o `fabricacao` a usa). O código dela fica
+# otimizado também no `cargo test`; o nosso continua em debug. Nos testes, cerca de 3 vezes mais rápido. O cálculo
+# não muda: só o tempo de compilação e de execução em debug.
+[profile.dev.package.bin-packing]
 opt-level = 2
 
 # Os testes de gestos do `croqui` rodam milhares de reconhecimentos com tremor; em debug a suíte levava mais de 2 minutos.

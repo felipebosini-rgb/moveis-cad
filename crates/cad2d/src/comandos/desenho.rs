@@ -453,6 +453,9 @@ pub struct PontoDaCota {
     pub ponto: Ponto2D,
     /// `Captura::entidade` do ponto clicado.
     pub entidade: Option<Id<Entidade2D>>,
+    /// Ponto de um objeto do projeto (parede, abertura, móvel) capturado na planta: a ponta da
+    /// cota segue esse objeto (ver `ligacao_do_ponto_na_planta`). `None` se não houve.
+    pub objeto: Option<modelo::LigacaoObjeto>,
 }
 
 impl PontoDaCota {
@@ -460,6 +463,7 @@ impl PontoDaCota {
         PontoDaCota {
             ponto,
             entidade: None,
+            objeto: None,
         }
     }
 }
@@ -501,10 +505,17 @@ fn cota(
 ) -> ResultadoEdicao {
     // Na vista o documento é preparado (estilo e escala da vista) antes de criar a cota; uma
     // recusa deixa o documento como estava, preparo incluído.
-    let salvo = ctx
-        .escala_da_vista
-        .filter(|&e| !crate::vistas::desenho_da_vista_preparado(documento, e))
-        .map(|_| documento.clone());
+    let salvo = match ctx.escala_da_vista {
+        Some(e) => {
+            (!crate::vistas::desenho_da_vista_preparado(documento, e)).then(|| documento.clone())
+        }
+        // Só copia quando o estilo livre ainda não existe: é o único preparo que o documento sofre.
+        None => (ctx.cota_livre
+            && documento
+                .estilo_cota(crate::vistas::ESTILO_DE_COTA_LIVRE)
+                .is_none())
+        .then(|| documento.clone()),
+    };
     let r = cota_no_documento(documento, a, b, linha, rotacao, estilo, ctx);
     if !r.mudou
         && let Some(s) = salvo
@@ -544,6 +555,17 @@ fn cota_no_documento(
             // "Standard" sem diferenciar maiúsculas, como `estilo_cota` o acha.
             if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
                 crate::vistas::ESTILO_DE_COTA
+            } else {
+                estilo
+            }
+        }
+        // Cota à mão na planta: `AX-COTA-LIVRE`, com a letra das automáticas (em mm do modelo).
+        None if ctx.cota_livre
+            && (crate::exibicao::mm_por_unidade(documento.unidade) - 1.0).abs() <= 1e-9 =>
+        {
+            if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
+                crate::vistas::preparar_cota_livre(documento);
+                crate::vistas::ESTILO_DE_COTA_LIVRE
             } else {
                 estilo
             }
@@ -616,15 +638,32 @@ fn ligar(
 ) -> Option<modelo::LigacaoCota> {
     if let Some(id) = ponto.entidade
         && let Some(e) = indice.entidade(documento, id)
-        && !matches!(e.forma, Forma2D::Cota(_) | Forma2D::Janela(_))
+        && let Some(l) = ligacao_na_entidade(e, ponto.ponto)
     {
-        let pontos = pontos_da_entidade(&e.forma);
-        let tol = tolerancia_de_coincidencia(ponto.ponto);
-        if let Some(i) = pontos.iter().position(|q| dist(*q, ponto.ponto) <= tol) {
-            return ligacao_do_ponto(e, i);
-        }
+        return Some(l);
+    }
+    if let Some(objeto) = ponto.objeto {
+        return Some(modelo::LigacaoCota {
+            objeto: Some(objeto),
+            ponto: v3(ponto.ponto),
+            ..modelo::LigacaoCota::default()
+        });
     }
     ligacao_da_posicao(lista, cota, ponta)
+}
+
+/// A ligação de uma cota ao `ponto` de uma entidade do desenho. Cota e janela não ligam. Só liga se
+/// o ponto é um dos pontos da entidade, a até `tolerancia_de_coincidencia`; no meio de uma linha,
+/// `None`.
+pub fn ligacao_na_entidade(entidade: &Entidade2D, ponto: Ponto2D) -> Option<modelo::LigacaoCota> {
+    if matches!(entidade.forma, Forma2D::Cota(_) | Forma2D::Janela(_)) {
+        return None;
+    }
+    let tol = tolerancia_de_coincidencia(ponto);
+    let i = pontos_da_entidade(&entidade.forma)
+        .iter()
+        .position(|q| dist(*q, ponto) <= tol)?;
+    ligacao_do_ponto(entidade, i)
 }
 
 /// Os padrões de hachura que o desenho oferece.

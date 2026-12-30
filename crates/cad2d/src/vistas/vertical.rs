@@ -7,7 +7,8 @@
 //! - **Elevação de parede**: a parede de frente (contorno fino, sem hachura: não é cortada),
 //!   as aberturas (porta com o triângulo de giro, janela com a moldura) e os móveis encostados
 //!   nela (`Movel::encostado_em`), com as frentes (porta e frente de gaveta) quando o observador
-//!   está do lado da frente.
+//!   está do lado da frente. A origem de `h` fica no eixo; as bordas da parede são as da face
+//!   vista (`bordas_da_elevacao`), que as junções movem (D9).
 //! - **Corte simples**: o plano vertical que passa pelos dois pontos dados na planta. Só aparece
 //!   o que o plano **corta**: paredes (contorno grosso e hachura, com a soleira e a verga onde
 //!   o plano passa por uma abertura), móveis (contorno, sem hachura), o piso e a laje (o
@@ -107,6 +108,30 @@ pub(super) fn retangulo(x0: f64, z0: f64, x1: f64, z1: f64) -> [P; 4] {
     [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
 }
 
+/// A face da parede que o observador vê: a 0 para `ParaEsquerda` (ele está do lado `-n`) e a 1 para
+/// `ParaDireita` (do lado `+n`). É a face usada nas bordas e nas cotas da elevação.
+pub(crate) fn face_vista(olhar: Olhar) -> u8 {
+    match olhar {
+        Olhar::ParaEsquerda => 0,
+        Olhar::ParaDireita => 1,
+    }
+}
+
+/// As bordas `(x0, x1)`, em `h`, da face vista da parede na elevação. A origem de `h` fica no eixo,
+/// então só as bordas andam com as junções (D9). Se a face some (as vizinhas a engolem), volta ao
+/// eixo inteiro, `0` a `comprimento`.
+pub(crate) fn bordas_da_elevacao(g: &ParedeGeo, olhar: Olhar) -> (f64, f64) {
+    let k = usize::from(face_vista(olhar));
+    let a = olhar.h(g.s_ini[k], g.comprimento);
+    let b = olhar.h(g.s_fim[k], g.comprimento);
+    let (x0, x1) = (a.min(b), a.max(b));
+    if x1 - x0 <= TOL {
+        (0.0, g.comprimento)
+    } else {
+        (x0, x1)
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Elevação de parede
 // ---------------------------------------------------------------------------------------
@@ -129,7 +154,7 @@ pub fn gerar_elevacao(
         return vista_vazia(c);
     };
     let nivel = nivel_de_planta_da_parede(projeto, p);
-    // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
+    // A origem de `h` fica no eixo; as junções só movem as bordas da face vista (D9).
     let paredes = paredes_do_nivel(
         projeto,
         nivel,
@@ -154,6 +179,8 @@ pub fn gerar_elevacao(
     };
     let l = g.comprimento;
     let h = |s: f64| olhar.h(s, l);
+    // As bordas da face vista (com as junções); sem junção, `0` a `l`.
+    let (x0, x1) = bordas_da_elevacao(g, olhar);
     let base = parede.uuid();
     let ref_ = vec![g];
     let vaos = vaos_por_parede(projeto, &ref_, &mut c.avisos);
@@ -161,15 +188,15 @@ pub fn gerar_elevacao(
 
     // Parede: contorno fino (é a face, não o corte).
     let id = c.id(base, "face", 0);
-    c.polilinha(id, camadas::PAREDE, &retangulo(0.0, 0.0, l, g.altura), true);
+    c.polilinha(id, camadas::PAREDE, &retangulo(x0, 0.0, x1, g.altura), true);
     // Piso e laje.
     let pe = projeto.obter(p.ambiente).map_or(g.altura, |a| a.pe_direito);
     let folga = 6.0 * parametros.escala_valida();
     let id = c.id(base, "piso", 0);
-    c.linha(id, camadas::PISO, (-folga, 0.0), (l + folga, 0.0));
+    c.linha(id, camadas::PISO, (x0 - folga, 0.0), (x1 + folga, 0.0));
     if pe.is_finite() && pe > TOL {
         let id = c.id(base, "laje", 0);
-        c.linha(id, camadas::LAJE, (-folga, pe), (l + folga, pe));
+        c.linha(id, camadas::LAJE, (x0 - folga, pe), (x1 + folga, pe));
     }
     // Aberturas.
     for v in &lista {
@@ -259,7 +286,7 @@ pub fn gerar_elevacao(
     texto_do_titulo(
         &mut c,
         base,
-        l / 2.0,
+        (x0 + x1) / 2.0,
         -24.0 * parametros.escala_valida(),
         "ELEVAÇÃO",
     );
@@ -438,10 +465,10 @@ pub fn gerar_corte(
             &mut c.avisos,
         )
     };
-    let desenhadas: Vec<&ParedeGeo> = todas
-        .iter()
-        .filter(|g| conjunto.contains(&g.ambiente))
-        .collect();
+    // As fatias de nó das paredes de outro ambiente vão para a desenhada de menor índice do nó.
+    let desenhadas_donas =
+        modelo::juncao::no::so_as_desenhadas(&todas, |g| conjunto.contains(&g.ambiente));
+    let desenhadas: Vec<&ParedeGeo> = desenhadas_donas.iter().collect();
     let vaos = vaos_por_parede(projeto, &desenhadas, &mut c.avisos);
     let comp = dist(a, b);
     // Arredonda a 1e-6 mm: tira o ruído de `t * comp` sem mexer na geometria (e dá números exatos).
@@ -622,24 +649,55 @@ pub fn gerar_corte(
         -24.0 * parametros.escala_valida(),
         "CORTE A-A",
     );
-    // As larguras das paredes cortadas (peças inteiras, sem a soleira e a verga), unidas.
-    let mut faixas: Vec<(f64, f64)> = cortes
-        .iter()
-        .filter(|x| x.papel.starts_with("peca"))
-        .map(|x| {
-            let xs = x.poligono.pts.iter().map(|p| p.0);
-            (
-                xs.clone().fold(f64::INFINITY, f64::min),
-                xs.fold(f64::NEG_INFINITY, f64::max),
-            )
-        })
-        .collect();
-    faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut pecas: Vec<(f64, f64)> = Vec::new();
-    for f in faixas {
-        match pecas.last_mut() {
-            Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
-            _ => pecas.push(f),
+    // As larguras das paredes cortadas: a parede INTEIRA (sem os vãos, `pecas_da_parede(g, &[])`)
+    // cortada pelo plano, em `h`. Assim a parede cortada por uma janela, porta ou vão conta inteira;
+    // os vãos ficam de fora desta conta. O desenho do corte não muda. Cada andar (`cota_base` da
+    // parede) forma uma cadeia própria, da cota maior para a menor: paredes de andares diferentes
+    // não formam um vão que nenhum cômodo mede.
+    let mut andares: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
+    for g in &desenhadas {
+        let mut trechos: Vec<(f64, f64)> = Vec::new();
+        for pts in pecas_da_parede(g, &[]) {
+            let Some(pol) = Poligono::novo(pts) else {
+                continue;
+            };
+            for (t0, t1) in intervalos_no_poligono(a, b, &pol) {
+                trechos.push((h(t0).min(h(t1)), h(t0).max(h(t1))));
+            }
+        }
+        match andares
+            .iter_mut()
+            .find(|(cota, _)| (cota - g.cota_base).abs() <= TOL)
+        {
+            Some((_, v)) => v.extend(trechos),
+            None => andares.push((g.cota_base, trechos)),
+        }
+    }
+    andares.sort_by(|x, y| y.0.total_cmp(&x.0));
+    // Cada andar, unido como antes. Uma cadeia com as mesmas pontas e a mesma quantidade de faixas
+    // que uma já aceita não entra de novo (andares iguais saem uma vez); cadeia vazia não entra.
+    let mut cadeias: Vec<Vec<(f64, f64)>> = Vec::new();
+    for (_, mut faixas) in andares {
+        faixas.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut pecas: Vec<(f64, f64)> = Vec::new();
+        for f in faixas {
+            match pecas.last_mut() {
+                Some(u) if f.0 <= u.1 + TOL => u.1 = u.1.max(f.1),
+                _ => pecas.push(f),
+            }
+        }
+        if pecas.is_empty() {
+            continue;
+        }
+        // Mesmas faixas: a mesma quantidade e, faixa a faixa, as duas pontas a até TOL.
+        let repetida = cadeias.iter().any(|c| {
+            c.len() == pecas.len()
+                && c.iter()
+                    .zip(&pecas)
+                    .all(|(x, y)| (x.0 - y.0).abs() <= TOL && (x.1 - y.1).abs() <= TOL)
+        });
+        if !repetida {
+            cadeias.push(pecas);
         }
     }
     // R4: sem nível (ambientes sem nível), as lajes, coberturas e escadas do corte são as do nível
@@ -659,10 +717,19 @@ pub fn gerar_corte(
         h,
         intervalos_no_poligono,
     );
-    let topo = desenhadas
+    // O topo é o da parede mais alta na cota dela: a parede desenhada parte de `cota_base`, então o
+    // topo é `cota_base + altura`. No prédio, conta também o topo de cada nível que entra.
+    let mut topo = desenhadas
         .iter()
-        .map(|g| g.altura)
+        .map(|g| g.cota_base + g.altura)
         .fold(pe.max(z_obra), f64::max);
+    if predio {
+        for (_, n) in projeto.niveis().iter() {
+            if n.elevacao.is_finite() && n.pe_direito.is_finite() {
+                topo = topo.max(n.elevacao + n.pe_direito);
+            }
+        }
+    }
     // X4: o pé-direito do corte é "A DEFINIR" quando um dos ambientes cortados tem a marca do perfil.
     let pe_direito_a_definir = ambientes
         .iter()
@@ -777,7 +844,7 @@ pub fn gerar_corte(
             },
         );
     }
-    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, topo, &cadeias);
     Vista {
         origens: Default::default(),
         documento: c.doc,

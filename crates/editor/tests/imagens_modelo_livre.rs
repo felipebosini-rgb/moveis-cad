@@ -84,7 +84,9 @@ fn pasta_das_imagens() -> std::path::PathBuf {
 fn gravar_png(nome: &str, img: &ImagemCor) {
     let rgb: Vec<u8> = img
         .dados
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let png = codificar_png(img.largura, img.altura, &rgb, FormatoPng::Rgb8Srgb, &[])
@@ -363,7 +365,9 @@ fn caixa_do_modelo_livre_na_maquete_sem_selecao_com_selecao_e_com_corte() {
     gravar_png("maquete-selecao.png", &com);
     let laranja = |img: &ImagemCor| {
         img.dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| [p[0], p[1], p[2]] == COR_DO_CONTORNO_DE_SELECAO)
             .count()
     };
@@ -380,7 +384,9 @@ fn caixa_do_modelo_livre_na_maquete_sem_selecao_com_selecao_e_com_corte() {
     gravar_png("maquete-corte.png", &cortada);
     let tampa = |img: &ImagemCor| {
         img.dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| [p[0], p[1], p[2]] == COR_DA_TAMPA)
             .count()
     };
@@ -413,7 +419,9 @@ fn caixa_do_modelo_livre_no_realista_sem_selecao_com_selecao_e_com_corte() {
     gravar_png("realista-selecao.png", &com);
     let laranja = |img: &ImagemCor| {
         img.dados
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| [p[0], p[1], p[2]] == COR_DO_CONTORNO_DE_SELECAO)
             .count()
     };
@@ -464,8 +472,10 @@ fn a_caixa_some_ao_desfazer_e_o_quadro_volta_a_ser_o_do_chao_sem_caixa() {
     assert_eq!(ids.largura, LARGURA);
     let trocados = depois
         .dados
-        .chunks_exact(4)
-        .zip(com_caixa.dados.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(com_caixa.dados.as_chunks::<4>().0.iter())
         .filter(|(a, b)| a != b)
         .count();
     assert!(
@@ -495,8 +505,10 @@ fn a_caixa_some_ao_desfazer_e_o_quadro_volta_a_ser_o_do_chao_sem_caixa() {
     );
     let diferentes = depois
         .dados
-        .chunks_exact(4)
-        .zip(referencia.dados.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(referencia.dados.as_chunks::<4>().0.iter())
         .filter(|(a, b)| a != b)
         .count();
     let limite = (depois.dados.len() / 4) / 1000;

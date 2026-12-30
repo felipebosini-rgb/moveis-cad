@@ -11,7 +11,7 @@ colchetes `[Desfazer/Fechar]` e o valor de agora entre `< >`.
 | Letras e números | escrevem na linha de comando (maiúscula ou minúscula, com ou sem acento) |
 | **Enter** ou **Espaço** | manda a linha; com a linha vazia, **repete o último comando** (Espaço vale como texto só quando o pedido é um texto livre) |
 | **Botão direito** do mouse | é o Enter |
-| **Esc** | cancela o comando; sem comando, limpa a seleção |
+| **Esc** | cancela o comando ou o gesto em andamento; sem comando nem gesto, limpa a seleção (na aba Planta, também a seleção do modelo, como a parede selecionada) |
 | Seta para cima / para baixo | passeia pelo histórico dos comandos digitados |
 | Letra da opção (a maiúscula de `[Desfazer]`, por exemplo `D`) | escolhe a opção do pedido |
 | Coordenadas | `3000,0` (absoluta), `@3000,0` (relativa ao último ponto), `@3000<90` (distância e ângulo), ou só um número com o mouse apontando a direção (distância direta) |
@@ -30,7 +30,9 @@ colchetes `[Desfazer/Fechar]` e o valor de agora entre `< >`.
 
 Mouse na planta: o esquema escolhido na primeira abertura vale (AutoCAD: botão do meio desloca, roda
 dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botão esquerdo: marca o ponto
-(já com a captura) ou seleciona, e arrastar sobre um objeto selecionado pega a alça.
+(já com a captura) ou seleciona, e arrastar sobre um objeto selecionado pega a alça. O ponto de
+instalação se move arrastando: selecione-o antes e arraste pelo símbolo (o de parede corre pela
+própria parede; o de piso e de forro anda dentro do cômodo). Com `M` ele também se move.
 
 ## Desenhar
 
@@ -52,7 +54,7 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 
 | Apelido | Comando | O que pede |
 |---|---|---|
-| `M` | Mover | Objetos (Enter), ponto base `[Deslocamento]`, segundo ponto |
+| `M` | Mover | Objetos (Enter), ponto base `[Deslocamento]`, segundo ponto. O ponto de instalação anda na parede dele (para fora dela, recusa) ou no piso e no forro (para fora do cômodo, recusa) |
 | `CO` (`CP`) | Copiar | Objetos, ponto base `[Deslocamento/mOdo]`, segundo ponto (repete até Enter) |
 | `RO` | Girar | Objetos, ponto base, ângulo |
 | `SC` | Escalar | Objetos, ponto base, fator (recusa se algum objeto passaria de 1e9 mm) |
@@ -79,6 +81,9 @@ dá zoom no cursor, duplo clique do meio enquadra tudo; SketchUp: o dele). Botã
 |---|---|---|
 | `PAR` | Parede | Ponto inicial da parede `[Espessura/Altura]` (vale `<espessura x altura>`), depois Próximo ponto `[Fechar/Desfazer]`. Dá para digitar `@3000,0`. |
 | `ABR` | Abertura (porta, janela, vão) | "Clique na parede" `[Tipo/Largura/Altura/Peitoril/Giro]`, vale `<porta 800 x 2100>`; o lado do clique decide para onde a porta abre |
+| `PTO` | Ponto de instalação | Pede `[Tipo/Altura]` e o clique. Tomadas, dados, TV e esgoto nascem na parede ou no piso do cômodo; interruptores, luz de parede, arandela, ar-condicionado, água, gás e registros só na parede; luz de teto no forro; ralo no piso. Altura em branco sai "A DEFINIR". Repete até Enter ou Esc. |
+| `COMANDA` (`CMD`) | Comanda | Com um interruptor (ou interruptor paralelo) selecionado, liga as luzes às teclas dele. Pede `[Tecla]` (a letra, ou `N` para tecla nova) e depois os cliques nas luzes; cada clique que muda algo é um passo de desfazer. Só com a planta gerada na tela e a instalação Luz. Detalhes em `docs/especificacoes/planta-luz-forca.md`. |
+| `LIGAR` (`LIG`) | Ligar | Dois cliques em pontos de instalação (Luz, Força ou Dados e TV) criam um eletroduto entre eles; depois pede o próximo par até Enter ou Esc. Ctrl+Z com o primeiro ponto escolhido solta esse ponto; sem ele, desfaz o último eletroduto criado neste comando. Detalhes em `docs/especificacoes/planta-luz-forca.md`. |
 
 Limites (mm): espessura 10 a 2000; altura da parede 100 a 20 000; cada parede de 10 a 100 000 de
 comprimento; abertura com largura e altura de 50 a 10 000 e peitoril de 0 a 10 000, e **peitoril +

@@ -10,8 +10,8 @@ Roda o cargo-about 0.9.3 (configurado em about.toml, com o modelo about.hbs) par
 (avisos-fixos.txt), as fontes, as licenças de third_party e a biblioteca padrão do Rust. Só
 biblioteca padrão do Python.
 
-Os comandos vêm de variáveis de ambiente. CARGO (por exemplo, "cargo +1.97") e RUSTC (por exemplo,
-"rustc +1.97") são separados por espaços; se o valor for um arquivo que existe, ele é usado inteiro.
+Os comandos vêm de variáveis de ambiente. CARGO (por exemplo, "cargo +1.100") e RUSTC (por exemplo,
+"rustc +1.100") são separados por espaços; se o valor for um arquivo que existe, ele é usado inteiro.
 Sem a variável, usa "cargo" e "rustc".
 """
 
@@ -79,6 +79,9 @@ NOMES_NO_PROGRAMA = (
     "wgpu",
     "serde_json",
     "cavalier_contours",
+    "manifold-rust",
+    "clipper2-rust",
+    "bin-packing",
 )
 
 # Textos fixos que têm de estar no arquivo inteiro.
@@ -93,6 +96,8 @@ NOMES_NO_ARQUIVO = (
     "Microsoft",
     "W3C",
     "Anthony Dekker",
+    "Tomek Czajka",
+    "SunPro",
 )
 
 # Bibliotecas cujo texto de copyright o cargo-about traz genérico ("<copyright holders>"). Só elas
@@ -123,6 +128,8 @@ BIBLIOTECAS_COM_VERSAO_CITADA = (
     "accesskit_windows",
     "accesskit_macos",
     "color_quant",
+    "dashu-int",
+    "manifold-rust",
 )
 PADRAO_VERSAO_CITADA = re.compile(
     r"\b(" + "|".join(re.escape(nome) for nome in BIBLIOTECAS_COM_VERSAO_CITADA) + r")\s+(\d+\.\d+\.\d+)\b",
@@ -153,7 +160,7 @@ def ler_texto(caminho):
 
 def comando_da_variavel(nome, padrao):
     """O comando da variável de ambiente, ou o padrão. Se o valor for um arquivo que existe, ele
-    vai inteiro (pode ter espaços no caminho); senão, é separado por espaços (ex.: "cargo +1.97")."""
+    vai inteiro (pode ter espaços no caminho); senão, é separado por espaços (ex.: "cargo +1.100")."""
     valor = os.environ.get(nome, "").strip()
     if not valor:
         return [padrao]
@@ -167,7 +174,7 @@ def comando_cargo():
 
 
 def comando_rustc():
-    """O comando do RUSTC. Sem ele, usa o +toolchain do CARGO: "cargo +1.97" vira "rustc +1.97"."""
+    """O comando do RUSTC. Sem ele, usa o +toolchain do CARGO: "cargo +1.100" vira "rustc +1.100"."""
     if os.environ.get("RUSTC", "").strip():
         return comando_da_variavel("RUSTC", "rustc")
     toolchains = [pedaco for pedaco in comando_cargo()[1:] if pedaco.startswith("+")]
@@ -176,8 +183,8 @@ def comando_rustc():
 
 def ambiente_do_cargo():
     """O ambiente do cargo-about. O cargo lê RUSTC como caminho de um executável, então RUSTC com
-    um comando e um +toolchain ("rustc +1.97") quebra o 'cargo metadata'. Esse valor sai do ambiente;
-    o +1.97 já chega ao cargo filho pelo rustup (RUSTUP_TOOLCHAIN). Um RUSTC que é arquivo fica."""
+    um comando e um +toolchain ("rustc +1.100") quebra o 'cargo metadata'. Esse valor sai do ambiente;
+    o +1.100 já chega ao cargo filho pelo rustup (RUSTUP_TOOLCHAIN). Um RUSTC que é arquivo fica."""
     ambiente = dict(os.environ)
     valor = ambiente.get("RUSTC", "").strip()
     if valor and not os.path.isfile(valor):
@@ -197,7 +204,7 @@ def conferir_cargo_about(comando):
             check=False,
         )
     except FileNotFoundError:
-        raise ErroDeLicencas(f"não encontrei o cargo ({comando[0]}). Instale o Rust 1.97 ou defina CARGO")
+        raise ErroDeLicencas(f"não encontrei o cargo ({comando[0]}). Instale o Rust 1.100 ou defina CARGO")
     except subprocess.TimeoutExpired:
         raise ErroDeLicencas("o 'cargo about --version' não respondeu em 60 s")
     if resultado.returncode != 0 or resultado.stdout.split()[:2] != ["cargo-about", VERSAO_CARGO_ABOUT]:
@@ -389,7 +396,7 @@ def texto_da_biblioteca_padrao(comando):
             check=False,
         )
     except FileNotFoundError:
-        raise ErroDeLicencas(f"não encontrei o rustc ({comando[0]}). Defina RUSTC ou instale o Rust 1.97")
+        raise ErroDeLicencas(f"não encontrei o rustc ({comando[0]}). Defina RUSTC ou instale o Rust 1.100")
     except subprocess.TimeoutExpired:
         raise ErroDeLicencas("o 'rustc --print sysroot' não respondeu em 60 s")
     sysroot = resultado.stdout.strip()

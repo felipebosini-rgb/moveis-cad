@@ -28,6 +28,7 @@ web-sys = { workspace = true, features = [
     "console",
     "Document",
     "DomRect",
+    "DomTokenList",
     "Element",
     "ErrorEvent",
     "Event",

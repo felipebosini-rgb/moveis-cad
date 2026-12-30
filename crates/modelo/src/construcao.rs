@@ -1986,9 +1986,49 @@ pub enum TipoDePonto {
     ArCondicionado,
     Dados,
     Tv,
+    RegistroDeAgua,
+    RegistroDeGas,
+    /// Quadro de distribuição (QD).
+    Quadro,
+}
+
+/// Família de um tipo de ponto: o que a planta mostra junto. Não é gravada; sai do [`TipoDePonto`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FamiliaDoPonto {
+    Luz,
+    Forca,
+    Dados,
+    Hidraulica,
+    Quadro,
 }
 
 impl TipoDePonto {
+    /// A família do tipo: luz (LT, LP, AR, S, S3), força (TB, TM, TA, TUE, AC), dados (DD, TV),
+    /// hidráulica (AF, AQ, ESG, RL, GAS, RA, RG) e quadro (QD).
+    pub const fn familia(self) -> FamiliaDoPonto {
+        match self {
+            TipoDePonto::LuzDeTeto
+            | TipoDePonto::LuzDeParede
+            | TipoDePonto::Arandela
+            | TipoDePonto::Interruptor
+            | TipoDePonto::InterruptorParalelo => FamiliaDoPonto::Luz,
+            TipoDePonto::TomadaBaixa
+            | TipoDePonto::TomadaMedia
+            | TipoDePonto::TomadaAlta
+            | TipoDePonto::TomadaDeUsoEspecifico
+            | TipoDePonto::ArCondicionado => FamiliaDoPonto::Forca,
+            TipoDePonto::Dados | TipoDePonto::Tv => FamiliaDoPonto::Dados,
+            TipoDePonto::AguaFria
+            | TipoDePonto::AguaQuente
+            | TipoDePonto::Esgoto
+            | TipoDePonto::Ralo
+            | TipoDePonto::Gas
+            | TipoDePonto::RegistroDeAgua
+            | TipoDePonto::RegistroDeGas => FamiliaDoPonto::Hidraulica,
+            TipoDePonto::Quadro => FamiliaDoPonto::Quadro,
+        }
+    }
+
     /// Sigla curta usada em símbolos 2D e quadros.
     pub const fn sigla(self) -> &'static str {
         match self {
@@ -2009,6 +2049,9 @@ impl TipoDePonto {
             TipoDePonto::ArCondicionado => "AC",
             TipoDePonto::Dados => "DD",
             TipoDePonto::Tv => "TV",
+            TipoDePonto::RegistroDeAgua => "RA",
+            TipoDePonto::RegistroDeGas => "RG",
+            TipoDePonto::Quadro => "QD",
         }
     }
 
@@ -2032,8 +2075,24 @@ impl TipoDePonto {
             TipoDePonto::ArCondicionado => "Ar-condicionado",
             TipoDePonto::Dados => "Dados",
             TipoDePonto::Tv => "TV",
+            TipoDePonto::RegistroDeAgua => "Registro de água",
+            TipoDePonto::RegistroDeGas => "Registro de gás",
+            TipoDePonto::Quadro => "Quadro de distribuição",
         }
     }
+}
+
+/// Se dois pontos podem ser ligados por eletroduto: nunca quando um deles é hidráulico; sempre
+/// quando um deles é o quadro; nos outros casos, só dentro da mesma família.
+pub fn podem_ser_ligados(a: TipoDePonto, b: TipoDePonto) -> bool {
+    let (fa, fb) = (a.familia(), b.familia());
+    if fa == FamiliaDoPonto::Hidraulica || fb == FamiliaDoPonto::Hidraulica {
+        return false;
+    }
+    if fa == FamiliaDoPonto::Quadro || fb == FamiliaDoPonto::Quadro {
+        return true;
+    }
+    fa == fb
 }
 
 /// Onde um [`Ponto`] está apoiado (parede, forro ou piso de um cômodo).
@@ -2058,6 +2117,86 @@ pub enum ApoioDoPonto {
     },
 }
 
+/// Para onde um trecho da tubulação vai, em relação à parede do ponto (não a quem olha).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentidoDoCano {
+    Cima,
+    Baixo,
+    Inicio,
+    Fim,
+}
+
+impl SentidoDoCano {
+    /// `true` para cima e baixo (trecho em pé); `false` para início e fim da parede (trecho deitado).
+    pub const fn em_pe(self) -> bool {
+        matches!(self, SentidoDoCano::Cima | SentidoDoCano::Baixo)
+    }
+}
+
+/// Um trecho reto da tubulação, com o sentido em que ela segue a partir do ponto.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrechoDoCano {
+    pub sentido: SentidoDoCano,
+    /// mm, de centro a centro. `None`: antes de uma curva, medida que falta; no último trecho, sempre (vai até a borda da face).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comprimento: Option<f64>,
+}
+
+/// Caminho da tubulação que sai de um ponto de parede: uma sequência de trechos separados por curvas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaminhoDoCano {
+    pub trechos: Vec<TrechoDoCano>,
+}
+
+/// Curvas no máximo em um caminho da tubulação (cada curva separa dois trechos).
+pub const CURVAS_MAXIMAS_DO_CANO: usize = 4;
+/// Menor medida de um trecho da tubulação, em mm.
+pub const COMPRIMENTO_MINIMO_DO_TRECHO_MM: f64 = 1.0;
+/// Maior medida de um trecho da tubulação, em mm.
+pub const COMPRIMENTO_MAXIMO_DO_TRECHO_MM: f64 = 100_000.0;
+
+/// Por que o caminho da tubulação não serve, ou `None` se serve. Confere caminho por caminho, nesta
+/// ordem, e devolve o primeiro motivo: vazio; mais de [`CURVAS_MAXIMAS_DO_CANO`] curvas; dois trechos
+/// seguidos ambos em pé ou ambos deitados; último trecho com medida; medida fora de
+/// [`COMPRIMENTO_MINIMO_DO_TRECHO_MM`] a [`COMPRIMENTO_MAXIMO_DO_TRECHO_MM`] ou não finita; e outro
+/// caminho que já sai do mesmo lado (mesmo primeiro sentido).
+pub fn motivo_de_cano_invalido(cano: &[CaminhoDoCano]) -> Option<&'static str> {
+    for (i, caminho) in cano.iter().enumerate() {
+        let trechos = &caminho.trechos;
+        if trechos.is_empty() {
+            return Some("o caminho da tubulação está vazio");
+        }
+        if trechos.len() > CURVAS_MAXIMAS_DO_CANO + 1 {
+            return Some("o caminho da tubulação aceita até 4 curvas");
+        }
+        if trechos
+            .windows(2)
+            .any(|par| par[0].sentido.em_pe() == par[1].sentido.em_pe())
+        {
+            return Some("a curva da tubulação só vira para o lado");
+        }
+        if trechos.last().is_some_and(|t| t.comprimento.is_some()) {
+            return Some("o último trecho da tubulação vai até a borda e não tem medida");
+        }
+        let medida_invalida = trechos.iter().filter_map(|t| t.comprimento).any(|c| {
+            !c.is_finite()
+                || !(COMPRIMENTO_MINIMO_DO_TRECHO_MM..=COMPRIMENTO_MAXIMO_DO_TRECHO_MM).contains(&c)
+        });
+        if medida_invalida {
+            return Some("a medida da tubulação vai de 1 a 100000 mm");
+        }
+        let primeiro = trechos[0].sentido;
+        if cano[..i]
+            .iter()
+            .any(|outro| outro.trechos.first().is_some_and(|t| t.sentido == primeiro))
+        {
+            return Some("só um caminho da tubulação sai de cada lado");
+        }
+    }
+    None
+}
+
 /// Ponto de instalação (elétrica, hidráulica, gás, ar-condicionado, dados ou TV).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ponto {
@@ -2067,6 +2206,17 @@ pub struct Ponto {
     /// automaticamente).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altura: Option<f64>,
+    /// Caminhos da tubulação que saem deste ponto de parede. Só ponto de parede pode ter; vazio
+    /// quando não há caminho gravado.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cano: Vec<CaminhoDoCano>,
+    /// Potência do ponto em watts inteiros. Ausente no JSON quando não há. Texto para a folha: o
+    /// programa não soma nem confere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub potencia_w: Option<u32>,
+    /// Letras de comando: no interruptor, uma por tecla; na luz, a da tecla que a acende. Vazio não é gravado.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comandos: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuito: Option<String>,
     #[serde(default)]

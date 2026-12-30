@@ -18,6 +18,9 @@
 //!   passo só); [`Projeto::aplicar`] reaplica um registro (refazer, recuperação,
 //!   sincronização).
 //!
+//! - A junção de paredes (faces, esquadria, encosto e nó de três paredes) fica em [`juncao`]: a
+//!   planta do `cad2d` e o 3D usam a mesma conta.
+//!
 //! # Medidas e eixos
 //!
 //! - Medida de chapa e de usinagem: [`Medida`], inteiro em micrômetros, gravado em mm
@@ -63,10 +66,12 @@ mod comodo_de_paredes;
 mod construcao;
 mod desenho2d;
 mod diferenca;
+mod eletroduto;
 mod erro;
 mod geometria;
 mod historico;
 mod id;
+pub mod juncao;
 mod livre;
 mod malha;
 mod medida;
@@ -77,7 +82,9 @@ mod padrao;
 mod prancha;
 mod projeto;
 mod receita;
+mod regiao;
 mod registro;
+mod sugestao_eletroduto;
 mod tabela;
 mod tamanho;
 mod transacao;
@@ -98,24 +105,27 @@ pub use apresentacao::{
 };
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    AparenciaMaterial, CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_FUNDO, Conferencia, FaixaQuantidade,
-    FixacaoDeCanto, FixacaoTrilho, FormaFerragem, ItemFerragem, LadoDeReferencia, MapasMaterial,
-    Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial,
-    PerfilPuxador, ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha,
-    RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto,
-    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
-    RegraSuporteCabideiro, RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro,
-    TabelaQuantidade, TipoFerragemDeCanto, TipoMaterial,
+    AparenciaMaterial, CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_DESENHO, CODIGO_A_DEFINIR_FUNDO,
+    Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, FormaFerragem, ItemFerragem,
+    LadoDeReferencia, MapasMaterial, Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO,
+    PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, PerfilPuxador, ProfundidadeTambor,
+    ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
+    RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao, RegraMinifix,
+    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
+    RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoFerragemDeCanto,
+    TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use comodo_de_paredes::detectar_contornos_de_paredes;
 pub use construcao::{
-    Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo,
-    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, EscadaResolvida, Fase, Forro, Laje,
-    LanceResolvido, MAX_ABERTURAS_POR_LAJE, MedidaTravada, Nivel, PatamarResolvido, PerfilPilar,
-    Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto, Viga, calcular_escada, ponto_no_poligono,
-    resolver_escada,
+    Agua, ApoioDoPonto, AvisoEscada, COMPRIMENTO_MAXIMO_DO_TRECHO_MM,
+    COMPRIMENTO_MINIMO_DO_TRECHO_MM, CURVAS_MAXIMAS_DO_CANO, CalculoEscada, CaminhoDaEscada,
+    CaminhoDoCano, Cobertura, Comodo, ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada,
+    EscadaResolvida, FamiliaDoPonto, Fase, Forro, Laje, LanceResolvido, MAX_ABERTURAS_POR_LAJE,
+    MedidaTravada, Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso, Ponto, SentidoDoCano,
+    TipoDeEscada, TipoDePonto, TrechoDoCano, Viga, calcular_escada, motivo_de_cano_invalido,
+    podem_ser_ligados, ponto_no_poligono, resolver_escada,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -128,6 +138,10 @@ pub use desenho2d::{
 pub use diferenca::{
     AlteracaoDesenho, AlteracaoModeloLivre, Alterado, Celula, DeltaBloco, DeltaFolha,
     DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
+};
+pub use eletroduto::{
+    Eletroduto, EstadoDoEletroduto, PercursoDoEletroduto, comodo_do_ponto, nivel_do_ponto,
+    posicao_do_ponto_em_planta,
 };
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
@@ -190,7 +204,9 @@ pub use receita::{
     lados_de_passagem, motivo_de_canto_invalido, nome_do_trecho, recusa_do_arremate,
     recusa_do_diagonal, recusa_do_tamponamento,
 };
+pub use regiao::{contorno_simples, linhas_da_regiao, partes_da_regiao, tem_area_comum};
 pub use registro::{Entrada, Registro};
+pub use sugestao_eletroduto::{flecha_padrao, sugerir_eletrodutos};
 pub use tabela::Tabela;
 pub use transacao::Tx;
 pub use usinagem::{Borda, Dimensoes, Face, OrigemUsinagem, Usinagem};

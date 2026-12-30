@@ -21,7 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
-use crate::construcao::{ApoioDoPonto, MedidaTravada, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, MedidaTravada, motivo_de_cano_invalido, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -149,6 +149,7 @@ fn validar_com(
     v.coberturas()?;
     v.escadas()?;
     v.pontos()?;
+    v.eletrodutos()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -314,6 +315,32 @@ fn texto(
         .any(|c| c.is_control() && !(quebra && c == '\n'))
     {
         return Err(erro("tem caractere de controle"));
+    }
+    Ok(())
+}
+
+/// Letras de comando do ponto: até 3; cada uma de 1 ou 2 letras minúsculas de a a z; sem repetir.
+fn conferir_comandos(objeto: IdQualquer, comandos: &[String]) -> R {
+    let erro = |motivo: &'static str| Erro::TextoInvalido {
+        objeto,
+        campo: "comandos".to_owned(),
+        motivo,
+    };
+    if comandos.len() > 3 {
+        return Err(erro("o ponto aceita até 3 letras de comando"));
+    }
+    for c in comandos {
+        let tamanho = c.chars().count();
+        if !(1..=2).contains(&tamanho) || !c.chars().all(|ch| ch.is_ascii_lowercase()) {
+            return Err(erro(
+                "a letra do comando é de uma ou duas letras minúsculas, de a a z",
+            ));
+        }
+    }
+    for (i, c) in comandos.iter().enumerate() {
+        if comandos[..i].contains(c) {
+            return Err(erro("a letra do comando está repetida"));
+        }
     }
     Ok(())
 }
@@ -1915,8 +1942,63 @@ impl Validador<'_> {
             if let Some(circ) = &pt.circuito {
                 texto(o, "circuito", circ, 64, false, false)?;
             }
+            if let Some(w) = pt.potencia_w {
+                na_faixa(o, "potencia_w", f64::from(w), 1.0, 100_000.0)?;
+            }
+            conferir_comandos(o, &pt.comandos)?;
+            if !pt.cano.is_empty() {
+                if !matches!(pt.apoio, ApoioDoPonto::Parede { .. }) {
+                    return Err(Erro::TextoInvalido {
+                        objeto: o,
+                        campo: "cano".to_owned(),
+                        motivo: "só ponto de parede tem caminho da tubulação",
+                    });
+                }
+                if let Some(motivo) = motivo_de_cano_invalido(&pt.cano) {
+                    return Err(Erro::TextoInvalido {
+                        objeto: o,
+                        campo: "cano".to_owned(),
+                        motivo,
+                    });
+                }
+            }
             texto(o, "observacao", &pt.observacao, 500, false, true)?;
             referencias(d, o, "etiquetas", &pt.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn eletrodutos(&self) -> R {
+        let d = self.d;
+        let mut pares = BTreeSet::new();
+        for (id, e) in d.eletrodutos.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "a", e.a)?;
+            referencia(d, o, "b", e.b)?;
+            if e.a == e.b {
+                return Err(Erro::TextoInvalido {
+                    objeto: o,
+                    campo: "b".to_owned(),
+                    motivo: "o eletroduto liga um ponto a ele mesmo",
+                });
+            }
+            finito(o, "flecha", e.flecha)?;
+            if e.flecha.abs() > 100_000.0 {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "flecha".to_owned(),
+                    minimo: -100_000.0,
+                    maximo: 100_000.0,
+                });
+            }
+            let par = if e.a < e.b { (e.a, e.b) } else { (e.b, e.a) };
+            if !pares.insert(par) {
+                return Err(Erro::TextoInvalido {
+                    objeto: o,
+                    campo: "b".to_owned(),
+                    motivo: "já existe um eletroduto entre esses dois pontos",
+                });
+            }
         }
         Ok(())
     }

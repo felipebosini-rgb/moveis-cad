@@ -1703,6 +1703,17 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   (janela com moldura, porta com o triângulo de giro que converge na dobradiça) e os móveis com
   `encostado_em` nela; as frentes (porta, frente de gaveta, frente fixa) só aparecem se a frente do
   móvel aponta contra a direção do olhar.
+  **Bordas pela face vista (29/12/2026).** A origem de `h` continua no início do eixo (e `h = comprimento
+  - s` em `ParaDireita`); porta, janela, ponto, tubulação e móvel ficam no mesmo `h`. Só as **bordas** da
+  parede andam: a face vista é `0` em `ParaEsquerda` e `1` em `ParaDireita`, e o contorno, o piso, a laje
+  e o centro do título vão de `x0` a `x1` (as junções da face). As cotas de comprimento e de altura saem
+  dessas bordas. Motivo: a medida do eixo (4000 entre eixos) não é a que se mede na obra; de dentro, a
+  parede de 4000 entre eixos com paredes de 150 nos cantos tem 3850; de fora, 4150. Sem vizinha (ou com a
+  face engolida), a borda volta a `0` e `comprimento`.
+  O **piso** e a **laje** vão das bordas mais a folga (6 x escala): de dentro, de 75 - 300 a 3925 + 300
+  (escala 50); de fora, de -75 - 300 a 4075 + 300. Os **vãos** continuam medidos no eixo (`h` do
+  vão não muda com a face). A **cota e o desenho à mão antigos** ligados à ponta da parede ficam onde
+  estavam: a mudança não os move sozinha.
 - **D10. Corte simples** por um plano vertical que passa por dois pontos da planta. Só aparece o que o
   plano **corta**: paredes (contorno grosso e hachura; onde o plano passa por uma abertura sobram a
   **soleira** e a **verga**), móveis (contorno), piso e laje. O que está além do plano não é desenhado.
@@ -1742,10 +1753,23 @@ avisos, paredes, aberturas, moveis, cotas }`; `religar_cotas(&Projeto, &mut Docu
   várias paredes alinhadas, o comprimento externo de cada uma; **total** = comprimento externo (da
   parede, ou da fachada toda). A **espessura** é uma cota atravessando a parede no meio (não sai se o
   meio cai num vão). Móvel: largura (do lado da frente) e profundidade (do lado direito). Elevação:
-  em cima os vãos e o comprimento, à esquerda soleira/altura/verga e a altura da parede, embaixo a
+  em cima os vãos e o comprimento (**comprimento da face vista**, de borda a borda da face; uma borda que
+  cai estritamente dentro de um vão não entra na cadeia dos vãos), à esquerda soleira/altura/verga e a altura da parede, embaixo a
   largura e à direita a altura de cada móvel. Detalhe: largura e altura da frontal, profundidade da
-  superior, profundidade e altura da lateral. Corte: parede cortada, plano e pé-direito (**sem ligação**:
-  os pontos são interseções do plano com o objeto, não pontos do objeto).
+  superior, profundidade e altura da lateral. Corte: em cima, a largura de cada parede **inteira** (sem os
+  vãos: a parede cortada por uma janela, porta ou vão conta de borda a borda), o **vão livre** entre duas
+  paredes e, com duas paredes ou mais, o **total** de fora a fora; a linha de corte não entra (ela só
+  sobra: `cota.plano` deixou de existir, A2). Cadeia **por andar** (A2b): as paredes de cada andar (a
+  `cota_base` delas) formam uma cadeia própria, da cota maior para a menor, cada uma numa fileira (a
+  cadeia `n` sobe `n` passos de papel); andares com as mesmas faixas saem uma vez; o total é só um, de
+  todas as cadeias, na fileira depois da última. O total sai com duas paredes ou mais, ou quando as pontas
+  diferem entre andares. A primeira fileira fica acima do topo da parede mais alta (cota do piso + altura
+  dela; no prédio, também a cota + pé-direito de cada nível). Vão entre andares diferentes não existe
+  (paredes de andares diferentes não formam um vão que cômodo nenhum mede). **Limitação:** o desnível no
+  mesmo pavimento (níveis de cotas diferentes) sai em cadeias separadas. Pé-direito (**sem ligação**: os pontos são interseções do
+  plano com o objeto, não pontos do objeto).
+- **Cota à mão no desenho livre da planta (A5).** O desenho livre da planta usa o estilo `AX-COTA-LIVRE` a 1:50, criado se faltar (com DIMSCALE 50 e DIMDEC 0), sem tocar em `AX-COTA`. A cota antiga fica no `Standard`. Estilo nomeado de propósito é respeitado. A vista 2D do corte usa o `AX-COTA` na escala dela; o estilo livre só vale com a unidade em mm. Ver `preparar_cota_livre` e o teste `cota_livre.rs`.
+
 - **D16. Sem sobreposição.** As cotas da mesma linha de referência são empilhadas por classe e, dentro
   da classe, em subcamadas: dois trechos que se sobrepõem nunca ficam na mesma linha; os que só se
   encostam (a cadeia) dividem a linha. Teste: nenhuma dupla de cotas colineares se sobrepõe (planta,
@@ -4479,7 +4503,7 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   Com peça entre a aba e o resto de um L, a aba sai sem a linha que a fecharia (vale na frontal e na lateral). E
   `sem_tapar` (`marcenaria/projecao.rs`) compara a menor profundidade da peça inteira, então peça inclinada entre a aba
   e o resto pode riscar sem contar no aviso.
-- **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena.rs`; o `vista3d` não mudou. Só desenhada,
+- **Bancada** (`marcenaria/bancada.rs`). Cópia da regra de `vista3d/src/cena/montar.rs`; o `vista3d` não mudou. Só desenhada,
   fora da caixa do móvel e sem tapar nem ser tapada. Teste em `editor/tests/marcenaria_externa.rs`: a caixa de cada
   quadro é a da cena 3D, em móvel reto e em L.
 - **Testes.** `cad2d/tests/marcenaria_externa.rs` (30): título "A-01" depois de numerar o ambiente, "A DEFINIR" sem o código
@@ -4698,3 +4722,12 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   Testes: `marcenaria_ficha.rs` (peças estreita, travessa e de 60 x 60 no teste de sobreposição; letra de furo fora dos
   rasgos da Base e da travessa a 1:5 e 1:10; C2 da peça estreita). Na peça de 60 x 60 a 1:10 nenhum lugar cabe inteiro na
   face, e a conferência de letra dentro da face é dispensada só para ela nessa escala.
+
+### Nome da fachada (A7)
+
+- **Regra:** o nome da fachada é o lado que ela mostra, a direção oposta ao olhar. `olhando_para: Sul` é "Fachada Norte"; `Norte` é "Fachada Sul"; `Oeste` é "Fachada Leste"; `Leste` é "Fachada Oeste". Quem olha para o sul vê a parede norte. O campo gravado `TipoDaVista::Fachada { olhando_para }` não mudou de sentido nem de formato: só o nome escrito. A função é `vistas::nome_da_fachada` (`crates/cad2d/src/vistas/arquitetura.rs`). O título no desenho segue o nome ("FACHADA NORTE" na folha "Fachada Norte").
+- **Elevação de cômodo** ("Elevação Norte") continua sendo o olhar.
+- **Ordem das folhas do caderno:** Norte, Sul, Leste, Oeste pelo nome. O primeiro é `olhando_para: Sul`.
+- **Nome sugerido no editor:** `nome_padrao_da_vista` usa o mesmo nome.
+- **Nome antigo em folha editada:** o programa antigo gravava "Fachada X" com o olhar em X. Na regeneração, uma folha preservada (editada) que ainda usa esse nome gera o aviso `A folha «…», editada à mão, usa o nome antigo: ela mostra o lado …. Confira o nome dela.`, uma vez por folha. O nome da folha não muda. Folha feita à mão fora do caderno não recebe aviso. A tela mostra os avisos da aplicação em `crates/app/src/saidas_arquitetura_ui.rs`.
+- **Testes:** `crates/cad2d/tests/fachada_nome.rs` (porta só na parede norte, título, regeneração a partir de nomes antigos, aviso uma vez) e `crates/editor/tests/fachada_nome.rs` (nome sugerido e elevação).

@@ -86,6 +86,8 @@ pub enum Ferramenta {
     Escala,
     /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
     Borracha,
+    /// No modo de edição do modelo livre: pinta faces com o material do balde. Só existe dentro do modo.
+    Pintar,
 }
 
 /// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
@@ -116,6 +118,7 @@ impl Ferramenta {
                 | Ferramenta::Mover
                 | Ferramenta::Girar
                 | Ferramenta::Escala
+                | Ferramenta::Pintar
         )
     }
 
@@ -164,7 +167,7 @@ pub use fusivel::{
     SuspeitoDoRender, estourou_limiar_fusivel,
 };
 #[cfg(feature = "ifc_leitura")]
-pub use ifc::{ler_ifc, ler_ifc_do_revit, novos_a_conferir};
+pub use ifc::{ler_ifc, ler_ifc_do_disco, ler_ifc_do_revit, novos_a_conferir};
 pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria,
@@ -172,7 +175,10 @@ pub use importar::{
 pub use modelo_livre::ErroModeloLivre;
 pub(crate) use obra::nome_de_ambiente_sugerido;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
-pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
+pub use obra_objetos::{
+    DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga, LugarDoPonto, PropriedadesDoPonto,
+    ler_letras, ler_potencia, letras_do_tipo, tipo_tem_potencia,
+};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, CalculoCorrecaoBloco, EntradaCorrecaoBloco, ErroQuarentena,
@@ -184,6 +190,7 @@ pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arquitetura;
 mod arremate;
 mod ceu;
+mod chapa_livre;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
@@ -193,12 +200,18 @@ mod girar_escala_livre;
 pub(crate) mod grupos_livres;
 mod juntar_livre;
 mod offset_livre;
+mod pintar_livre;
 mod puxar_livre;
+mod realce_da_borda;
 mod transformar_livre;
+mod virar_chapa;
 pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
+pub use pintar_livre::{Balde, MaterialParaPintar};
 mod eletro;
+pub mod eletrodutos;
 pub(crate) use eletro::apagar_eletro_no_tx;
+pub(crate) mod caixa_do_movel;
 mod elevacao;
 mod encostar;
 mod fusivel;
@@ -209,6 +222,7 @@ mod importar;
 mod modelo_livre;
 pub(crate) mod modulos;
 mod movel;
+mod nascer_no_canto;
 mod obra;
 mod obra_objetos;
 mod peca;
@@ -827,7 +841,7 @@ pub struct Sessao {
     /// A impressão de geometria de cada malha limpa já medida (ver `importar::buscar_com_cache`).
     impressoes_de_geometria: importar::ImpressoesDeGeometria,
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
-    chaves_das_texturas: vista3d::ChavesDasTexturas,
+    chaves_das_texturas: std::cell::RefCell<vista3d::ChavesDasTexturas>,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
     /// Bytes JSON opacos dos laudos carregados do `.axarq` ou registrados na sessão
     /// (nome `<hash>-<mm>-v<versao>.json` → bytes).
@@ -915,6 +929,8 @@ pub struct Sessao {
     versao_vista_pela_planta: u64,
     versao_salva: u64,
     somente_leitura: bool,
+    /// O material do balde do Pintar (ver `pintar_livre.rs`). É da sessão: não vai para o arquivo.
+    balde: pintar_livre::Balde,
     limites_de_decoracao: Option<LimitesDeDecoracao>,
     /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
     retidos_no_arquivo: BTreeMap<String, u64>,
@@ -936,8 +952,13 @@ pub struct Sessao {
     edicao_movel: Option<EdicaoDaElevacao>,
     /// O modo de edição do modelo livre, aberto (ver `edicao_livre`). Numa `Box`: a `Sessao` é
     /// passada por valor, e o estado grande por valor estourava a pilha de 512 KiB do CI (ver
-    /// `.github/workflows/ci.yml`, passo "Testes com pilha reduzida").
+    /// `.github/workflows/ci.yml`, passo "Testes").
     edicao_livre: Option<Box<edicao_livre::EdicaoLivre>>,
+    /// O realce da conversão em chapas: o objeto e as faces da linha escolhida na janela "Virar chapa" (ver
+    /// `realcar_conversao`). Vale dentro e fora do modo de edição; some com a conversão e com o projeto que sai.
+    realce_da_conversao: Option<(Id<modelo::ObjetoLivre>, BTreeSet<u32>)>,
+    /// O realce da borda da chapa livre (ver `realcar_borda_da_chapa`): some ao mudar a seleção ou o projeto.
+    realce_da_borda: Option<realce_da_borda::RealceDaBorda>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
@@ -1088,6 +1109,7 @@ impl Sessao {
             versao_vista_pela_planta: 0,
             versao_salva: 0,
             somente_leitura: false,
+            balde: pintar_livre::Balde::default(),
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
             imagens: vista3d::ImagensDoCatalogo::new(),
@@ -1097,6 +1119,8 @@ impl Sessao {
             prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
             edicao_livre: None,
+            realce_da_conversao: None,
+            realce_da_borda: None,
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,
@@ -1382,6 +1406,13 @@ impl Sessao {
             }
         }
         s.invalidar_cena();
+        // As médias das fotos saem em paralelo aqui, na thread da abertura, inclusive as dos materiais
+        // sem uso, para ligar o Pintar não parar a tela.
+        vista3d::cena::preparar_cores_das_fotos(
+            &s.projeto,
+            &s.imagens,
+            s.chaves_das_texturas.get_mut(),
+        );
         s.enquadrar_tudo();
         s.atualizar_malhas_livres();
         for (nome, motivo) in s.modelos_livres_ilegiveis() {
@@ -1814,12 +1845,18 @@ impl Sessao {
     /// (`mostrar_a_demolir` diz se o que será demolido fica).
     fn montar_cena_da_obra(&mut self, mostrar_a_demolir: bool) -> CenaVista {
         let malhas_livres = self.malhas_livres_para_cena();
-        let mut cena = CenaVista::montar_com_cache(
+        let a_demolir = if mostrar_a_demolir {
+            vista3d::cena::ParedesADemolir::Contam
+        } else {
+            vista3d::cena::ParedesADemolir::NaoContam
+        };
+        let mut cena = CenaVista::montar_da_obra(
             &self.projeto,
             &self.importadas,
             &self.imagens,
             &malhas_livres,
-            &mut self.chaves_das_texturas,
+            self.chaves_das_texturas.get_mut(),
+            a_demolir,
         );
         // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
         if self.configuracao.modo_de_trabalho() == crate::configuracao::ModoDeTrabalho::Arquitetura
@@ -2145,7 +2182,8 @@ impl Sessao {
                 | Ferramenta::Mover
                 | Ferramenta::Girar
                 | Ferramenta::Escala
-                | Ferramenta::Borracha => AcaoCamera::Nada,
+                | Ferramenta::Borracha
+                | Ferramenta::Pintar => AcaoCamera::Nada,
             };
         }
         match acao {
@@ -2219,7 +2257,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => {}
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2244,6 +2283,7 @@ impl Sessao {
                 Ferramenta::Girar => self.clicar_girar((x, y)),
                 Ferramenta::Escala => self.clicar_escala((x, y)),
                 Ferramenta::Borracha => {}
+                Ferramenta::Pintar => self.clicar_pintar((x, y), mods),
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
             return;
@@ -2278,7 +2318,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => {}
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2671,8 +2712,15 @@ impl Sessao {
                         _ => None,
                     }))
                 }
-                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada.
-                Item::ModeloLivre(m) if self.editando_livre() != Some(m) => {
+                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada. Com o realce da
+                // conversão, o objeto realçado também não leva: o azul dele já marca a peça acesa.
+                Item::ModeloLivre(m)
+                    if self.editando_livre() != Some(m)
+                        && self
+                            .realce_da_conversao
+                            .as_ref()
+                            .is_none_or(|(o, _)| *o != m) =>
+                {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::ModeloLivre { objeto } if objeto == m => Some(o.id),
                         _ => None,
@@ -2711,7 +2759,7 @@ impl Sessao {
                     }))
                 }
                 // A vista 3D não tem estes objetos como alvo de seleção: nada a destacar.
-                Item::Escada(_) | Item::Ponto(_) | Item::Cobertura(_) => {}
+                Item::Escada(_) | Item::Ponto(_) | Item::Eletroduto(_) | Item::Cobertura(_) => {}
             }
         }
         ids.sort_unstable();
@@ -2852,6 +2900,7 @@ impl Sessao {
                 Ferramenta::Mover => "mover",
                 Ferramenta::Girar => "girar",
                 Ferramenta::Escala => "escalar",
+                Ferramenta::Pintar => "pintar",
                 _ => "desenhar",
             };
             if self.edicao_livre.is_none() {
@@ -2881,7 +2930,8 @@ impl Sessao {
             | Ferramenta::Mover
             | Ferramenta::Girar
             | Ferramenta::Escala
-            | Ferramenta::Borracha => self.fita.desativar(),
+            | Ferramenta::Borracha
+            | Ferramenta::Pintar => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
         self.zerar_medida_livre();
@@ -3436,6 +3486,7 @@ impl Sessao {
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
+        self.sincronizar_balde();
         nome
     }
 
@@ -3459,6 +3510,7 @@ impl Sessao {
         }
         self.sincronizar_edicao_livre();
         self.zerar_medida_livre();
+        self.sincronizar_balde();
         nome
     }
 
@@ -3595,6 +3647,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
@@ -3656,6 +3712,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
@@ -3676,6 +3736,12 @@ impl Sessao {
     pub fn sincronizar_planta(&mut self) {
         self.planta_com(|p, m| p.sincronizar(m));
         self.versao_vista_pela_planta = self.versao_do_projeto;
+        let conteudo = self.planta.instalacoes(&self.projeto).conteudo();
+        crate::planta::instalacoes::tirar_pontos_que_a_opcao_nao_mostra(
+            &mut self.selecao,
+            &self.projeto,
+            conteudo,
+        );
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
@@ -3767,6 +3833,10 @@ impl Sessao {
                 Item::Abertura(a) => projeto.aberturas().contem(a),
                 Item::Escada(e) => projeto.escadas().contem(e),
                 Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Eletroduto(e) => projeto
+                    .eletrodutos()
+                    .obter(e)
+                    .is_some_and(|x| x.estado != modelo::EstadoDoEletroduto::Recusado),
                 Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();

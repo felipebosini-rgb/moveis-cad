@@ -6,9 +6,10 @@ import { AboutSlint, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import {
     Paleta, Dica, Digitacao, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
-    SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela,
+    SeletorDeVista, BotaoModo, BotaoLista, MedidaDaJanela, CaixaDeOpcoes,
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
+import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -20,6 +21,7 @@ import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } fr
 import { TelaCatalogo, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
 import { TelaCompletar, CompletarUi, LinhaCompletarUi } from "completar.slint";
+import { TelaVirarChapa, VirarChapaUi, LinhaVirarUi } from "virar_chapa.slint";
 import { TelaEletro, EletroUi, CampoEletroUi, PainelDoEletro } from "eletro.slint";
 import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
@@ -30,14 +32,16 @@ import {
     TelaImprimirPrancha, TelaPenas, TelaImportarCarimbo,
 } from "prancha.slint";
 import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
+import { PainelDaChapaLivre, ChapaLivreUi, LinhaDeFitaUi } from "chapa_livre.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
-import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi } from "decoracao.slint";
+import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
 import { PainelADefinir, ADefinirUi, LinhaADefinirUi } from "a_definir.slint";
+import { PainelAvisosDaEletrica, AvisosDaEletricaUi, LinhaAvisoUi } from "avisos_da_eletrica.slint";
 import { PainelDadosEscritorio, DadosEscritorioUi } from "dados_escritorio.slint";
 import { BibliotecaUi, PainelGuardarNaBiblioteca, PainelEditarNaBiblioteca, PainelExcluirDaBiblioteca } from "biblioteca.slint";
 import { PainelDadosProjeto, DadosProjetoUi } from "dados_projeto.slint";
@@ -55,13 +59,14 @@ import { PainelDeObra, BlocoDeAmbientes, ObraUi, NivelObraUi, ComodoObraUi, Ambi
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { DecoracaoUi, ModeloLivreUi }
+export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi }
 export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
-export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { SaidasArquitetura, CadernoMoveisUi, LinhaCadernoMoveisUi, AConferirUi, ItemAConferirUi, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, EletroUi, CampoEletroUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MedidaCatUi, TabelaCatUi, LinhaTabelaCatUi, LinhaAtualizacaoCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, LinhaCcByUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi, ChapaLivreUi, LinhaDeFitaUi, AvisosDaEletricaUi, LinhaAvisoUi }
 export { CompletarUi, LinhaCompletarUi }
+export { VirarChapaUi, LinhaVirarUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -226,6 +231,15 @@ export component Janela inherits Window {
     in property <[string]> planta-desenhos;
     in property <int> planta-desenho-atual;
     callback planta-escolher-desenho(int);
+    // Seletor de instalações da planta (E5c): lista vazia = escondido.
+    in property <[string]> planta-instalacoes;
+    in property <int> planta-instalacao: 0;
+    callback planta-escolher-instalacao(int);
+    // A faixa da Comanda (E5c): só com a Comanda ativa; as teclas são as do interruptor em curso.
+    in property <bool> planta-comanda-ativa: false;
+    in property <[string]> planta-teclas-da-comanda;
+    in-out property <int> planta-tecla-da-comanda: 0;
+    callback planta-escolher-tecla-comanda(int);
     in property <string> planta-escala;
     in property <string> planta-cursor;
     in property <string> planta-aviso;
@@ -245,11 +259,80 @@ export component Janela inherits Window {
     in property <int> planta-cursor-x;
     in property <int> planta-cursor-y;
     in-out property <string> planta-linha-texto;
-    // O campo de texto da linha de comando tem o teclado.
-    out property <bool> planta-linha-com-foco: linha-entrada.has-focus;
+    // A faixa do ponto de instalação (ferramenta PTO, aba Planta): só aparece com a ferramenta ligada.
+    // O tipo é o índice em TIPOS_DE_PONTO; a altura é texto em mm (vazio é A DEFINIR).
+    in property <bool> planta-ponto-ativo: false;
+    in property <[string]> planta-ponto-tipos;
+    in-out property <int> planta-ponto-tipo: 0;
+    in-out property <string> planta-ponto-altura: "";
+    in property <string> planta-ponto-aviso: "";
+    callback planta-ponto-escolher-tipo(int);
+    callback planta-ponto-editar-altura(string);
+    // A faixa do ponto, por dentro: a caixa ou o campo de altura têm o foco (o teclado é da planta).
+    property <bool> faixa-com-foco: (root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) || (root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco) || faixa-dos-eletrodutos.com-foco;
+    // A faixa dos eletrodutos (E6c): o modo (0 escondida, 1 ações, 2 seleção) e os textos vêm da tela.
+    in property <int> planta-eletrodutos-modo: 0;
+    in property <bool> planta-eletrodutos-sugerir: true;
+    in property <bool> planta-eletrodutos-esquecer: false;
+    in property <string> planta-eletrodutos-texto: "";
+    in property <[string]> planta-eletrodutos-percursos;
+    in-out property <int> planta-eletrodutos-percurso: 0;
+    in property <bool> planta-eletrodutos-dica: false;
+    // O N do botão "Avisos (N)" (E6d), posto pela tela a cada `atualizar`.
+    in property <int> planta-eletrodutos-avisos: 0;
+    callback planta-eletrodutos-avisos-clique();
+    callback planta-eletrodutos-sugerir-clique();
+    callback planta-eletrodutos-ligar-clique();
+    callback planta-eletrodutos-esquecer-clique();
+    callback planta-eletrodutos-escolher-percurso(string);
+    callback planta-eletrodutos-apagar-clique();
+    // Posições da faixa e dos controles na janela (para os testes de tela).
+    out property <length> planta-faixa-x: faixa-do-ponto.absolute-position.x;
+    out property <length> planta-faixa-y: faixa-do-ponto.absolute-position.y;
+    out property <length> planta-faixa-largura: faixa-do-ponto.width;
+    out property <length> planta-caixa-x: caixa-tipo-do-ponto.absolute-position.x;
+    out property <length> planta-caixa-y: caixa-tipo-do-ponto.absolute-position.y;
+    out property <length> planta-campo-x: campo-altura-do-ponto.absolute-position.x;
+    out property <length> planta-campo-y: campo-altura-do-ponto.absolute-position.y;
+    // A borda direita da planta (o retângulo `planta`), na janela: a faixa tem de caber nela.
+    out property <length> planta-direita: planta.absolute-position.x + planta.width;
+    // A faixa da Comanda e a caixa "Tecla", na janela (para os testes de foco).
+    out property <length> planta-comanda-faixa-x: faixa-da-comanda.absolute-position.x;
+    out property <length> planta-comanda-faixa-y: faixa-da-comanda.absolute-position.y;
+    out property <length> planta-comanda-caixa-x: caixa-tecla-da-comanda.absolute-position.x;
+    out property <length> planta-comanda-caixa-y: caixa-tecla-da-comanda.absolute-position.y;
+    // A faixa dos eletrodutos (E6c), na janela: para os testes de posição e de largura (regra 8).
+    out property <length> planta-eletrodutos-x: faixa-dos-eletrodutos.absolute-position.x;
+    out property <length> planta-eletrodutos-y: faixa-dos-eletrodutos.absolute-position.y;
+    out property <length> planta-eletrodutos-largura: faixa-dos-eletrodutos.width;
+    out property <length> planta-eletrodutos-largura-desejada: faixa-dos-eletrodutos.largura-desejada;
+    out property <length> planta-eletrodutos-altura: faixa-dos-eletrodutos.height;
+    out property <length> planta-eletrodutos-altura-preferida: faixa-dos-eletrodutos.altura-preferida;
+    out property <length> planta-eletrodutos-pe: faixa-dos-eletrodutos.absolute-position.y + faixa-dos-eletrodutos.height;
+    // O topo do rodapé é a base do quadro da planta (`planta-quadro`): o pé da faixa tem de ficar acima dele.
+    out property <length> planta-base: planta-quadro.absolute-position.y + planta-quadro.height;
+    // A caixa "Percurso" da faixa, na janela (E6d; mesmo uso que `planta-comanda-caixa-x`).
+    out property <length> planta-eletrodutos-caixa-x: faixa-dos-eletrodutos.caixa-percurso-x;
+    out property <length> planta-eletrodutos-caixa-y: faixa-dos-eletrodutos.caixa-percurso-y;
+    out property <bool> planta-eletrodutos-titulo: faixa-dos-eletrodutos.mostra-titulo;
+    // Se a ferramenta termina com o teclado na faixa, ele volta à linha de comando.
+    changed planta-ponto-ativo => {
+        if (!root.planta-ponto-ativo && (caixa-tipo-do-ponto.com-foco || campo-altura-do-ponto.has-focus)) {
+            linha-entrada.focus();
+        }
+    }
+    // A Comanda que termina com o foco na caixa "Tecla" devolve o teclado à linha de comando.
+    changed planta-comanda-ativa => {
+        if (!root.planta-comanda-ativa && caixa-tecla-da-comanda.com-foco) {
+            linha-entrada.focus();
+        }
+    }
+    // O campo de texto da linha de comando tem o teclado; o teclado é da planta também quando a faixa
+    // do ponto tem o foco.
+    out property <bool> planta-linha-com-foco: linha-entrada.has-focus || root.faixa-com-foco;
     // Os botões da paleta, o menu Editar e Desenhar falam com a planta (e não com o 3D) quando
     // ela é a vista que recebe o teclado.
-    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? linha-entrada.has-focus : (root.aba-ativa == 0 || root.aba-ativa == 2));
+    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? root.planta-linha-com-foco : (root.aba-ativa == 0 || root.aba-ativa == 2));
     // A aba Prancha está aberta (nunca com a área dividida).
     property <bool> modo-prancha: !root.edicao-ativa && !root.dividida && root.aba-ativa == 2;
     // Larguras dos painéis da aba Prancha: pranchas e vistas à esquerda, o painel à direita no
@@ -452,7 +535,7 @@ export component Janela inherits Window {
         if (root.edicao-ativa) {
             foco.focus();
         } else if (root.dividida) {
-            if (!linha-entrada.has-focus) {
+            if (!root.planta-linha-com-foco) {
                 foco.focus();
             }
         } else if (root.aba-ativa == 0 || root.aba-ativa == 2) {
@@ -460,6 +543,11 @@ export component Janela inherits Window {
         } else {
             foco.focus();
         }
+    }
+
+    // A linha de comando da planta (não a área 3D, como `focar-area`).
+    public function focar-linha-da-planta() {
+        linha-entrada.focus();
     }
     function clicar-ferr(id: string, indice: int) {
         if (root.modo-planta) {
@@ -810,6 +898,7 @@ export component Janela inherits Window {
                         largura-menu: 300px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
+                        ItemMenu { texto: "Virar chapa…"; habilitado: VirarChapaUi.pode-abrir; ativado => { VirarChapaUi.abrir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
                         ItemMenu { texto: "Inserir louça ou metal…"; ativado => { EletroUi.abrir-loucas(); } }
                         ItemMenu {
@@ -1305,9 +1394,10 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/pintar.svg");
-                                titulo: "Aplicar material (B)";
+                                titulo: root.livre-editando || root.modo-planta ? "Aplicar material (B)" : "Aplicar material (B): dentro de um modelo livre";
+                                sem-em-breve: !root.modo-planta;
                                 ativa: !root.modo-planta && root.ferramenta-id == "pintar";
-                                habilitada: !root.modo-planta && false;
+                                habilitada: !root.modo-planta && root.livre-editando;
                                 clicado => { root.escolher-ferramenta("pintar"); }
                             }
                         }
@@ -1685,6 +1775,13 @@ export component Janela inherits Window {
                             atual: root.planta-vista;
                             escolhida(i) => { root.planta-escolher-vista(i); }
                         }
+                        if root.planta-instalacoes.length > 0: SeletorDeVista {
+                            nome: "Instalações";
+                            prefixo: "Instalações: ";
+                            opcoes: root.planta-instalacoes;
+                            atual: root.planta-instalacao;
+                            escolhida(i) => { root.planta-escolher-instalacao(i); }
+                        }
                         if root.planta-desenhos.length > 1: SeletorDeVista {
                             opcoes: root.planta-desenhos;
                             atual: root.planta-desenho-atual;
@@ -1869,6 +1966,194 @@ export component Janela inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    // A faixa do ponto de instalação (ferramenta PTO): o tipo e a altura do próximo ponto. Fica
+                    // dentro da planta, por cima do rodapé, e só aparece com a ferramenta ligada. As teclas vão
+                    // para os controles dela; Esc devolve o foco à linha de comando sem encerrar a ferramenta.
+                    faixa-do-ponto := Rectangle {
+                        visible: root.planta-ponto-ativo && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px;
+                        width: min(parent.width - 24px, 500px);
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        background: Paleta.papel;
+                        // O fundo da faixa: absorve o clique e devolve o teclado à linha de comando.
+                        TouchArea {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => { linha-entrada.focus(); }
+                        }
+                        FocusScope {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            focus-on-click: false;
+                            focus-on-tab-navigation: false;
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Escape) {
+                                    linha-entrada.focus();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Tipo";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                caixa-tipo-do-ponto := CaixaDeOpcoes {
+                                    min-width: 160px;
+                                    horizontal-stretch: 1;
+                                    model: root.planta-ponto-tipos;
+                                    current-index <=> root.planta-ponto-tipo;
+                                    selected(_) => {
+                                        root.planta-ponto-escolher-tipo(root.planta-ponto-tipo);
+                                        linha-entrada.focus();
+                                    }
+                                }
+                                Text {
+                                    text: "Altura (mm)";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                campo-altura-do-ponto := LineEdit {
+                                    width: 100px;
+                                    text <=> root.planta-ponto-altura;
+                                    placeholder-text: "A DEFINIR";
+                                    edited => { root.planta-ponto-editar-altura(self.text); }
+                                    accepted => { linha-entrada.focus(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // A faixa da Comanda (E5c): no lugar da faixa do ponto, só com a Comanda ativa.
+                    faixa-da-comanda := Rectangle {
+                        visible: root.planta-comanda-ativa && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px;
+                        width: min(parent.width - 24px, 500px);
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        background: Paleta.papel;
+                        // O fundo da faixa: absorve o clique e devolve o teclado à linha de comando.
+                        TouchArea {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            clicked => { linha-entrada.focus(); }
+                        }
+                        FocusScope {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            focus-on-click: false;
+                            focus-on-tab-navigation: false;
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Escape) {
+                                    linha-entrada.focus();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Tecla";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto;
+                                    vertical-alignment: center;
+                                }
+                                caixa-tecla-da-comanda := CaixaDeOpcoes {
+                                    min-width: 160px;
+                                    horizontal-stretch: 1;
+                                    model: root.planta-teclas-da-comanda;
+                                    current-index <=> root.planta-tecla-da-comanda;
+                                    selected(_) => {
+                                        root.planta-escolher-tecla-comanda(root.planta-tecla-da-comanda);
+                                        linha-entrada.focus();
+                                    }
+                                }
+                                Text {
+                                    text: "Clique nas luzes. Esc termina.";
+                                    font-family: Paleta.sans;
+                                    font-size: 13px;
+                                    color: Paleta.texto-suave;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // A faixa dos eletrodutos (E6c): no mesmo lugar da faixa da Comanda; uma faixa por vez
+                    // (ver `eletrodutos_ui.rs`, que escolhe o modo).
+                    faixa-dos-eletrodutos := FaixaDosEletrodutos {
+                        visible: root.planta-eletrodutos-modo > 0 && !root.planta-ponto-ativo && !root.planta-comanda-ativa && !root.modo-prancha;
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 60px;
+                        // A planta menos 24px; a faixa cabe nela e a dica só aparece se couber (regra 8).
+                        largura-maxima: parent.width - 24px;
+                        width: min(self.largura-maxima, self.largura-desejada);
+                        modo: root.planta-eletrodutos-modo;
+                        mostra-sugerir: root.planta-eletrodutos-sugerir;
+                        esquecer-habilitado: root.planta-eletrodutos-esquecer;
+                        texto-selecao: root.planta-eletrodutos-texto;
+                        percursos: root.planta-eletrodutos-percursos;
+                        percurso-atual <=> root.planta-eletrodutos-percurso;
+                        mostra-dica: root.planta-eletrodutos-dica;
+                        avisos: root.planta-eletrodutos-avisos;
+                        avisos-clique => { root.planta-eletrodutos-avisos-clique(); }
+                        sugerir => { root.planta-eletrodutos-sugerir-clique(); }
+                        ligar => { root.planta-eletrodutos-ligar-clique(); }
+                        esquecer-apagados => { root.planta-eletrodutos-esquecer-clique(); }
+                        escolher-percurso(v) => { root.planta-eletrodutos-escolher-percurso(v); }
+                        apagar => { root.planta-eletrodutos-apagar-clique(); }
+                        devolver-foco => { linha-entrada.focus(); }
+                    }
+
+                    // O aviso da faixa: uma etiqueta logo acima dela, no estilo do aviso da planta.
+                    if root.planta-ponto-ativo && !root.modo-prancha && root.planta-ponto-aviso != "": Rectangle {
+                        x: 12px;
+                        y: parent.height - root.planta-rodape - 48px - 30px;
+                        height: 26px;
+                        width: min(parent.width - 24px, aviso-ponto.preferred-width + 20px);
+                        border-radius: 13px;
+                        background: Paleta.ambar-fundo;
+                        aviso-ponto := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: root.planta-ponto-aviso;
+                            font-size: 12px;
+                            color: Paleta.ambar-texto;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }
@@ -2337,6 +2622,9 @@ export component Janela inherits Window {
 
                         if PecaUi.ativo && !GaveteiroUi.ativo: PainelDaPeca { }
 
+                        // O painel da chapa livre (móvel sem receita) nunca junto com o da peça.
+                        if ChapaLivreUi.ativo && !PecaUi.ativo && !GaveteiroUi.ativo: PainelDaChapaLivre { }
+
                         if MovelUi.ativo && !GaveteiroUi.ativo: PainelDoMovel { }
 
                         Secao {
@@ -2643,10 +2931,9 @@ export component Janela inherits Window {
     }
 
     // ---- importação de modelo 3D (aberta pelo Rust depois de ler e medir o arquivo)
-    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. Os diálogos genéricos logo abaixo
-    // (salvar alterações ao fechar a janela, trava perdida, recuperação, erros) têm de aparecer
-    // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
-    // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
+    // A ORDEM IMPORTA: no Slint, quem vem depois fica por cima. A pergunta de salvar alterações, os erros e a
+    // trava ficam no fim da raiz, por cima de qualquer tela, inclusive a importação em segundo plano (ver lá).
+    // Há um teste que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
     if ImportacaoUi.aberta: TelaImportacao { }
     if ImportacaoUi.b18-visivel: TelaArquivoNaoAbre { }
     if IfcUi.aberta: TelaIfc { }
@@ -2654,6 +2941,7 @@ export component Janela inherits Window {
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
     if CompletarUi.aberta: TelaCompletar { }
+    if VirarChapaUi.aberta: TelaVirarChapa { }
     if EletroUi.aberta: TelaEletro { }
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }
@@ -2667,56 +2955,6 @@ export component Janela inherits Window {
     if PranchaUi.imprimir-aberta: TelaImprimirPrancha { }
     if PranchaUi.penas-aberta: TelaPenas { }
     if PranchaUi.carimbo-importar-aberta: TelaImportarCarimbo { }
-
-    // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
-    if root.dlg-visivel: Dialogo {
-        largura: 560px;
-        altura: root.dlg-altura;
-        VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 12px;
-            Text {
-                text: root.dlg-titulo;
-                font-family: Paleta.titulo;
-                font-size: 22px;
-                font-weight: 600;
-                color: Paleta.petroleo;
-                wrap: word-wrap;
-            }
-            Text {
-                text: root.dlg-texto;
-                font-size: 14px;
-                color: Paleta.texto-suave;
-                wrap: word-wrap;
-            }
-            if root.dlg-detalhe != "": Rectangle {
-                border-radius: 6px;
-                background: Paleta.campo;
-                height: detalhe.preferred-height + 20px;
-                detalhe := Text {
-                    x: 10px;
-                    y: 10px;
-                    width: parent.width - 20px;
-                    text: root.dlg-detalhe;
-                    font-family: Paleta.mono;
-                    font-size: 12px;
-                    color: Paleta.texto;
-                    wrap: word-wrap;
-                }
-            }
-            Rectangle { vertical-stretch: 1; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 10px;
-                for rotulo[i] in root.dlg-botoes: Botao {
-                    texto: rotulo;
-                    ativo: i == root.dlg-principal;
-                    clicado => { root.dialogo-botao(i); }
-                }
-            }
-    
-        }
-    }
 
     // ---- primeira abertura: qual programa a pessoa usava?
     if root.mostrar-escolha: Dialogo {
@@ -2855,7 +3093,8 @@ export component Janela inherits Window {
         largura: root.mostrar-aviso-da-rvt ? 620px : 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
         // Com o de .rvt, mais três linhas de crédito; na janela baixa o cartão rola.
-        altura: (root.leitor-skp-presente ? 664px : 624px) + (root.aviso-da-rvt != "" ? 64px : 0px);
+        // Cada um dos créditos da manifold-rust e da bin-packing ocupa duas linhas (48px a mais que antes da bin-packing).
+        altura: (root.leitor-skp-presente ? 760px : 720px) + (root.aviso-da-rvt != "" ? 64px : 0px);
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2877,6 +3116,18 @@ export component Janela inherits Window {
         }
         Text {
             text: "Corte 3D (vista 2D com linhas ocultas) pela biblioteca SketchCraft (Jason Sutter), licença MIT.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "União de peças com curvas e furos pela biblioteca manifold-rust (Lars Brubaker), porte da Manifold, licença Apache-2.0.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Plano de corte com menos chapas pela biblioteca bin-packing (Doublesharp), licença MIT.";
             font-size: 13px;
             color: Paleta.texto-suave;
             wrap: word-wrap;
@@ -3008,10 +3259,64 @@ export component Janela inherits Window {
     if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
     if ADefinirUi.aberto: PainelADefinir { }
     if AConferirUi.aberto: PainelAConferir { }
+    if AvisosDaEletricaUi.aberta: PainelAvisosDaEletrica { }
     // ---- biblioteca da empresa (PR 9): guardar um objeto importado, editar e excluir um item da empresa
     if BibliotecaUi.guardar-aberto: PainelGuardarNaBiblioteca { }
     if BibliotecaUi.editar-aberto: PainelEditarNaBiblioteca { }
     if BibliotecaUi.excluir-aberto: PainelExcluirDaBiblioteca { }
     if DadosEscritorioUi.aberto: PainelDadosEscritorio { }
     if DadosProjetoUi.aberto: PainelDadosProjeto { }
+
+    // ---- arquivo: travado, recuperação, salvar alterações, erros.
+    // É o ÚLTIMO elemento da raiz de propósito: no Slint, quem vem depois fica por cima. A pergunta de salvar,
+    // os erros e a trava têm de ficar por cima de qualquer tela, inclusive o painel de importação em segundo plano.
+    // Os testes que prendem isso: `contratos_da_interface_no_slint` e `dialogo_na_frente_teste.rs`.
+    if root.dlg-visivel: Dialogo {
+        largura: 560px;
+        altura: root.dlg-altura;
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Text {
+                text: root.dlg-titulo;
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.dlg-texto;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            if root.dlg-detalhe != "": Rectangle {
+                border-radius: 6px;
+                background: Paleta.campo;
+                height: detalhe.preferred-height + 20px;
+                detalhe := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: root.dlg-detalhe;
+                    font-family: Paleta.mono;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                for rotulo[i] in root.dlg-botoes: Botao {
+                    texto: rotulo;
+                    ativo: i == root.dlg-principal;
+                    clicado => { root.dialogo-botao(i); }
+                }
+            }
+    
+        }
+    }
 }

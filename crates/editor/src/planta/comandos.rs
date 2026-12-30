@@ -24,6 +24,8 @@ macro_rules! contexto {
             estilo_de_cota: "Standard",
             construcao: &$s.construcao,
             escala_da_vista: $s.denominador_do_alvo(),
+            comanda: $s.comanda.as_ref(),
+            ligar: $s.ligar.as_ref(),
         }
     };
 }
@@ -80,6 +82,10 @@ impl Planta {
         self.mudancas += 1;
         self.voltar_se_o_nivel_sumiu(mundo.projeto);
         self.filtrar_selecao(mundo);
+        self.conferir_primeiro_do_ligar(mundo.projeto);
+        if self.ajustar_tecla_da_comanda(mundo.projeto) {
+            self.pedir_de_novo();
+        }
     }
 
     // ------------------------------------------------------------------ texto digitado
@@ -134,7 +140,14 @@ impl Planta {
             return;
         }
         if verbo.modifica()
-            && let Some(recusa) = if matches!(verbo, Verbo::Parede | Verbo::Abertura) {
+            && let Some(recusa) = if matches!(
+                verbo,
+                Verbo::Parede
+                    | Verbo::Abertura
+                    | Verbo::PontoDeInstalacao
+                    | Verbo::Comanda
+                    | Verbo::Ligar
+            ) {
                 self.recusa_de_construcao()
             } else {
                 self.recusa_de_edicao_fora_da_planta()
@@ -143,6 +156,33 @@ impl Planta {
             self.linha.erro(recusa);
             self.linha.pedir("Comando:");
             return;
+        }
+        // O ponto aparece só na planta gerada: no desenho livre a recusa vem já no começo do comando.
+        if verbo == Verbo::PontoDeInstalacao && self.escopo_da_tela().is_none() {
+            self.linha
+                .erro("Escolha a Planta no seletor: no desenho livre o ponto não aparece.");
+            self.linha.pedir("Comando:");
+            return;
+        }
+        if verbo == Verbo::Ligar {
+            match self.comecar_ligar(mundo) {
+                Ok(estado) => self.ligar = Some(estado),
+                Err(erro) => {
+                    self.linha.erro(erro);
+                    self.linha.pedir("Comando:");
+                    return;
+                }
+            }
+        }
+        if verbo == Verbo::Comanda {
+            match self.comecar_comanda(mundo) {
+                Ok(estado) => self.comanda = Some(estado),
+                Err(erro) => {
+                    self.linha.erro(erro);
+                    self.linha.pedir("Comando:");
+                    return;
+                }
+            }
         }
         if !matches!(verbo, Verbo::NaoFeito(_)) {
             self.ultimo_verbo = Some(verbo);
@@ -367,7 +407,13 @@ impl Planta {
                 return;
             }
             match base.or(self.ultimo_ponto) {
-                Some(p) => self.dar_ponto(mundo, p, None),
+                Some(p) => self.dar_ponto(
+                    mundo,
+                    p,
+                    None,
+                    None,
+                    super::mover_movel::ComoVeioOPonto::Digitado,
+                ),
                 None => self.linha.erro("Ainda não há um último ponto."),
             }
             return;
@@ -382,7 +428,13 @@ impl Planta {
         }
         let ctx = self.contexto_de_coordenada(mundo, base);
         match interpretar(t).and_then(|e| e.resolver(&ctx)) {
-            Ok(p) => self.dar_ponto(mundo, p, None),
+            Ok(p) => self.dar_ponto(
+                mundo,
+                p,
+                None,
+                None,
+                super::mover_movel::ComoVeioOPonto::Digitado,
+            ),
             Err(e) => self.linha.erro(e.to_string()),
         }
     }
@@ -402,7 +454,10 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         ponto: Ponto2D,
         entidade: Option<modelo::Id<modelo::Entidade2D>>,
+        objeto: Option<modelo::LigacaoObjeto>,
+        como: super::mover_movel::ComoVeioOPonto,
     ) {
+        self.ponto_digitado = como == super::mover_movel::ComoVeioOPonto::Digitado;
         match self.modo_atual() {
             Some(ModoDePedido::Distancia { base: Some(b) }) => {
                 self.alimentar(mundo, Evento::Numero(super::modos::polar(b, ponto).0));
@@ -417,7 +472,14 @@ impl Planta {
             _ => {
                 self.ultimo_ponto = Some(ponto);
                 self.dinamica.limpar();
-                self.alimentar(mundo, Evento::Ponto { ponto, entidade });
+                self.alimentar(
+                    mundo,
+                    Evento::Ponto {
+                        ponto,
+                        entidade,
+                        objeto,
+                    },
+                );
             }
         }
     }
@@ -467,6 +529,8 @@ impl Planta {
                 estilo_de_cota: "Standard",
                 construcao: &self.construcao,
                 escala_da_vista,
+                comanda: self.comanda.as_ref(),
+                ligar: self.ligar.as_ref(),
             };
             maq.avancar(ev, &ctx)
         };
@@ -511,7 +575,7 @@ impl Planta {
     }
 
     /// O comando acabou (ou foi cancelado): volta a "Comando:".
-    fn terminar(&mut self, cancelou: bool) {
+    pub(super) fn terminar(&mut self, cancelou: bool) {
         self.maquina = None;
         self.pendente.limpar();
         self.modos.entrada.cancelar_passe();
@@ -597,6 +661,20 @@ impl Planta {
                 Ok(m) => self.linha.info(m),
                 Err(e) => self.linha.erro(e),
             },
+            Acao::Comanda(p) => self.clicar_na_comanda(mundo, p),
+            Acao::Ligar(p) => self.clicar_no_ligar(mundo, p),
+            Acao::TeclaDaComanda(t) => self.escolher_tecla_texto(mundo, &t),
+            Acao::PontoDeInstalacao(ponto) => match self.criar_ponto_de_instalacao(mundo, ponto) {
+                Ok(m) => {
+                    // Um passo de desfazer por ponto: o comando continua e o Ctrl+Z tira só o último.
+                    let topo = mundo.historico.id_do_topo();
+                    if let Some(maq) = self.maquina.as_mut() {
+                        maq.contar_gravada(topo);
+                    }
+                    self.linha.info(m);
+                }
+                Err(e) => self.linha.erro(e),
+            },
         }
     }
 
@@ -605,6 +683,7 @@ impl Planta {
         if self.selecao.esta_vazia() {
             return;
         }
+        // Sempre o gravado: religar não cria nem apaga entidade, e a seleção é de entidades gravadas.
         if let Some(d) = self
             .desenho_livre(mundo.projeto)
             .and_then(|d| mundo.projeto.desenhos().obter(d))
@@ -622,6 +701,15 @@ impl Planta {
     /// barra, a vista 3D) já o tirou, o passo de baixo é de antes do comando e não é tocado: avisa
     /// com `sem_passo`.
     pub(super) fn desfazer_passo_do_comando(&mut self, mundo: &mut Mundo<'_>, sem_passo: &str) {
+        // Ligar (E6b, regra 6): com o primeiro ponto escolhido, o Ctrl+Z só o solta.
+        if self.comando_ativo() == Some(Verbo::Ligar)
+            && self.ligar.as_ref().is_some_and(|l| l.primeiro.is_some())
+        {
+            self.soltar_primeiro_do_ligar();
+            self.linha.info("Primeiro ponto solto.");
+            self.pedir_de_novo();
+            return;
+        }
         let topo = mundo.historico.id_do_topo();
         let vale = self
             .maquina
@@ -647,6 +735,10 @@ impl Planta {
                 self.linha.info(format!("Desfeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                self.conferir_primeiro_do_ligar(mundo.projeto);
+                if self.ajustar_tecla_da_comanda(mundo.projeto) {
+                    self.pedir_de_novo();
+                }
             }
             Ok(None) => self.linha.aviso("Não há o que desfazer."),
             Err(e) => self.linha.erro(e),
@@ -661,6 +753,10 @@ impl Planta {
                 self.linha.info(format!("Refeito: {nome}."));
                 self.voltar_se_o_nivel_sumiu(mundo.projeto);
                 self.filtrar_selecao(mundo);
+                self.conferir_primeiro_do_ligar(mundo.projeto);
+                if self.ajustar_tecla_da_comanda(mundo.projeto) {
+                    self.pedir_de_novo();
+                }
             }
             Ok(None) => self.linha.aviso("Não há o que refazer."),
             Err(e) => self.linha.erro(e),

@@ -35,12 +35,17 @@ mod construtor;
 mod cotagem;
 mod dxf;
 mod edicao;
+mod eletroduto;
 mod estilo;
 mod forro_piso;
 mod geo;
 mod ids;
+mod legenda;
+mod ligar_cota;
 pub(crate) mod marcenaria;
 pub(crate) mod movel;
+#[cfg(test)]
+mod no_de_paredes_teste;
 mod obra;
 mod parede;
 mod planta;
@@ -51,7 +56,7 @@ mod svg;
 mod vertical;
 
 pub use avaliador::ProjecaoDaVista;
-pub use construtor::{ESTILO_DE_COTA, camadas};
+pub use construtor::{ESTILO_DE_COTA, ESTILO_DE_COTA_LIVRE, camadas};
 // As camadas `AX-*` (nome, cor ACI, tipo de linha, espessura em centésimos de mm), para o teste da
 // tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
 #[cfg(test)]
@@ -63,14 +68,19 @@ pub(crate) use planta::{
 
 use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel, PontoPlanta};
 
-pub use arquitetura::{CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao};
+pub use arquitetura::{
+    CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao, nome_da_fachada,
+};
 pub use dxf::para_dxf;
 pub use edicao::{
     FrontalDeEdicao, PecaNaFrontal, TuboNaFrontal, gerar_frontal_de_edicao,
     gerar_frontal_de_edicao_do_trecho,
 };
-pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
+pub use estilo::{
+    desenho_da_vista_preparado, papel_para_modelo, preparar_cota_livre, preparar_desenho_da_vista,
+};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
+pub use ligar_cota::{desenho_livre_religado, ligacao_do_ponto_na_planta, soltar_cotas_arrastadas};
 pub use marcenaria::{
     LINHAS_POR_PAGINA_DO_QUADRO, chapas_com_ficha, gerar_detalhe_de_marcenaria,
     paginas_do_quadro_de_ferragens, paginas_do_quadro_de_pecas,
@@ -179,6 +189,9 @@ pub struct ParametrosVista {
     pub moveis: bool,
     /// Legenda da planta do caderno (D7, itens 4 e 5): o que ela lista. `None` = sem legenda.
     pub legenda: Option<modelo::ConteudoDaPlanta>,
+    /// O que a planta de instalações mostra: que pontos desenha, e se leva eletrodutos e textos (E2).
+    /// `None` = todos os pontos, sem eletroduto nem texto extra. `gerar_planta_do_caderno` põe o conteúdo.
+    pub instalacoes: Option<modelo::ConteudoDaPlanta>,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
     /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
@@ -203,6 +216,7 @@ impl Default for ParametrosVista {
             nomes_dos_moveis: true,
             moveis: true,
             legenda: None,
+            instalacoes: None,
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),

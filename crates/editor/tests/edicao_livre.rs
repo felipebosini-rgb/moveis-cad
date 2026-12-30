@@ -881,6 +881,82 @@ fn inserir_movel_sai_do_modo_de_edicao_do_modelo_livre() {
     assert_eq!(s.editando_livre(), None, "inserir móvel sai do modo");
 }
 
+#[test]
+fn inserir_no_canto_com_o_modelo_livre_apagado_sai_do_modo_e_um_desfazer_tira_so_o_movel() {
+    use editor::{PedidoDeInsercao, PontoDePartida};
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    // Apaga o objeto inteiro com o modo aberto: o clique triplo no centro, e a caixa em volta do objeto
+    // (como no teste da caixa da esquerda para a direita) para pegar tudo.
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 3);
+    let cantos = cantos_em_pixels(&mut s, id);
+    let x0 = cantos.iter().map(|p| p.0).fold(f64::MAX, f64::min) - 60.0;
+    let x1 = cantos.iter().map(|p| p.0).fold(f64::MIN, f64::max) + 60.0;
+    let y0 = cantos.iter().map(|p| p.1).fold(f64::MAX, f64::min) - 60.0;
+    let y1 = cantos.iter().map(|p| p.1).fold(f64::MIN, f64::max) + 60.0;
+    s.selecionar_caixa_na_edicao((x0, y0), (x1, y1), editor::Modificadores::default());
+    s.apagar_escolhidos_livres();
+    let geometria = |s: &Sessao| {
+        s.projeto()
+            .modelos_livres()
+            .obter(id)
+            .unwrap()
+            .geometria
+            .clone()
+    };
+    // Vazio: sem face, aresta, vértice nem instância. O grupo "Caixa" fica, como em qualquer apagar.
+    let sem_pecas = |g: &modelo::GeometriaLivre| {
+        ["faces", "edges", "vertices", "instances"]
+            .iter()
+            .all(|k| g.secoes.get(*k).is_none_or(|sec| sec.elementos() == 0))
+    };
+    assert_eq!(s.editando_livre(), Some(id), "apagar não sai do modo");
+    assert!(sem_pecas(&geometria(&s)), "o modelo ficou vazio");
+    let pedido = PedidoDeInsercao {
+        partida: PontoDePartida::Balcao,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: None,
+        cavilha: None,
+        parafuso: None,
+        suporte_prateleira: None,
+        dobradica: None,
+        puxador: None,
+        pistao: None,
+        corredica: None,
+        trilho: None,
+        ligacao: None,
+        ferragem_de_canto: None,
+        roldanas: None,
+        larguras: [None; 3],
+    };
+    s.inserir_primeiro_no_canto(&pedido, &catalogo_so_de_materiais(), [None; 2])
+        .expect("o balcão entra");
+    assert_eq!(s.editando_livre(), None, "inserir no canto sai do modo");
+    // Sair do modo com o modelo vazio o tira da tabela, num passo próprio (não é o "Inserir Balcão").
+    assert!(
+        s.projeto().modelos_livres().obter(id).is_none(),
+        "o modelo vazio saiu ao sair do modo"
+    );
+    assert_eq!(s.projeto().moveis().len(), 1, "o balcão entrou");
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Inserir Balcão"),
+        "um desfazer só desfaz a inserção"
+    );
+    assert!(s.projeto().moveis().is_empty(), "o móvel saiu no desfazer");
+    assert!(
+        s.projeto().modelos_livres().is_empty(),
+        "o modelo livre continua vazio depois do desfazer"
+    );
+}
+
 /// O canto da caixa do objeto mais perto do olho (sempre visível), no mundo.
 fn canto_perto_do_olho(s: &mut Sessao, id: Id<ObjetoLivre>) -> (V3, [V3; 3]) {
     let cid = id_na_cena(s, id);

@@ -8,7 +8,10 @@ use fabricacao::{
     Nivel, Perfil, Saidas, Verificacao, pecas_do_projeto, perfis_de_fabrica, saidas_bloqueadas,
     verificar, verificar_exportacao,
 };
-use modelo::{CODIGO_A_DEFINIR, Chapa, Id, Material, Medida, Movel, Projeto, TipoMaterial};
+use modelo::{
+    CODIGO_A_DEFINIR, CODIGO_A_DEFINIR_DESENHO, Chapa, Fitas, Id, Material, Medida, Movel, Origem,
+    Papel, Projeto, TipoMaterial, Transformacao, Veio,
+};
 
 fn perfil() -> Perfil {
     perfis_de_fabrica().remove(0)
@@ -214,5 +217,90 @@ fn mesmo_projeto_sem_a_marca_exporta_e_so_o_fb026_some() {
         s.pode_exportar(&e.projeto).is_ok(),
         "{:?}",
         s.pode_exportar(&e.projeto)
+    );
+}
+
+#[test]
+fn marca_do_desenho_trava_com_fb026_e_some_com_material_comum() {
+    let mut e = comum::exemplo();
+    let aereo = chapas_do(&e.projeto, "Aéreo");
+    trocar_material(&mut e.projeto, CODIGO_A_DEFINIR_DESENHO, &aereo);
+
+    let v = verificar_projeto(&e.projeto);
+    let achados = fb026(&v);
+    assert_eq!(achados.len(), 1, "{v:?}");
+    assert_eq!(achados[0].nivel, Nivel::Erro);
+    assert_eq!(achados[0].bloqueia, Saidas::TODAS);
+    assert_eq!(
+        saidas_bloqueadas(std::slice::from_ref(achados[0])),
+        Saidas::TODAS
+    );
+
+    trocar_material(&mut e.projeto, "MDF-X", &aereo);
+    let sem_marca = verificar_projeto(&e.projeto);
+    assert!(fb026(&sem_marca).is_empty(), "{sem_marca:?}");
+}
+
+/// Um móvel livre (sem receita) com duas peças do desenho, de materiais diferentes, os dois provisórios: um achado só,
+/// e a mensagem diz "2 peças".
+#[test]
+fn movel_livre_com_duas_pecas_de_materiais_provisorios_diferentes_diz_2_pecas() {
+    let mut e = comum::exemplo();
+    let ambiente = e
+        .projeto
+        .ambientes()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("ambiente do exemplo");
+    let (movel, _) = e
+        .projeto
+        .transacao("móvel livre de duas peças", |tx| {
+            let movel = tx.inserir_movel(Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Livre".into(),
+                posicao: Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                bancada: None,
+            });
+            for nome in ["Desenho A", "Desenho B"] {
+                let material = tx.inserir(Material {
+                    nome: nome.into(),
+                    ..chapa_com_codigo(CODIGO_A_DEFINIR_DESENHO)
+                });
+                tx.inserir(Chapa {
+                    numero: 0,
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel: Papel::Outro(nome.into()),
+                    comprimento: mm(600.0),
+                    largura: mm(400.0),
+                    espessura: mm(18.0),
+                    material,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao: Transformacao::identidade(),
+                    etiquetas: vec![],
+                });
+            }
+            Ok(movel)
+        })
+        .expect("móvel livre");
+
+    let v = verificar_projeto(&e.projeto);
+    let achados = fb026(&v);
+    assert_eq!(achados.len(), 1, "{v:?}");
+    assert_eq!(achados[0].movel, Some(movel));
+    assert!(
+        achados[0].mensagem.contains("2 peças"),
+        "{}",
+        achados[0].mensagem
     );
 }

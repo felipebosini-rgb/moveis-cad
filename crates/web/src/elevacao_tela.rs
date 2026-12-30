@@ -345,7 +345,7 @@ pub fn cotas_na_vista(cotas: &[CotaDaFace], camera: Camera, tela: Tela) -> Vec<C
             };
             let a = descer(camera.para_tela(cota.de, tela));
             let b = descer(camera.para_tela(cota.ate, tela));
-            let geometria = ct::geometria_da_cota(a, b, (0.0, 1.0));
+            let geometria = ct::geometria_da_cota_na_parede(a, b, (0.0, 1.0));
             if cabe(a, b) {
                 saida[i] = Some(CotaNaVista {
                     indice: i,
@@ -373,7 +373,7 @@ pub fn cotas_na_vista(cotas: &[CotaDaFace], camera: Camera, tela: Tela) -> Vec<C
             } else {
                 (0.0, 0.0)
             };
-            let geometria = ct::geometria_da_cota(a, b, normal);
+            let geometria = ct::geometria_da_cota_na_parede(a, b, normal);
             if cabe(a, b) {
                 saida[i] = Some(CotaNaVista {
                     indice: i,
@@ -641,8 +641,8 @@ pub fn desenho_da_face(projeto: &Projeto, face: &Face) -> DesenhoDaFace {
     }
     svg.push_str("</svg>\n");
     let svg = svg
-        .replace("#00ffff", "#0e7490")
-        .replace("#0000ff", "#15434d");
+        .replace("#00ffff", "#10292e")
+        .replace("#0000ff", "#10292e");
     DesenhoDaFace {
         url: crate::planta::url_do_svg(&svg),
         x: -m,
@@ -1602,6 +1602,7 @@ mod testes {
                 fase: Fase::Existente,
                 distancia: 1000.0,
                 altura: None,
+                cano: Vec::new(),
             }],
             ..face_com(4000.0, 2700.0, vec![])
         };
@@ -2012,6 +2013,9 @@ mod testes {
                     lado_referencia,
                 },
                 altura: Some(1100.0),
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,

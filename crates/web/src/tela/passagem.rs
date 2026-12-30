@@ -196,7 +196,7 @@ fn cena_da_face(
     .flatten()
 }
 
-fn agora() -> f64 {
+pub(super) fn agora() -> f64 {
     web_sys::window()
         .and_then(|janela| janela.performance())
         .map_or(0.0, |relogio| relogio.now())

@@ -432,6 +432,9 @@ fn r4_ponto_da_parede_ligada_fica_no_mesmo_lugar_quando_o_inicio_anda() {
                 lado_referencia: true,
             },
             altura: Some(300.0),
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -735,6 +738,9 @@ fn r7_trocar_lado_de_referencia_mantem_parede_tomada_e_porta_no_lugar() {
                 lado_referencia: true,
             },
             altura: Some(300.0),
+            cano: Vec::new(),
+            potencia_w: None,
+            comandos: Vec::new(),
             circuito: None,
             observacao: String::new(),
             fase: Fase::Existente,
@@ -1030,6 +1036,9 @@ fn r7_porta_de_giro_nas_seis_trocas_de_lado_fica_no_lugar() {
                     lado_referencia: true,
                 },
                 altura: Some(300.0),
+                cano: Vec::new(),
+                potencia_w: None,
+                comandos: Vec::new(),
                 circuito: None,
                 observacao: String::new(),
                 fase: Fase::Existente,
@@ -1631,7 +1640,7 @@ fn r10_mover_parede_avisa_que_comodos_e_moveis_nao_acompanham() {
     assert!(
         ultimas(&s)
             .iter()
-            .any(|l| l.contains("cômodos e móveis não acompanham")),
+            .any(|l| l.contains("cômodos não acompanham")),
         "{:?}",
         ultimas(&s)
     );

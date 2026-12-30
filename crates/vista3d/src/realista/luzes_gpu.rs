@@ -295,8 +295,12 @@ impl RecursosLuzes {
                 },
             );
         }
-        for i in agrupamentos.len().min(GRADES_MAXIMAS)..GRADES_MAXIMAS {
-            self.grades[i] = None;
+        for grade in self
+            .grades
+            .iter_mut()
+            .skip(agrupamentos.len().min(GRADES_MAXIMAS))
+        {
+            *grade = None;
         }
         // Sombras dos spots.
         if sombras.is_empty() {

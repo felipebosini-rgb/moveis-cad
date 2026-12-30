@@ -1,8 +1,8 @@
-//! A folha do croqui (T1, PR 5a): o `<svg>` em tela cheia, a planta do nível, a tinta da caneta e a barra
-//! (nível, desfazer, refazer, ajustar, "Desenhar com o dedo", espessura, salvar). Os eventos do navegador
-//! viram `Acao`s da máquina de `crate::croqui_tela`; o que a folha faz com cada ação (converter a tinta,
-//! criar as paredes com `editar`, mexer na câmera) fica aqui. A regra do que vira parede está em
-//! `croqui::criar`, e a da entrada em `croqui_tela::Entrada`.
+//! A folha do croqui (T1, PR 5a): o `<svg>` em tela cheia, a planta do nível e a tinta da caneta. A barra
+//! (nível, desfazer, refazer, ajustar, "Desenhar com o dedo", espessura, salvar) mora em `barra.rs`.
+//! Os eventos do navegador viram `Acao`s da máquina de `crate::croqui_tela`; o que a folha faz com cada
+//! ação (converter a tinta, criar as paredes com `editar`, mexer na câmera) fica aqui. A regra do que vira
+//! parede está em `croqui::criar`, e a da entrada em `croqui_tela::Entrada`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -13,7 +13,6 @@ use croqui::itens::{Item, ModeloDeAbertura};
 use croqui::medidas::{Alvo, Cota, Previa, Situacao, Trava};
 use js_sys::{Array, Function, Reflect};
 use leptos::prelude::*;
-use leptos::reactive::owner::LocalStorage;
 use modelo::{Abertura, Fase, Id, LadoPorta, Nivel, Parede, PontoPlanta, Projeto};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -21,10 +20,11 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, GestoDesfazivel, TracoDoGesto};
-use super::painel::{Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, painel_view};
+use super::barra;
+use super::celular;
+use super::painel::{Acao as AcaoDoPainel, Painel, Quando, painel_view};
 use crate::croqui_tela::{
-    self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, OpcaoDeNivel, Quadro,
-    Tela, Tipo,
+    self as ct, Acao, Camera, CampoDeValor, CotaDaTela, Entrada, Ferramenta, Quadro, Tela, Tipo,
 };
 use crate::gesto::Ponto;
 
@@ -98,6 +98,20 @@ struct Trabalho {
     /// Quando a próxima medida abriu sozinha (ms, `js_sys::Date::now`), ou `None` se a pessoa a abriu. Um "Aplicar"
     /// logo depois não vale (ver `ct::aplicar_cedo_demais`).
     aberta_sozinha: Rc<Cell<Option<f64>>>,
+}
+
+/// A medida digitada no painel (um campo mexido) segura o Salvar, o Desfazer e o Refazer do celular (ver
+/// `cabecalho.rs`): o sinal segue o painel e só grava quando muda. Ao sair da folha, zera (o painel some com ela).
+fn medida_digitada_no_sinal(s: abas::CroquiSinais, painel: RwSignal<Option<Painel>>) {
+    Effect::new(move |_| {
+        let digitado = painel.with(|p| p.as_ref().is_some_and(Painel::tem_digitado));
+        if s.medida_digitada.get_untracked() != digitado {
+            s.medida_digitada.set(digitado);
+        }
+    });
+    on_cleanup(move || {
+        let _ = s.medida_digitada.try_set(false);
+    });
 }
 
 /// A tela do croqui da aba `id`.
@@ -245,6 +259,8 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
         });
     });
 
+    medida_digitada_no_sinal(s, painel);
+
     // O destaque das medidas corrigidas só vale na revisão em que a correção saiu. Outra revisão (desfazer,
     // recuperação, outra janela) o limpa.
     Effect::new(move |_| {
@@ -260,7 +276,9 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             let aberto = t.painel.with_untracked(|p| match p {
                 Some(Painel::Medida { pergunta, .. }) => pergunta.is_none(),
                 Some(Painel::Abertura { .. }) => true,
-                Some(Painel::Apagar { .. } | Painel::Parede { .. } | Painel::Ajuda) => true,
+                Some(
+                    Painel::Apagar { .. } | Painel::Parede { .. } | Painel::Ajuda | Painel::Mais,
+                ) => true,
                 _ => false,
             });
             if !aberto {
@@ -284,7 +302,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
             // A ajuda só responde a Esc (que a fecha): Enter e os dígitos são de um painel com campo.
             let ajuda = t
                 .painel
-                .with_untracked(|p| matches!(p, Some(Painel::Ajuda)));
+                .with_untracked(|p| matches!(p, Some(Painel::Ajuda | Painel::Mais)));
             if ajuda && !matches!(acao, ct::AcaoDoTeclado::Cancelar) {
                 return;
             }
@@ -406,90 +424,19 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
 
     // A faixa fica dentro da caixa da folha (posição absoluta): mostrar um aviso não empurra a folha. Só a
     // falha tem "×", e só esse botão recebe toque.
-    let t_salvar_id = id;
-
     view! {
         <section class="croqui-secao">
-            <div class="croqui-barra">
-                {move || {
-                    let _ = rev.get();
-                    let atual = s.nivel.get();
-                    let opcoes = abas::ler(ctx, id, |p, _| ct::opcoes_de_nivel(p)).unwrap_or_default();
-                    (opcoes.len() > 1).then(|| seletor_de_nivel(ctx, id, s, tela, opcoes, atual, painel, provisorio))
-                }}
-                {barra_de_ferramentas(
-                    ferramenta,
-                    Rc::new(move |f: Ferramenta| {
-                        painel.set(None);
-                        ferramenta.set(f);
-                    }),
-                )}
-                {botao_desfazer(
-                    ctx,
-                    id,
-                    rev,
-                    Signal::derive(|| false),
-                    StoredValue::new_local(Rc::new(move || abas::desfazer(ctx, id))),
-                )}
-                {botao_refazer(ctx, id, rev)}
-                <button
-                    class="botao secundario"
-                    on:click=move |_| ajustar(ctx, id, s, tela.get_untracked(), provisorio)
-                >
-                    "Ajustar"
-                </button>
-                <button
-                    class="botao secundario"
-                    aria-pressed=move || if s.dedo.get() { "true" } else { "false" }
-                    aria-label="Desenhar com o dedo"
-                    title="Desenhar com o dedo"
-                    on:click=move |_| {
-                        s.dedo.update(|ligado| *ligado = !*ligado);
-                        s.dedo_manual.set(true);
-                    }
-                >
-                    "Dedo"
-                </button>
-                {move || {
-                    let quando = quando.get_value();
-                    let rotulo = ct::rotulo_da_parede_nova(s.espessura.get(), s.altura.get());
-                    let aberto = painel.with(|p| matches!(p, Some(Painel::NovaParede)));
-                    view! {
-                        <button
-                            type="button"
-                            class="botao secundario"
-                            aria-pressed=if aberto { "true" } else { "false" }
-                            on:click=move |_| quando(AcaoDoPainel::AbrirNovaParede)
-                        >
-                            {rotulo}
-                        </button>
-                    }
-                }}
-                {move || {
-                    let quando = quando.get_value();
-                    let aberto = painel.with(|p| matches!(p, Some(Painel::Ajuda)));
-                    view! {
-                        <button
-                            type="button"
-                            class="botao secundario ajuda-botao"
-                            aria-pressed=if aberto { "true" } else { "false" }
-                            aria-label="Como desenhar"
-                            title="Como desenhar"
-                            on:click=move |_| quando(AcaoDoPainel::AbrirAjuda)
-                        >
-                            "?"
-                        </button>
-                    }
-                }}
-                {botao_salvar(
-                    ctx,
-                    t_salvar_id,
-                    rev,
-                    StoredValue::new_local(Rc::new(move || {
-                        let _ = abas::salvar_id(ctx, t_salvar_id);
-                    }) as Rc<dyn Fn()>),
-                )}
-            </div>
+            {barra::barra_do_croqui(barra::PecasDaBarra {
+                ctx,
+                id,
+                s,
+                rev,
+                tela,
+                ferramenta,
+                painel,
+                provisorio,
+                quando,
+            })}
             <div class="folha-caixa">
                 <div class="faixas-folha">
                     {faixa_da_falha(ctx, id, s)}
@@ -647,13 +594,36 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            Some(view! { <polygon class="item-selecionado" points=pontos /> })
+                            // A parede escolhida leva uma marca de 12 px em cada ponta (os lados curtos do contorno).
+                            let pontas: Vec<(f64, f64)> = match item {
+                                Some(Item::Parede(_)) => ct::pontas_da_parede(&contorno)
+                                    .map(|(a, b)| vec![a, b])
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|q| {
+                                        let t = camera.para_tela(q, tela);
+                                        (t.x - 6.0, t.y - 6.0)
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            Some(view! {
+                                <polygon class="item-selecionado" points=pontos />
+                                {pontas
+                                    .into_iter()
+                                    .map(|(x, y)| view! { <rect class="marca-da-ponta" x=x y=y width="12" height="12" /> })
+                                    .collect_view()}
+                            })
                         }}
                     </g>
                 </svg>
                 {move || {
                     let quando = quando.get_value();
                     painel.get().map(|aberto| {
+                        // O "Mais" precisa de `ctx` e do id: a folha o desenha aqui, não a `painel_view`.
+                        if matches!(aberto, Painel::Mais) {
+                            return celular::painel_mais(ctx, id, s, &quando, posicao.get(), rolagem_do_painel.get_value(), false);
+                        }
                         painel_view(
                             aberto,
                             Rc::clone(&quando),
@@ -698,86 +668,6 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     .into_any()
 }
 
-/// O botão "Desfazer" da barra. `ao_clicar` é o que o clique faz: a folha desfaz; a vista da parede desfaz até o
-/// topo que ela guardou (ver `VistaDaParede`). O botão fica habilitado sempre que o projeto tem o que desfazer.
-/// Com `previa` (o "Móvel novo" da vista está aberto), ele fica habilitado mesmo sem passo, com o nome "Desfazer móvel
-/// novo": o clique só tira a prévia (quem o faz é `ao_clicar`).
-pub(super) fn botao_desfazer(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    previa: Signal<bool>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let com_previa = previa.get();
-        let desfazer = abas::nome_do_desfazer(ctx, id);
-        let rotulo = if com_previa {
-            "Desfazer móvel novo".to_owned()
-        } else {
-            desfazer
-                .as_ref()
-                .map(|nome| format!("Desfazer {nome}"))
-                .unwrap_or_else(|| "Desfazer".to_owned())
-        };
-        view! {
-            <button
-                class="botao secundario"
-                disabled=desfazer.is_none() && !com_previa
-                aria-label=rotulo
-                on:click=move |_| ao_clicar.with_value(|acao| acao())
-            >
-                "Desfazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Refazer" da barra (o mesmo na folha e na vista da parede).
-pub(super) fn botao_refazer(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let refazer = abas::nome_do_refazer(ctx, id);
-        let rotulo = refazer
-            .as_ref()
-            .map(|nome| format!("Refazer {nome}"))
-            .unwrap_or_else(|| "Refazer".to_owned());
-        view! {
-            <button
-                class="botao secundario"
-                disabled=refazer.is_none()
-                aria-label=rotulo
-                on:click=move |_| abas::refazer(ctx, id)
-            >
-                "Refazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Salvar" (ou "Salvar alterações", com alteração pendente). Some em só leitura.
-/// `ao_clicar` é o que ele faz: a folha da planta passa `abas::salvar_id`; a vista passa a regra
-/// dela (com medida digitada, não salva).
-pub(super) fn botao_salvar(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let pendentes = abas::alteracoes_pendentes(ctx, id);
-        (!abas::somente_leitura(ctx, id)).then(|| {
-            view! {
-                <button class="botao" on:click=move |_| ao_clicar.with_value(|acao| acao())>
-                    {if pendentes { "Salvar alterações" } else { "Salvar" }}
-                </button>
-            }
-        })
-    }
-}
-
 /// A falha da faixa, com o "×" (fica até o "×" ou até um salvar que dê certo). Igual na folha e na vista.
 pub(super) fn faixa_da_falha(ctx: Ctx, id: u64, s: CroquiSinais) -> impl IntoView {
     move || {
@@ -799,56 +689,8 @@ pub(super) fn faixa_da_falha(ctx: Ctx, id: u64, s: CroquiSinais) -> impl IntoVie
     }
 }
 
-/// O seletor de nível (só com mais de um nível ou com "Sem nível").
-#[allow(clippy::too_many_arguments)]
-fn seletor_de_nivel(
-    ctx: Ctx,
-    id: u64,
-    s: CroquiSinais,
-    tela: RwSignal<Tela>,
-    opcoes: Vec<OpcaoDeNivel>,
-    atual: Option<modelo::Id<modelo::Nivel>>,
-    painel: RwSignal<Option<Painel>>,
-    provisorio: Id<Nivel>,
-) -> AnyView {
-    let posicoes: Vec<Option<modelo::Id<modelo::Nivel>>> = opcoes.iter().map(|o| o.nivel).collect();
-    view! {
-        <label class="rotulo-campo rotulo-curto">
-            "Nível"
-            <select
-                class="campo"
-                on:change=move |ev| {
-                    let Ok(indice) = event_target_value(&ev).parse::<usize>() else {
-                        return;
-                    };
-                    let Some(nivel) = posicoes.get(indice).copied() else {
-                        return;
-                    };
-                    // Trocar de nível fecha o painel: ele mostrava o nível de antes.
-                    painel.set(None);
-                    s.nivel.set(nivel);
-                    ajustar(ctx, id, s, tela.get_untracked(), provisorio);
-                }
-            >
-                {opcoes
-                    .iter()
-                    .enumerate()
-                    .map(|(indice, opcao)| {
-                        view! {
-                            <option value=indice.to_string() selected=opcao.nivel == atual>
-                                {opcao.nome.clone()}
-                            </option>
-                        }
-                    })
-                    .collect_view()}
-            </select>
-        </label>
-    }
-    .into_any()
-}
-
 /// "Ajustar": a câmera enquadra as paredes do nível, os arcos das portas e as cotas (ou 8 x 6 m, sem paredes).
-fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>) {
+pub(super) fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>) {
     let nivel = s.nivel.get_untracked();
     let efetivo = abas::ler(ctx, id, |p, _| {
         nivel.or_else(|| p.vista().nivel_mais_baixo())
@@ -856,7 +698,8 @@ fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio: Id<Nivel>
     .flatten()
     .unwrap_or(provisorio);
     let caixa = caixa_da_folha(ctx, id, nivel, efetivo);
-    s.camera.set(Camera::enquadrar(caixa, tela));
+    let alto = ct::alto_do_contador(ctx.celular.get_untracked(), tela);
+    s.camera.set(Camera::enquadrar_abaixo(caixa, tela, alto));
 }
 
 /// O enquadramento do nível da folha: paredes, arcos e cotas (`efetivo` é o nível que as cotas leem).
@@ -895,7 +738,9 @@ fn reenquadrar_se_saiu(t: &Trabalho, cabia_antes: bool) {
     };
     let cabe_agora = ct::caixa_cabe_na_tela(de, ate, camera, tela);
     if ct::deve_reenquadrar(cabia_antes, cabe_agora) {
-        t.s.camera.set(Camera::enquadrar(Some((de, ate)), tela));
+        let alto = ct::alto_do_contador(t.ctx.celular.get_untracked(), tela);
+        t.s.camera
+            .set(Camera::enquadrar_abaixo(Some((de, ate)), tela, alto));
     }
 }
 
@@ -967,19 +812,27 @@ fn agendar_tinta(t: &Trabalho) {
 }
 
 /// O traço da ferramenta Parede vira o que `croqui::gestos::reconhecer` diz: parede, porta, janela ou apagar.
-/// Com outra ferramenta, o traço não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
+/// Com Porta, Janela ou Vão ligada, o traço é a abertura pelo arraste (`arrastar_abertura`). Com Apagar, o traço
+/// não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
 fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
-    let ferramenta = t.ferramenta.get_untracked();
-    if ferramenta != Ferramenta::Parede {
-        let aviso = ferramenta
-            .aviso_fora_da_parede()
-            .unwrap_or("Toque na parede ou na abertura que quer apagar.");
-        abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
-        return;
-    }
     if abas::somente_leitura(t.ctx, t.id) {
         abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
         return;
+    }
+    let ferramenta = t.ferramenta.get_untracked();
+    match ferramenta {
+        Ferramenta::Parede => {}
+        Ferramenta::Porta | Ferramenta::Janela | Ferramenta::Vao => {
+            arrastar_abertura(t, ferramenta, mundo);
+            return;
+        }
+        Ferramenta::Apagar => {
+            let aviso = ferramenta
+                .aviso_fora_da_parede()
+                .unwrap_or(barra::FRASE_DO_APAGAR);
+            abas::avisar_folha(t.ctx, t.id, aviso.to_owned());
+            return;
+        }
     }
     let camera = t.s.camera.get_untracked();
     let tolerancia = ct::tolerancia_mm(camera.px_por_mm);
@@ -1003,7 +856,10 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
                     abas::avisar_folha(t.ctx, t.id, avisos.join(" "));
                 }
             }
-            Err(motivo) => abas::avisar_folha(t.ctx, t.id, motivo),
+            Err(motivo) => {
+                let frase = ct::frase_do_traco_recusado(motivo, &traco.pontos, camera.px_por_mm);
+                abas::avisar_folha(t.ctx, t.id, frase);
+            }
         },
         croqui::gestos::Gesto::Porta { .. } | croqui::gestos::Gesto::Janela { .. } => {
             abrir_gesto(t, nivel, &gesto, traco)
@@ -1031,6 +887,54 @@ fn centro_do_traco_na_tela(t: &Trabalho, pontos: &[PontoPlanta]) -> Ponto {
     t.s.camera
         .get_untracked()
         .para_tela(centro, t.tela.get_untracked())
+}
+
+/// Porta, janela ou vão pelo arraste do dedo ou da caneta (`croqui::gestos::inserir_pelo_arraste`), numa edição
+/// só, com a largura que o traço cobre na parede. O painel abre no centro do traço, como o toque faz no seu ponto.
+fn arrastar_abertura(t: &Trabalho, ferramenta: Ferramenta, mundo: Vec<PontoPlanta>) {
+    let Some(modelo) = ferramenta.modelo_de_abertura() else {
+        return;
+    };
+    if mundo.is_empty() {
+        return;
+    }
+    let px_por_mm = t.s.camera.get_untracked().px_por_mm;
+    // Segurar o dedo parado (um traço de menos de 8 px na tela) é toque: o toque da ferramenta, no centro do traço.
+    if ct::traco_e_toque(&mundo, px_por_mm) {
+        tocar(t, centro_do_traco_na_tela(t, &mundo));
+        return;
+    }
+    let nivel = nivel_da_folha(t);
+    let raio = ct::raio_do_toque_mm(px_por_mm);
+    let feito = abas::editar(t.ctx, t.id, |p, _| {
+        croqui::gestos::inserir_pelo_arraste(p, nivel, &mundo, raio, &modelo, Fase::Existente)
+    });
+    let ponto = centro_do_traco_na_tela(t, &mundo);
+    fim_da_abertura_nova(t, ferramenta, feito, ponto);
+}
+
+/// O fim de porta, janela ou vão criado pelo toque ou pelo arraste. `Ok`: a ferramenta volta a Parede, e o painel
+/// da abertura abre no `ponto` da tela. `Err`: o motivo na faixa; se é o de fora da parede, a frase da ferramenta.
+fn fim_da_abertura_nova(
+    t: &Trabalho,
+    ferramenta: Ferramenta,
+    feito: Result<Id<Abertura>, String>,
+    ponto: Ponto,
+) {
+    match feito {
+        Ok(id) => {
+            t.ferramenta.set(Ferramenta::Parede);
+            posicionar(t, ponto);
+            abrir_abertura(t, id);
+        }
+        Err(motivo) => {
+            let aviso = match ferramenta.aviso_fora_da_parede() {
+                Some(frase) if motivo == MSG_FORA_DA_PAREDE => frase.to_owned(),
+                _ => motivo,
+            };
+            abas::avisar_folha(t.ctx, t.id, aviso);
+        }
+    }
 }
 
 /// O traço vira paredes (`editar` com `criar_paredes`), com o nível, a tolerância e o encaixe do próprio traço.
@@ -1400,11 +1304,13 @@ fn rotulo_na_folha(
         return None;
     }
     let nome = r.nome.clone();
+    let y_do_nome = centro.y + ct::DESLOCAMENTO_DO_NOME_PX;
+    let y_da_area = centro.y + ct::DESLOCAMENTO_DA_AREA_PX;
     Some(match tipo {
         ct::RotuloDoComodo::NomeEArea => view! {
             <g class="rotulo-comodo-item">
-                <text class="rotulo-nome" x=centro.x y=centro.y - 8.0 text-anchor="middle" dominant-baseline="central">{nome}</text>
-                <text class="rotulo-area" x=centro.x y=centro.y + 8.0 text-anchor="middle" dominant-baseline="central">{area}</text>
+                <text class="rotulo-nome" x=centro.x y=y_do_nome text-anchor="middle" dominant-baseline="central">{nome}</text>
+                <text class="rotulo-area" x=centro.x y=y_da_area text-anchor="middle" dominant-baseline="central">{area}</text>
             </g>
         }
         .into_any(),
@@ -1883,7 +1789,8 @@ fn limpar_erro(painel: &mut Option<Painel>) {
 /// Aplica a ação de um painel.
 fn executar(t: &Trabalho, acao: AcaoDoPainel) {
     match acao {
-        AcaoDoPainel::Tecla(tecla) => t.painel.update(|p| {
+        // O teclado físico (`TeclaFisica`) nasce em qualquer painel da vista da parede; aqui age como `Tecla`.
+        AcaoDoPainel::Tecla(tecla) | AcaoDoPainel::TeclaFisica(tecla) => t.painel.update(|p| {
             limpar_erro(p);
             if let Some(campo) = p.as_mut().and_then(Painel::campo_ativo_mut) {
                 campo.tecla(tecla);
@@ -1964,6 +1871,38 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }
         // As ações do painel da peça e do móvel (M3b-2) não fazem nada na folha.
         AcaoDoPainel::VerMovel | AcaoDoPainel::VerPeca(_) => {}
+        AcaoDoPainel::AbrirMais => {
+            // Com medida digitada, abrir o "Mais" perderia o número: a saída recusa (ver `abas::segura_a_saida`).
+            if !t.painel.with_untracked(|p| matches!(p, Some(Painel::Mais)))
+                && abas::segura_a_saida(t.ctx)
+            {
+                return;
+            }
+            zerar_rolagem(t);
+            t.posicao.set(ct::PosicaoDoPainel {
+                esquerda: false,
+                em_cima: false,
+            });
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::Mais)) {
+                    None
+                } else {
+                    Some(Painel::Mais)
+                };
+            });
+        }
+        AcaoDoPainel::Ajustar => {
+            ajustar(t.ctx, t.id, t.s, t.tela.get_untracked(), t.provisorio);
+            t.painel.set(None);
+        }
+        AcaoDoPainel::AlternarDedo => {
+            t.s.dedo.update(|ligado| *ligado = !*ligado);
+            t.s.dedo_manual.set(true);
+        }
+        AcaoDoPainel::Exportar => {
+            abas::exportar_id(t.ctx, t.id);
+            t.painel.set(None);
+        }
         AcaoDoPainel::AbrirAjuda => {
             zerar_rolagem(t);
             t.posicao.set(ct::PosicaoDoPainel {
@@ -2007,13 +1946,24 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         }
         AcaoDoPainel::Espessura(espessura) => t.s.espessura.set(espessura),
         AcaoDoPainel::Altura(altura) => t.s.altura.set(altura),
-        AcaoDoPainel::AbrirNovaParede => {
+        // Cada botão abre o seu painel, ou o fecha se já está aberto; com o outro aberto, troca por ele.
+        AcaoDoPainel::AbrirEspessuraNova => {
             zerar_rolagem(t);
             t.painel.update(|p| {
-                *p = if matches!(p, Some(Painel::NovaParede)) {
+                *p = if matches!(p, Some(Painel::EspessuraNova)) {
                     None
                 } else {
-                    Some(Painel::NovaParede)
+                    Some(Painel::EspessuraNova)
+                };
+            });
+        }
+        AcaoDoPainel::AbrirAlturaNova => {
+            zerar_rolagem(t);
+            t.painel.update(|p| {
+                *p = if matches!(p, Some(Painel::AlturaNova)) {
+                    None
+                } else {
+                    Some(Painel::AlturaNova)
                 };
             });
         }
@@ -2022,6 +1972,12 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         // A grade do "Móvel novo" é da vista da parede (`parede`); a planta não a mostra.
         AcaoDoPainel::TipoDeMovel(_) => {}
         AcaoDoPainel::MenosModulos | AcaoDoPainel::MaisModulos | AcaoDoPainel::CriarModulos => {}
+        AcaoDoPainel::Lado(_) => {}
+        // As curvas do ponto ("Faz curva", "Tirar curva", "Vira para" e a medida do trecho) são da vista da parede.
+        AcaoDoPainel::FazCurva(_)
+        | AcaoDoPainel::TirarCurva(_)
+        | AcaoDoPainel::Vira(_)
+        | AcaoDoPainel::Trecho(..) => {}
     }
 }
 
@@ -2094,20 +2050,7 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
                     Fase::Existente,
                 )
             });
-            match feito {
-                Ok(id) => {
-                    t.ferramenta.set(Ferramenta::Parede);
-                    posicionar(t, ponto);
-                    abrir_abertura(t, id);
-                }
-                Err(motivo) => {
-                    let aviso = match ferramenta.aviso_fora_da_parede() {
-                        Some(frase) if motivo == MSG_FORA_DA_PAREDE => frase.to_owned(),
-                        _ => motivo,
-                    };
-                    abas::avisar_folha(t.ctx, t.id, aviso);
-                }
-            }
+            fim_da_abertura_nova(t, ferramenta, feito, ponto);
         }
         Ferramenta::Apagar => {
             if let Some(item) = item_sob(t, nivel, mundo, raio) {

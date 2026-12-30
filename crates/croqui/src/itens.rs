@@ -30,7 +30,7 @@ const MARGEM_MAXIMA_MM: f64 = 300.0;
 const EQUIVALENTE_MM: f64 = 0.5;
 
 /// Folga numérica, em mm, nas comparações de posição.
-const FOLGA_MM: f64 = 1e-9;
+pub(crate) const FOLGA_MM: f64 = 1e-9;
 
 /// Abaixo desta distância do eixo, o toque é "no eixo" (e a folha abre para o lado de referência).
 const NO_EIXO_MM: f64 = 1e-6;
@@ -354,7 +354,7 @@ pub(crate) fn sobrepoe(p: f64, largura: f64, ocupados: &[(f64, f64)]) -> bool {
 /// A posição (início, em mm do início da parede) da abertura no espaço, centrada em `centro` se
 /// couber. Se não couber ali, a posição livre mais perto do centro no mesmo espaço (varrendo as
 /// folgas entre as aberturas).
-fn posicao_no_espaco(
+pub(crate) fn posicao_no_espaco(
     espaco: &Espaco,
     tipo: TipoAbertura,
     largura: f64,

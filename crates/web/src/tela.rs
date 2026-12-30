@@ -11,6 +11,7 @@ mod abas;
 mod barra;
 mod barra_da_parede;
 mod cabecalho;
+mod caixa_dos_moveis;
 mod celular;
 mod faixa;
 mod folha;

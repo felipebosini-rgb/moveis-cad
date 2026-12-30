@@ -13,7 +13,7 @@ use super::seta_do_corte::{
     ArrastoDoCorte, comprimento_da_seta, distancia_ao_segmento, e_perspectiva,
 };
 use super::{Ferramenta, Sessao};
-use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
+use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte, normalizar_giro};
 
 /// Passo do giro (graus) com o arrasto normal: o giro encaixa em múltiplos de 15.
 const PASSO_DO_GIRO: f64 = 15.0;
@@ -87,12 +87,6 @@ pub(super) fn giro_do_arrasto(g0: f64, acumulado: f64, passo: f64) -> f64 {
         ((g0 + acumulado) / passo).round() * passo
     };
     normalizar_giro(bruto)
-}
-
-/// O giro em [0, 360): o negativo minúsculo que arredonda para 360 vira zero.
-fn normalizar_giro(g: f64) -> f64 {
-    let r = g.rem_euclid(360.0);
-    if r == 360.0 { 0.0 } else { r }
 }
 
 /// Se o ponto cai na tela (`0..largura`, `0..altura`).
@@ -222,6 +216,11 @@ impl Sessao {
     fn aplicar_giro(&mut self, centro: V3, giro: f64) -> bool {
         match self.corte.direcao() {
             DirecaoDoCorte::Inclinado => {
+                // O giro é em volta do `centro` que aparece. Se a âncora guardada é outra (fora da tela), ela sai: senão
+                // o plano giraria em volta de um ponto que a pessoa não vê.
+                if self.corte.ancora_do_giro() != Some(centro) {
+                    self.corte.soltar_ancora_do_giro();
+                }
                 let inclinacao = self.corte.inclinacao();
                 self.corte.definir_angulo(inclinacao, giro, Some(centro))
             }
@@ -342,5 +341,38 @@ mod testes {
             let a = angulo_do_ponto(p, c);
             assert!((diferenca_de_angulo(a, g)).abs() < 1e-9, "g {g}: {a}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ancora_do_arrasto {
+    use super::*;
+    use crate::exemplo::projeto_de_exemplo;
+
+    /// Com a âncora guardada longe da tela, o arrasto gira em volta do centro que aparece (o do arco), e esse centro
+    /// vira a âncora. A âncora guardada não pode prender o giro: o plano giraria em volta de um ponto que a pessoa não vê.
+    #[test]
+    fn aplicar_giro_usa_o_centro_do_arrasto_quando_a_ancora_guardada_esta_longe() {
+        let mut s = Sessao::com_projeto(projeto_de_exemplo());
+        s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+        s.alternar_corte_3d();
+        let longe = [1.0e4, 1.0e4, 0.0];
+        assert!(
+            s.corte.definir_angulo(45.0, 0.0, Some(longe)),
+            "a âncora longe fica guardada"
+        );
+        let e = s.corte.eixo();
+        let centro = [
+            e[0] * s.corte.cota(),
+            e[1] * s.corte.cota(),
+            e[2] * s.corte.cota(),
+        ];
+        assert!(s.aplicar_giro(centro, 30.0), "o giro aplica");
+        assert_eq!(
+            s.corte.ancora_do_giro(),
+            Some(centro),
+            "o centro do arrasto vira a âncora"
+        );
+        assert!((s.corte.giro() - 30.0).abs() < 1e-9, "giro 30");
     }
 }

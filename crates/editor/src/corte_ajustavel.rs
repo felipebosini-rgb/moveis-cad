@@ -90,13 +90,13 @@ fn eixo_da_direcao(direcao: DirecaoDoCorte, inclinacao: f64, giro: f64) -> V3 {
     }
 }
 
-/// Zera o ruído de ponto flutuante: componente com módulo menor que 1e-12 vira 0.
 /// O giro em [0, 360): o negativo minúsculo que arredonda para 360 vira zero.
-fn normalizar_giro(giro: f64) -> f64 {
+pub(crate) fn normalizar_giro(giro: f64) -> f64 {
     let r = giro.rem_euclid(360.0);
     if r == 360.0 { 0.0 } else { r }
 }
 
+/// Zera o ruído de ponto flutuante: componente com módulo menor que 1e-12 vira 0.
 fn sem_resto(valor: f64) -> f64 {
     if valor.abs() < 1e-12 { 0.0 } else { valor }
 }
@@ -266,13 +266,7 @@ impl CorteAjustavel {
             return false;
         }
         self.inclinacao = inclinacao.clamp(0.0, 90.0);
-        let giro_normalizado = giro.rem_euclid(360.0);
-        // Um negativo minúsculo arredonda para 360 em f64: nesse caso o giro é zero.
-        self.giro = if giro_normalizado == 360.0 {
-            0.0
-        } else {
-            giro_normalizado
-        };
+        self.giro = normalizar_giro(giro);
         let ancora = match (self.ancora_do_giro, ancora) {
             (Some(guardada), _) => Some(guardada),
             (None, Some(nova)) => {

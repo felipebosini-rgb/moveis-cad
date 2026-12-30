@@ -27,17 +27,20 @@ pub struct EstadoDoCorte3d {
     pub aberta: bool,
     faixa_congelada: Option<(f64, f64)>,
     geracao: i32,
+    #[cfg(debug_assertions)]
     pedido_de_teste: Option<PedidoDeTeste>,
 }
 
 /// O pedido de `AXIORDOS_TESTE_CORTE`. Espera o arquivo passado na linha de comando abrir (abrir o projeto cria outra
 /// sessão, e o corte ligado antes se perderia).
+#[cfg(debug_assertions)]
 struct PedidoDeTeste {
     gancho: Gancho,
     arquivo: Option<PathBuf>,
 }
 
 /// O que o gancho de captura pede: a direção (se disser), e se a aba deve ficar recolhida.
+#[cfg(debug_assertions)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gancho {
     pub direcao: Option<DirecaoDoCorte>,
@@ -105,19 +108,61 @@ pub fn valor_do_arrasto(
     }
 }
 
-/// A frase de ajuda da aba. O Realista não mostra o corte; com a edição de um móvel aberta, a posição conta só dele.
-pub fn ajuda(realista: bool, editando_movel: bool) -> &'static str {
+/// A ajuda de baixo da aba. No Realista fica vazia (o aviso vai para cima, em `aviso_do_realista`). Com a edição de
+/// um móvel aberta, a posição conta só dele; no Deitado, a altura conta do zero do projeto; nas outras, do começo
+/// do que está desenhado.
+pub fn ajuda(realista: bool, editando_movel: bool, deitado: bool) -> &'static str {
     if realista {
-        "O modo Realista não mostra o corte."
+        ""
     } else if editando_movel {
         "Com o móvel aberto para edição, a posição conta só dele."
+    } else if deitado {
+        "A altura conta a partir do zero do projeto."
     } else {
-        "Escolha a direção e a posição do corte."
+        "O 0 fica no começo do que está desenhado."
     }
 }
 
+/// O aviso do Realista, logo abaixo da chave "Ligado". Fora do Realista, vazio.
+pub fn aviso_do_realista(realista: bool) -> &'static str {
+    if realista {
+        "O modo Realista não mostra o corte."
+    } else {
+        ""
+    }
+}
+
+/// O que o botão "Corte" faz (item 3 da rodada 1): desligado, liga; ligado com a 3D fora da tela, mostra a 3D;
+/// ligado com a 3D na tela, abre ou recolhe a aba.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcaoDoBotao {
+    Ligar,
+    MostrarNa3d,
+    AbrirOuRecolher,
+}
+
+pub fn acao_do_botao(ligado: bool, vista_3d_na_tela: bool) -> AcaoDoBotao {
+    match (ligado, vista_3d_na_tela) {
+        (false, _) => AcaoDoBotao::Ligar,
+        (true, false) => AcaoDoBotao::MostrarNa3d,
+        (true, true) => AcaoDoBotao::AbrirOuRecolher,
+    }
+}
+
+/// A posição digitada (item 9): aceita o ponto de milhar ("1.500" = 1500 mm, "1.500,5" = 1500,5, "12.5" = 12,5).
+/// Módulo acima de 1.000.000 mm é recusado.
+pub fn posicao_do_texto(texto: &str) -> Option<f64> {
+    crate::eletro_ui::ler_mm(texto, "Posição")
+        .ok()
+        .filter(|mm| mm.abs() <= LIMITE_DA_POSICAO_MM)
+}
+
+/// O maior módulo de posição aceito digitado (mm).
+pub const LIMITE_DA_POSICAO_MM: f64 = 1_000_000.0;
+
 /// O texto do gancho de captura (`AXIORDOS_TESTE_CORTE`). `1` liga; as direções escolhem a direção; `recolhida` liga
 /// com a aba recolhida. Qualquer outro texto não nulo liga, como antes.
+#[cfg(debug_assertions)]
 pub fn gancho_do_texto(texto: &str) -> Gancho {
     let (direcao, recolhida) = match texto.trim() {
         "deitado" => (Some(DirecaoDoCorte::Deitado), false),
@@ -160,7 +205,9 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_geracao(e.corte_3d.geracao);
     let realista = crate::indice_do_modo(e.projeto.sessao.modo_vista()) == 7;
     let editando = e.projeto.sessao.edicao_do_movel().is_some();
-    ui.set_ajuda(ajuda(realista, editando).into());
+    let deitado = e.projeto.sessao.corte_ajustavel().direcao() == DirecaoDoCorte::Deitado;
+    ui.set_aviso_realista(aviso_do_realista(realista).into());
+    ui.set_ajuda(ajuda(realista, editando, deitado).into());
     if !ligado {
         ui.set_barra_visivel(false);
         return;
@@ -190,13 +237,14 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
 
 /// Espelha e redesenha: a aba muda de tamanho e a vista 3D acompanha.
 fn atualizar(app: &Janela, e: &mut Estado) {
-    espelhar(app, e);
+    // O redesenhar passa pela sincronização, que já espelha a aba.
     crate::redesenhar(app, e);
 }
 
 /// Depois de cada campo, botão ou comando: o campo volta ao valor do plano (inclusive quando o texto digitado era
 /// inválido ou igual ao anterior).
 fn depois_de_mudar(app: &Janela, e: &mut Estado) {
+    e.corte_3d.faixa_congelada = None;
     e.corte_3d.geracao = e.corte_3d.geracao.wrapping_add(1);
     atualizar(app, e);
 }
@@ -212,13 +260,27 @@ pub fn alternar_ligado(app: &Janela, e: &mut Estado) {
     }
 }
 
-/// O botão "Corte": desligado, liga e abre a aba; ligado, abre ou recolhe a aba.
+/// A 3D está na tela: há edição de móvel (a área fica dividida), a área está dividida, ou a aba ativa é a 3D.
+fn vista_3d_na_tela(e: &Estado) -> bool {
+    let abas = e.projeto.sessao.abas();
+    e.projeto.sessao.edicao_do_movel().is_some() || abas.dividida() || abas.ativa() == Aba::Vista3d
+}
+
+/// O botão "Corte" (`acao_do_botao`): desligado, liga e abre a aba; ligado com a 3D fora da tela, abre a aba e leva
+/// para a 3D; ligado com a 3D na tela, abre ou recolhe a aba.
 pub fn botao(app: &Janela, e: &mut Estado) {
-    if e.projeto.sessao.corte_ajustavel().ligado() {
-        e.corte_3d.aberta = !e.corte_3d.aberta;
-        atualizar(app, e);
-    } else {
-        ligar_corte(app, e);
+    let ligado = e.projeto.sessao.corte_ajustavel().ligado();
+    match acao_do_botao(ligado, vista_3d_na_tela(e)) {
+        AcaoDoBotao::Ligar => ligar_corte(app, e),
+        AcaoDoBotao::MostrarNa3d => {
+            e.corte_3d.aberta = true;
+            // A troca de aba espelha e redesenha sozinha.
+            crate::trocar_de_aba(app, e, Aba::Vista3d);
+        }
+        AcaoDoBotao::AbrirOuRecolher => {
+            e.corte_3d.aberta = !e.corte_3d.aberta;
+            atualizar(app, e);
+        }
     }
 }
 
@@ -231,7 +293,9 @@ fn ligar_corte(app: &Janela, e: &mut Estado) {
     e.corte_3d.faixa_congelada = None;
     e.projeto.sessao.alternar_corte_3d();
     let abas = e.projeto.sessao.abas();
-    let vai_para_3d = !abas.dividida() && matches!(abas.ativa(), Aba::Planta | Aba::Prancha);
+    let vai_para_3d = !abas.dividida()
+        && matches!(abas.ativa(), Aba::Planta | Aba::Prancha)
+        && e.projeto.sessao.edicao_do_movel().is_none();
     if vai_para_3d {
         // Trocar de aba espelha e redesenha sozinha.
         crate::trocar_de_aba(app, e, Aba::Vista3d);
@@ -241,7 +305,7 @@ fn ligar_corte(app: &Janela, e: &mut Estado) {
 }
 
 fn digitar_posicao(app: &Janela, e: &mut Estado, texto: &str) {
-    if let Some(mm) = numero_do_texto(texto) {
+    if let Some(mm) = posicao_do_texto(texto) {
         e.projeto.sessao.definir_posicao_do_corte(mm);
     }
     depois_de_mudar(app, e);
@@ -304,6 +368,7 @@ fn inverter(app: &Janela, e: &mut Estado) {
 
 /// Guarda o pedido do gancho de captura (`AXIORDOS_TESTE_CORTE`). `arquivo` é o da linha de comando, que precisa
 /// abrir antes; `tique_do_gancho` roda o pedido depois.
+#[cfg(debug_assertions)]
 pub fn pedir_gancho(e: &mut Estado, texto: &str, arquivo: Option<PathBuf>) {
     e.corte_3d.pedido_de_teste = Some(PedidoDeTeste {
         gancho: gancho_do_texto(texto),
@@ -313,6 +378,7 @@ pub fn pedir_gancho(e: &mut Estado, texto: &str, arquivo: Option<PathBuf>) {
 
 /// Roda o pedido de teste uma vez: quando o arquivo da linha de comando já abriu (ou não há arquivo) e nenhuma
 /// abertura está em curso.
+#[cfg(debug_assertions)]
 pub fn tique_do_gancho(app: &Janela, e: &mut Estado) {
     let Some(pedido) = e.corte_3d.pedido_de_teste.as_ref() else {
         return;
@@ -494,17 +560,46 @@ mod testes {
     }
 
     #[test]
-    fn ajuda_tem_os_tres_casos() {
-        assert_eq!(ajuda(true, false), "O modo Realista não mostra o corte.");
+    fn ajuda_de_baixo_muda_por_direcao_e_some_no_realista() {
+        assert_eq!(ajuda(true, false, true), "");
         assert_eq!(
-            ajuda(false, true),
+            ajuda(false, true, false),
             "Com o móvel aberto para edição, a posição conta só dele."
         );
         assert_eq!(
-            ajuda(false, false),
-            "Escolha a direção e a posição do corte."
+            ajuda(false, false, true),
+            "A altura conta a partir do zero do projeto."
         );
-        assert_eq!(ajuda(true, true), "O modo Realista não mostra o corte.");
+        assert_eq!(
+            ajuda(false, false, false),
+            "O 0 fica no começo do que está desenhado."
+        );
+        assert_eq!(
+            aviso_do_realista(true),
+            "O modo Realista não mostra o corte."
+        );
+        assert_eq!(aviso_do_realista(false), "");
+    }
+
+    #[test]
+    fn botao_corte_tem_as_quatro_combinacoes() {
+        assert_eq!(acao_do_botao(false, false), AcaoDoBotao::Ligar);
+        assert_eq!(acao_do_botao(false, true), AcaoDoBotao::Ligar);
+        assert_eq!(acao_do_botao(true, false), AcaoDoBotao::MostrarNa3d);
+        assert_eq!(acao_do_botao(true, true), AcaoDoBotao::AbrirOuRecolher);
+    }
+
+    #[test]
+    fn posicao_digitada_aceita_ponto_de_milhar_e_recusa_o_que_passa_do_limite() {
+        assert_eq!(posicao_do_texto("1500"), Some(1500.0));
+        assert_eq!(posicao_do_texto("1.500"), Some(1500.0));
+        assert_eq!(posicao_do_texto("1.500,5"), Some(1500.5));
+        assert_eq!(posicao_do_texto("12.5"), Some(12.5));
+        assert_eq!(posicao_do_texto("1000000"), Some(1_000_000.0));
+        assert_eq!(posicao_do_texto("1000001"), None);
+        assert_eq!(posicao_do_texto("-1000001"), None);
+        assert_eq!(posicao_do_texto("abc"), None);
+        assert_eq!(posicao_do_texto(""), None);
     }
 
     #[test]

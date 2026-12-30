@@ -60,6 +60,8 @@ mod configuracao_disco;
 mod correr_ui;
 mod corte_3d;
 #[cfg(test)]
+mod corte_3d_teste;
+#[cfg(test)]
 mod dados_escritorio_teste;
 mod dados_escritorio_ui;
 mod dados_projeto_ui;
@@ -2702,8 +2704,11 @@ fn main() {
             },
         );
     }
-    // O gancho de captura do corte 3D (`AXIORDOS_TESTE_CORTE`) roda uma vez, depois de o arquivo da linha de comando abrir.
+    // O gancho de captura do corte 3D (`AXIORDOS_TESTE_CORTE`) roda uma vez, depois de o arquivo da linha de comando
+    // abrir. Só existe em compilações de depuração.
+    #[cfg(debug_assertions)]
     let tique_do_gancho_do_corte = slint::Timer::default();
+    #[cfg(debug_assertions)]
     {
         let ctx = ctx.clone();
         tique_do_gancho_do_corte.start(
@@ -3031,6 +3036,7 @@ fn main() {
         // `AXIORDOS_TESTE_CORTE=1|deitado|frente|lado|inclinado|recolhida` liga o corte 3D para a captura. Roda
         // depois de o arquivo da linha de comando abrir (`corte_3d::tique_do_gancho`), porque abrir o projeto cria
         // outra sessão e o corte ligado aqui se perderia.
+        #[cfg(debug_assertions)]
         if let Some(texto) = std::env::var("AXIORDOS_TESTE_CORTE")
             .ok()
             .filter(|v| !v.is_empty())

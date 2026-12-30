@@ -1201,7 +1201,10 @@ export component Janela inherits Window {
                             altura: 36px;
                             texto: "Corte";
                             ativo: Corte3dUi.ligado;
-                            clicado => { Corte3dUi.botao(); }
+                            clicado => {
+                                Corte3dUi.botao();
+                                Corte3dUi.devolver-foco();
+                            }
                         }
                     }
                 }

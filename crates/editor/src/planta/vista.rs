@@ -508,6 +508,47 @@ impl Planta {
         self.invalidar();
     }
 
+    /// Troca o desenho que se edita (`None` = o desenho livre). Pedir uma vista de corte mostra o desenho
+    /// (`QueMostrar::Desenho`). Enquadra só se o desenho que se edita ou a vista mudaram: escolher o que já se
+    /// edita não mexe no zoom. Compara o desenho que se edita, não a escolha: depois de um comando, a escolha
+    /// vira `Some(livre)` e o desenho é o mesmo.
+    pub fn trocar_desenho(&mut self, mundo: &Mundo<'_>, desenho: Option<Id<Desenho2D>>) {
+        let antes = self.desenho_livre(mundo.projeto);
+        let que = self.que_mostrar();
+        if desenho.is_some() {
+            self.mostrar(QueMostrar::Desenho);
+        }
+        self.escolher_desenho(desenho);
+        self.largar_edicao_se_mudou(mundo.projeto, antes);
+        if self.desenho_livre(mundo.projeto) != antes || self.que_mostrar() != que {
+            self.enquadrar_tudo(mundo);
+        }
+    }
+
+    /// Larga a edição em andamento quando o desenho que se edita muda de `antes` para outro. Só se o desenho novo
+    /// existe ou se o que saiu é uma vista de corte: ir da planta para a elevação no meio de um comando já tem
+    /// tratamento próprio, e nos demais casos não faz nada.
+    pub(super) fn largar_edicao_se_mudou(
+        &mut self,
+        projeto: &Projeto,
+        antes: Option<Id<Desenho2D>>,
+    ) {
+        let Some(antes) = antes else { return };
+        let depois = self.desenho_livre(projeto);
+        if depois == Some(antes) {
+            return;
+        }
+        let saiu_vista_de_corte = projeto
+            .desenhos()
+            .obter(antes)
+            .is_some_and(|d| d.origem == modelo::OrigemDesenho::VistaDeCorte);
+        if depois.is_some() || saiu_vista_de_corte {
+            self.largar_edicao();
+            self.invalidar();
+            self.linha.pedir("Comando:");
+        }
+    }
+
     /// O desenho escolhido com [`escolher_desenho`](Self::escolher_desenho), se foi escolhido um (`None` = o
     /// desenho livre).
     pub fn desenho_escolhido(&self) -> Option<Id<Desenho2D>> {

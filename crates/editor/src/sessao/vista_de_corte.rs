@@ -119,7 +119,7 @@ impl Sessao {
             .map_err(|erro| erro.to_string())?;
         self.registrar_passo(registro);
         // O desenho livre continua o que era: a vista abre pelo seletor da Planta.
-        self.planta_com(|planta, _| planta.escolher_desenho(None));
+        self.planta_com(|planta, mundo| planta.trocar_desenho(mundo, None));
         self.abas_mut().selecionar(Aba::Planta);
         Ok((id, avisos))
     }

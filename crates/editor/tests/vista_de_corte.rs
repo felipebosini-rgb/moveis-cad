@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use arquivo::{DataHora, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use cad2d::vistas::{Escopo, Vista};
 use editor::exemplo::projeto_de_exemplo;
-use editor::planta::{Planta, QueMostrar};
-use editor::{Aba, Sessao};
+use editor::planta::{OpcaoDeVista, Planta, QueMostrar};
+use editor::{Aba, Modificadores, Sessao};
 use modelo::{
-    Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Id, Linha, OrigemDesenho, Projeto,
-    Uuid, VERSAO_FORMATO, Vetor3D,
+    Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Id, Linha, OrigemDesenho, Ponto2D,
+    Projeto, Uuid, VERSAO_FORMATO, Vetor3D,
 };
 use vista_corte::VistaDeCorte;
 
@@ -209,7 +209,7 @@ fn voltar_para_a_planta_tira_a_vista_de_corte_da_frente_e_o_desenho_mantem_a_esc
     assert_eq!(s.planta().desenho_escolhido(), None);
     assert_eq!(s.planta().desenho_livre(s.projeto()), Some(livre));
 
-    // Escolher a vista de novo e pedir o desenho: a escolha fica (só a Planta a tira).
+    // Escolher a vista de novo e pedir o desenho: a escolha fica (qualquer vista gerada a tira).
     s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
     s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
     assert_eq!(s.planta().desenho_escolhido(), Some(corte));
@@ -383,4 +383,163 @@ fn projeto_so_para_leitura_nao_pede_nem_guarda() {
     s.definir_somente_leitura(true);
     assert!(s.preparar_vista_de_corte(50, false, "h").is_err());
     assert!(s.guardar_vista_de_corte(vista, 50).is_err());
+}
+
+/// Um desenho de uma linha de `a` a `b` (mm), dono do projeto, com a origem dada.
+fn desenho_de_linha(nome: &str, origem: OrigemDesenho, a: (f64, f64), b: (f64, f64)) -> Desenho2D {
+    let mut doc = Documento2D::novo();
+    doc.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+        inicio: Vetor3D::novo(a.0, a.1, 0.0),
+        fim: Vetor3D::novo(b.0, b.1, 0.0),
+    })));
+    Desenho2D {
+        dono: DonoDesenho::Projeto,
+        nome: nome.into(),
+        documento: doc,
+        origem,
+    }
+}
+
+/// O projeto com um desenho livre na origem (de (0, 0) a (1000, 0) mm) e uma vista de corte longe dela (de
+/// (100000, 100000) a (102000, 100000) mm). Devolve o projeto, o desenho livre e a vista.
+fn com_livre_e_vista_longe() -> (Projeto, Id<Desenho2D>, Id<Desenho2D>) {
+    let mut p = projeto_de_exemplo();
+    let ((livre, corte), _) = p
+        .transacao("desenhos do teste", |tx| {
+            let livre = tx.inserir(desenho_de_linha(
+                "Desenho livre",
+                OrigemDesenho::Livre,
+                (0.0, 0.0),
+                (1000.0, 0.0),
+            ));
+            let corte = tx.inserir(desenho_de_linha(
+                "Corte longe",
+                OrigemDesenho::VistaDeCorte,
+                (100000.0, 100000.0),
+                (102000.0, 100000.0),
+            ));
+            Ok((livre, corte))
+        })
+        .expect("os desenhos entram no projeto");
+    (p, livre, corte)
+}
+
+/// Uma sessão com a planta de 1000 x 800 pixels.
+fn sessao_com_tela(p: Projeto) -> Sessao {
+    let mut s = Sessao::com_projeto(p);
+    s.planta_com(|pl, _| pl.visao_mut().definir_tamanho(1000.0, 800.0));
+    s
+}
+
+/// Quantas linhas o desenho tem.
+fn linhas_em(s: &Sessao, desenho: Id<Desenho2D>) -> usize {
+    s.projeto()
+        .obter(desenho)
+        .map_or(0, |d| d.documento.modelo.len())
+}
+
+/// Começa LINE e põe o primeiro ponto no centro da tela.
+fn comecar_linha_no_centro(s: &mut Sessao) {
+    s.planta_com(|pl, m| pl.linha_enter(m, "LINE"));
+    s.planta_com(|pl, m| {
+        let ponto = pl.visao().para_desenho((500.0, 400.0));
+        pl.clicar_em(m, ponto, Modificadores::NENHUM);
+    });
+}
+
+/// Todos os pontos (em mm) caem dentro da área de `(largura, altura)` pixels, pela visão atual da planta.
+fn na_tela(s: &Sessao, pontos: &[Ponto2D], area: (f64, f64)) -> bool {
+    pontos.iter().all(|p| {
+        let (x, y) = s.planta().visao().para_tela(*p);
+        (0.0..=area.0).contains(&x) && (0.0..=area.1).contains(&y)
+    })
+}
+
+#[test]
+fn escolher_a_planta_com_a_vista_aberta_larga_o_comando_em_andamento() {
+    let (p, livre, corte) = com_livre_e_vista_longe();
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
+    s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
+    comecar_linha_no_centro(&mut s);
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "o LINE espera o segundo ponto"
+    );
+    assert_eq!(linhas_em(&s, corte), 1, "o primeiro ponto não grava nada");
+
+    s.planta_com(|pl, m| pl.escolher_vista(m, OpcaoDeVista::Planta, None))
+        .expect("a planta");
+    assert!(
+        s.planta().comando_ativo().is_none(),
+        "a Planta larga o comando que estava na vista de corte"
+    );
+    // Um clique agora, com a planta na tela, não grava linha em nenhum desenho.
+    s.planta_com(|pl, m| {
+        let ponto = pl.visao().para_desenho((600.0, 450.0));
+        pl.clicar_em(m, ponto, Modificadores::NENHUM);
+    });
+    assert_eq!(linhas_em(&s, corte), 1, "a vista de corte não ganhou linha");
+    assert_eq!(linhas_em(&s, livre), 1, "o desenho livre não ganhou linha");
+}
+
+#[test]
+fn comando_no_desenho_livre_segue_ao_escolher_a_mesma_planta() {
+    let (p, _livre, _corte) = com_livre_e_vista_longe();
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Planta(Escopo::Nivel(None))));
+    comecar_linha_no_centro(&mut s);
+    assert!(s.planta().comando_ativo().is_some(), "o LINE começou");
+
+    s.planta_com(|pl, m| pl.escolher_vista(m, OpcaoDeVista::Planta, None))
+        .expect("a planta");
+    assert!(
+        s.planta().comando_ativo().is_some(),
+        "escolher a mesma Planta não derruba o comando"
+    );
+}
+
+#[test]
+fn trocar_para_o_desenho_livre_tira_a_selecao_da_vista() {
+    let (p, _livre, corte) = com_livre_e_vista_longe();
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
+    s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
+    s.planta_com(|pl, m| pl.enquadrar_tudo(m));
+    // O meio da linha da vista (de 100000 a 102000 mm, em y = 100000): um clique sem comando seleciona a linha.
+    s.planta_com(|pl, m| pl.clicar_em(m, Ponto2D::novo(101000.0, 100000.0), Modificadores::NENHUM));
+    assert!(
+        s.planta().tem_selecao(),
+        "a linha da vista fica selecionada"
+    );
+
+    s.planta_com(|pl, m| pl.trocar_desenho(m, None));
+    assert!(
+        !s.planta().tem_selecao(),
+        "a seleção da vista sai com a troca"
+    );
+}
+
+#[test]
+fn gerar_outra_vista_com_a_anterior_aberta_e_com_zoom_traz_o_desenho_livre_para_a_tela() {
+    let (p, livre, corte) = com_livre_e_vista_longe();
+    let mut s = sessao_com_tela(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
+    s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
+    s.planta_com(|pl, m| pl.enquadrar_tudo(m));
+    s.planta_com(|pl, _| pl.visao_mut().aproximar(4.0));
+    s.alternar_corte_3d();
+    let nova = gerar_e_guardar(&mut s, "16/12/2026 10:00");
+    assert_ne!(nova, corte);
+    assert_eq!(
+        s.planta().desenho_escolhido(),
+        None,
+        "a Planta volta ao desenho livre"
+    );
+    assert_eq!(s.planta().desenho_livre(s.projeto()), Some(livre));
+    let cantos = [Ponto2D::novo(0.0, 0.0), Ponto2D::novo(1000.0, 0.0)];
+    assert!(
+        na_tela(&s, &cantos, (1000.0, 800.0)),
+        "o desenho livre cabe na tela"
+    );
 }

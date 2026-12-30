@@ -15,7 +15,8 @@ mod caixa_dos_moveis;
 mod celular;
 mod faixa;
 mod folha;
-mod icones;
+pub(crate) mod icones;
+mod mais_do_projeto;
 mod painel;
 mod painel_da_parede;
 mod parede;
@@ -28,6 +29,7 @@ use std::sync::Arc;
 
 use arquivo::{Armazenamento, AvisoLocal, DocumentoLocal};
 use js_sys::{Array, JsString, Uint8Array};
+use leptos::html;
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
@@ -38,11 +40,15 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{BroadcastChannel, Element, MessageEvent, PointerEvent};
 
 use crate::abertos;
-use crate::abrir::{LIMITES_IPAD, texto_do_aviso, texto_do_aviso_com_reserva, verificar_tamanho};
-use crate::gesto::{Gestos, Ponto, Vista};
+use crate::abrir::{
+    LIMITES_IPAD, so_avisos_de_conversao, texto_do_aviso, texto_do_aviso_com_reserva,
+    verificar_tamanho,
+};
+use crate::gesto::{Gestos, Ponto, Vista, ZOOM_MAXIMO, ZOOM_MINIMO};
 use crate::guarda::Situacao;
 use crate::opfs::{self, ArmazenamentoOpfs};
 use crate::orbita::Orbita;
+use crate::pe_do_desenho::{grupo_do_zoom, pe_do_desenho};
 use crate::planta::{self, PlantaSvg};
 use crate::projetos::{
     self, EXTENSAO, Guardado, SUFIXO_TEMPORARIO, base_do_arquivo, candidatos_de, nome_base_seguro,
@@ -1091,7 +1097,7 @@ fn linha_projeto(ctx: Ctx, item: Guardado) -> AnyView {
                                 "Exportar"
                             </button>
                             <button
-                                class="botao secundario"
+                                class="botao secundario apagar"
                                 disabled=move || ctx.ocupado.get() || reservado
                                 on:click=move |_| ctx.confirmar_apagar.set(Some(base_pedir_apagar.clone()))
                             >
@@ -1156,6 +1162,8 @@ fn Recuperacao(
 fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     let linhas = visto.resumo.linhas();
     let avisos = visto.avisos;
+    // Só o aviso de conversão de versão some no tablet (ele está no "Mais"); um aviso de perda de dados fica.
+    let so_conversao = so_avisos_de_conversao(&avisos);
     let planta = visto.planta;
     let projeto = visto.projeto;
     let revisao = visto.revisao;
@@ -1231,9 +1239,15 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                     .collect_view()}
             </dl>
         </section>
+        // No tablet, "Salvar" e "Renomear" valem também no 3D: a falha deles precisa aparecer ali.
         {(!avisos.is_empty()).then(|| {
+            let oculto = move || match aba.get() {
+                Aba::Planta => false,
+                Aba::Croqui => true,
+                Aba::Tres => so_conversao || ctx.celular.get(),
+            };
             view! {
-                <p class="avisos" class:oculto=move || aba.get() != Aba::Planta>{avisos.join(" ")}</p>
+                <p class="avisos" class:oculto=oculto class:so-conversao=move || so_conversao>{avisos.join(" ")}</p>
             }
         })}
         <nav class="abas" role="tablist" aria-label="Vista do projeto">
@@ -1276,6 +1290,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 "3D"
             </button>
         </nav>
+        {mais_do_projeto::painel(ctx, id, aba)}
         {move || (aba.get() == Aba::Croqui).then(|| view! { <passagem::Camada ctx=ctx id=id /> })}
         {move || match aba.get() {
             Aba::Croqui => match detalhe_aberto {
@@ -1290,7 +1305,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
             },
             Aba::Tres => match texto_modelos_livres_no_ipad(projeto.modelos_livres().iter().count()) {
                 Some(texto) => view! {
-                    <div>
+                    <div class="vista3d-com-aviso">
                         <p class="aviso" role="status">{texto}</p>
                         {corpo_3d(&projeto, revisao, cena3d, orbita)}
                     </div>
@@ -1306,6 +1321,18 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
 /// posição) é da aba: volta igual ao trocar de aba e ao voltar.
 #[component]
 fn Planta(planta: PlantaSvg, vista: RwSignal<Vista>) -> impl IntoView {
+    let palco = NodeRef::<html::Div>::new();
+    // O zoom do pé: pelo centro da área (o `.palco`), como o croqui. Cada toque parte da vista atual.
+    let aproximar = move |fator: f64| {
+        let (largura, altura) = palco.get_untracked().map_or((0.0, 0.0), |el| {
+            (f64::from(el.client_width()), f64::from(el.client_height()))
+        });
+        vista.set(
+            vista
+                .get_untracked()
+                .com_zoom_no_centro(fator, largura, altura),
+        );
+    };
     // Os ponteiros da área: fica num Rc porque os três manipuladores de evento o compartilham.
     let gestos = Rc::new(RefCell::new(Gestos::default()));
     let url = planta::url_do_svg(&planta.svg);
@@ -1373,6 +1400,7 @@ fn Planta(planta: PlantaSvg, vista: RwSignal<Vista>) -> impl IntoView {
             </div>
             <div
                 class="palco"
+                node_ref=palco
                 on:pointerdown=ao_pressionar
                 on:pointermove=ao_mover
                 on:pointerup=ao_soltar
@@ -1388,6 +1416,15 @@ fn Planta(planta: PlantaSvg, vista: RwSignal<Vista>) -> impl IntoView {
                     />
                 </div>
             </div>
+            {pe_do_desenho(
+                "Arraste para mover. Dois dedos ampliam.",
+                grupo_do_zoom(
+                    move || vista.get().zoom <= ZOOM_MINIMO,
+                    move || vista.get().zoom >= ZOOM_MAXIMO,
+                    aproximar,
+                    move || vista.set(Vista::AJUSTADA),
+                ),
+            )}
         </section>
     }
 }

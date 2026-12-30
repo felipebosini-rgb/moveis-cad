@@ -213,7 +213,7 @@ async function textoDoErroForte(pagina) {
 }
 
 async function resumoDaTela(pagina) {
-  await pagina.waitForSelector('.resumo', { timeout: 30_000 });
+  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
   await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, { timeout: 30_000 });
   const linhas = await pagina.$$eval('.resumo .linha', (els) =>
     els.map((el) => [el.querySelector('dt')?.textContent ?? '', el.querySelector('dd')?.textContent ?? '']),
@@ -221,21 +221,87 @@ async function resumoDaTela(pagina) {
   return Object.fromEntries(linhas);
 }
 
+// No tablet, o nome, o resumo e o "Exportar" da Planta e do 3D ficam no "Mais" do cabeçalho; no celular, na página.
+// Devolve onde procurar (o painel aberto, ou a página).
+async function abrirMaisDoProjeto(pagina) {
+  if ((await pagina.locator('body.tablet.com-projeto').count()) === 0) return pagina.locator('main.corpo');
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) await pagina.locator('header.barra-celular button.botao-mais').click();
+  await painel.waitFor({ timeout: 20_000 });
+  return painel;
+}
+
+async function fecharMaisDoProjeto(pagina) {
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) return;
+  await painel.getByRole('button', { name: 'Fechar', exact: true }).click();
+  await painel.waitFor({ state: 'detached', timeout: 20_000 });
+}
+
+// Renomeia pelo "Mais" (o campo e o "Renomear" ficam nele); o "Mais" fecha depois.
+async function renomearNaPagina(pagina, nome) {
+  const onde = await abrirMaisDoProjeto(pagina);
+  await onde.locator('label.rotulo-campo input.campo').fill(nome);
+  await onde.getByRole('button', { name: 'Renomear', exact: true }).click();
+  await fecharMaisDoProjeto(pagina);
+}
+
+// Quantos "Renomear" o "Mais" oferece (0 se a aba não deixa renomear).
+async function contarRenomear(pagina) {
+  const onde = await abrirMaisDoProjeto(pagina);
+  const quantos = await onde.getByRole('button', { name: 'Renomear', exact: true }).count();
+  await fecharMaisDoProjeto(pagina);
+  return quantos;
+}
+
+// O "Projetos": a seta do cabeçalho (tablet) ou a da faixa `nav.projetos-abertos`. `null` se nenhuma está à vista.
+async function botaoProjetos(pagina) {
+  for (const seletor of ['header.barra-celular button.projetos-lista', 'nav.projetos-abertos button.projetos-lista']) {
+    const botao = pagina.locator(seletor).first();
+    if (await botao.isVisible().catch(() => false)) return botao;
+  }
+  return null;
+}
+
+async function clicarProjetos(pagina) {
+  const botao = await botaoProjetos(pagina);
+  if (!botao) throw new Error('o "Projetos" não está à vista');
+  await botao.click();
+}
+
 // Volta à lista se há um projeto aberto (o botão "Projetos" fica na barra do projeto).
 async function irParaLista(pagina) {
-  const voltar = pagina.locator('button:has-text("Projetos")').first();
-  if (await voltar.isVisible().catch(() => false)) await voltar.click();
+  const voltar = await botaoProjetos(pagina);
+  if (voltar) await voltar.click();
   await esperarLista(pagina);
 }
 
 // Fecha a aba do projeto `base` pelo "×" da faixa. "Projetos" não fecha a aba: é o "×" que solta a posse.
-async function fecharAba(pagina, base) {
-  await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).click();
+// Com um projeto na frente, os abertos ficam na lista que o nome do cabeçalho abre.
+async function abrirListaDeAbertos(pagina) {
+  const nome = pagina.locator('header.barra-celular button.nome-do-projeto');
+  if ((await nome.count()) > 0 && (await pagina.locator('section.lista-de-abertos').count()) === 0) await nome.click();
+}
+
+// Espera o projeto "base" sair do cabeçalho e dos abertos (o fechar pode levar o tempo que o aparelho levar).
+async function esperarFechada(pagina, base, limiteMs) {
   await pagina.waitForFunction(
-    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
+    (b) =>
+      !(document.querySelector('button.nome-do-projeto')?.getAttribute('aria-label') ?? '').startsWith(`Projetos abertos: ${b}`) &&
+      ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
     base,
-    { timeout: 10_000 },
+    { timeout: limiteMs },
   );
+  // Com outro projeto na frente, o fechado também não pode sobrar na lista dos abertos (que nasce fechada).
+  await abrirListaDeAbertos(pagina);
+  const sobrou = await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).count();
+  if (sobrou > 0) throw new Error(`"${base}" continua entre os abertos`);
+}
+
+async function fecharAba(pagina, base) {
+  await abrirListaDeAbertos(pagina);
+  await pagina.getByRole('button', { name: `Fechar ${base}`, exact: true }).click();
+  await esperarFechada(pagina, base, 10_000);
 }
 
 // Abre o primeiro projeto da lista (o mais recente).
@@ -420,8 +486,7 @@ async function paginaNova(contexto, erros) {
 
 // Renomeia o projeto aberto e espera o worker confirmar.
 async function renomearEEsperar(pagina, nome) {
-  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, nome);
   await esperarRodape(pagina, 'Guardado só aqui');
 }
 
@@ -446,9 +511,8 @@ await bloco('guarda', async (contexto, erros) => {
   confere(resumo['Paredes'] === '3', `recarregar: abre igual ao importado (paredes ${resumo['Paredes']})`);
   const nomeOriginal = resumo['Projeto'];
 
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Renomeada');
-  await pagina.click('button:has-text("Renomear")');
-  await pagina.waitForSelector('button:has-text("Salvar alterações")', { timeout: 20_000 });
+  await renomearNaPagina(pagina, 'Obra Renomeada');
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { timeout: 20_000 });
   await esperarRodape(pagina, 'Guardado só aqui');
   resumo = await resumoDaTela(pagina);
   confere(resumo['Projeto'] === 'Obra Renomeada', `renomear: a tela mostra o nome novo (${resumo['Projeto']})`);
@@ -462,13 +526,13 @@ await bloco('guarda', async (contexto, erros) => {
   confere(/Há 1 alteração não salva/.test(titulo), `recuperação: oferece a alteração pendente ("${titulo}")`);
   await capturar(pagina, 'opfs-recuperacao.png');
   await pagina.click('button:has-text("Recuperar")');
-  await pagina.waitForSelector('.resumo', { timeout: 30_000 });
+  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
   resumo = await resumoDaTela(pagina);
   confere(resumo['Projeto'] === 'Obra Renomeada', `recuperar: volta com o nome novo (${resumo['Projeto']})`);
   confere(nomeOriginal !== 'Obra Renomeada', 'o nome antes da recuperação era outro');
 
-  await pagina.click('button:has-text("Salvar alterações")');
-  await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await pagina.click('header.barra-celular button.botao-salvar');
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { state: 'detached', timeout: 20_000 });
   await esperarRodape(pagina, 'Guardado só aqui');
   confere(true, 'salvar: as alterações saem do rodapé de pendência');
 
@@ -483,8 +547,9 @@ await bloco('guarda', async (contexto, erros) => {
   // Exportar pelo projeto aberto: o download, depois reimportado como outro projeto.
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
-    pagina.click('.acoes-projeto button:has-text("Exportar")'),
+    (await abrirMaisDoProjeto(pagina)).getByRole('button', { name: 'Exportar', exact: true }).click(),
   ]);
+  await fecharMaisDoProjeto(pagina);
   const { nome: nomeArquivo, bytes: exportado } = await baixarBytes(download);
   confere(nomeArquivo === 'exemplo-v22.axarq', `exportar: nome do arquivo (${nomeArquivo})`);
   confere(await ehZip(exportado), 'exportar: os bytes são um ZIP (.axarq)');
@@ -536,14 +601,14 @@ await bloco('duas abas', async (contexto, erros) => {
   await importar(a, EXEMPLO);
   await abrirPrimeiro(a);
   await resumoDaTela(a);
-  confere((await a.locator('button:has-text("Renomear")').count()) === 1, 'aba A: pode renomear (é a dona do projeto)');
+  confere((await contarRenomear(a)) === 1, 'aba A: pode renomear (é a dona do projeto)');
 
   const b = await paginaNova(contexto, erros);
   await abrirPrimeiro(b);
   await resumoDaTela(b);
   await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 20_000 });
   confere(true, 'aba B: aviso "aberto em outra janela" (só leitura)');
-  confere((await b.locator('button:has-text("Renomear")').count()) === 0, 'aba B: sem renomear');
+  confere((await contarRenomear(b)) === 0, 'aba B: sem renomear');
   confere((await b.locator('button:has-text("Salvar")').count()) === 0, 'aba B: sem salvar');
   confere((await b.locator('.resumo').count()) === 1, 'aba B: o projeto aparece mesmo assim');
   await capturar(b, 'opfs-so-leitura.png');
@@ -571,8 +636,8 @@ await bloco('espelho velho', async (contexto, erros) => {
   await b.waitForSelector('.aviso:has-text("só leitura")', { timeout: 20_000 });
 
   await renomearEEsperar(a, 'Obra A1');
-  await a.click('button:has-text("Salvar alterações")');
-  await a.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await a.click('header.barra-celular button.botao-salvar');
+  await a.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { state: 'detached', timeout: 20_000 });
   await esperarRodape(a, 'Guardado só aqui');
   // A fecha a aba (solta a posse). "Projetos" não fecha, então é o "×" que libera o projeto.
   await fecharAba(a, 'exemplo-v22');
@@ -582,10 +647,10 @@ await bloco('espelho velho', async (contexto, erros) => {
   await abrirPrimeiro(b);
   const resumoB = await resumoDaTela(b);
   confere(resumoB['Projeto'] === 'Obra A1', `espelho velho: B abre com o salvo pela A (${resumoB['Projeto']})`);
-  confere((await b.locator('button:has-text("Renomear")').count()) === 1, 'espelho velho: B agora pode salvar');
+  confere((await contarRenomear(b)) === 1, 'espelho velho: B agora pode salvar');
   await renomearEEsperar(b, 'Obra B2');
-  await b.click('button:has-text("Salvar alterações")');
-  await b.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await b.click('header.barra-celular button.botao-salvar');
+  await b.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { state: 'detached', timeout: 20_000 });
   await esperarRodape(b, 'Guardado só aqui');
   await irParaLista(b);
 
@@ -655,14 +720,13 @@ await bloco('guardando', async (contexto, erros) => {
   await resumoDaTela(pagina);
 
   await testeDoWorker(pagina, { atrasoMs: 1500 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Lenta');
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, 'Obra Lenta');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   confere(true, 'Guardando…: aparece logo depois de renomear (worker atrasado)');
   await esperarRodape(pagina, 'Guardado só aqui', 30_000);
   confere(true, 'Guardando… -> Guardado só aqui, quando o worker confirma');
 
-  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   await capturar(pagina, 'opfs-guardando.png');
   confere(true, 'Guardando…: aparece ao salvar');
@@ -680,7 +744,7 @@ await bloco('falha ao salvar (o arquivo principal falha)', async (contexto, erro
   await renomearEEsperar(pagina, 'Obra Falha');
 
   await testeDoWorker(pagina, { falharProxima: 1 });
-  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'falha ao salvar: aviso forte "Não foi possível guardar neste aparelho"');
   confere((await pagina.locator('footer.rodape').innerText()).includes('Não foi possível guardar'), 'falha ao salvar: o rodapé também diz');
@@ -714,7 +778,7 @@ await bloco('falha ao salvar (o diário falha)', async (contexto, erros) => {
   await renomearEEsperar(pagina, 'Obra Diario');
 
   await testeDoWorker(pagina, { falharProxima: 2 });
-  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
 
   await pagina.reload({ waitUntil: 'load' });
@@ -723,8 +787,9 @@ await bloco('falha ao salvar (o diário falha)', async (contexto, erros) => {
   const resumo = await resumoDaTela(pagina);
   confere(resumo['Projeto'] === 'Obra Diario', `o diário falha: o arquivo novo é o que abre (${resumo['Projeto']})`);
   confere((await pagina.locator('section.recuperacao').count()) === 0, 'o diário falha: sem recuperação (o novo já tem tudo)');
-  const aviso = await pagina.locator('.avisos').innerText().catch(() => '');
+  const aviso = await pagina.locator('.avisos').textContent().catch(() => '');
   confere(aviso.includes('ficaram guardadas neste aparelho'), `o diário falha: o diário antigo fica guardado com aviso ("${aviso}")`);
+  confere(await pagina.locator('main.corpo > .avisos').isVisible(), 'o diário falha: o aviso está à vista na página');
 }, {});
 
 // 8. Falha do `move` (a troca do temporário pelo definitivo). Uma vez: o caminho de reserva apaga o
@@ -738,8 +803,8 @@ await bloco('move', async (contexto, erros) => {
 
   await renomearEEsperar(pagina, 'Obra Movida');
   await testeDoWorker(pagina, { falharMove: 1 });
-  await pagina.click('button:has-text("Salvar alterações")');
-  await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await pagina.click('header.barra-celular button.botao-salvar');
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { state: 'detached', timeout: 20_000 });
   await esperarRodape(pagina, 'Guardado só aqui');
   confere((await pagina.locator('.erro-forte').count()) === 0, 'move uma vez: o salvar dá certo (apaga e tenta de novo)');
   await pagina.reload({ waitUntil: 'load' });
@@ -750,15 +815,16 @@ await bloco('move', async (contexto, erros) => {
 
   await renomearEEsperar(pagina, 'Obra Dupla');
   await testeDoWorker(pagina, { falharMove: 2 });
-  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
   await abrirPrimeiro(pagina);
   resumo = await resumoDaTela(pagina);
   confere(resumo['Projeto'] === 'Obra Dupla', `move duas vezes: o temporário abre com o nome novo (${resumo['Projeto']})`);
-  const aviso = await pagina.locator('.avisos').innerText().catch(() => '');
+  const aviso = await pagina.locator('.avisos').textContent().catch(() => '');
   confere(aviso.includes('cópia de reserva'), `move duas vezes: a abertura avisa que usou a reserva ("${aviso}")`);
+  confere(await pagina.locator('main.corpo > .avisos').isVisible(), 'move duas vezes: o aviso está à vista na página');
   const nomes = await nomesNoOpfs(pagina);
   confere(nomes.includes('exemplo-v22.axarq') && !nomes.includes('exemplo-v22.axarq.tmp'), `move duas vezes: a troca foi completada (${nomes.join(', ')})`);
 }, {});
@@ -810,9 +876,8 @@ await bloco('leitura atrasada não para a gravação', async (contexto, erros) =
   await abrirPrimeiro(pagina);
   await resumoDaTela(pagina);
   await testeDoWorker(pagina, { atrasoMs: 16_500 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Lenta');
-  await pagina.click('button:has-text("Renomear")');
-  await pagina.locator('button:has-text("Projetos")').first().click();
+  await renomearNaPagina(pagina, 'Obra Lenta');
+  await clicarProjetos(pagina);
   // A leitura da lista espera atrás da gravação. Na fila ela não tem prazo (o pedido só recebe ping, e o
   // pong diz que a gravação roda há menos de 60 s); a gravação termina em 16,5 s e a lista sai sem aviso.
   await pagina.waitForTimeout(16_000);
@@ -843,21 +908,22 @@ await bloco('saída com a gravação parada', async (contexto, erros) => {
   const confirmacao = 'Há alterações só na memória';
 
   await testeDoWorker(pagina, { falharProxima: 1 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Parada');
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, 'Obra Parada');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
 
-  await pagina.locator('button:has-text("Projetos")').first().click();
+  await clicarProjetos(pagina);
   await esperarLista(pagina);
   confere(!(await textoDoErroForte(pagina)).includes(confirmacao), 'Projetos com a gravação parada: vai à lista sem perguntar');
   await pagina.locator('button.projeto-aberto-nome').first().click();
-  await pagina.waitForSelector('.resumo', { timeout: 20_000 });
+  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 20_000 });
   const volta = await resumoDaTela(pagina);
   confere(volta['Projeto'] === 'Obra Parada', `voltar à aba: a alteração só na memória continua lá (${volta['Projeto']})`);
+  await abrirListaDeAbertos(pagina);
   confere(
     (await pagina.getByRole('button', { name: 'exemplo-v22, alterações não salvas', exact: true }).count()) === 1,
-    'voltar à aba: a faixa mostra o "•" da alteração não salva',
+    'voltar à aba: a lista dos abertos mostra o "•" da alteração não salva',
   );
+  await pagina.locator('header.barra-celular button.nome-do-projeto').click(); // fecha a lista, que fica por cima do aviso
   // Mais forte que antes: o aviso forte continua na tela com o "Exportar agora", porque a alteração segue só
   // na memória (ir à lista não a tirou dali).
   confere(
@@ -895,7 +961,7 @@ await bloco('posse que falha depois de concedida', async (contexto, erros) => {
 
   const outra = await paginaNova(contexto, erros);
   await abrirPrimeiro(outra);
-  await outra.waitForSelector('.resumo', { timeout: 30_000 });
+  await outra.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
   const so_leitura = await outra.locator('p.aviso:has-text("só leitura")').count();
   confere(so_leitura === 0, 'posse que falha: a outra aba abre com a posse de escrita (o lock foi solto)');
 }, {});
@@ -1025,20 +1091,10 @@ await bloco('worker morre', async (contexto, erros) => {
 
 // Salvar e espera a gravação aparecer como "Guardando…" (ela foi para a fila; o aparelho ainda não confirmou).
 async function renomearESalvar(pagina, nome) {
-  await pagina.locator('label.rotulo-campo input.campo').fill(nome);
-  await pagina.click('button:has-text("Renomear")');
-  await pagina.waitForSelector('button:has-text("Salvar alterações")', { timeout: 20_000 });
-  await pagina.click('button:has-text("Salvar alterações")');
+  await renomearNaPagina(pagina, nome);
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { timeout: 20_000 });
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarRodape(pagina, 'Guardando…', 5_000);
-}
-
-// Espera a aba "base" sair da faixa (o fechar pode levar o tempo que o aparelho levar).
-async function esperarFechada(pagina, base, limiteMs) {
-  await pagina.waitForFunction(
-    (b) => ![...document.querySelectorAll('button.projeto-aberto-fechar')].some((e) => e.getAttribute('aria-label') === `Fechar ${b}`),
-    base,
-    { timeout: limiteMs },
-  );
 }
 
 // 12. Nove operações seguidas (três renomeações, cada uma com o salvar), cada uma atrasada 2 s: 18 s no
@@ -1053,6 +1109,7 @@ await bloco('gravacoes seguidas com atraso: o prazo conta da fila', async (conte
   await testeDoWorker(pagina, { atrasoMs: 2000 });
   for (const nome of ['Atraso Um', 'Atraso Dois', 'Atraso Tres']) await renomearESalvar(pagina, nome);
   const inicio = Date.now();
+  await abrirListaDeAbertos(pagina);
   await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
   await esperarFechada(pagina, 'exemplo-v22', 60_000);
   const decorrido = Date.now() - inicio;
@@ -1075,6 +1132,7 @@ await bloco('worker morto em silencio', async (contexto, erros) => {
   await pagina.evaluate(() => window.__workers.at(-1).terminate());
   await renomearESalvar(pagina, 'Obra Morta');
   const inicio = Date.now();
+  await abrirListaDeAbertos(pagina);
   await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
   await pagina.waitForFunction(() => document.body.innerText.includes('não respondeu a tempo'), null, { timeout: 30_000 });
   const decorrido = Date.now() - inicio;
@@ -1093,6 +1151,7 @@ await bloco('operacao presa: o limite conta so a parada', async (contexto, erros
   await testeDoWorker(pagina, { prenderProxima: 1, limiteOcupadoMs: 3000 });
   await renomearESalvar(pagina, 'Obra Presa');
   const inicio = Date.now();
+  await abrirListaDeAbertos(pagina);
   await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
   await pagina.waitForFunction(() => document.body.innerText.includes('parado há mais de um minuto'), null, { timeout: 30_000 });
   const decorrido = Date.now() - inicio;
@@ -1107,8 +1166,7 @@ await bloco('ping com a fila ocupada', async (contexto, erros) => {
   await abrirPrimeiro(pagina);
   await resumoDaTela(pagina);
   await testeDoWorker(pagina, { atrasoMs: 4000 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Ocupada');
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, 'Obra Ocupada');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   await pagina.waitForTimeout(500);
   const pong = await pagina.evaluate(() => new Promise((ok) => {
@@ -1148,6 +1206,7 @@ await bloco('pedido curto nao manda ping', async (contexto, erros) => {
   await testeDoWorker(pagina, { atrasoMs: 800 });
   await renomearESalvar(pagina, 'Obra Curta');
   const inicio = Date.now();
+  await abrirListaDeAbertos(pagina);
   await pagina.getByRole('button', { name: 'Fechar exemplo-v22', exact: true }).click();
   await esperarFechada(pagina, 'exemplo-v22', 20_000);
   const decorrido = Date.now() - inicio;
@@ -1166,8 +1225,7 @@ await bloco('suspensao: o tempo dormido nao conta como parado', async (contexto,
   await abrirPrimeiro(pagina);
   await resumoDaTela(pagina);
   await testeDoWorker(pagina, { atrasoMs: 4000 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Dormida');
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, 'Obra Dormida');
   await esperarRodape(pagina, 'Guardando…', 3_000);
   await testeDoWorker(pagina, { saltarRelogioMs: 90_000 });
   await pagina.waitForTimeout(1_500);
@@ -1209,9 +1267,9 @@ await bloco('posse atrasada que vence: a outra janela escreve depois', async (co
 
   const c = await paginaNova(contexto, erros);
   await abrirPrimeiro(c);
-  await c.waitForSelector('.resumo', { timeout: 30_000 });
+  await c.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
   confere((await c.locator('p.aviso:has-text("só leitura")').count()) === 0, 'posse atrasada: a aba C abre com a posse de escrita (B desistiu)');
-  confere((await c.locator('button:has-text("Renomear")').count()) === 1, 'posse atrasada: a aba C pode renomear');
+  confere((await contarRenomear(c)) === 1, 'posse atrasada: a aba C pode renomear');
 }, {});
 
 // Os nomes das travas (Web Locks) que o navegador segura agora nesta origem: é o que vale de verdade.
@@ -1367,8 +1425,8 @@ await bloco('nome com acento: NFD e NFC sao o mesmo projeto', async (contexto, e
   await linhaDe(pagina, primeiro).then((linha) => linha.getByRole('button', { name: 'Abrir' }).click());
   await resumoDaTela(pagina);
   await renomearEEsperar(pagina, 'Obra Acento');
-  await pagina.click('button:has-text("Salvar alterações")');
-  await pagina.waitForSelector('button:has-text("Salvar alterações")', { state: 'detached', timeout: 20_000 });
+  await pagina.click('header.barra-celular button.botao-salvar');
+  await pagina.waitForSelector('header.barra-celular button.botao-salvar[aria-label="Salvar alterações"]', { state: 'detached', timeout: 20_000 });
   await esperarRodape(pagina, 'Guardado só aqui');
   await pagina.reload({ waitUntil: 'load' });
   await esperarLista(pagina);
@@ -1426,7 +1484,7 @@ await bloco('escrita curta: o aparelho grava so parte', async (contexto, erros) 
   const hashAntes = await hashNoOpfs(pagina, 'exemplo-v22.axarq');
 
   await testeDoWorker(pagina, { escritaCurta: 1 });
-  await pagina.click('button:has-text("Salvar alterações")');
+  await pagina.click('header.barra-celular button.botao-salvar');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'escrita curta: o salvar mostra o aviso forte');
   confere((await hashNoOpfs(pagina, 'exemplo-v22.axarq')) === hashAntes, 'escrita curta: o .axarq antigo ficou inteiro');
@@ -1458,8 +1516,7 @@ await bloco('escrita curta no diario: o acrescentar desfaz o pedaço', async (co
   confere(diarioAntes.length > 0, `diário com escrita curta: o diário existe antes da falha (${diarioAntes.length})`);
 
   await testeDoWorker(pagina, { escritaCurta: 1 });
-  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Diario Curto');
-  await pagina.click('button:has-text("Renomear")');
+  await renomearNaPagina(pagina, 'Obra Diario Curto');
   await esperarErroForte(pagina, 'Não foi possível guardar neste aparelho');
   confere(true, 'diário com escrita curta: o aviso forte aparece');
   // Sem recarregar: o .recuperacao tem o mesmo conteúdo de antes (o acrescentar desfez o pedaço).

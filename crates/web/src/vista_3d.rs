@@ -31,6 +31,7 @@ use vista3d::{
 };
 
 use crate::orbita::{GestosOrbita, Medidas, Orbita, direcao_do_olho, tamanho_do_alvo};
+use crate::pe_do_desenho::{grupo_do_zoom, pe_do_desenho};
 
 /// O mesmo passe de cópia para qualquer formato de tela: lê a textura de cor pixel a pixel (a
 /// mesma resolução, então não há filtro) e escreve no quadro da tela. Um triângulo cobre a tela.
@@ -572,6 +573,42 @@ fn definir_orbita(q: &mut Quadro, nova: Orbita) {
     q.guardada.set(nova);
 }
 
+/// O pé da vista 3D: a frase e o zoom (`grupo_do_zoom`). O zoom e o "Ajustar" do pé fazem a mesma conta dos gestos e
+/// de `ao_ajustar`. A órbita nova sai antes do `borrow_mut`: o `RefCell` entra em pânico com dois empréstimos ao
+/// mesmo tempo. O zoom usa a diagonal da cena, como o limite dos gestos.
+fn pe_da_vista_3d(
+    orbita: RwSignal<Orbita>,
+    quadro: Rc<RefCell<Option<Rc<RefCell<Quadro>>>>>,
+    diagonal: f64,
+) -> impl IntoView {
+    let para_zoom = Rc::clone(&quadro);
+    let aproximar = move |fator: f64| {
+        let Some(q) = para_zoom.borrow().clone() else {
+            return;
+        };
+        let nova = q.borrow().orbita.com_zoom(fator, diagonal);
+        definir_orbita(&mut q.borrow_mut(), nova);
+        pedir_quadro(&q);
+    };
+    let para_ajustar = quadro;
+    let ajustar = move || {
+        let Some(q) = para_ajustar.borrow().clone() else {
+            return;
+        };
+        definir_orbita(&mut q.borrow_mut(), Orbita::INICIAL);
+        pedir_quadro(&q);
+    };
+    pe_do_desenho(
+        "Um dedo gira. Dois dedos ampliam e deslocam.",
+        grupo_do_zoom(
+            move || orbita.get().zoom <= crate::orbita::ZOOM_MINIMO,
+            move || orbita.get().zoom >= crate::orbita::ZOOM_MAXIMO,
+            aproximar,
+            ajustar,
+        ),
+    )
+}
+
 /// A vista 3D do projeto aberto. Monta o canvas e a GPU; sai da página com a aba da planta. A cena
 /// e a órbita vêm da tela do projeto, então voltar à aba não as recalcula nem perde a vista.
 #[component]
@@ -765,6 +802,7 @@ pub fn Vista3d(cena: CenaDaVista, revisao: u64, orbita: RwSignal<Orbita>) -> imp
                     on:pointercancel=ao_cancelar
                 ></canvas>
             </div>
+            {pe_da_vista_3d(orbita, Rc::clone(&quadro), diagonal)}
         </section>
     }
 }

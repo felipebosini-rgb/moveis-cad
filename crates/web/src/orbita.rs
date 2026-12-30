@@ -14,8 +14,9 @@ use crate::gesto::Ponto;
 
 /// Zoom mínimo: a vista mostra o dobro do que cabe no "Ajustar".
 pub const ZOOM_MINIMO: f64 = 0.5;
-/// Zoom máximo: 16 vezes o "Ajustar", o bastante para conferir uma cota ou um encontro de perto.
-pub const ZOOM_MAXIMO: f64 = 16.0;
+/// Zoom máximo: 1000 vezes o "Ajustar". Antes era 16, e o zoom parava de perto. Como no SketchUp,
+/// que não tem teto de zoom, dá para chegar a uma cota ou a um encontro de perto.
+pub const ZOOM_MAXIMO: f64 = 1000.0;
 /// Radianos por pixel de arrasto de um dedo (um arrasto de ~600 px dá uma volta quase inteira).
 const RADIANOS_POR_PIXEL: f64 = 0.008;
 /// Elevação mínima (4 graus): a câmera fica acima do piso, nunca rasante.
@@ -81,6 +82,15 @@ impl Orbita {
             zoom,
             deslocamento: [d(self.deslocamento[0]), d(self.deslocamento[1])],
         }
+    }
+
+    /// A vista com o zoom vezes `fator`, preso entre os limites (ver `limitada`). O resto fica igual.
+    pub fn com_zoom(self, fator: f64, limite_mm: f64) -> Orbita {
+        Orbita {
+            zoom: self.zoom * fator,
+            ..self
+        }
+        .limitada(limite_mm)
     }
 }
 
@@ -294,6 +304,28 @@ mod testes {
     }
 
     #[test]
+    fn com_zoom_multiplica_e_prende_nos_limites() {
+        let mais = Orbita::INICIAL.com_zoom(1.25, 1000.0);
+        assert!(perto(mais.zoom, 1.25));
+        assert_eq!(mais.azimute, Orbita::INICIAL.azimute);
+        assert_eq!(mais.elevacao, Orbita::INICIAL.elevacao);
+        assert_eq!(mais.deslocamento, Orbita::INICIAL.deslocamento);
+        let no_maximo = Orbita {
+            zoom: ZOOM_MAXIMO,
+            ..Orbita::INICIAL
+        }
+        .com_zoom(1.25, 1000.0);
+        assert!(perto(no_maximo.zoom, ZOOM_MAXIMO));
+        let no_minimo = Orbita {
+            zoom: ZOOM_MINIMO,
+            ..Orbita::INICIAL
+        }
+        .com_zoom(0.8, 1000.0);
+        assert!(perto(no_minimo.zoom, ZOOM_MINIMO));
+        assert!(perto(Orbita::INICIAL.com_zoom(f64::NAN, 1000.0).zoom, 1.0));
+    }
+
+    #[test]
     fn constantes_batem_com_a_conta_exata() {
         assert!(perto(ELEVACAO_INICIAL, 55.0f64.to_radians()));
         assert!(perto(ELEVACAO_MINIMA, 4.0f64.to_radians()));
@@ -327,7 +359,7 @@ mod testes {
         assert!(perto(baixo.zoom, ZOOM_MINIMO));
         assert!(perto(baixo.elevacao, ELEVACAO_MINIMA));
         let alto = Orbita {
-            zoom: 500.0,
+            zoom: 5000.0,
             elevacao: 9.0,
             deslocamento: [50_000.0, -50_000.0],
             ..Orbita::INICIAL
@@ -350,7 +382,7 @@ mod testes {
     }
 
     #[test]
-    fn no_zoom_16_centra_qualquer_canto_da_caixa() {
+    fn no_zoom_maximo_centra_qualquer_canto_da_caixa() {
         // Caixa de 5000 x 3600 mm (o cômodo de 3,6 x 3,0 m com paredes de 2,7 m, com folga): o
         // deslocamento que põe um canto no centro da tela é o próprio canto, em milímetros.
         let (meia_u, meia_v) = (2500.0, 1800.0);

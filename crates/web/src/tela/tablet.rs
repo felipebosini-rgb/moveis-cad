@@ -1,9 +1,10 @@
-//! A tela nova no tablet e no computador (etapa 4a do croqui). Com o croqui na tela (e sem a parede de frente),
-//! o cabeçalho é o do celular: uma linha, com o botão "Mais" à direita. A barra fica à esquerda (ferramentas e
-//! "Desenhar com o dedo", com o seletor de nível embaixo), e as opções e o zoom ficam embaixo do desenho. O
-//! "Mais" do cabeçalho pede à folha (`PedidoDaVista::Mais`), e a folha abre ou fecha o painel dela. No celular a
-//! tela nova já vale sempre, e este módulo não muda nada nele (a barra do celular é de `celular.rs`). A Planta, o
-//! 3D e a parede de frente no tablet continuam como estão: entram na etapa 5.
+//! A tela nova no tablet e no computador (etapas 4a e 5b do croqui). Fora da parede de frente, o cabeçalho é o do
+//! celular: uma linha, com o botão "Mais" à direita. Com o croqui na tela, a barra fica à esquerda (ferramentas e
+//! "Desenhar com o dedo", com o seletor de nível embaixo), e as opções e o zoom ficam embaixo do desenho. Na Planta
+//! e no 3D, o "Mais" do cabeçalho abre o painel de `mais_do_projeto.rs`, e o "Desfazer" e o "Refazer" ficam
+//! desligados ("Só no croqui"). O "Mais" do croqui pede à folha (`PedidoDaVista::Mais`), e a folha abre ou fecha o
+//! painel dela. No celular a tela nova já vale sempre, e este módulo não muda nada nele (a barra do celular é de
+//! `celular.rs`). A parede de frente no tablet continua como está (outro contrato).
 //!
 //! O CSS das classes `tablet` e `nova` do `<body>` está no `index.html`, no fim do `<style>`.
 
@@ -20,26 +21,25 @@ use super::icones::{Icone, icone};
 use super::painel::{Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas};
 use crate::croqui_tela::{Camera, ESCALA_MAXIMA, ESCALA_MINIMA, Tela};
 use crate::gesto::Ponto;
+use crate::pe_do_desenho::grupo_do_zoom;
 
-/// O passo de um toque em "Aproximar" ou "Afastar" (a escala vezes este fator, ou dividida por ele).
-const PASSO_DO_ZOOM: f64 = 1.25;
-
-/// A tela nova está valendo: sempre no celular; no tablet e no computador, só com o croqui na tela (sem parede de
-/// frente). A Planta, o 3D e a parede entram na etapa 5.
+/// A tela nova está valendo: sempre no celular; no tablet e no computador, em tudo menos na parede de frente (a
+/// lista, a abertura, a recuperação, o croqui, a Planta e o 3D). Os dois sinais são lidos sempre.
 pub(super) fn tela_nova(ctx: Ctx) -> bool {
     let celular = ctx.celular.get();
-    let croqui = cabecalho::croqui_na_frente(ctx).is_some();
-    celular || croqui
+    let sem_parede = cabecalho::parede_de_frente_na_frente(ctx).is_none();
+    celular || sem_parede
 }
 
-/// O botão "Mais" do cabeçalho, com o traço que o separa do resto. Só no tablet e no computador, com o croqui na
-/// tela. `aria-expanded` segue `mais_aberto`, e o clique pede à folha que abra ou feche o "Mais".
+/// O botão "Mais" do cabeçalho, com o traço que o separa do resto. Só no tablet e no computador, sem a parede de
+/// frente, com um projeto na frente. `aria-expanded` segue `mais_aberto`. No croqui, o clique pede à folha que abra
+/// ou feche o "Mais"; na Planta e no 3D, inverte `mais_aberto` (o painel é `mais_do_projeto.rs`).
 pub(super) fn botao_mais_do_cabecalho(ctx: Ctx) -> impl IntoView {
     move || -> Option<AnyView> {
-        if ctx.celular.get() {
+        if ctx.celular.get() || cabecalho::parede_de_frente_na_frente(ctx).is_some() {
             return None;
         }
-        let id = cabecalho::croqui_na_frente(ctx)?;
+        let id = cabecalho::projeto_na_frente(ctx)?;
         let s = abas::sinais_do_croqui(ctx, id)?;
         let aberto = s.mais_aberto.get();
         Some(
@@ -50,7 +50,13 @@ pub(super) fn botao_mais_do_cabecalho(ctx: Ctx) -> impl IntoView {
                     class="botao-icone botao-mais"
                     aria-label="Mais"
                     aria-expanded=if aberto { "true" } else { "false" }
-                    on:click=move |_| s.pedido_da_vista.set(Some(PedidoDaVista::Mais))
+                    on:click=move |_| {
+                        if cabecalho::croqui_na_frente(ctx).is_some() {
+                            s.pedido_da_vista.set(Some(PedidoDaVista::Mais));
+                        } else {
+                            s.mais_aberto.update(|a| *a = !*a);
+                        }
+                    }
                 >
                     {icone(Icone::Mais)}
                 </button>
@@ -125,34 +131,12 @@ pub(super) fn barra_do_tablet(pecas: PecasDaBarra) -> impl IntoView {
         </div>
         <div class="croqui-barra barra-do-pe">
             <div class="opcoes-da-ferramenta">{move || celular::opcoes_da_ferramenta(pecas, false)}</div>
-            <div class="zoom-do-pe" role="group" aria-label="Zoom">
-                <button
-                    type="button"
-                    aria-label="Afastar"
-                    title="Afastar"
-                    disabled=move || s.camera.with(|c| c.px_por_mm <= ESCALA_MINIMA)
-                    on:click=move |_| aproximar(s, tela, 1.0 / PASSO_DO_ZOOM)
-                >
-                    {icone(Icone::Afastar)}
-                </button>
-                <button
-                    type="button"
-                    aria-label="Aproximar"
-                    title="Aproximar"
-                    disabled=move || s.camera.with(|c| c.px_por_mm >= ESCALA_MAXIMA)
-                    on:click=move |_| aproximar(s, tela, PASSO_DO_ZOOM)
-                >
-                    {icone(Icone::Aproximar)}
-                </button>
-                <button
-                    type="button"
-                    aria-label="Ajustar"
-                    title="Ajustar"
-                    on:click=move |_| folha::ajustar(ctx, id, s, tela.get_untracked(), provisorio)
-                >
-                    {icone(Icone::Ajustar)}
-                </button>
-            </div>
+            {grupo_do_zoom(
+                move || s.camera.with(|c| c.px_por_mm <= ESCALA_MINIMA),
+                move || s.camera.with(|c| c.px_por_mm >= ESCALA_MAXIMA),
+                move |fator| aproximar(s, tela, fator),
+                move || folha::ajustar(ctx, id, s, tela.get_untracked(), provisorio),
+            )}
         </div>
     }
 }
@@ -177,6 +161,7 @@ fn camera_com_zoom(c: &Camera, tela: Tela, fator: f64) -> Camera {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::pe_do_desenho::PASSO_DO_ZOOM;
     use modelo::PontoPlanta;
 
     fn tela() -> Tela {

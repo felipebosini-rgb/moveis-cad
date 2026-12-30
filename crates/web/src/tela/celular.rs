@@ -3,7 +3,7 @@
 //! janela é de celular) e `com-projeto` (há uma aba na frente), e o CSS do cabeçalho do celular vale só
 //! com as duas (ver `cabecalho.rs` e o `index.html`). Também aqui: a barra de baixo do croqui no celular
 //! (`barra_do_celular`) e o painel "Mais" (`painel_mais`). Desde a etapa 4a, o `<body>` ganha também `nova` (a tela
-//! nova vale: sempre no celular, e no tablet com o croqui na tela) e `tablet` (a tela nova fora do celular). Com as
+//! nova vale: sempre no celular, e no tablet fora da parede de frente) e `tablet` (a tela nova fora do celular). Com as
 //! duas classes, o CSS do celular e o do tablet são o mesmo `body.nova` (ver `tablet.rs`).
 
 use std::cell::Cell;
@@ -13,7 +13,6 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use super::Ctx;
-use super::Estado;
 use super::abas::{self, CroquiSinais};
 use super::barra::{self, PecasDaBarra, escolher_ferramenta, nivel_da_barra};
 use super::icones::{Icone, icone};
@@ -22,6 +21,7 @@ use super::painel::{
     moldura,
 };
 use super::tablet;
+use super::{Aba, Estado};
 use crate::croqui_tela::{Ferramenta, PosicaoDoPainel};
 use crate::resumo::Resumo;
 
@@ -274,16 +274,28 @@ fn sinal_do_nome(ctx: Ctx, id: u64) -> Option<RwSignal<String>> {
 /// O aviso quando o nome fica vazio depois do `trim`. Mesmo texto de `criar_projeto` (tela.rs).
 const NOME_VAZIO: &str = "Dê um nome ao projeto.";
 
+/// `true` se a aba `id` está com o croqui na tela (não a Planta nem o 3D). Com a parede de frente aberta, o croqui
+/// continua na tela, então conta.
+fn croqui_na_tela(ctx: Ctx, id: u64) -> bool {
+    ctx.estado.with_untracked(|estado| match estado {
+        Estado::Aberto(visto) => {
+            visto.controles.id == id && visto.controles.aba.get_untracked() == Aba::Croqui
+        }
+        _ => false,
+    })
+}
+
 /// "Renomear" e o Enter do campo: renomeia, e se deu certo a faixa da folha diz o nome novo (a falha vai pela
-/// própria `abas::renomear`). Nome vazio não renomeia: `vazio` mostra `NOME_VAZIO` embaixo do campo (a
-/// faixa da folha ficaria atrás do painel), e o "Mais" fica aberto.
+/// própria `abas::renomear`). A frase só sai com o croqui na tela: na Planta e no 3D a faixa da folha não está
+/// na tela. Nome vazio não renomeia: `vazio` mostra `NOME_VAZIO` embaixo do campo (a faixa da folha ficaria atrás
+/// do painel), e o "Mais" fica aberto.
 fn renomear_pelo_mais(ctx: Ctx, id: u64, nome: RwSignal<String>, vazio: RwSignal<bool>) {
     let novo = nome.get_untracked();
     if novo.trim().is_empty() {
         vazio.set(true);
         return;
     }
-    if abas::renomear_e_dizer(ctx, id, novo.clone()) {
+    if abas::renomear_e_dizer(ctx, id, novo.clone()) && croqui_na_tela(ctx, id) {
         abas::avisar_folha(
             ctx,
             id,
@@ -293,8 +305,8 @@ fn renomear_pelo_mais(ctx: Ctx, id: u64, nome: RwSignal<String>, vazio: RwSignal
 }
 
 /// O campo "Nome do projeto" e o "Renomear". Não aparecem em só leitura. O campo é um sinal próprio: digitar não
-/// refaz o painel (o valor digitado não some).
-fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
+/// refaz o painel (o valor digitado não some). `pub(super)`: o "Mais" do tablet (`mais_do_projeto.rs`) também o mostra.
+pub(super) fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
     let Some(nome) = sinal_do_nome(ctx, id) else {
         return "".into_any();
     };
@@ -340,7 +352,7 @@ fn campo_do_nome(ctx: Ctx, id: u64) -> AnyView {
 }
 
 /// O resumo do projeto de agora e os avisos dele, se houver (como na aba Planta).
-fn resumo_do_projeto(ctx: Ctx, id: u64) -> AnyView {
+pub(super) fn resumo_do_projeto(ctx: Ctx, id: u64) -> AnyView {
     let linhas = abas::ler(ctx, id, |p, _| Resumo::de(p).linhas()).unwrap_or_default();
     let avisos = ctx.estado.with_untracked(|estado| match estado {
         Estado::Aberto(visto) if visto.controles.id == id => visto.avisos.clone(),

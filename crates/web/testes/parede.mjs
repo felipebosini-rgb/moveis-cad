@@ -463,16 +463,35 @@ function lerZip(bytes) {
   return entradas;
 }
 
+// No tablet, o nome, o resumo e o "Exportar" da Planta e do 3D ficam no "Mais" do cabeçalho; no celular, na página.
+// Devolve onde procurar (o painel aberto, ou a página).
+async function abrirMaisDoProjeto(pagina) {
+  if ((await pagina.locator('body.tablet.com-projeto').count()) === 0) return pagina.locator('main.corpo');
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) await pagina.locator('header.barra-celular button.botao-mais').click();
+  await painel.waitFor({ timeout: 20_000 });
+  return painel;
+}
+
+async function fecharMaisDoProjeto(pagina) {
+  const painel = pagina.locator('section.mais-do-projeto');
+  if ((await painel.count()) === 0) return;
+  await painel.getByRole('button', { name: 'Fechar', exact: true }).click();
+  await painel.waitFor({ state: 'detached', timeout: 20_000 });
+}
+
 async function exportarProjeto(pagina) {
   const atual = await abaEscolhida(pagina);
   await clicarAba(pagina, 'Planta');
+  const onde = await abrirMaisDoProjeto(pagina);
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
-    pagina.getByRole('button', { name: 'Exportar', exact: true }).click(),
+    onde.getByRole('button', { name: 'Exportar', exact: true }).click(),
   ]);
   const caminho = join(PASTA_TEMP, `exp-${Date.now()}-${Math.random().toString(36).slice(2)}.axarq`);
   await download.saveAs(caminho);
   if (atual) await clicarAba(pagina, atual);
+  if (atual === 'Planta' || atual === '3D') await fecharMaisDoProjeto(pagina);
   if (atual === 'Croqui') await esperarFolhaParada(pagina);
   return JSON.parse(lerZip(await readFile(caminho))['projeto.json'].toString('utf8'));
 }
@@ -5390,13 +5409,15 @@ await bloco('44 "Desfazer" com o "Móvel novo" aberto tira só a prévia; o segu
 async function exportarBytes(pagina) {
   const atual = await abaEscolhida(pagina);
   await clicarAba(pagina, 'Planta');
+  const onde = await abrirMaisDoProjeto(pagina);
   const [download] = await Promise.all([
     pagina.waitForEvent('download', { timeout: 30_000 }),
-    pagina.getByRole('button', { name: 'Exportar', exact: true }).click(),
+    onde.getByRole('button', { name: 'Exportar', exact: true }).click(),
   ]);
   const caminho = join(PASTA_TEMP, `exp-${Date.now()}-${Math.random().toString(36).slice(2)}.axarq`);
   await download.saveAs(caminho);
   if (atual) await clicarAba(pagina, atual);
+  if (atual === 'Planta' || atual === '3D') await fecharMaisDoProjeto(pagina);
   return readFile(caminho);
 }
 
@@ -10571,6 +10592,25 @@ for (const tamanho of [CELULAR_402, { largura: 1180, altura: 820 }]) {
     await pagina.locator('nav.abas').getByRole('tab', { name: 'Planta', exact: true }).click();
     const depois = await abaAtiva70(pagina);
     confere(depois === 'Planta', `70 ${tamanho.largura} x ${tamanho.altura}: depois de Cancelar, a Planta abre (aba: ${depois})`);
+  }, { escala: 1 });
+}
+
+// 70a: a parede de frente do tablet ainda usa a tela de antes (sem "nova" nem "tablet"); a Planta usa a nova.
+for (const tamanho of [{ largura: 1180, altura: 820 }, { largura: 820, altura: 1180 }]) {
+  const rotulo = `${tamanho.largura} x ${tamanho.altura}`;
+  await bloco(`70a classes da tela na parede de frente (${rotulo})`, async (contexto, erros) => {
+    const pagina = await celularNaParede(contexto, erros, 'Parede-70a', tamanho);
+    const classes = () => pagina.evaluate(() => ['nova', 'tablet'].filter((c) => document.body.classList.contains(c)).join(' '));
+    const irPara = async (nome) => {
+      await pagina.locator('nav.abas').getByRole('tab', { name: nome, exact: true }).click();
+      await pagina.waitForTimeout(400);
+    };
+    confere((await pagina.locator('section.vista-parede').count()) === 1 && (await classes()) === '', `70a ${rotulo}: na parede de frente, sem "nova" e sem "tablet" (${await classes()})`);
+    confere((await pagina.locator('header.barra-celular').count()) === 0, `70a ${rotulo}: na parede de frente, sem o cabeçalho novo`);
+    await irPara('Planta');
+    confere((await classes()) === 'nova tablet', `70a ${rotulo}: na Planta, as duas classes (${await classes()})`);
+    await irPara('Croqui');
+    confere((await pagina.locator('section.vista-parede').count()) === 1 && (await classes()) === '', `70a ${rotulo}: de volta à parede de frente, saem de novo (${await classes()})`);
   }, { escala: 1 });
 }
 

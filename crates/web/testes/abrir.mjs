@@ -143,7 +143,7 @@ async function abrirExemplo(pagina) {
 // devolve o resumo depois da planta carregar. (T0-c3: escolher o arquivo só guarda o projeto.)
 async function abrirArquivo(pagina, caminho) {
   // Com um projeto aberto, volta à lista ("Projetos") antes de importar: a importação aparece lá.
-  const voltar = pagina.locator('button:has-text("Projetos")').first();
+  const voltar = pagina.getByRole('button', { name: 'Projetos', exact: true }).first();
   if (await voltar.isVisible().catch(() => false)) await voltar.click();
   try {
     await pagina.waitForSelector('h2:has-text("Projetos neste aparelho")', { timeout: 30_000 });
@@ -161,8 +161,10 @@ async function abrirArquivo(pagina, caminho) {
     antes,
     { timeout: 30_000 },
   );
+  // Na tela nova o "Abrir…" fica dentro da lista; o input de arquivo é lido aqui, com a lista na frente.
+  confere((await pagina.$eval('input[type=file]', (el) => el.value)) === '', 'input de arquivo limpo depois de importar');
   await pagina.locator('article.projeto').first().getByRole('button', { name: 'Abrir' }).click({ timeout: 30_000 });
-  await pagina.waitForSelector('.resumo', { timeout: 30_000 });
+  await pagina.waitForSelector('.resumo', { state: 'attached', timeout: 30_000 });
   await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, {
     timeout: 30_000,
   });
@@ -386,9 +388,6 @@ const errosGerais = [];
     const rotuloPlanta = await pagina.$eval('.planta-nivel', (el) => el.textContent?.trim() ?? '');
     confere(rotuloPlanta.startsWith('Planta: '), `tela mostra qual nível é a planta ("${rotuloPlanta}")`);
 
-    // O input foi limpo depois de abrir: o mesmo arquivo pode ser escolhido de novo.
-    const valorDoInput = await pagina.$eval('input[type=file]', (el) => el.value);
-    confere(valorDoInput === '', 'input de arquivo limpo depois de abrir');
 
     // A área da planta é a única com touch-action none (a página não rola nem dá zoom ali).
     const toque = await pagina.$eval('.palco', (el) => getComputedStyle(el).touchAction);
@@ -518,7 +517,7 @@ const errosGerais = [];
     confere((await mensagensVisiveis(pagina)).length === 0, 'nenhuma mensagem de erro com WebGPU disponível');
 
     // Na aba 3D o resumo e os avisos saem da tela, e o canvas ocupa a altura que sobra (iPad 1180x820).
-    confere(!(await pagina.locator('.resumo').isVisible()), 'na aba 3D, o resumo fica escondido');
+    confere((await pagina.locator('.resumo:visible').count()) === 0, 'na aba 3D, nenhum .resumo fica visível');
     const tela = pagina.locator('canvas.tela3d');
     const caixaTela = await tela.boundingBox();
     confere(caixaTela.height >= 500, `área 3D com pelo menos 500 px de altura (${Math.round(caixaTela.height)} px)`);
@@ -544,7 +543,7 @@ const errosGerais = [];
       `os móveis aparecem na vista de cima: a obra com móveis difere da só com paredes em ${(moveis * 100).toFixed(1)}% dos pixels`
     );
     await writeFile(join(CAPTURAS, 'vista3d-de-cima.png'), await tela.screenshot());
-    await pagina.click('button:has-text("Ajustar")');
+    await pagina.getByRole('button', { name: 'Ajustar', exact: true }).click();
     await esperarQuadro(pagina);
 
     // Um dedo (aqui, o mouse) gira a vista: a imagem muda.
@@ -582,8 +581,15 @@ const errosGerais = [];
     const mudouPinca = await diferenca(pagina, 'orbita', 'pinca');
     confere(mudouPinca > 0.02, `dois dedos pinçam e a imagem muda (${(mudouPinca * 100).toFixed(1)}% dos pixels)`);
 
+    // "Aproximar" do pé do desenho muda a imagem.
+    await pagina.getByRole('button', { name: 'Aproximar', exact: true }).click();
+    await esperarQuadro(pagina);
+    await analisarCaptura(pagina, await tela.screenshot(), 'aproximar');
+    const mudouZoom = await diferenca(pagina, 'pinca', 'aproximar');
+    confere(mudouZoom > 0.02, `"Aproximar" muda a imagem (${(mudouZoom * 100).toFixed(1)}% dos pixels)`);
+
     // "Ajustar" volta à vista do começo (o mesmo desenho, pixel a pixel, quase).
-    await pagina.click('button:has-text("Ajustar")');
+    await pagina.getByRole('button', { name: 'Ajustar', exact: true }).click();
     await esperarQuadro(pagina);
     const cap4 = await tela.screenshot();
     await analisarCaptura(pagina, cap4, 'ajustar');

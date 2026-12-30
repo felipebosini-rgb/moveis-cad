@@ -1,6 +1,6 @@
 //! O cabeçalho da tela. Fora da tela nova, ou sem projeto na frente, é a barra de sempre (o título, a faixa
-//! dos projetos abertos e o "Abrir…"). Na tela nova (no celular, ou no tablet e no computador com o croqui na
-//! tela; ver `tablet::tela_nova`), com um projeto na frente, é uma linha de 48 px: voltar, o nome do projeto (que
+//! dos projetos abertos e o "Abrir…"). Na tela nova (no celular, ou no tablet e no computador fora da parede de
+//! frente; ver `tablet::tela_nova`), com um projeto na frente, é uma linha de 48 px: voltar, o nome do projeto (que
 //! abre a lista dos abertos), desfazer, refazer, o "Mais" do tablet (só no tablet) e Salvar. A lista é a faixa em
 //! coluna, com o "Abrir…" embaixo. O CSS da tela nova vale com as classes `nova` e `com-projeto` no `<body>` (ver
 //! `celular.rs` e `tablet.rs`).
@@ -18,17 +18,25 @@ use super::tablet;
 use super::{Aba, Ctx, Estado};
 
 /// O cabeçalho da tela: o da tela nova quando há um projeto na frente e a tela nova vale (no celular, ou no tablet
-/// com o croqui na tela); o de sempre no resto. A lista do celular (`lista_aberta`) é desta função, para sobreviver
+/// fora da parede de frente); o de sempre no resto. A lista do celular (`lista_aberta`) é desta função, para sobreviver
 /// às trocas.
 pub(super) fn cabecalho(ctx: Ctx) -> impl IntoView {
     let lista_aberta = RwSignal::new(false);
     let tela_nova = Memo::new(move |_| tablet::tela_nova(ctx) && ctx.frente.with(Option::is_some));
     // A lista fecha quando a aba da frente muda (outro projeto, ou a volta à lista), ou quando a tela nova entra
-    // ou sai.
-    Effect::new(move |_| {
-        ctx.frente.track();
+    // ou sai. Quando a frente muda, o "Mais" da aba que saiu da frente também fecha (ele não some sozinho).
+    Effect::new(move |anterior: Option<Option<u64>>| {
+        let frente = ctx.frente.get();
         tela_nova.track();
         lista_aberta.set(false);
+        if let Some(s) = anterior
+            .flatten()
+            .filter(|antiga| Some(*antiga) != frente)
+            .and_then(|antiga| abas::sinais_do_croqui(ctx, antiga))
+        {
+            s.mais_aberto.set(false);
+        }
+        frente
     });
     move || {
         if tela_nova.get() {
@@ -240,7 +248,7 @@ fn nome_da_frente(ctx: Ctx) -> (String, bool) {
 }
 
 /// O id do projeto aberto na frente, quando a tela mostra o projeto (não a lista, não a recuperação).
-fn projeto_na_frente(ctx: Ctx) -> Option<u64> {
+pub(super) fn projeto_na_frente(ctx: Ctx) -> Option<u64> {
     ctx.estado.with(|estado| match estado {
         Estado::Aberto(visto) => Some(visto.controles.id),
         _ => None,
@@ -249,7 +257,7 @@ fn projeto_na_frente(ctx: Ctx) -> Option<u64> {
 
 /// A parede de frente que está na tela: a aba da frente está no croqui e tem uma parede aberta. Devolve o id e os
 /// sinais da aba. Em Planta e 3D, a parede guardada não conta (a planta ou a vista 3D é que está na tela).
-fn parede_de_frente_na_frente(ctx: Ctx) -> Option<(u64, CroquiSinais)> {
+pub(super) fn parede_de_frente_na_frente(ctx: Ctx) -> Option<(u64, CroquiSinais)> {
     let id = ctx.estado.with(|estado| match estado {
         Estado::Aberto(visto) if visto.controles.aba.get() == Aba::Croqui => {
             Some(visto.controles.id)
@@ -272,7 +280,7 @@ pub(super) fn croqui_na_frente(ctx: Ctx) -> Option<u64> {
     (abas::sinais_do_croqui(ctx, id).is_some_and(|s| s.detalhe.with(Option::is_none))).then_some(id)
 }
 
-/// O "Desfazer" e o "Refazer" da tela nova (celular, e tablet com o croqui): no croqui de um projeto aberto. Com a
+/// O "Desfazer" e o "Refazer" da tela nova (celular, e tablet): no croqui de um projeto aberto. Com a
 /// parede de frente na tela, eles só pedem à vista (que faz o mesmo que os da barra dela); no croqui sem parede, agem
 /// na folha. Ficam desligados quando não há passo para desfazer ou refazer (o "Desfazer" fica ligado com a prévia do "Móvel novo" aberta).
 fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
@@ -280,7 +288,9 @@ fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
         if let Some((id, sinais)) = parede_de_frente_na_frente(ctx) {
             return Some(botoes_da_parede(ctx, id, sinais).into_any());
         }
-        let id = croqui_na_frente(ctx)?;
+        let Some(id) = croqui_na_frente(ctx) else {
+            return botoes_sem_croqui(ctx);
+        };
         if let Some(revisao) = abas::revisao_da_aba(ctx, id) {
             revisao.track();
         }
@@ -326,6 +336,38 @@ fn botoes_de_passo(ctx: Ctx) -> impl IntoView {
             .into_any(),
         )
     }
+}
+
+/// No tablet, com a Planta ou o 3D na frente, o "Desfazer" e o "Refazer" ficam na barra, desligados e com
+/// "Só no croqui", para os ícones não sumirem ao trocar de aba. No celular não aparecem, e sem projeto na frente
+/// também não.
+fn botoes_sem_croqui(ctx: Ctx) -> Option<AnyView> {
+    if ctx.celular.get() || projeto_na_frente(ctx).is_none() {
+        return None;
+    }
+    Some(
+        view! {
+            <button
+                type="button"
+                class="botao-icone"
+                disabled=true
+                aria-label="Desfazer"
+                title="Só no croqui"
+            >
+                {icone(Icone::Desfazer)}
+            </button>
+            <button
+                type="button"
+                class="botao-icone"
+                disabled=true
+                aria-label="Refazer"
+                title="Só no croqui"
+            >
+                {icone(Icone::Refazer)}
+            </button>
+        }
+        .into_any(),
+    )
 }
 
 /// "Desfazer" e "Refazer" com a parede de frente na tela: só pedem à vista. O "Desfazer" fica ligado com a prévia

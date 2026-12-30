@@ -6,7 +6,7 @@ use leptos::prelude::*;
 /// Qual ícone. Todos têm uso: a barra, o painel "Mais" do celular (`celular.rs`), o cabeçalho e as abas
 /// do projeto (`tela.rs`, só aparecem no celular).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Icone {
+pub(crate) enum Icone {
     Voltar,
     Seta,
     Desfazer,
@@ -66,7 +66,7 @@ impl Icone {
 }
 
 /// O ícone como SVG. Fica escondido para leitor de tela: o texto ou o `aria-label` do botão é que fala.
-pub(super) fn icone(qual: Icone) -> impl IntoView {
+pub(crate) fn icone(qual: Icone) -> impl IntoView {
     let classe = if qual == Icone::Mais {
         "icone icone-mais"
     } else {

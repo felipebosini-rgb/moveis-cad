@@ -1,6 +1,6 @@
 //! O "Mais" da Planta e do 3D no tablet e no computador: o painel com o "Exportar", o nome do projeto, o resumo e o
 //! "Fechar". O botão que o abre fica no cabeçalho (`tablet::botao_mais_do_cabecalho`), e inverte `mais_aberto` da
-//! aba. Com o croqui na frente, o "Mais" é o da folha (`celular::painel_mais`), e este painel não aparece. No
+//! aba. Com o croqui na frente, o "Mais" é o da folha ou o da parede de frente (`celular::painel_mais`), e este painel não aparece. No
 //! celular, o "Mais" é o da barra de baixo, e este painel também não aparece.
 //!
 //! O Esc fecha o painel, só quando ele está na tela (fora do celular, na Planta ou no 3D, com ele aberto).

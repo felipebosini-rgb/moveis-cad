@@ -4041,6 +4041,20 @@ await bloco('41g traço interrompido: botão, Ajustar, Esc, pointercancel e "Ver
   confere((await painelDaVista(pagina).count()) === 0, '41g. (c) "Ajustar" no meio: ao terminar o contorno, nada abre');
   confere((await tintasComPontos(pagina)) === 0, '41g. (c) "Ajustar" no meio: não sobra tinta');
 
+  // (c2) Ligado, no meio, "Aproximar" (só na barra do tablet): a escala muda, e o contorno riscado metade em cada escala
+  // não vira móvel: sem tinta logo depois do clique, e ao terminar nada abre. "Ajustar" volta a câmera.
+  const evC2 = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await enviar(pagina, evC2.slice(0, meio));
+  confere((await tintasComPontos(pagina)) > 0, '41g. (c2) antes do "Aproximar", há tinta do traço em curso');
+  await botaoDaVista(pagina, 'Aproximar').click();
+  await doisQuadros(pagina);
+  confere((await tintasComPontos(pagina)) === 0, '41g. (c2) "Aproximar" no meio: sem tinta logo depois do clique');
+  await enviar(pagina, evC2.slice(meio));
+  await pagina.waitForTimeout(300);
+  confere((await painelDaVista(pagina).count()) === 0, '41g. (c2) "Aproximar" no meio: ao terminar o contorno, nada abre');
+  await pagina.locator('section.vista-parede').getByRole('button', { name: 'Ajustar', exact: true }).click();
+  await doisQuadros(pagina);
+
   // (d) Ligado, no meio, pointercancel: sem tinta e sem painel. Parte do (c): o desenho segue ligado.
   const evD = await eventosDoRisco(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
   await enviar(pagina, evD.slice(0, meio));
@@ -4177,8 +4191,10 @@ await bloco('41i a barra não pula: com "Salvar" e com "Salvar alterações", os
       };
       const p = document.querySelector('section.vista-parede p.titulo-da-vista');
       const span = p?.querySelector('span');
+      const pecas = [...document.querySelectorAll('section.vista-parede .croqui-barra button, header.barra-celular button, section.vista-parede p.titulo-da-vista')];
       return {
-        lugares: [...document.querySelectorAll('section.vista-parede .croqui-barra button, header.barra-celular button, section.vista-parede p.titulo-da-vista')].map(caixa),
+        lugares: pecas.map(caixa),
+        semPe: pecas.filter((e) => !e.closest('.barra-do-pe')).map(caixa),
         texto: (span ?? p)?.textContent.trim() ?? '',
         completo: p?.getAttribute('title') ?? '',
         cortado: span ? span.scrollWidth > span.clientWidth + 1 : false,
@@ -4215,6 +4231,13 @@ await bloco('41i a barra não pula: com "Salvar" e com "Salvar alterações", os
     await botaoDoPainel(pagina, 'Criar').click();
     await esperarTexto(pagina, `${nome} criado.`, 10_000).catch(() => {});
     const criado = await topoDaFolha(pagina);
+    // Com o desenho ligado, a barra do lado, o cabeçalho e o título ficam no mesmo lugar. O rodapé fica de fora: ele ganha
+    // o "Dedo desligado. Ligar" e se centra de novo.
+    const barraLigada = await barraDaVista(pagina);
+    confere(
+      barraAntes.semPe.length === (divisoria ? 10 : 9) && isDeepStrictEqual(barraLigada.semPe, barraAntes.semPe),
+      `41i. ${rotulo}: com o desenho ligado, os botões e o título ficam no mesmo lugar (${JSON.stringify(barraAntes.semPe)} e ${JSON.stringify(barraLigada.semPe)})`,
+    );
     confere(
       (await botaoSalvarDaVista(pagina, 'Salvar alterações').count()) === 1,
       `41i. ${rotulo}: depois de criar, a barra diz "Salvar alterações"`,
@@ -4234,7 +4257,7 @@ await bloco('41i a barra não pula: com "Salvar" e com "Salvar alterações", os
     );
     const barraDepois = await barraDaVista(pagina);
     confere(
-      barraAntes.lugares.length >= 8 && isDeepStrictEqual(barraDepois.lugares, barraAntes.lugares),
+      barraAntes.lugares.length === (divisoria ? 13 : 12) && isDeepStrictEqual(barraDepois.lugares, barraAntes.lugares),
       `41i. ${rotulo}: os botões e o título ficam no mesmo lugar com "Salvar" e com "Salvar alterações" (${JSON.stringify(barraAntes.lugares)} e ${JSON.stringify(barraDepois.lugares)})`,
     );
     await pagina.close();

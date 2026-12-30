@@ -100,7 +100,7 @@ pub struct PreviaGuardada {
     pub posicao: PosicaoDoPainel,
 }
 
-/// O que o cabeçalho do celular pede à vista da parede de frente (ela é quem age; ver `VistaDaParede`). O cabeçalho
+/// O que o cabeçalho (do celular e do tablet) pede à vista da parede de frente (ela é quem age; ver `VistaDaParede`). O cabeçalho
 /// não mexe no desfazer, no refazer nem no salvar da vista: põe o pedido, e a vista consome e faz o mesmo do botão.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PedidoDaVista {
@@ -111,7 +111,7 @@ pub enum PedidoDaVista {
     /// Uma saída do croqui com medida digitada: a vista recusa com a frase dentro do painel, e não sai (a lista das
     /// saídas está em `segura_a_saida`).
     Recusar,
-    /// O "Mais" do cabeçalho do tablet: a folha do croqui abre ou fecha o painel dela.
+    /// O "Mais" do cabeçalho do tablet: a folha do croqui ou a vista da parede abre ou fecha o painel dela.
     Mais,
 }
 
@@ -150,18 +150,18 @@ pub struct CroquiSinais {
     /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
     pub camera_da_vista: RwSignal<Option<Camera>>,
     /// Há uma medida digitada no painel da folha ou da parede de frente (um campo de cota, de abertura ou de parede
-    /// mexido; "–" conta). Segura o "Salvar", o "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`),
+    /// mexido; "–" conta). Segura o "Salvar" do cabeçalho e, no croqui, o "Desfazer" e o "Refazer" (ver `cabecalho.rs`),
     /// e as saídas do croqui (ver `segura_a_saida`). Quem a mantém é a folha (`folha.rs`) ou a vista da parede
     /// (`barra_da_parede.rs`). Com o painel recém-aberto, sem campo mexido, vale false.
     pub medida_digitada: RwSignal<bool>,
-    /// O pedido do cabeçalho do celular para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar) e a
+    /// O pedido do cabeçalho para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar) e a
     /// recusa de `segura_a_saida` (Recusar). A
     /// vista o consome: põe `None` antes de agir. Só existe com a parede de frente aberta na aba do croqui.
     pub pedido_da_vista: RwSignal<Option<PedidoDaVista>>,
     /// Se o "Móvel novo" (a prévia) está aberto na vista da parede. Copiado pela vista; o cabeçalho lê para ligar o
     /// "Desfazer" (que, com a prévia, só a fecha).
     pub previa_na_vista: RwSignal<bool>,
-    /// O painel "Mais" está aberto na folha: o cabeçalho do tablet lê para o `aria-expanded`.
+    /// O painel "Mais" está aberto na folha ou na parede de frente: o cabeçalho do tablet lê para o `aria-expanded`.
     pub mais_aberto: RwSignal<bool>,
 }
 

@@ -8,12 +8,12 @@
 //     pequena (156 x 116) começa 0 a 20 px abaixo da barra, fica inteira na janela, alinhada à barra (esquerda, 1 px) e
 //     não cruza a folha; o título fica acima da folha e não cruza as abas nem o rodapé. (captura)
 //   2 zoom: "Aproximar" multiplica a escala por 1,25 (0,1%) e o meio da folha fica parado (0,5 px); "Afastar" volta;
-//     "Ajustar" volta à câmera da abertura; ida à Planta e volta mantém a câmera ampliada; "Aproximar" até desligar (no
-//     máximo 60 toques) e a escala não muda mais; com 850 digitado, "Aproximar" mantém o painel e o 850.
+//     "Ajustar" volta à câmera da abertura; ida à Planta e volta mantém a câmera ampliada; "Aproximar" até desligar (2 px
+//     por mm) e "Afastar" até desligar (0,005 px por mm); com 850 digitado, "Aproximar" mantém o painel e o 850.
 //   3 Mais: abre pelo cabeçalho (aria-expanded true); tem "Desenhar com o dedo", "Exportar" e "Renomear"; não tem
 //     "Ajustar" nem "Como desenhar"; cabe na janela; fecha pelo botão, por Esc e por "Fechar"; tocar numa abertura fecha
 //     o "Mais" e abre o painel dela; com 850 digitado, recusa (a frase FRASE_70 no painel, o 850 fica); com o "Móvel
-//     novo" aberto, recusa e a prévia fica; na Planta, o "Mais" está fechado. (captura)
+//     novo" aberto, recusa e a prévia fica; ir à Planta com o "Mais" aberto o fecha. (captura)
 //   4 virar (só 1180 x 820): com o "Mais" aberto, 402 x 874 mantém o painel e ganha "Ajustar"; de volta a 1180 x 820
 //     o painel continua e não tem "Ajustar".
 //   5 dedo: com o dedo desligado, "Desenhar móvel" mostra "Dedo desligado. Ligar" embaixo; a folha não muda de tamanho;
@@ -30,9 +30,11 @@
 //     sem painel. (captura)
 //   10 outro lado (1180 x 820 e 1024 x 690): a barra tem 3 botões; a planta pequena continua abaixo da barra (0 a 20 px)
 //     e inteira na janela; "Ver do outro lado" troca o título.
-// O bloco "Ir para a planta" com número digitado (contrato, bloco 11) NÃO foi escrito: no código, nenhum painel mostra
-// "Ir para a planta" e aceita número ao mesmo tempo. O bloco "Explicacao" de `PainelDaVista` não tem campo, e o painel
-// bloqueado não tem teclado (`painel_da_parede.rs`: `teclado_da_vista = (!bloqueado)`). Ver o relatório.
+//   11 Ir para a planta (1180 x 820 e 402 x 874): com 850 digitado e "Do canto direito" ativo (largura estimada), recusa;
+//     sem número, volta ao croqui.
+//   12 girar: 1180 x 820, 820 x 1180, 402 x 874 e de volta: o painel com 850 fica, e "Projetos" ainda recusa; o "Móvel
+//     novo" e a prévia também ficam.
+//   13 outro lado com número (1180 x 820 e 874 x 402; com o celular em pé o painel cobre a barra): com 850 digitado, "Ver do outro lado" recusa.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   cd /home/user/moveis-cad/crates/web && AXIORDOS_DIST=/tmp/dist-5g AXIORDOS_CAPTURAS=/tmp/cap-pi NODE_PATH=/opt/node-tools/node_modules node testes/parede-ipad.mjs
@@ -564,13 +566,34 @@ async function zoom(contexto, erros, largura, altura) {
   }
   await pagina.waitForTimeout(300);
   const fim = await camVista(pagina);
+  await aproximar.click({ force: true });
   await pagina.waitForTimeout(300);
-  const aposPausa = await camVista(pagina);
+  const aposOToque = await camVista(pagina);
   confere(
     (await aproximar.isDisabled()) && vezes < 60,
     `${rot}: "Aproximar" desliga (${vezes} toques, escala x ${(fim.a / inicial.a).toFixed(3)})`,
   );
-  confere(Math.abs(aposPausa.a - fim.a) <= 1e-9 * fim.a, `${rot}: no limite, a escala não muda mais`);
+  confere(
+    Math.abs(fim.a - 2) <= 1e-6 && Math.abs(aposOToque.a - fim.a) <= 1e-9,
+    `${rot}: "Aproximar" para na escala máxima (2 px por mm), e tocar no botão desligado não a muda (${fim.a} e ${aposOToque.a})`,
+  );
+
+  // "Afastar" até desligar: para na escala mínima (0,005 px por mm).
+  vezes = 0;
+  while (!(await afastar.isDisabled()) && vezes < 60) {
+    await afastar.click();
+    vezes++;
+    await pagina.waitForTimeout(80);
+  }
+  await pagina.waitForTimeout(300);
+  const longe = await camVista(pagina);
+  await afastar.click({ force: true });
+  await pagina.waitForTimeout(300);
+  const longeDepois = await camVista(pagina);
+  confere(
+    (await afastar.isDisabled()) && Math.abs(longe.a - 0.005) <= 1e-6 && Math.abs(longeDepois.a - longe.a) <= 1e-9,
+    `${rot}: "Afastar" para na escala mínima (0,005 px por mm) e desliga (${vezes} toques, ${longe.a} e ${longeDepois.a})`,
+  );
 
   // Com o painel aberto e 850 digitado, "Aproximar" mantém o painel e o 850 (depois de "Ajustar" há zoom para subir).
   await ajustarBotao.click();
@@ -581,7 +604,8 @@ async function zoom(contexto, erros, largura, altura) {
   await digitarNoTeclado(pagina, '850');
   const antesDoPainel = await camVista(pagina);
   await aproximar.click();
-  await esperarVista(pagina, (c) => c.a !== antesDoPainel.a);
+  const comPainel = await esperarVista(pagina, (c) => c.a !== antesDoPainel.a);
+  confere(Math.abs(comPainel.a / antesDoPainel.a - 1.25) <= 0.00125, `${rot}: com o painel aberto, "Aproximar" multiplica por 1,25 (x ${(comPainel.a / antesDoPainel.a).toFixed(4)})`);
   const painel = await textoDoPainel(pagina);
   confere((await painelDaVista(pagina).count()) === 1 && painel.includes('850'), `${rot}: com 850 digitado, "Aproximar" mantém o painel e o 850`);
 }
@@ -659,11 +683,20 @@ async function mais(contexto, erros, largura, altura) {
     `${rot}: com o "Móvel novo" aberto, "Mais" recusa e a prévia fica`,
   );
 
-  // Na Planta, o "Mais" está fechado.
+  // Com o "Mais" aberto, ir à Planta o fecha (lá e na volta).
+  await novo.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await painelSumiu(pagina);
+  await botao.click();
+  await painelMais(pagina).waitFor({ timeout: 10_000 });
+  confere((await botao.getAttribute('aria-expanded')) === 'true', `${rot}: o "Mais" está aberto antes de ir à Planta`);
   await aba(pagina, 'Planta').click();
   await pagina.waitForSelector('.palco', { timeout: 30_000 });
   const expandidoNaPlanta = await pagina.getByRole('button', { name: 'Mais', exact: true }).getAttribute('aria-expanded');
-  confere((await painelMais(pagina).count()) === 0 && expandidoNaPlanta !== 'true', `${rot}: na Planta, o "Mais" está fechado (aria-expanded ${expandidoNaPlanta})`);
+  confere((await painelMais(pagina).count()) === 0 && expandidoNaPlanta !== 'true', `${rot}: ir à Planta com o "Mais" aberto o fecha (aria-expanded ${expandidoNaPlanta})`);
+  await aba(pagina, 'Croqui').click();
+  await pagina.waitForSelector('section.vista-parede', { timeout: 30_000 });
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0 && (await botao.getAttribute('aria-expanded')) !== 'true', `${rot}: de volta à parede, o "Mais" segue fechado`);
 }
 
 // --- 4 virar (só 1180 x 820) ------------------------------------------------------------------------------------
@@ -887,6 +920,107 @@ async function outroLado(contexto, erros, largura, altura) {
   confere(antes !== '' && depois !== '' && antes !== depois, `${rot}: "Ver do outro lado" troca o título ("${antes}" para "${depois}")`);
 }
 
+// O que toda recusa de saída deixa: a vista e o painel abertos, o 850 e a frase dentro do painel.
+async function recusouComO850(pagina, rot, quando) {
+  await pagina.waitForTimeout(400);
+  const painel = await textoDoPainel(pagina);
+  confere(
+    (await vista(pagina).count()) === 1 && painel.includes(FRASE_70) && painel.includes('850'),
+    `${rot}: ${quando} recusa (a parede e o 850 ficam, e a frase aparece no painel)`,
+  );
+}
+
+// --- 11 Ir para a planta ----------------------------------------------------------------------------------------
+async function irParaAPlanta(contexto, erros, largura, altura) {
+  const rot = `${largura} x ${altura} Ir para a planta`;
+  const pagina = await paginaNova(contexto, erros);
+  // A sala se desenha na tela do iPad; depois, o tamanho do bloco.
+  await pagina.setViewportSize({ width: 1180, height: 820 });
+  await novoProjeto(pagina, 'Ir planta');
+  await salaComAbertura(pagina, 'Janela', 0);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(600);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '850');
+  // A largura da parede ainda é estimada: "Do canto direito" troca o teclado pelo botão "Ir para a planta".
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  const ir = painelDaVista(pagina).getByRole('button', { name: 'Ir para a planta', exact: true });
+  await ir.waitFor({ timeout: 5_000 });
+  await ir.click();
+  await recusouComO850(pagina, rot, '"Ir para a planta" com 850 digitado');
+  await painelDaVista(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await painelSumiu(pagina);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Do canto direito').click();
+  await ir.click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 10_000 }).catch(() => {});
+  confere((await vista(pagina).count()) === 0, `${rot}: sem número digitado, volta ao croqui`);
+}
+
+// --- 13 outro lado com número -----------------------------------------------------------------------------------
+async function outroLadoComNumero(contexto, erros, largura, altura) {
+  const rot = `${largura} x ${altura} outro lado com número`;
+  const pagina = await paginaNova(contexto, erros);
+  // A sala se desenha na tela do iPad; depois, o tamanho do bloco.
+  await pagina.setViewportSize({ width: 1180, height: 820 });
+  await novoProjeto(pagina, 'Outro lado numero');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, 0, 0);
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(200);
+  await abrirVistaEm(pagina, -40, -900);
+  await pagina.setViewportSize({ width: largura, height: altura });
+  await pagina.waitForTimeout(600);
+  const titulo = pagina.locator('.titulo-da-vista');
+  const antes = (await titulo.innerText()).trim();
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '850');
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await recusouComO850(pagina, rot, '"Ver do outro lado" com 850 digitado');
+  confere((await titulo.innerText()).trim() === antes, `${rot}: a parede é a mesma ("${antes}")`);
+}
+
+// --- 12 girar com número ----------------------------------------------------------------------------------------
+const GIROS = [[820, 1180], [402, 874], [1180, 820]];
+
+async function girar(contexto, erros) {
+  const rot = 'girar';
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Girar parede');
+  await salaComAbertura(pagina, 'Janela', 0);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '850');
+  for (const [width, height] of GIROS) {
+    await pagina.setViewportSize({ width, height });
+    await pagina.waitForTimeout(600);
+    confere((await textoDoPainel(pagina)).includes('850'), `${rot}: em ${width} x ${height}, o painel e o 850 continuam`);
+  }
+  await pagina.getByRole('button', { name: 'Projetos', exact: true }).click();
+  await recusouComO850(pagina, rot, 'depois dos giros, "Projetos"');
+  await painelDaVista(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await painelSumiu(pagina);
+
+  await pagina.getByRole('button', { name: 'Desenhar móvel', exact: true }).click();
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO, { tremor: false });
+  await esperarPainel(pagina);
+  for (const [width, height] of GIROS) {
+    await pagina.setViewportSize({ width, height });
+    await pagina.waitForTimeout(600);
+    confere(
+      (await textoDoPainel(pagina)).includes('Móvel novo') && (await pagina.locator('svg.vista-da-parede rect.previa-do-movel').count()) === 1,
+      `${rot}: em ${width} x ${height}, o "Móvel novo" e a prévia continuam`,
+    );
+  }
+}
+
 // --- Roteiro ----------------------------------------------------------------------------------------------------
 const BLOCOS = [
   { nome: '1 disposição', corpo: disposicao },
@@ -899,6 +1033,9 @@ const BLOCOS = [
   { nome: '8 Esc com a lista', corpo: escComLista },
   { nome: '9 painel e avisos', corpo: painelEAvisos },
   { nome: '10 outro lado', tamanhos: [[1180, 820], [1024, 690]], corpo: outroLado },
+  { nome: '11 ir para a planta', tamanhos: [[1180, 820], [402, 874]], corpo: irParaAPlanta },
+  { nome: '12 girar', tamanhos: [[1180, 820]], corpo: girar },
+  { nome: '13 outro lado com número', tamanhos: [[1180, 820], [874, 402]], corpo: outroLadoComNumero },
 ];
 
 const fila = [];

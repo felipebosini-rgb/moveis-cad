@@ -455,8 +455,6 @@
         .croqui-barra .botao-medida { flex-direction: column; padding: 0 7px; line-height: 1.15; }
         .botao-medida .medida-nome { font-size: 12px; font-weight: 600; }
         .botao-medida .medida-valor { font-size: 16px; white-space: nowrap; }
-        /* Celular em pé (até 480 px): a barra com "Salvar alterações" cabe em 3 linhas, e não em 4. */
-        @media (max-width: 480px) { .croqui-barra button.botao { padding: 0 6px; } .croqui-barra button.botao-medida { padding: 0 5px; } }
         /* T1, PR 6b: "Era parede" na faixa (o único toque da faixa, o resto deixa a caneta passar), a segunda linha
            da dica, o "?" da barra e a ajuda "Como desenhar" (desenho de 64 x 40 px por gesto). */
         .faixa-acao {
@@ -518,7 +516,7 @@
         .cota-conferir .cota-valor { fill: #b45309; }
         .rotulo-nome { font-size: 20px; font-weight: 600; fill: var(--tinta); }
         .rotulo-area { font-size: 16px; fill: var(--tinta); }
-        /* Parede vista de frente (P2a): o título na barra, a miniatura da planta no canto de cima à direita (sem
+        /* Parede vista de frente (P2a): o título na barra, a miniatura da planta no canto da folha (sem
            toque) e os pontos de instalação. As linhas da miniatura têm espessura em px, não na medida da planta. */
         .vista-parede .titulo-da-vista { margin: 0; min-height: 44px; max-width: 100%; display: flex; align-items: center; font-weight: 600; flex: 1 1 8em; min-width: 0; }
         /* O nome da vista corta com reticências quando não cabe na barra; o nome inteiro fica no title do parágrafo. */
@@ -884,7 +882,7 @@
         }
         /* Parede de frente no celular (etapa 3a): a seção e a barra de baixo seguem as do croqui (acima). Em pé, a legenda
            da tubulação fica entre o desenho e a barra; deitado, a barra à esquerda e a legenda embaixo do desenho, na coluna
-           dele. A barra da parede não herda a largura nem o padding da barra de cima do tablet. */
+           dele. A barra da parede não herda a largura nem o padding da barra do lado do croqui. */
         /* A barra de baixo é uma coluna que não quebra: com quebra, a coluna se alarga até o rótulo mais longo (178 px
            numa coluna de 148 px, na paisagem). */
         body.nova.com-projeto .vista-parede .croqui-barra.barra-de-baixo { flex-wrap: nowrap; }

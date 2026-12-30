@@ -51,7 +51,7 @@ pub(super) struct PecasDaVista {
     pub(super) limpar_faixa: Comando,
     pub(super) ajustar: Comando,
     pub(super) salvar: Comando,
-    /// O "Mais" do celular (a coluna da barra de baixo): abre e fecha o painel dele (ver `parede.rs`).
+    /// O "Mais" (a coluna da barra de baixo no celular; o do cabeçalho no tablet, por `PedidoDaVista::Mais`): abre e fecha o painel dele (ver `parede.rs`).
     pub(super) mais: Comando,
     /// O painel "Mais" da vista está aberto. `ligar_efeitos` copia para `CroquiSinais::mais_aberto` (o cabeçalho lê).
     pub(super) mais_aberto: Signal<bool>,

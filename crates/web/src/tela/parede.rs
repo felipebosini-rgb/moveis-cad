@@ -458,7 +458,7 @@ fn ponta_da_seta(p: Ponto, q: Ponto, maior: f64) -> String {
     )
 }
 
-/// A miniatura da planta, no canto de cima à direita da folha: a planta, a parede em azul e a seta para onde se olha.
+/// A miniatura da planta (no celular, no canto da folha; no tablet, abaixo da barra do lado): a planta, a parede em azul e a seta para onde se olha.
 fn miniatura_view(m: &Miniatura) -> AnyView {
     let (x, y, w, h) = m.caixa;
     let (a, b) = m.parede;
@@ -525,7 +525,7 @@ struct Vista {
     /// O traço em curso vale: começou com o desenho ligado e nada o interrompeu. Só um traço que vale põe tinta e
     /// vira móvel (ver `largar_traco`).
     traco_vale: RwSignal<bool>,
-    /// O "Mais" da barra de baixo (celular) está aberto. Local da vista: voltar, o outro lado e o Esc o fecham.
+    /// O "Mais" (da barra de baixo no celular, do cabeçalho no tablet) está aberto. Local da vista: voltar, o outro lado e o Esc o fecham.
     mais: RwSignal<bool>,
 }
 
@@ -950,7 +950,7 @@ impl Vista {
         let _ = abas::salvar_id(self.ctx, self.id);
     }
 
-    /// O "Mais" da barra de baixo: aberto, fecha. Com medida digitada, ou com o "Móvel novo" aberto (a prévia não se
+    /// O "Mais": aberto, fecha. Com medida digitada, ou com o "Móvel novo" aberto (a prévia não se
     /// perde), recusa com a frase de sempre. Senão, fecha o painel aberto e abre o "Mais".
     fn tocar_mais(self, rolagem: &Cell<i32>) {
         if self.mais.get_untracked() {
@@ -1507,8 +1507,8 @@ impl Vista {
         }
     }
 
-    /// "Criar N módulos" da pergunta "Dividir em módulos?": se toca cedo demais depois de a pergunta abrir (o segundo
-    /// toque de um toque duplo em "Confirmar"), nada. Senão, `dividir_movel` numa edição, com o pedido e a face
+    /// "Criar N módulos" da pergunta "Dividir em módulos?": se toca cedo demais depois de a pergunta abrir ou do
+    /// último "−" ou "+" (o segundo toque de um toque duplo), nada. Senão, `dividir_movel` numa edição, com o pedido e a face
     /// relidos. Erro fica na pergunta; certo fecha, e a faixa diz `frase_dos_modulos` (ou `frase_dos_modulos_ao_lado`,
     /// quando o móvel já tem peças e a pergunta é "Criar ao lado"), com os avisos de todos os módulos.
     fn criar_modulos(self, rolagem: &Cell<i32>) {
@@ -2628,7 +2628,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         (Camera, bool, Option<(AlvoDaFace, Camera)>),
     >::new()));
     let ultimo_toque = StoredValue::new(None::<(f64, f64)>);
-    // O "Mais" da barra de baixo (celular): ver `Vista::tocar_mais`.
+    // O "Mais" (da barra de baixo no celular, do cabeçalho no tablet): ver `Vista::tocar_mais`.
     let mais = RwSignal::new(false);
     let vista_do_painel = Vista {
         ctx,
@@ -3110,7 +3110,13 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         enquadrar(camera, movida, dados, tela.get_untracked());
         s.camera_da_parede.set(None);
     };
+    let rolagem_do_outro_lado = Rc::clone(&rolagem);
     let ver_do_outro_lado = move || {
+        // O painel vai fechar: a medida digitada não se perde calada.
+        if vista_do_painel.tem_medida_digitada() {
+            vista_do_painel.recusar(MSG_CONFIRME_PRIMEIRO, &rolagem_do_outro_lado);
+            return;
+        }
         let outro = dados.with_untracked(|d| d.as_ref().and_then(|d| d.outro_lado));
         if let Some(alvo) = outro {
             vista_do_painel.mais.set(false);
@@ -3189,7 +3195,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }) as Rc<dyn Fn()>),
     };
     barra_da_parede::ligar_efeitos(pecas, s);
-    // O "Mais" do celular: o painel dele (`celular::painel_mais`, sem "Como desenhar") pede estas ações. "Ajustar" ajusta e
+    // O "Mais": o painel dele (`celular::painel_mais`, sem "Como desenhar") pede estas ações. "Ajustar" ajusta e
     // fecha; "Desenhar com o dedo" alterna sem fechar; "Exportar" exporta como a folha e fecha; "Fechar" fecha.
     let quando_do_mais: Quando = Rc::new(move |acao: AcaoDoPainel| match acao {
         AcaoDoPainel::Ajustar => {

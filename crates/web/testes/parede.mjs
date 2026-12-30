@@ -7148,6 +7148,12 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
   await pagina.mouse.click(ponto.x, ponto.y);
   await pagina.waitForTimeout(300);
   confere(await estaNaDivisao48(pagina), '48. o toque duplo em "Confirmar" deixa a pergunta na tela');
+  // A pergunta "Dividir" está na tela: "Voltar" (o painel volta com 3000), 600 ms e "Cancelar" tiram o número antes de
+  // exportar (a Planta recusa com medida digitada). `pedirDividir48` reabre a pergunta logo abaixo.
+  await botaoDoPainel(pagina, 'Voltar').click();
+  await pagina.waitForTimeout(600);
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48. o toque duplo não muda o projeto (continua com um balcão)');
 
   // "Criar 2 módulos", depois de 600 ms: o painel fecha, a faixa diz a frase, e há dois balcões de 1500 mm.
@@ -7214,6 +7220,11 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
       !(await estaNaDivisao48(pagina)) && (await painelDaVista(pagina).count()) === 1 && (await numeroDoCampo(pagina, 'Largura')) === 3000,
       `48. toque duplo em "Voltar" (${rotulo}): o painel continua aberto com 3000 (${(await textoDoPainel(pagina)).slice(0, 120)})`,
     );
+    // Com 3000 digitado no painel, "Cancelar" antes de exportar (a Planta recusa com medida digitada). O painel que
+    // acabou de voltar não age por 500 ms (`voltou_agora`): espera antes.
+    await pagina.waitForTimeout(600);
+    await botaoDoPainel(pagina, 'Cancelar').click();
+    await pagina.waitForTimeout(300);
     confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), `48. toque duplo em "Voltar" (${rotulo}): o projeto é o de antes`);
   }
 
@@ -7234,8 +7245,8 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
   );
 
   // Com "Móvel" ligado e a pergunta na tela (1024 x 768): um risco reto na parede, fora do balcão, é recusado com a frase
-  // da pergunta, e não com a da medida digitada; a pergunta continua e o projeto não muda. Exportar fecha o painel: o
-  // projeto é conferido por último.
+  // da pergunta, e não com a da medida digitada; a pergunta continua e o projeto não muda. Com a pergunta na tela, o
+  // projeto é conferido depois de "Voltar" (600 ms) e "Cancelar", que tiram o número (a Planta recusa com medida digitada).
   const comRisco = await paginaNova(contexto, erros);
   await comRisco.setViewportSize({ width: 1024, height: 768 });
   await novoProjeto(comRisco, 'Risco com a pergunta');
@@ -7261,6 +7272,12 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
     `48. o risco recusado diz "${MSG_COM_MODULOS_48}" (${textoDoRisco.slice(0, 160)})`,
   );
   confere(await estaNaDivisao48(comRisco), '48. a pergunta continua depois do risco recusado');
+  await botaoDoPainel(comRisco, 'Voltar').click();
+  await comRisco.waitForTimeout(600);
+  await botaoDoPainel(comRisco, 'Cancelar').click();
+  await comRisco.waitForTimeout(300);
+  // "Móvel" ligado: o desenho desliga antes da conferência do projeto, que é feita pela Planta.
+  if (await desenhoLigado(comRisco)) await desligarDesenho(comRisco);
   confere(isDeepStrictEqual(antesDoRisco, await exportarProjeto(comRisco)), '48. o risco recusado não muda o projeto');
 }, { escala: 2 });
 
@@ -7319,6 +7336,9 @@ await bloco('48c recusa do canto na tela: balcão a 500 na parede de 4001, largu
   confere(erro.includes('do canto direito'), `48c. o erro diz "do canto direito" (${erro})`);
   confere(!(await estaNaDivisao48(pagina)), '48c. sem pergunta');
   confere((await numeroDoCampo(pagina, 'Largura')) === 3600, '48c. o campo tem 3600');
+  // Com 3600 digitado e o erro no painel, "Cancelar" antes de exportar (a Planta recusa com medida digitada).
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(300);
   confere(isDeepStrictEqual(antes, await exportarProjeto(pagina)), '48c. o projeto é o de antes');
 }, { escala: 2 });
 
@@ -7352,8 +7372,9 @@ async function conferirPergunta47h(pagina, tamanho, rotulo) {
 }
 
 // O "×" da aba com alteração não salva, com um campo ativo no balcão (e, com `comErro`, a altura 3000 e "Confirmar" antes).
-// A pergunta aparece por cima do painel; "Cancelar" da pergunta, com um toque de verdade no centro dele, a tira e o
-// painel fica com o que estava digitado.
+// Com medida digitada, o "×" é recusado: a frase vai para o painel e o número fica (a). Sem número, o painel é cancelado,
+// o balcão abre de novo e o "×" abre a pergunta por cima do painel (b, c). "Cancelar" da pergunta, com um toque de
+// verdade no centro dele, a tira e o painel continua com o valor do balcão.
 async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, nome);
@@ -7369,7 +7390,7 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
   await pagina.setViewportSize(IPHONE_402);
   await pagina.waitForTimeout(400);
   const rotulo = `balcão 402 x 714, ${comErro ? 'com erro (altura 3000)' : 'com um campo ativo (900)'}`;
-  const valorAntes = await valorDoCampo(pagina, campo);
+  const valorDigitado = await valorDoCampo(pagina, campo);
   const erroAntes = await erroDoPainel(pagina);
   confere(
     comErro ? erroAntes.length > 0 : erroAntes === '',
@@ -7379,14 +7400,50 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
     confere(erroAntes.includes('passa do tamanho da chapa'), `47h. ${rotulo}: o erro diz "passa do tamanho da chapa" (${erroAntes})`);
   }
 
-  // No celular, o "×" da aba fica na lista dos abertos: a lista abre pelo nome do projeto no cabeçalho.
-  if ((await pagina.locator('header.barra-celular').count()) > 0) {
-    await pagina.locator('button.nome-do-projeto').click();
-    await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+  // O "×" da aba: no celular, ele fica na lista dos abertos, que abre pelo nome do projeto no cabeçalho.
+  const fecharAba = async () => {
+    if ((await pagina.locator('header.barra-celular').count()) > 0) {
+      await pagina.locator('button.nome-do-projeto').click();
+      await pagina.waitForSelector('section.lista-de-abertos', { state: 'visible', timeout: 20_000 });
+    }
+    await pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }).click();
+    await pagina.waitForTimeout(300);
+  };
+
+  // (a) Com medida digitada, o "×" é recusado: a pergunta não aparece, a frase vai para o painel e o número fica.
+  await fecharAba();
+  confere(
+    (await pagina.locator('.confirmar-fechar').count()) === 0,
+    `47h. ${rotulo}: com medida digitada, o "×" não abre a pergunta de fechar`,
+  );
+  confere(
+    (await textoDoPainel(pagina)).includes('Confirme ou cancele a medida primeiro.'),
+    `47h. ${rotulo}: o "×" recusado põe "Confirme ou cancele a medida primeiro." no painel`,
+  );
+  confere(
+    (await valorDoCampo(pagina, campo)) === valorDigitado,
+    `47h. ${rotulo}: o "×" recusado mantém o campo "${campo}" com "${valorDigitado}"`,
+  );
+  if (comErro) {
+    const erroDepois = await erroDoPainel(pagina);
+    confere(erroDepois === erroAntes, `47h. ${rotulo}: a frase do erro continua no painel depois do "×" recusado (${erroDepois})`);
   }
-  await pagina.getByRole('button', { name: `Fechar ${nome}`, exact: true }).click();
+
+  // (b) Sem número digitado: "Cancelar" do painel e o balcão de novo; no caso sem erro, toca no campo sem digitar.
+  await botaoDoPainel(pagina, 'Cancelar').click();
+  await pagina.waitForTimeout(400);
+  await tocarNoBalcao(pagina);
+  if (!comErro) await campoDoPainel(pagina, campo).click();
   await pagina.waitForTimeout(300);
-  confere((await pagina.locator('.confirmar-fechar').count()) === 1, `47h. ${rotulo}: o "×" da aba abre a pergunta de fechar`);
+  confere((await painelDaVista(pagina).count()) === 1, `47h. ${rotulo}: o painel reabre sem medida digitada`);
+  const valorAntes = await valorDoCampo(pagina, campo);
+
+  // (c) Sem medida digitada, o "×" abre a pergunta por cima do painel.
+  await fecharAba();
+  confere(
+    (await pagina.locator('.confirmar-fechar').count()) === 1,
+    `47h. ${rotulo}: sem medida digitada, o "×" da aba abre a pergunta de fechar`,
+  );
   await conferirPergunta47h(pagina, IPHONE_402, rotulo);
   if (!comErro) await capturar(pagina, 'parede-47h-fechar-402.png');
 
@@ -7402,21 +7459,14 @@ async function fecharAbaComPainel47h(contexto, erros, nome, { comErro }) {
       (await valorDoCampo(pagina, campo)) === valorAntes,
       `47h. ${rotulo}: o campo "${campo}" continua com "${valorAntes}"`,
     );
-    if (comErro) {
-      const erroDepois = await erroDoPainel(pagina);
-      confere(
-        erroDepois.length > 0 && erroDepois === erroAntes,
-        `47h. ${rotulo}: a frase do erro continua no painel (antes: "${erroAntes}"; depois: "${erroDepois}")`,
-      );
-    }
   }
 }
 
-await bloco('47h iPhone, balcão: o "×" de uma aba com alteração não salva abre a pergunta por cima do painel, com os três botões inteiros e tocáveis (402 x 714, campo ativo)', async (contexto, erros) => {
+await bloco('47h iPhone, balcão: com medida digitada, o "×" da aba é recusado (a frase no painel, o número no campo); sem ela, a pergunta abre por cima do painel, com os três botões inteiros e tocáveis (402 x 714)', async (contexto, erros) => {
   await fecharAbaComPainel47h(contexto, erros, 'Iphone-fechar', { comErro: false });
 }, { escala: 2 });
 
-await bloco('47h iPhone, balcão com erro: o "×" da aba abre a pergunta por cima do painel com a frase do erro, com os três botões inteiros (402 x 714, largura 3000)', async (contexto, erros) => {
+await bloco('47h iPhone, balcão com erro: com a altura 3000 confirmada, o "×" é recusado com a frase do erro antes; sem medida, a pergunta abre por cima do painel com os três botões inteiros (402 x 714)', async (contexto, erros) => {
   await fecharAbaComPainel47h(contexto, erros, 'Iphone-fechar-erro', { comErro: true });
 }, { escala: 2 });
 
@@ -10402,6 +10452,95 @@ await bloco('69 celular: numa aba só leitura, o cabeçalho não tem "Salvar", n
     confere((await cab.getByRole('button', { name: /^Salvar/ }).count()) === 0, `69. ${aba}: sem "Salvar" no cabeçalho`);
   }
 });
+
+// 70 (contrato 4c): 850 digitado na largura da janela na parede de frente. Planta e 3D (e Projetos, no tablet)
+// recusam com a frase dentro do painel, e o 850 fica; "Cancelar" libera a saída.
+const FRASE_70 = 'Confirme ou cancele a medida primeiro.';
+const abaAtiva70 = (pagina) => pagina.locator('nav.abas [role=tab][aria-selected=true]').innerText().catch(() => '');
+async function saida70(pagina, rotulo) {
+  await pagina.waitForTimeout(400);
+  const croqui = (await abaAtiva70(pagina)) === 'Croqui';
+  const painel = await textoDoPainel(pagina);
+  confere(croqui && painel.includes('850') && painel.includes(FRASE_70), `70 ${rotulo}: fica na Croqui, o 850 fica e a frase aparece dentro do painel (Croqui: ${croqui}, painel: ${JSON.stringify(painel.slice(0, 160))})`);
+}
+for (const tamanho of [CELULAR_402, { largura: 1180, altura: 820 }]) {
+  await bloco(`70 medida digitada na parede de frente segura a saída (${tamanho.largura} x ${tamanho.altura})`, async (contexto, erros) => {
+    const pagina = await celularNaParede(contexto, erros, 'Parede-70', tamanho);
+    await tocarCorpoDaAbertura(pagina);
+    await esperarPainel(pagina);
+    await campoDoPainel(pagina, 'Largura').click();
+    await digitarNoTeclado(pagina, '850');
+    for (const aba of ['Planta', '3D']) {
+      await pagina.locator('nav.abas').getByRole('tab', { name: aba, exact: true }).click();
+      await saida70(pagina, aba);
+    }
+    if (tamanho.largura > 600) {
+      await pagina.locator('nav.projetos-abertos button.projetos-lista').click();
+      await saida70(pagina, 'Projetos');
+    }
+    await painelDaVista(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await pagina.locator('nav.abas').getByRole('tab', { name: 'Planta', exact: true }).click();
+    const depois = await abaAtiva70(pagina);
+    confere(depois === 'Planta', `70 ${tamanho.largura} x ${tamanho.altura}: depois de Cancelar, a Planta abre (aba: ${depois})`);
+  }, { escala: 1 });
+}
+
+// 70b (contrato 4c, correção 1): com 850 digitado na parede de frente, "Voltar para a planta" (a seta no celular, o botão
+// no tablet) recusa e a vista continua. No tablet, o "×" do projeto da frente e o "Abrir…" recusam (o clique do "Abrir…"
+// não abre o seletor de arquivo). Com o painel aberto SEM número digitado, "Voltar para a planta" volta direto.
+for (const tamanho of [CELULAR_402, { largura: 1180, altura: 820 }]) {
+  const rotulo = `${tamanho.largura} x ${tamanho.altura}`;
+  await bloco(`70b voltar para a planta com medida digitada na parede de frente recusa (${rotulo})`, async (contexto, erros) => {
+    const pagina = await celularNaParede(contexto, erros, 'Parede-70b', tamanho);
+    await tocarCorpoDaAbertura(pagina);
+    await esperarPainel(pagina);
+    await campoDoPainel(pagina, 'Largura').click();
+    await digitarNoTeclado(pagina, '850');
+    const frasePor70b = async (quando) => {
+      const painel = await textoDoPainel(pagina);
+      confere(
+        (await painelDaVista(pagina).count()) === 1 && painel.includes(FRASE_70) && painel.includes('850'),
+        `70b ${rotulo}: ${quando}: a vista continua, o 850 fica e a frase aparece no painel (${JSON.stringify(painel.slice(0, 160))})`,
+      );
+    };
+
+    await botaoDaVista(pagina, 'Voltar para a planta').click();
+    await pagina.waitForTimeout(400);
+    await frasePor70b('"Voltar para a planta" com medida digitada');
+
+    if (tamanho.largura > 600) {
+      await pagina.getByRole('button', { name: 'Fechar Parede-70b', exact: true }).click();
+      await pagina.waitForTimeout(400);
+      confere(
+        (await pagina.locator('.confirmar-fechar').count()) === 0,
+        `70b ${rotulo}: o "×" do projeto da frente não abre a pergunta de fechar`,
+      );
+      await frasePor70b('o "×" do projeto da frente recusado');
+
+      const escolheu = pagina.waitForEvent('filechooser', { timeout: 1500 }).then(() => true, () => false);
+      await pagina.locator('label.botao', { hasText: 'Abrir…' }).click();
+      confere(!(await escolheu), `70b ${rotulo}: "Abrir…" recusado (o seletor de arquivo não abre)`);
+      await pagina.waitForTimeout(400);
+      await frasePor70b('o "Abrir…" recusado');
+    }
+
+    // Sem número digitado: "Cancelar" do painel, o balcão de novo, e "Voltar para a planta" volta direto.
+    await painelDaVista(pagina).getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await pagina.waitForTimeout(400);
+    await tocarCorpoDaAbertura(pagina);
+    await esperarPainel(pagina);
+    await botaoDaVista(pagina, 'Voltar para a planta').click();
+    await pagina.waitForTimeout(600);
+    confere((await painelDaVista(pagina).count()) === 0, `70b ${rotulo}: sem medida digitada, "Voltar para a planta" tira o painel`);
+    // A planta é a aba "Croqui" (a Planta é a outra aba): o que sai é a vista da parede.
+    const aba = await abaAtiva70(pagina);
+    const vistaSaiu = (await pagina.locator('section.vista-parede').count()) === 0;
+    confere(
+      aba === 'Croqui' && vistaSaiu,
+      `70b ${rotulo}: sem medida digitada, "Voltar para a planta" tira a parede e fica na planta (aba: ${aba}, vista da parede saiu: ${vistaSaiu})`,
+    );
+  }, { escala: 1 });
+}
 
 await navegador.close();
 servidor.close();

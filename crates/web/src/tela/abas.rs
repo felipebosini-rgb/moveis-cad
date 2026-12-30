@@ -40,6 +40,7 @@ use crate::planta;
 use crate::projetos::{EXTENSAO, SUFIXO_TEMPORARIO};
 use crate::resumo::Resumo;
 
+use super::parede::MSG_CONFIRME_PRIMEIRO;
 use super::{
     Aba, Aviso, Cena3d, Controles, Ctx, Estado, Fechamento, Visto, atualizar_lista,
     avisar_outras_abas, aviso_erro, pedir_persistencia_uma_vez, recarregar, relogio, soltar,
@@ -107,6 +108,9 @@ pub enum PedidoDaVista {
     Desfazer,
     Refazer,
     Salvar,
+    /// Uma saída do croqui com medida digitada: a vista recusa com a frase dentro do painel, e não sai (a lista das
+    /// saídas está em `segura_a_saida`).
+    Recusar,
 }
 
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
@@ -143,10 +147,13 @@ pub struct CroquiSinais {
     pub passagem: RwSignal<Option<super::passagem::Passagem>>,
     /// A câmera de agora da vista da parede, para a passagem saber onde chegar. `None` sem vista montada e medida.
     pub camera_da_vista: RwSignal<Option<Camera>>,
-    /// Há uma medida digitada no painel da folha (um campo de cota ou de abertura mexido). Segura o "Salvar", o
-    /// "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`). Quem a mantém é a folha (`folha.rs`).
+    /// Há uma medida digitada no painel da folha ou da parede de frente (um campo de cota, de abertura ou de parede
+    /// mexido; "–" conta). Segura o "Salvar", o "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`),
+    /// e as saídas do croqui (ver `segura_a_saida`). Quem a mantém é a folha (`folha.rs`) ou a vista da parede
+    /// (`barra_da_parede.rs`). Com o painel recém-aberto, sem campo mexido, vale false.
     pub medida_digitada: RwSignal<bool>,
-    /// O pedido do cabeçalho do celular para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar). A
+    /// O pedido do cabeçalho do celular para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar) e a
+    /// recusa de `segura_a_saida` (Recusar). A
     /// vista o consome: põe `None` antes de agir. Só existe com a parede de frente aberta na aba do croqui.
     pub pedido_da_vista: RwSignal<Option<PedidoDaVista>>,
     /// Se o "Móvel novo" (a prévia) está aberto na vista da parede. Copiado pela vista; o cabeçalho lê para ligar o
@@ -1602,6 +1609,29 @@ fn com_historico<T>(ctx: Ctx, id: u64, f: impl FnOnce(&Historico) -> T) -> Optio
 /// ela fica na sua própria linha (`CroquiSinais::falha`), e a informação aparece abaixo dela.
 pub fn avisar_folha(ctx: Ctx, id: u64, texto: String) {
     mostrar_aviso(ctx, id, texto, None);
+}
+
+/// Uma saída do croqui com medida digitada na frente (Planta, 3D, Projetos, o nome de um projeto, o "×" e o "Salvar e
+/// fechar" do projeto da frente, "Abrir…", o "Abrir" do aviso ou "Mais"): devolve `true` e a saída não acontece. Com a
+/// parede de frente aberta, a vista recusa dentro do painel (`PedidoDaVista::Recusar`); na folha, a frase vai para a
+/// faixa. Quem chama consulta isto no próprio toque, antes de agir (nunca dentro de `mudar_aba`, `trocar_para`,
+/// `ir_para_lista` ou `pedir_fechar`).
+pub(super) fn segura_a_saida(ctx: Ctx) -> bool {
+    let Some(id) = ctx.frente.get_untracked() else {
+        return false;
+    };
+    let Some(s) = sinais_do_croqui(ctx, id) else {
+        return false;
+    };
+    if !s.medida_digitada.get_untracked() {
+        return false;
+    }
+    if s.detalhe.with_untracked(Option::is_some) {
+        s.pedido_da_vista.set(Some(PedidoDaVista::Recusar));
+    } else {
+        avisar_folha(ctx, id, MSG_CONFIRME_PRIMEIRO.to_owned());
+    }
+    true
 }
 
 /// Como `avisar_folha`, e com o gesto que o aviso comenta (ver `GestoDesfazivel`).

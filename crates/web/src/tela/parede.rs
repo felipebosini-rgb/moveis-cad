@@ -971,8 +971,14 @@ impl Vista {
         self.s.previa_guardada.set(None);
     }
 
-    /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
-    fn voltar(self) {
+    /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora. Com medida
+    /// digitada, recusa com a frase no painel, e a vista continua (a seta, "Voltar para a planta" e "Ir para a
+    /// planta" passam por aqui).
+    fn voltar(self, rolagem: &Cell<i32>) {
+        if self.tem_medida_digitada() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+            return;
+        }
         self.mais.set(false);
         // A passagem sai primeiro, com a vista ainda na tela: ela mede a vista e guarda a câmera dela.
         if let Some(alvo) = self.alvo() {
@@ -2650,7 +2656,10 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         let rolagem = Rc::clone(&rolagem);
         Rc::new(move |ponto: Ponto| vista_do_painel.tocar(ponto, &rolagem))
     };
-    let voltar: Rc<dyn Fn()> = Rc::new(move || vista_do_painel.voltar());
+    let voltar: Rc<dyn Fn()> = {
+        let rolagem = Rc::clone(&rolagem);
+        Rc::new(move || vista_do_painel.voltar(&rolagem))
+    };
     let executar = StoredValue::new_local(executar);
     let voltar = StoredValue::new_local(voltar);
     let salvar: Rc<dyn Fn()> = {
@@ -3161,6 +3170,11 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             vista_do_painel.tocar_mais(&rolagem);
         }) as Rc<dyn Fn()>),
         mais_aberto: mais.into(),
+        digitada: barra_da_parede::digitada_no_painel(painel),
+        recusar: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.recusar(MSG_CONFIRME_PRIMEIRO, &rolagem);
+        }) as Rc<dyn Fn()>),
     };
     barra_da_parede::ligar_efeitos(pecas, s);
     // O "Mais" do celular: o painel dele (`celular::painel_mais`, sem "Como desenhar") pede estas ações. "Ajustar" ajusta e

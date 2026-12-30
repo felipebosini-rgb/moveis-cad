@@ -3,7 +3,7 @@
 //! Nada disso é gravado no projeto nem na configuração.
 
 use vista3d::PlanoDeCorte;
-use vista3d::matematica::V3;
+use vista3d::matematica::{Caixa3, V3};
 
 use super::{Sessao, seta_da_alca};
 use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
@@ -79,9 +79,8 @@ impl Sessao {
     /// Põe o ângulo do Inclinado e gira o plano em volta do ponto dele mais perto do centro da cena. Só vale com o
     /// Inclinado ativo. No primeiro giro, a âncora é esse ponto; nos seguintes, a regra usa a guardada.
     pub fn definir_angulo_do_corte(&mut self, inclinacao: f64, giro: f64) -> bool {
-        let Some(ancora) = self.ancora_do_corte() else {
-            return false;
-        };
+        let caixa = self.cena().caixa();
+        let ancora = self.ancora_do_corte(&caixa);
         self.corte.definir_angulo(inclinacao, giro, ancora)
     }
 
@@ -100,16 +99,15 @@ impl Sessao {
         }
     }
 
-    /// O ponto do plano guardado (mesmo com o corte desligado) mais perto do centro da caixa da cena: a âncora do giro.
-    /// Com a caixa vazia, é o ponto do próprio plano. `None` só se a normal não for válida.
-    fn ancora_do_corte(&mut self) -> Option<V3> {
-        let caixa = self.cena().caixa();
-        let e = self.corte.eixo();
-        let c = self.corte.cota_na(&caixa);
-        let plano = PlanoDeCorte::novo(e, [e[0] * c, e[1] * c, e[2] * c])?;
+    /// O ponto do plano guardado (mesmo com o corte desligado) mais perto do centro da caixa: a âncora do giro. Com a
+    /// caixa vazia não há centro, e não há âncora (`None`): o giro muda só o ângulo.
+    fn ancora_do_corte(&self, caixa: &Caixa3) -> Option<V3> {
         if caixa.e_vazia() {
-            return Some(plano.ponto());
+            return None;
         }
-        Some(seta_da_alca(&caixa, &plano).0)
+        let e = self.corte.eixo();
+        let c = self.corte.cota_na(caixa);
+        let plano = PlanoDeCorte::novo(e, [e[0] * c, e[1] * c, e[2] * c])?;
+        Some(seta_da_alca(caixa, &plano).0)
     }
 }

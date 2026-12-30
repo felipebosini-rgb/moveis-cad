@@ -244,14 +244,18 @@ impl CorteAjustavel {
         true
     }
 
-    /// Põe o ângulo do Inclinado e gira o plano em volta da `ancora` (mm, cena): a cota nova é `e_novo · ancora`.
-    /// Só vale com o Inclinado ativo: senão devolve `false` sem mudar nada. A inclinação fica entre 0 e 90; o giro, em
-    /// 0 a 360. Recusa valor que não é finito.
-    pub fn definir_angulo(&mut self, inclinacao: f64, giro: f64, ancora: V3) -> bool {
+    /// Põe o ângulo do Inclinado. Só vale com o Inclinado ativo: senão devolve `false` sem mudar nada. A inclinação
+    /// fica entre 0 e 90; o giro, entre 0 e 360. Recusa valor que não é finito.
+    ///
+    /// Com `ancora` `Some(a)`, o plano gira em volta de `a`: a cota nova é `e_novo · a`. A âncora do primeiro giro fica
+    /// guardada e os giros seguintes usam a guardada, não a recebida: recalcular a âncora a cada giro empurraria o plano
+    /// para o centro da cena. Com `ancora` `None` (caixa vazia: não há ponto para girar em volta), só o ângulo muda: a
+    /// cota e a âncora não são gravadas. Se já há âncora guardada, o plano gira em volta dela, como sempre.
+    pub fn definir_angulo(&mut self, inclinacao: f64, giro: f64, ancora: Option<V3>) -> bool {
         if self.direcao != DirecaoDoCorte::Inclinado
             || !inclinacao.is_finite()
             || !giro.is_finite()
-            || !ancora.iter().all(|v| v.is_finite())
+            || ancora.is_some_and(|a| !a.iter().all(|v| v.is_finite()))
         {
             return false;
         }
@@ -263,9 +267,23 @@ impl CorteAjustavel {
         } else {
             giro_normalizado
         };
-        let ancora = *self.ancora_do_giro.get_or_insert(ancora);
-        self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), ancora));
+        let ancora = match (self.ancora_do_giro, ancora) {
+            (Some(guardada), _) => Some(guardada),
+            (None, Some(nova)) => {
+                self.ancora_do_giro = Some(nova);
+                Some(nova)
+            }
+            (None, None) => None,
+        };
+        if let Some(a) = ancora {
+            self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), a));
+        }
         true
+    }
+
+    /// Solta a âncora do giro: o próximo giro guarda outra. A sessão faz isso quando a cena é remontada.
+    pub(crate) fn soltar_ancora_do_giro(&mut self) {
+        self.ancora_do_giro = None;
     }
 
     /// O menor `e · canto` dos oito cantos da caixa: onde a posição 0 encosta. No Deitado é 0; caixa vazia, 0.
@@ -410,18 +428,18 @@ mod testes {
     fn eixos_do_inclinado() {
         let mut c = ligado(DirecaoDoCorte::Deitado);
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
-        assert!(c.definir_angulo(45.0, 0.0, [0.0; 3]));
+        assert!(c.definir_angulo(45.0, 0.0, Some([0.0; 3])));
         let perto = |a: V3, b: V3| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
         assert!(perto(c.eixo(), [0.0, -FRAC_1_SQRT_2, FRAC_1_SQRT_2]));
-        assert!(c.definir_angulo(45.0, 90.0, [0.0; 3]));
+        assert!(c.definir_angulo(45.0, 90.0, Some([0.0; 3])));
         assert!(perto(c.eixo(), [FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2]));
-        assert!(c.definir_angulo(45.0, 360.0, [0.0; 3]));
+        assert!(c.definir_angulo(45.0, 360.0, Some([0.0; 3])));
         assert_eq!(c.giro(), 0.0);
-        assert!(c.definir_angulo(45.0, -90.0, [0.0; 3]));
+        assert!(c.definir_angulo(45.0, -90.0, Some([0.0; 3])));
         assert_eq!(c.giro(), 270.0);
-        assert!(c.definir_angulo(120.0, 0.0, [0.0; 3]));
+        assert!(c.definir_angulo(120.0, 0.0, Some([0.0; 3])));
         assert_eq!(c.inclinacao(), 90.0);
-        assert!(c.definir_angulo(-5.0, 0.0, [0.0; 3]));
+        assert!(c.definir_angulo(-5.0, 0.0, Some([0.0; 3])));
         assert_eq!(c.inclinacao(), 0.0);
     }
 
@@ -429,11 +447,11 @@ mod testes {
     fn angulo_nao_finito_e_recusado_sem_mudar_nada() {
         let mut c = ligado(DirecaoDoCorte::Deitado);
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
-        assert!(c.definir_angulo(30.0, 20.0, [0.0; 3]));
+        assert!(c.definir_angulo(30.0, 20.0, Some([0.0; 3])));
         let antes = c;
-        assert!(!c.definir_angulo(f64::NAN, 0.0, [0.0; 3]));
-        assert!(!c.definir_angulo(30.0, f64::NAN, [0.0; 3]));
-        assert!(!c.definir_angulo(30.0, 0.0, [f64::NAN, 0.0, 0.0]));
+        assert!(!c.definir_angulo(f64::NAN, 0.0, Some([0.0; 3])));
+        assert!(!c.definir_angulo(30.0, f64::NAN, Some([0.0; 3])));
+        assert!(!c.definir_angulo(30.0, 0.0, Some([f64::NAN, 0.0, 0.0])));
         assert_eq!(c, antes);
     }
 
@@ -441,7 +459,7 @@ mod testes {
     fn angulo_so_vale_com_o_inclinado_ativo() {
         let mut c = ligado(DirecaoDoCorte::DeLado);
         let antes = c;
-        assert!(!c.definir_angulo(30.0, 20.0, [0.0; 3]));
+        assert!(!c.definir_angulo(30.0, 20.0, Some([0.0; 3])));
         assert_eq!(c, antes);
     }
 
@@ -449,10 +467,10 @@ mod testes {
     fn mesma_normal_com_eixos_diferentes() {
         let mut a = ligado(DirecaoDoCorte::Deitado);
         a.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
-        assert!(a.definir_angulo(90.0, 0.0, [0.0; 3]));
+        assert!(a.definir_angulo(90.0, 0.0, Some([0.0; 3])));
         a.alternar_lado();
         let mut b = a;
-        assert!(b.definir_angulo(90.0, 180.0, [0.0; 3]));
+        assert!(b.definir_angulo(90.0, 180.0, Some([0.0; 3])));
         b.alternar_lado();
         let (na, nb) = (a.plano().unwrap().normal(), b.plano().unwrap().normal());
         assert!(na.iter().zip(nb).all(|(x, y)| (x - y).abs() < 1e-9));
@@ -463,7 +481,7 @@ mod testes {
     fn inclinado_volta_com_o_mesmo_angulo_e_a_mesma_cota() {
         let mut c = ligado(DirecaoDoCorte::Deitado);
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
-        assert!(c.definir_angulo(30.0, 200.0, [1000.0, 500.0, 800.0]));
+        assert!(c.definir_angulo(30.0, 200.0, Some([1000.0, 500.0, 800.0])));
         let cota = c.cota();
         c.escolher_direcao(DirecaoDoCorte::Deitado, &caixa());
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
@@ -499,7 +517,7 @@ mod testes {
         let mut c = ligado(DirecaoDoCorte::Deitado);
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
         let ancora = [1200.0, 800.0, 900.0];
-        assert!(c.definir_angulo(60.0, 30.0, ancora));
+        assert!(c.definir_angulo(60.0, 30.0, Some(ancora)));
         let plano = c.plano().unwrap();
         assert!(plano.distancia(ancora).abs() < 1e-6);
     }
@@ -566,7 +584,7 @@ mod testes {
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
         c.ligar(&caixa());
         assert!(c.definir_posicao(500.0, &caixa()));
-        assert!(c.definir_angulo(90.0, 0.0, centro));
+        assert!(c.definir_angulo(90.0, 0.0, Some(centro)));
         let ancora = c
             .ancora_do_giro
             .expect("a âncora do primeiro giro fica guardada");
@@ -574,18 +592,18 @@ mod testes {
             |c: &CorteAjustavel| c.plano().expect("ligado").distancia(ancora).abs() < 1e-6;
         let cota0 = c.cota();
         // Um giro de +45 e a volta a 0: a cota volta à inicial, e a âncora passada agora é ignorada.
-        assert!(c.definir_angulo(90.0, 45.0, [9.0, 9.0, 9.0]));
+        assert!(c.definir_angulo(90.0, 45.0, Some([9.0, 9.0, 9.0])));
         assert!(no_plano(&c));
-        assert!(c.definir_angulo(90.0, 0.0, [9.0, 9.0, 9.0]));
+        assert!(c.definir_angulo(90.0, 0.0, Some([9.0, 9.0, 9.0])));
         assert!((c.cota() - cota0).abs() < 1e-6, "{} != {cota0}", c.cota());
         // Um giro de -45 (que vira 315) e a volta a 0.
-        assert!(c.definir_angulo(90.0, -45.0, [9.0, 9.0, 9.0]));
+        assert!(c.definir_angulo(90.0, -45.0, Some([9.0, 9.0, 9.0])));
         assert!(no_plano(&c));
-        assert!(c.definir_angulo(90.0, 0.0, [9.0, 9.0, 9.0]));
+        assert!(c.definir_angulo(90.0, 0.0, Some([9.0, 9.0, 9.0])));
         assert!((c.cota() - cota0).abs() < 1e-6);
         // Oito giros de 45 graus dão uma volta inteira.
         for k in 1..=8 {
-            assert!(c.definir_angulo(90.0, 45.0 * k as f64, [9.0, 9.0, 9.0]));
+            assert!(c.definir_angulo(90.0, 45.0 * k as f64, Some([9.0, 9.0, 9.0])));
             assert!(no_plano(&c), "giro {k} saiu do plano da âncora");
         }
         assert!((c.cota() - cota0).abs() < 1e-6);
@@ -596,13 +614,13 @@ mod testes {
         let mut c = CorteAjustavel::default();
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
         c.ligar(&caixa());
-        assert!(c.definir_angulo(90.0, 0.0, [1.0, 2.0, 3.0]));
+        assert!(c.definir_angulo(90.0, 0.0, Some([1.0, 2.0, 3.0])));
         assert_eq!(c.ancora_do_giro, Some([1.0, 2.0, 3.0]));
-        assert!(c.definir_angulo(90.0, 10.0, [9.0, 9.0, 9.0]));
+        assert!(c.definir_angulo(90.0, 10.0, Some([9.0, 9.0, 9.0])));
         assert_eq!(c.ancora_do_giro, Some([1.0, 2.0, 3.0]));
         assert!(c.definir_posicao(500.0, &caixa()));
         assert_eq!(c.ancora_do_giro, None);
-        assert!(c.definir_angulo(90.0, 0.0, [4.0, 5.0, 6.0]));
+        assert!(c.definir_angulo(90.0, 0.0, Some([4.0, 5.0, 6.0])));
         assert_eq!(c.ancora_do_giro, Some([4.0, 5.0, 6.0]));
         c.escolher_direcao(DirecaoDoCorte::DeLado, &caixa());
         assert_eq!(c.ancora_do_giro, None);
@@ -667,12 +685,31 @@ mod testes {
         let mut c = CorteAjustavel::default();
         c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa);
         // A âncora é o centro da caixa: a cota fica dentro da faixa.
-        assert!(c.definir_angulo(30.0, 200.0, centro));
+        assert!(c.definir_angulo(30.0, 200.0, Some(centro)));
         assert!((c.inicio(&caixa) - menor).abs() < 1e-6);
         let (lo, hi) = c.faixa_de_posicoes(&caixa).expect("caixa com ponto");
         assert!((lo - -50.0).abs() < 1e-6, "{lo}");
         assert!((hi - (maior - menor + 50.0)).abs() < 1e-6, "{hi}");
         assert!((c.posicao(&caixa) - (produto(centro) - menor)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sem_ancora_so_o_angulo_muda_e_a_cota_nao_e_gravada() {
+        let mut c = CorteAjustavel::default();
+        c.escolher_direcao(DirecaoDoCorte::Inclinado, &caixa());
+        c.ligar(&caixa());
+        let cota_antes = c.cotas[3];
+        assert!(c.definir_angulo(30.0, 200.0, None));
+        assert_eq!(c.inclinacao(), 30.0);
+        assert_eq!(c.giro(), 200.0);
+        assert_eq!(c.cotas[3], cota_antes);
+        assert_eq!(c.ancora_do_giro, None);
+        // Com a âncora guardada, o plano gira em volta dela mesmo sem âncora nova.
+        assert!(c.definir_angulo(30.0, 0.0, Some([1.0, 2.0, 3.0])));
+        assert!(c.definir_angulo(30.0, 90.0, None));
+        assert_eq!(c.ancora_do_giro, Some([1.0, 2.0, 3.0]));
+        let plano = c.plano().expect("ligado");
+        assert!(plano.distancia([1.0, 2.0, 3.0]).abs() < 1e-6);
     }
 
     #[test]

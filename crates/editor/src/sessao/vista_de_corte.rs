@@ -43,6 +43,8 @@ impl Sessao {
                     .into(),
             );
         }
+        // A cena vem antes do plano: montá-la pode pôr a cota de um corte ligado numa cena vazia.
+        let cena = self.cena();
         let Some(corte) = self.corte_3d() else {
             return Err("Ligue o corte 3D antes de gerar a vista 2D.".into());
         };
@@ -53,7 +55,6 @@ impl Sessao {
         }
         let plano = plano_do_corte(&corte)
             .ok_or_else(|| "O plano de corte não tem uma normal válida.".to_owned())?;
-        let cena = self.cena();
         let malhas = malhas_da_cena(&cena);
         Ok(PedidoDeVistaDeCorte {
             malhas: malhas.malhas,

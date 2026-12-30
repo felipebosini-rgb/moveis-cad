@@ -4,7 +4,7 @@
 use editor::exemplo::projeto_de_exemplo;
 use editor::{DirecaoDoCorte, Sessao};
 use modelo::{PortasDaGeladeira, Projeto, TipoParametrico};
-use vista3d::ReferenciaObjeto;
+use vista3d::{PlanoDeCorte, ReferenciaObjeto};
 
 fn sessao() -> Sessao {
     Sessao::com_projeto(projeto_de_exemplo())
@@ -22,6 +22,17 @@ fn geladeira() -> modelo::ObjetoParametrico {
     objetos::padrao(&TipoParametrico::Geladeira {
         portas: PortasDaGeladeira::Duplex,
     })
+}
+
+/// O ponto do plano mais perto do centro: a âncora que o giro usa.
+fn mais_perto_do_centro(plano: &PlanoDeCorte, centro: [f64; 3]) -> [f64; 3] {
+    let (n, p) = (plano.normal(), plano.ponto());
+    let d = (centro[0] - p[0]) * n[0] + (centro[1] - p[1]) * n[1] + (centro[2] - p[2]) * n[2];
+    [
+        centro[0] - n[0] * d,
+        centro[1] - n[1] * d,
+        centro[2] - n[2] * d,
+    ]
 }
 
 /// Arrasta a alça `(dx, dy)` px a partir de onde ela está agora e devolve quanto ela andou na tela, `(dx, dy)`.
@@ -207,4 +218,64 @@ fn projeto_nao_muda_com_o_corte() {
     s.inverter_corte_3d();
     s.alternar_corte_3d();
     assert_eq!(s.projeto(), &antes);
+}
+
+#[test]
+fn inclinado_com_a_cena_vazia_nao_prende_o_plano_na_origem() {
+    let mut s = Sessao::nova();
+    s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+    assert!(s.definir_angulo_do_corte(30.0, 0.0));
+    assert_eq!(s.painel_do_corte().inclinacao, 30.0);
+    s.alternar_corte_3d();
+    s.inserir_objeto_parametrico(geladeira(), None)
+        .expect("insere o objeto");
+    let caixa = s.cena().caixa();
+    let plano = s.corte_3d().expect("ligado");
+    assert!(plano.distancia(caixa.centro()).abs() < 1e-6);
+}
+
+#[test]
+fn a_ancora_do_giro_se_solta_quando_a_cena_e_remontada() {
+    let mut s = sessao();
+    uma_chapa(&mut s);
+    s.enquadrar_tudo();
+    s.alternar_corte_3d();
+    s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+    // Com a cota fora do centro, a âncora do primeiro giro é o ponto do plano mais perto dele.
+    assert!(s.definir_posicao_do_corte(500.0));
+    assert!(s.definir_angulo_do_corte(30.0, 0.0));
+    assert!(s.definir_angulo_do_corte(30.0, 45.0));
+    let centro = s.cena().caixa().centro();
+    let antes = s.corte_3d().expect("ligado");
+    let esperado = mais_perto_do_centro(&antes, centro);
+    // Remonta a cena: o próximo giro pega o ponto novo, não o guardado.
+    s.alternar_mostrar_a_demolir();
+    assert!(s.definir_angulo_do_corte(30.0, 90.0));
+    let depois = s.corte_3d().expect("ligado");
+    assert!(
+        depois.distancia(esperado).abs() < 1e-6,
+        "o giro depois da remontagem não passou pelo ponto novo: {}",
+        depois.distancia(esperado)
+    );
+}
+
+#[test]
+fn inclinado_repetir_o_angulo_nao_muda_a_posicao_e_girar_e_voltar_devolve_500() {
+    let mut s = sessao();
+    uma_chapa(&mut s);
+    s.enquadrar_tudo();
+    s.alternar_corte_3d();
+    s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+    assert!(s.definir_angulo_do_corte(30.0, 0.0));
+    assert!(s.definir_posicao_do_corte(500.0));
+    assert!((s.painel_do_corte().posicao - 500.0).abs() < 1e-6);
+    assert!(s.definir_angulo_do_corte(30.0, 0.0));
+    assert!(
+        (s.painel_do_corte().posicao - 500.0).abs() < 1e-6,
+        "repetir o mesmo ângulo mudou a posição: {}",
+        s.painel_do_corte().posicao
+    );
+    assert!(s.definir_angulo_do_corte(30.0, 45.0));
+    assert!(s.definir_angulo_do_corte(30.0, 0.0));
+    assert!((s.painel_do_corte().posicao - 500.0).abs() < 1e-6);
 }

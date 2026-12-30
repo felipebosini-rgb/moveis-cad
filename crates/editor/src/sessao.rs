@@ -1757,6 +1757,8 @@ impl Sessao {
             };
             // Com o corte ligado e a cota ainda sem valor (ligado numa cena vazia), a cota nasce da caixa da cena nova.
             let caixa = da_vista.caixa();
+            // A cena nova pode mover o centro: a âncora do giro é recalculada no próximo giro.
+            self.corte.soltar_ancora_do_giro();
             if self.corte.ligado() {
                 self.corte.garantir_cota(&caixa);
             }
@@ -1999,8 +2001,9 @@ impl Sessao {
     /// A alça do plano: o ponto do plano mais perto do centro da cena e a ponta da seta da normal
     /// (mm). `None` com o corte desligado ou se não há cena.
     fn alca_do_corte(&mut self) -> Option<(V3, V3)> {
-        let plano = self.corte_3d()?;
+        // A cena vem antes do plano: montá-la pode pôr a cota de um corte ligado numa cena vazia.
         let caixa = self.cena().caixa();
+        let plano = self.corte_3d()?;
         // Sem objetos não há centro para a alça (a caixa vazia tem coordenadas inválidas).
         if caixa.e_vazia() {
             return None;

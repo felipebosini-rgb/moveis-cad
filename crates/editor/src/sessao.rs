@@ -29,6 +29,7 @@ use vista3d::{
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
 use crate::configuracao::Configuracao;
+use crate::corte_ajustavel::CorteAjustavel;
 use crate::edicao_movel::EdicaoDaElevacao;
 use crate::edicao_movel::insercao::VaoNaElevacao;
 use crate::fita::{
@@ -193,6 +194,8 @@ mod arremate;
 mod ceu;
 mod chapa_livre;
 mod correr;
+mod corte_3d;
+pub use corte_3d::PainelDoCorte;
 mod dados_do_projeto;
 mod decoracao;
 mod desenho_livre;
@@ -814,7 +817,8 @@ fn linhas_do_corte(cena: &CenaVista, plano: &PlanoDeCorte) -> Vec<Linha3d> {
 #[derive(Clone, Copy, Debug)]
 pub struct ArrastoAlcaCorte {
     inicio: (f64, f64),
-    plano_inicial: PlanoDeCorte,
+    /// A cota da direção ativa no começo do arrasto: o arrasto é relativo a ela.
+    cota_inicial: f64,
     /// A seta da alça em pixels, como estava no começo do arrasto (a conta fica estável).
     seta_px: (f64, f64),
 }
@@ -879,14 +883,10 @@ pub struct Sessao {
     guias: Vec<Medicao>,
     abas: AreaDeVistas,
     modo_vista: ModoVista,
-    /// Plano de corte da vista 3D (`None` = desligado). Só vista: não entra no modelo.
-    corte_3d: Option<PlanoDeCorte>,
-    /// Cota (mm, absoluta) do plano horizontal de corte, guardada mesmo com o corte desligado.
-    altura_corte_3d: f64,
-    /// Arrasto da alça do plano de corte em curso (pixel de início e plano no início).
+    /// O corte 3D (direção, cota, lado e ângulo). Só vista: não entra no modelo.
+    corte: CorteAjustavel,
+    /// Arrasto da alça do plano de corte em curso (pixel de início e cota no início).
     arrasto_alca_corte: Option<ArrastoAlcaCorte>,
-    /// O lado que fica está trocado (guardado para o próximo ligar).
-    corte_invertido: bool,
     viewport: (f64, f64),
     escala: f64,
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
@@ -1090,10 +1090,8 @@ impl Sessao {
             guias: Vec::new(),
             abas: AreaDeVistas::default(),
             modo_vista: ModoVista::default(),
-            corte_3d: None,
-            altura_corte_3d: ALTURA_CORTE_3D_PADRAO,
+            corte: CorteAjustavel::default(),
             arrasto_alca_corte: None,
-            corte_invertido: false,
             viewport: (1000.0, 700.0),
             escala: 1.0,
             enquadrar_no_primeiro_tamanho: true,
@@ -1757,6 +1755,13 @@ impl Sessao {
                 }
                 None => completa,
             };
+            // Com o corte ligado e a cota ainda sem valor (ligado numa cena vazia), a cota nasce da caixa da cena nova.
+            let caixa = da_vista.caixa();
+            // A cena nova pode mover o centro: a âncora do giro é recalculada no próximo giro.
+            self.corte.soltar_ancora_do_giro();
+            if self.corte.ligado() {
+                self.corte.garantir_cota(&caixa);
+            }
             self.cena = Some(da_vista);
             self.versao_cena += 1;
         }
@@ -1975,16 +1980,6 @@ impl Sessao {
         self.camera.definir_elevacao(graus);
     }
 
-    /// O plano de corte da vista 3D, se ligado.
-    pub fn corte_3d(&self) -> Option<PlanoDeCorte> {
-        self.corte_3d
-    }
-
-    /// Cota (mm) do plano horizontal de corte, a que vale quando ele é ligado.
-    pub fn altura_corte_3d(&self) -> f64 {
-        self.altura_corte_3d
-    }
-
     /// I7: se o 3D mostra o que será demolido (menu Exibir).
     pub fn mostrar_a_demolir(&self) -> bool {
         self.mostrar_a_demolir
@@ -2003,51 +1998,12 @@ impl Sessao {
         self.invalidar_cena();
     }
 
-    /// Liga ou desliga o plano horizontal de corte na cota guardada.
-    pub fn alternar_corte_3d(&mut self) {
-        self.corte_3d = match self.corte_3d {
-            Some(_) => None,
-            None => {
-                let plano = PlanoDeCorte::horizontal(self.altura_corte_3d);
-                Some(if self.corte_invertido {
-                    plano.invertido()
-                } else {
-                    plano
-                })
-            }
-        };
-    }
-
-    /// Troca a cota do plano (mm). Recusa valor que não é número finito; devolve se aceitou. Com o
-    /// corte ligado, o plano se move na hora.
-    pub fn definir_altura_corte_3d(&mut self, mm: f64) -> bool {
-        if !mm.is_finite() {
-            return false;
-        }
-        self.altura_corte_3d = mm;
-        if let Some(plano) = self.corte_3d {
-            // Mantém o lado que fica: só a cota (z) do plano muda.
-            let p = plano.ponto();
-            self.corte_3d = PlanoDeCorte::novo(plano.normal(), [p[0], p[1], mm]).or(Some(plano));
-        }
-        true
-    }
-
-    /// Troca o lado que fica do plano de corte (o que estava retirado volta, e o que ficava some).
-    pub fn inverter_corte_3d(&mut self) {
-        self.corte_invertido = !self.corte_invertido;
-        if let Some(plano) = self.corte_3d {
-            let invertido = plano.invertido();
-            self.corte_3d = Some(invertido);
-            self.altura_corte_3d = invertido.ponto()[2];
-        }
-    }
-
     /// A alça do plano: o ponto do plano mais perto do centro da cena e a ponta da seta da normal
     /// (mm). `None` com o corte desligado ou se não há cena.
     fn alca_do_corte(&mut self) -> Option<(V3, V3)> {
-        let plano = self.corte_3d?;
+        // A cena vem antes do plano: montá-la pode pôr a cota de um corte ligado numa cena vazia.
         let caixa = self.cena().caixa();
+        let plano = self.corte_3d()?;
         // Sem objetos não há centro para a alça (a caixa vazia tem coordenadas inválidas).
         if caixa.e_vazia() {
             return None;
@@ -2066,9 +2022,9 @@ impl Sessao {
 
     /// Começa o arrasto da alça se o ponteiro está nela. `true` se pegou.
     pub fn iniciar_arrasto_alca_corte(&mut self, pos: (f64, f64)) -> bool {
-        let Some(plano) = self.corte_3d else {
+        if self.corte_3d().is_none() {
             return false;
-        };
+        }
         let (l, a) = self.viewport;
         let Some((base, ponta)) = self.alca_do_corte() else {
             return false;
@@ -2092,7 +2048,7 @@ impl Sessao {
         }
         self.arrasto_alca_corte = Some(ArrastoAlcaCorte {
             inicio: pos,
-            plano_inicial: plano,
+            cota_inicial: self.corte.cota(),
             seta_px: seta,
         });
         true
@@ -2112,10 +2068,13 @@ impl Sessao {
         let (dx, dy) = (pos.0 - arrasto.inicio.0, pos.1 - arrasto.inicio.1);
         let fracao = (dx * vx + dy * vy) / quadrado;
         let mm = fracao * COMPRIMENTO_DA_ALCA_MM;
-        let novo = arrasto.plano_inicial.deslocado(mm);
-        self.corte_3d = Some(novo);
-        self.altura_corte_3d = novo.ponto()[2];
-        true
+        // A seta aponta a normal: com o lado normal (normal -e) andar para ela desce a cota; invertido, sobe.
+        let cota = if self.corte.invertido() {
+            arrasto.cota_inicial + mm
+        } else {
+            arrasto.cota_inicial - mm
+        };
+        self.corte.definir_cota(cota)
     }
 
     pub fn arrastando_alca_corte(&self) -> bool {
@@ -2814,7 +2773,7 @@ impl Sessao {
         let vp = camera.matriz_visao_projecao(l / a);
         let mut moveis: BTreeMap<Id<modelo::Movel>, Vec<ParteProjetada>> = BTreeMap::new();
         let mut candidatos = Vec::new();
-        let corte = self.corte_3d;
+        let corte = self.corte_3d();
         for o in &cena.objetos {
             // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo), sem o que
             // o plano de corte da vista 3D retirou.
@@ -2991,7 +2950,7 @@ impl Sessao {
             altura: self.viewport.1,
             tolerancia_px: TOLERANCIA_PADRAO_PX * self.escala,
             origem_eixos: self.fita.ponto_inicial(),
-            corte: self.corte_3d,
+            corte: self.corte_3d(),
         };
         let snap = achar_snap(&ctx, (x, y));
         self.fita.mover(snap);
@@ -3096,7 +3055,7 @@ impl Sessao {
     /// atraído.
     pub fn anotacoes(&self) -> Vec<Linha3d> {
         let mut linhas: Vec<Linha3d> = self.guias.iter().map(Medicao::linha).collect();
-        if let (Some(plano), Some(cena)) = (self.corte_3d, self.cena.as_deref()) {
+        if let (Some(plano), Some(cena)) = (self.corte_3d(), self.cena.as_deref()) {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());

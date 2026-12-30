@@ -262,7 +262,7 @@ impl Sessao {
     /// do cursor, se estiver mais perto que a face.
     fn medir_ponto(&mut self, cursor: (f64, f64), aproximando: bool) -> Option<V3> {
         let cena = self.cena();
-        let corte = self.corte_3d;
+        let corte = self.corte_3d();
         let vista = self.camera_vista();
         let perto = vista.perto;
         let raio = self.raio_do_pixel(cursor);
@@ -321,7 +321,7 @@ impl Sessao {
         let _ = self.cena();
         let camera = self.camera;
         let versao = self.versao_cena;
-        let corte = self.corte_3d;
+        let corte = self.corte_3d();
         if let Some(m) = &self.ancora.medida
             && m.cursor == cursor
             && m.versao_cena == versao
@@ -473,6 +473,8 @@ mod testes {
     use vista3d::MalhaMundo;
     use vista3d::matematica::distancia as dist;
 
+    use crate::corte_ajustavel::DirecaoDoCorte;
+
     const LARGURA: f64 = 1000.0;
     const ALTURA: f64 = 800.0;
 
@@ -518,6 +520,20 @@ mod testes {
 
     fn todos_finitos(v: V3) -> bool {
         v.iter().all(|x| x.is_finite())
+    }
+
+    /// Liga o corte De frente na cota `y` (mm, no eixo Y): o plano fica em y, com a normal [0, 1, 0].
+    fn cortar_em_y(s: &mut Sessao, y: f64) {
+        let caixa = s.cena().caixa();
+        s.corte.escolher_direcao(DirecaoDoCorte::DeFrente, &caixa);
+        // O eixo do De frente é −Y, por isso a cota é −y.
+        assert!(s.corte.definir_cota(-y));
+        s.corte.ligar(&caixa);
+        let plano = s
+            .corte_3d()
+            .expect("o corte De frente deveria estar ligado");
+        assert_eq!(plano.normal(), [0.0, 1.0, 0.0]);
+        assert!(plano.distancia([0.0, y, 0.0]).abs() < 1e-9);
     }
 
     // Teste 1: alvo a 10 mm do olho, chapa a 2.000 mm sob o cursor: um passo anda 300 mm.
@@ -706,7 +722,7 @@ mod testes {
         // A face da frente está em y = 1.990 e a de trás em y = 2.100. O corte em y = 1.995 tira a
         // da frente; a de trás, vista pelo corte, é a tampa no plano: profundidade 2.005.
         let mut s = sessao_com(cena_com_chapa(1990.0, 110.0), camera_a(10.0));
-        s.corte_3d = PlanoDeCorte::novo([0.0, 1.0, 0.0], [0.0, 1995.0, 0.0]);
+        cortar_em_y(&mut s, 1995.0);
         let d = s.medir_profundidade((500.0, 400.0), false).unwrap();
         assert!((d - 2005.0).abs() < 1e-6, "a profundidade foi {d} mm");
     }
@@ -815,7 +831,7 @@ mod testes {
     #[test]
     fn com_corte_aproximar_atravessa_o_plano_e_a_chapa_sem_travar() {
         let mut s = sessao_com(cena_com_chapa(1990.0, 110.0), camera_a(10.0));
-        s.corte_3d = PlanoDeCorte::novo([0.0, 1.0, 0.0], [0.0, 1995.0, 0.0]);
+        cortar_em_y(&mut s, 1995.0);
         let mut ys = vec![olho(&s)[1]];
         for _ in 0..400 {
             s.roda(1.0, centro_px());
@@ -841,7 +857,7 @@ mod testes {
         );
         let mut s = sessao_com(cena, camera_a(10.0));
         // O corte fica com o que está acima de y = 2.200: a chapa (1.990 a 2.100) sai toda.
-        s.corte_3d = PlanoDeCorte::novo([0.0, 1.0, 0.0], [0.0, 2200.0, 0.0]);
+        cortar_em_y(&mut s, 2200.0);
         let d = s.medir_profundidade(centro_px(), false).unwrap();
         assert!((d - 2510.0).abs() < 1e-6, "a profundidade foi {d} mm");
     }
@@ -1074,7 +1090,7 @@ mod testes {
         let mut camera = camera_a(1.0);
         camera.alvo = [0.0, 1005.07, 0.0];
         let mut s = sessao_com(cena, camera);
-        s.corte_3d = PlanoDeCorte::novo([0.0, 1.0, 0.0], [0.0, 1005.0, 0.0]);
+        cortar_em_y(&mut s, 1005.0);
         let d = s.medir_profundidade(centro_px(), false).unwrap();
         assert!((d - 0.93).abs() < 1e-6, "a tampa deu {d} mm");
         s.ancorar_no_cursor(centro_px(), false);

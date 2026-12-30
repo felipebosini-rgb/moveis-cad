@@ -3247,6 +3247,11 @@ for (const { largura, altura } of [{ largura: 402, altura: 874 }, { largura: 874
     await ferramenta(pagina, 'Parede').click();
     const porta = await estilo(ferramenta(pagina, 'Porta'));
     confere(porta.fundo === 'rgba(0, 0, 0, 0)' && porta.imagem === 'none' && porta.texto === 'rgb(255, 255, 255)', `${rotulo} a ferramenta desligada não tem fundo e a letra é branca (${JSON.stringify(porta)})`);
+    await pagina.locator('.botao-medida').first().click();
+    const daEspessura = await pagina.locator('.painel-croqui .escolha').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-pressed') === 'true', getComputedStyle(e).backgroundColor]));
+    confere(daEspessura.filter(([ligada]) => ligada).length === 1 && daEspessura.every(([ligada, fundo]) => fundo === (ligada ? 'rgb(15, 90, 88)' : 'rgb(255, 255, 255)')), `${rotulo} só a espessura escolhida é verde (${JSON.stringify(daEspessura)})`);
+    await capturar(pagina, `sinais-espessura-${largura}.png`);
+    await pagina.locator('.painel-croqui').getByRole('button', { name: /^(Fechar|Cancelar)$/ }).first().click();
     const ligar = pagina.getByRole('button', { name: 'Ligar desenhar com o dedo', exact: true });
     const caixaDoLigar = await estilo(ligar);
     confere(caixaDoLigar.altura >= 44, `${rotulo} "Dedo desligado. Ligar" tem 44 px de toque (${caixaDoLigar.altura})`);
@@ -3288,6 +3293,14 @@ for (const { largura, altura } of [{ largura: 402, altura: 874 }, { largura: 874
     });
     confere(!cobre, `${rotulo} na parede de frente, o contador não cobre a miniatura`);
     await capturar(pagina, `sinais-parede-${largura}.png`);
+
+    // As escolhas do ponto: brancas (nenhuma nasce escolhida).
+    await pagina.getByRole('button', { name: 'Marcar ponto', exact: true }).click();
+    await pagina.waitForSelector('.painel-croqui .escolha', { timeout: 5_000 });
+    const escolhas = await pagina.$$eval('.painel-croqui .escolha', (els) => els.map((e) => [e.getAttribute('aria-pressed') === 'true', getComputedStyle(e).backgroundColor, Math.round(e.getBoundingClientRect().height)]));
+    confere(escolhas.length > 5 && escolhas.every(([ligada, fundo, alto]) => !ligada && fundo === 'rgb(255, 255, 255)' && alto >= 44), `${rotulo} as escolhas do ponto são brancas, com 44 px ou mais (${JSON.stringify(escolhas.slice(0, 3))})`);
+    await capturar(pagina, `sinais-ponto-${largura}.png`);
+    await pagina.locator('.painel-croqui').getByRole('button', { name: 'Fechar', exact: true }).click();
 
     // Planta: a falha de salvar aparece sem rolar a página.
     await clicarAba(pagina, 'Planta');

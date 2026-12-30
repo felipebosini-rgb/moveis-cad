@@ -153,7 +153,12 @@ fn aviso_da_tela(ctx: Ctx) -> Option<AnyView> {
                 <button
                     class="botao"
                     disabled=move || ctx.ocupado.get()
-                    on:click=move |_| abas::abrir_varios(ctx, bases.clone(), ctx.frente.get_untracked())
+                    on:click=move |_| {
+                        // Com medida digitada na frente, o "Abrir" recusa: a frase aparece e o número fica.
+                        if !abas::segura_a_saida(ctx) {
+                            abas::abrir_varios(ctx, bases.clone(), ctx.frente.get_untracked());
+                        }
+                    }
                 >
                     {rotulo}
                 </button>
@@ -1243,7 +1248,11 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 role="tab"
                 class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Planta)
-                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Planta)
+                on:click=move |_| {
+                    if !abas::segura_a_saida(ctx) {
+                        abas::mudar_aba(ctx, id, Aba::Planta);
+                    }
+                }
             >
                 "Planta"
             </button>
@@ -1252,7 +1261,11 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 role="tab"
                 class="aba"
                 aria-selected=move || marca(aba.get() == Aba::Tres)
-                on:click=move |_| abas::mudar_aba(ctx, id, Aba::Tres)
+                on:click=move |_| {
+                    if !abas::segura_a_saida(ctx) {
+                        abas::mudar_aba(ctx, id, Aba::Tres);
+                    }
+                }
             >
                 "3D"
             </button>

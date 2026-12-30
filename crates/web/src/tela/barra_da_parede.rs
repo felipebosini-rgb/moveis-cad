@@ -14,7 +14,16 @@ use super::abas::{self, CroquiSinais, PedidoDaVista};
 use super::barra;
 use super::celular;
 use super::icones::{Icone, icone};
+use crate::medir_parede::PainelDaVista;
 use crate::movel_na_parede as movel;
+
+/// Se há medida digitada no painel da vista: a mesma regra de `Vista::tem_medida_digitada`, mas rastreada (o sinal
+/// segue o painel). O recém-aberto não conta (`PainelDaVista::tem_digitado`).
+pub(super) fn digitada_no_painel(painel: RwSignal<Option<(u64, PainelDaVista)>>) -> Signal<bool> {
+    Signal::derive(move || {
+        painel.with(|p| p.as_ref().is_some_and(|(_, aberto)| aberto.tem_digitado()))
+    })
+}
 
 /// Um comando da vista: a regra de um botão dela, guardada como `StoredValue` para caber em `Copy`.
 pub(super) type Comando = StoredValue<Rc<dyn Fn()>, LocalStorage>;
@@ -44,6 +53,12 @@ pub(super) struct PecasDaVista {
     /// O "Mais" do celular (a coluna da barra de baixo): abre e fecha o painel dele (ver `parede.rs`).
     pub(super) mais: Comando,
     pub(super) mais_aberto: Signal<bool>,
+    /// Há uma medida digitada no painel da vista (a mesma regra de `Vista::tem_medida_digitada`, mas rastreada). Quem
+    /// a grava em `CroquiSinais::medida_digitada` é `ligar_efeitos`.
+    pub(super) digitada: Signal<bool>,
+    /// A recusa de uma saída do croqui (o pedido `PedidoDaVista::Recusar`): a frase "Confirme ou cancele a medida
+    /// primeiro." vai para dentro do painel, com a mesma regra de `Vista::recusar`.
+    pub(super) recusar: Comando,
 }
 
 /// A barra da parede de frente: no celular, a de baixo (`barra_da_vista_do_celular`); no resto, a de cima de sempre
@@ -305,7 +320,9 @@ fn opcoes_da_vista(pecas: PecasDaVista) -> AnyView {
 
 /// Os efeitos que ligam a barra e o cabeçalho à vista. (1) Consome o pedido do cabeçalho: põe `None` antes de agir, e
 /// faz o mesmo que o botão da barra (o "Refazer" tira a faixa antes, como o da barra). (2) Copia a prévia para
-/// `previa_na_vista`, só quando ela muda. Ao sair da vista, zera os dois sinais (com `try_set`).
+/// `previa_na_vista`, só quando ela muda. (3) Copia a medida digitada do painel para `medida_digitada`, só quando ela
+/// muda (é o que segura as saídas do croqui; ver `abas::segura_a_saida`). Ao sair da vista, zera os sinais (com
+/// `try_set`).
 pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
     let PecasDaVista {
         ctx,
@@ -315,6 +332,8 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
         desfazer,
         limpar_faixa,
         salvar,
+        digitada,
+        recusar,
         ..
     } = pecas;
     Effect::new(move |_| {
@@ -331,6 +350,7 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
                 abas::refazer(ctx, id);
             }
             PedidoDaVista::Salvar => salvar.with_value(|acao| acao()),
+            PedidoDaVista::Recusar => recusar.with_value(|acao| acao()),
         });
     });
     Effect::new(move |_| {
@@ -339,8 +359,15 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
             s.previa_na_vista.set(agora);
         }
     });
+    Effect::new(move |_| {
+        let agora = digitada.get();
+        if s.medida_digitada.get_untracked() != agora {
+            s.medida_digitada.set(agora);
+        }
+    });
     on_cleanup(move || {
         s.pedido_da_vista.try_set(None);
         s.previa_na_vista.try_set(false);
+        s.medida_digitada.try_set(false);
     });
 }

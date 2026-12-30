@@ -63,7 +63,9 @@ fn cabecalho_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView
                     if let Some((_, s)) = parede_de_frente_na_frente(ctx) {
                         voltou_em.set_value(passagem::agora());
                         s.pedido_da_vista.set(Some(PedidoDaVista::Voltar));
-                    } else if passagem::agora() - voltou_em.get_value() >= TOQUE_DUPLO_MS {
+                    } else if passagem::agora() - voltou_em.get_value() >= TOQUE_DUPLO_MS
+                        && !abas::segura_a_saida(ctx)
+                    {
                         abas::ir_para_lista(ctx);
                     }
                 }
@@ -113,6 +115,11 @@ fn botao_abrir(ctx: Ctx) -> impl IntoView {
                 disabled=move || {
                     ctx.ocupado.get() || ctx.estado.with(|estado| matches!(estado, Estado::Erro(_)))
                 }
+                on:click=move |ev: web_sys::MouseEvent| {
+                    if abas::segura_a_saida(ctx) {
+                        ev.prevent_default();
+                    }
+                }
                 on:change=move |ev| ao_escolher(ctx, ev)
             />
         </label>
@@ -139,8 +146,9 @@ fn ao_escolher(ctx: Ctx, ev: web_sys::Event) {
 }
 
 /// A lista dos projetos abertos do celular, com o "Abrir…" embaixo. Fecha ao escolher um arquivo (o
-/// `change` sobe até aqui) e ao tocar num projeto (o clique num `.projeto-aberto`). O "Abrir…" em si não
-/// fecha a lista.
+/// `change` sobe até aqui), ao tocar num projeto (o clique num `.projeto-aberto`) e quando o "Abrir…" foi
+/// recusado (medida digitada: `botao_abrir` cancela o clique). Assim a frase da recusa fica à vista na tela.
+/// Num "Abrir…" que segue, a lista continua aberta até a escolha.
 fn lista_de_abertos_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView {
     move || {
         lista_aberta.get().then(|| {
@@ -149,7 +157,7 @@ fn lista_de_abertos_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl I
                     class="lista-de-abertos"
                     on:change=move |_| lista_aberta.set(false)
                     on:click=move |ev: web_sys::MouseEvent| {
-                        if clicou_num_projeto(&ev) {
+                        if clicou_num_projeto(&ev) || ev.default_prevented() {
                             lista_aberta.set(false);
                         }
                     }

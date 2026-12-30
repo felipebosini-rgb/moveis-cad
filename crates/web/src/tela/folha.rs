@@ -1848,6 +1848,12 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
         // As ações do painel da peça e do móvel (M3b-2) não fazem nada na folha.
         AcaoDoPainel::VerMovel | AcaoDoPainel::VerPeca(_) => {}
         AcaoDoPainel::AbrirMais => {
+            // Com medida digitada, abrir o "Mais" perderia o número: a saída recusa (ver `abas::segura_a_saida`).
+            if !t.painel.with_untracked(|p| matches!(p, Some(Painel::Mais)))
+                && abas::segura_a_saida(t.ctx)
+            {
+                return;
+            }
             zerar_rolagem(t);
             t.posicao.set(ct::PosicaoDoPainel {
                 esquerda: false,

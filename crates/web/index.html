@@ -576,6 +576,7 @@
         }
         .painel-croqui.painel-esquerda { left: 8px; right: auto; }
         .painel-croqui.painel-em-cima { top: 8px; bottom: auto; }
+        body:not(.celular) .folha-caixa:has(> .painel-croqui.painel-esquerda.painel-em-cima) > .faixas-folha { left: auto; right: 8px; z-index: 3; }
         .painel-miolo { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1 1 auto; overflow-y: auto; }
         .painel-rodape { flex: 0 0 auto; }
         .botao-perigo { background: #9b2c2c; color: #fff; border-color: #9b2c2c; }

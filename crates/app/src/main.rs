@@ -58,6 +58,7 @@ mod completar_ui;
 mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;
+mod corte_3d;
 #[cfg(test)]
 mod dados_escritorio_teste;
 mod dados_escritorio_ui;
@@ -284,6 +285,8 @@ struct Estado {
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
     /// O diálogo "Gerar vista 2D do corte" (menu Exibir, com o corte 3D ligado).
     vista_corte: vista_corte_ui::EstadoDaVistaCorte,
+    /// A aba "Corte 3D" (PR 3): aberta ou recolhida, a faixa do arrasto e o pedido de teste.
+    corte_3d: corte_3d::EstadoDoCorte3d,
     /// A janela de prévia de simplificação de blocos (etapa Q8c).
     simplificacao: simplificacao_ui::EstadoDaSimplificacao,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
@@ -649,7 +652,6 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_corte_ligado(s.corte_3d().is_some());
     app.set_mostrar_a_demolir(s.mostrar_a_demolir());
     app.set_tem_a_demolir(s.tem_a_demolir());
-    app.set_altura_corte_texto(format!("{:.0}", s.altura_corte_3d()).into());
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
@@ -694,6 +696,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     quarentena_ui::espelhar(app, &e.projeto.sessao);
     a_conferir_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
+    corte_3d::espelhar(app, e);
 }
 
 /// Pede um quadro novo.
@@ -1993,6 +1996,7 @@ fn main() {
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
         vista_corte: vista_corte_ui::EstadoDaVistaCorte::default(),
+        corte_3d: corte_3d::EstadoDoCorte3d::default(),
         simplificacao: simplificacao_ui::EstadoDaSimplificacao::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
@@ -2144,6 +2148,7 @@ fn main() {
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
     vista_corte_ui::ligar(&ctx);
+    corte_3d::ligar(&ctx);
     obra_ui::ligar(&ctx);
     simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -2697,6 +2702,18 @@ fn main() {
             },
         );
     }
+    // O gancho de captura do corte 3D (`AXIORDOS_TESTE_CORTE`) roda uma vez, depois de o arquivo da linha de comando abrir.
+    let tique_do_gancho_do_corte = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_do_gancho_do_corte.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(200),
+            move || {
+                ctx.com_estado_e_janela(corte_3d::tique_do_gancho);
+            },
+        );
+    }
     // A simplificação de blocos em segundo plano (etapa Q8c): progresso e prévia chegam por este tique.
     let tique_da_simplificacao = slint::Timer::default();
     {
@@ -2750,8 +2767,7 @@ fn main() {
         redesenhar(&app, e);
     });
     ligar!(on_alternar_corte, |app, e| {
-        e.projeto.sessao.alternar_corte_3d();
-        redesenhar(&app, e);
+        corte_3d::alternar_ligado(&app, e);
     });
     ligar!(on_inverter_corte, |app, e| {
         e.projeto.sessao.inverter_corte_3d();
@@ -2759,15 +2775,6 @@ fn main() {
     });
     ligar!(on_alternar_mostrar_a_demolir, |app, e| {
         e.projeto.sessao.alternar_mostrar_a_demolir();
-        redesenhar(&app, e);
-    });
-    ligar!(on_definir_altura_corte, |app, e, texto| {
-        // Vírgula ou ponto. Um valor que não é número é ignorado e o plano fica na cota anterior
-        // (o campo mantém o texto digitado até a próxima atualização).
-        let mm = texto.trim().replace(',', ".").parse::<f64>().ok();
-        if let Some(mm) = mm {
-            e.projeto.sessao.definir_altura_corte_3d(mm);
-        }
         redesenhar(&app, e);
     });
     ligar!(on_ajustar_hora, |app, e, delta| {
@@ -3021,12 +3028,15 @@ fn main() {
     // planta (para capturar a tela sob Xvfb, sem clicar).
     if cfg!(debug_assertions) {
         let mut e = estado.borrow_mut();
-        // `AXIORDOS_TESTE_CORTE=1` liga o corte 3D (o campo CORTE (mm) aparece na barra) para a captura.
-        // Só liga: se o corte já estiver ligado, não o alterna.
-        if std::env::var_os("AXIORDOS_TESTE_CORTE").is_some_and(|v| !v.is_empty())
-            && e.projeto.sessao.corte_3d().is_none()
+        // `AXIORDOS_TESTE_CORTE=1|deitado|frente|lado|inclinado|recolhida` liga o corte 3D para a captura. Roda
+        // depois de o arquivo da linha de comando abrir (`corte_3d::tique_do_gancho`), porque abrir o projeto cria
+        // outra sessão e o corte ligado aqui se perderia.
+        if let Some(texto) = std::env::var("AXIORDOS_TESTE_CORTE")
+            .ok()
+            .filter(|v| !v.is_empty())
         {
-            e.projeto.sessao.alternar_corte_3d();
+            let arquivo = arquivo_ui::arquivo_da_linha_de_comando(std::env::args_os());
+            corte_3d::pedir_gancho(&mut e, &texto, arquivo);
         }
         match std::env::var("AXIORDOS_TESTE_ABA").as_deref() {
             Ok("planta") => e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta),

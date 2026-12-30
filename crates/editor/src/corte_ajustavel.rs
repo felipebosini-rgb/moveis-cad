@@ -91,6 +91,12 @@ fn eixo_da_direcao(direcao: DirecaoDoCorte, inclinacao: f64, giro: f64) -> V3 {
 }
 
 /// Zera o ruído de ponto flutuante: componente com módulo menor que 1e-12 vira 0.
+/// O giro em [0, 360): o negativo minúsculo que arredonda para 360 vira zero.
+fn normalizar_giro(giro: f64) -> f64 {
+    let r = giro.rem_euclid(360.0);
+    if r == 360.0 { 0.0 } else { r }
+}
+
 fn sem_resto(valor: f64) -> f64 {
     if valor.abs() < 1e-12 { 0.0 } else { valor }
 }
@@ -278,6 +284,30 @@ impl CorteAjustavel {
         if let Some(a) = ancora {
             self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), a));
         }
+        true
+    }
+
+    /// A âncora do giro guardada (mm), se há: o ponto em volta do qual o Inclinado gira.
+    pub fn ancora_do_giro(&self) -> Option<V3> {
+        self.ancora_do_giro
+    }
+
+    /// Gira em pé: De frente ou De lado passam a Inclinado, com inclinação 90, o giro `giro` (graus) e a âncora
+    /// `ancora` (mm). A cota da direção de origem fica como estava. `false` se a direção já é o Inclinado ou se o valor
+    /// não é finito.
+    pub fn girar_em_pe(&mut self, giro: f64, ancora: V3) -> bool {
+        if self.direcao == DirecaoDoCorte::Inclinado
+            || !giro.is_finite()
+            || !ancora.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        self.direcao = DirecaoDoCorte::Inclinado;
+        self.inclinado_usado = true;
+        self.inclinacao = 90.0;
+        self.giro = normalizar_giro(giro);
+        self.ancora_do_giro = Some(ancora);
+        self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), ancora));
         true
     }
 

@@ -54,6 +54,14 @@ pub struct ArrastoAlcaCorte {
     faixa: (f64, f64),
 }
 
+/// O arrasto em curso no corte: o da seta ou o do arco de girar. Um campo só na `Sessao` (ver `tamanho_da_sessao`):
+/// os dois nunca convivem.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ArrastoDoCorte {
+    Seta(ArrastoAlcaCorte),
+    Arco(super::arco_do_corte::ArrastoArcoCorte),
+}
+
 /// Comprimento (px lógicos) de cada lado da seta, na profundidade de `A`.
 const COMPRIMENTO_DA_SETA_PX: f64 = 90.0;
 /// Distância (px lógicos) até a seta em que o ponteiro a pega.
@@ -89,7 +97,7 @@ fn t_no_eixo(a: V3, e: V3, origem: V3, d: V3, perspectiva: bool) -> Option<f64> 
 }
 
 /// Se a câmera é em perspectiva (senão, paralela).
-fn e_perspectiva(cam: &CameraVista) -> bool {
+pub(super) fn e_perspectiva(cam: &CameraVista) -> bool {
     matches!(cam.projecao, Projecao::Perspectiva { .. })
 }
 
@@ -145,21 +153,17 @@ fn dentro_da_caixa_com_folga(caixa: &Caixa3, p: V3) -> bool {
 
 /// O comprimento L (mm) de cada lado da seta: o que dá `COMPRIMENTO_DA_SETA_PX` na profundidade de `A`. Vale igual
 /// em perspectiva e na paralela: o raio do pixel ao lado da base é tomado na profundidade de `A` pela direção do centro.
-fn comprimento_da_seta(
+pub(super) fn comprimento_da_seta(
     cam: &CameraVista,
     ponto: V3,
     base_px: (f64, f64),
+    px: f64,
     escala: f64,
     largura: f64,
     altura: f64,
 ) -> Option<f64> {
     let f = direcao_do_centro(cam, largura, altura)?;
-    let ao_lado = cam.raio_do_pixel(
-        base_px.0 + COMPRIMENTO_DA_SETA_PX * escala,
-        base_px.1,
-        largura,
-        altura,
-    )?;
+    let ao_lado = cam.raio_do_pixel(base_px.0 + px * escala, base_px.1, largura, altura)?;
     let d = normalizar(ao_lado.direcao);
     let fd = dot(f, d);
     if fd.abs() < 1e-9 {
@@ -177,7 +181,7 @@ fn distancia_px(p: (f64, f64), q: (f64, f64)) -> f64 {
 }
 
 /// Distância (px) do ponto `p` ao segmento `a`–`b`. Segmento degenerado: a distância até `a`. NaN devolve NaN.
-fn distancia_ao_segmento(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(super) fn distancia_ao_segmento(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let v = (b.0 - a.0, b.1 - a.1);
     let w = (p.0 - a.0, p.1 - a.1);
     let quadrado = v.0 * v.0 + v.1 * v.1;
@@ -257,14 +261,14 @@ impl Sessao {
         let Some(faixa) = self.corte.faixa_de_cotas(&caixa) else {
             return false;
         };
-        self.arrasto_alca_corte = Some(Box::new(ArrastoAlcaCorte {
+        self.arrasto_do_corte = Some(Box::new(ArrastoDoCorte::Seta(ArrastoAlcaCorte {
             corte: self.corte,
             ponto,
             e,
             cota_inicial: self.corte.cota(),
             t_inicial,
             faixa,
-        }));
+        })));
         true
     }
 
@@ -272,7 +276,7 @@ impl Sessao {
     /// Quando a conta não vale (ponto atrás do olho, eixo para o olho, não finito), ou a cota nova é a atual, a cota
     /// fica e a função devolve `false` sem tocar no corte (`definir_cota` apaga a âncora do giro).
     pub fn atualizar_arrasto_alca_corte(&mut self, pos: (f64, f64)) -> bool {
-        let Some(arrasto) = self.arrasto_alca_corte.as_deref().copied() else {
+        let Some(arrasto) = self.arrasto_da_seta() else {
             return false;
         };
         let (largura, altura) = self.viewport;
@@ -295,27 +299,42 @@ impl Sessao {
     /// O Esc: com arrasto em curso, volta o corte inteiro ao do começo (cota, giro, âncora) e encerra o arrasto: `true`. Sem
     /// arrasto, `false`.
     pub fn cancelar_arrasto_alca_corte(&mut self) -> bool {
-        let Some(arrasto) = self.arrasto_alca_corte.take() else {
+        let Some(arrasto) = self.arrasto_da_seta() else {
             return false;
         };
+        self.arrasto_do_corte = None;
         self.corte = arrasto.corte;
         self.contorno_do_corte.zerar_leve();
         self.contorno_do_corte.soltar_a_barra();
         true
     }
 
+    /// Se há arrasto do corte em curso, o da seta ou o do arco (conta como movendo para a vista).
     pub fn arrastando_alca_corte(&self) -> bool {
-        self.arrasto_alca_corte.is_some()
+        self.arrasto_do_corte.is_some()
     }
 
+    /// Solta o arrasto da seta (se é ele que está em curso).
     pub fn encerrar_arrasto_alca_corte(&mut self) {
-        self.arrasto_alca_corte = None;
-        self.contorno_do_corte.zerar_leve();
-        self.contorno_do_corte.soltar_a_barra();
+        if self.arrasto_da_seta().is_some() {
+            self.arrasto_do_corte = None;
+        }
+        if self.arrasto_do_corte.is_none() {
+            self.contorno_do_corte.zerar_leve();
+            self.contorno_do_corte.soltar_a_barra();
+        }
+    }
+
+    /// O arrasto da seta, se é ele que está em curso.
+    pub(super) fn arrasto_da_seta(&self) -> Option<ArrastoAlcaCorte> {
+        match self.arrasto_do_corte.as_deref() {
+            Some(ArrastoDoCorte::Seta(a)) => Some(*a),
+            _ => None,
+        }
     }
 
     /// A seta com o eixo e o ponto `A` dela (mm), que o arrasto precisa. Durante o arrasto, `A` anda com a cota.
-    fn seta_com_a(&mut self) -> Option<(V3, V3, SetaDoCorte)> {
+    pub(super) fn seta_com_a(&mut self) -> Option<(V3, V3, SetaDoCorte)> {
         if self.modo_vista() == ModoVista::Realista {
             return None;
         }
@@ -327,7 +346,8 @@ impl Sessao {
         let (largura, altura) = self.viewport;
         let escala = self.escala;
         let cam = self.camera_vista();
-        let arrasto = self.arrasto_alca_corte.as_deref().copied();
+        let arrastando = self.arrasto_do_corte.is_some();
+        let arrasto = self.arrasto_da_seta();
         let (e, ponto) = match arrasto {
             Some(arr) => {
                 let deslocamento = self.corte.cota() - arr.cota_inicial;
@@ -340,11 +360,19 @@ impl Sessao {
         };
         let (bx, by, _) = cam.projetar(ponto, largura, altura)?;
         let base = (bx, by);
-        let len = comprimento_da_seta(&cam, ponto, base, escala, largura, altura)?;
+        let len = comprimento_da_seta(
+            &cam,
+            ponto,
+            base,
+            COMPRIMENTO_DA_SETA_PX,
+            escala,
+            largura,
+            altura,
+        )?;
         let (mx, my, _) = cam.projetar(somar(ponto, escalar(e, len)), largura, altura)?;
         let (qx, qy, _) = cam.projetar(subtrair(ponto, escalar(e, len)), largura, altura)?;
         let (mais, menos) = ((mx, my), (qx, qy));
-        let situacao = if arrasto.is_some() {
+        let situacao = if arrastando {
             SituacaoDaSeta::Livre
         } else if self.ferramenta() != Ferramenta::Selecionar {
             SituacaoDaSeta::OutraFerramenta

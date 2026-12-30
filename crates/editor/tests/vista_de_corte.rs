@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use arquivo::{DataHora, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
-use cad2d::vistas::Vista;
+use cad2d::vistas::{Escopo, Vista};
 use editor::exemplo::projeto_de_exemplo;
 use editor::planta::{Planta, QueMostrar};
 use editor::{Aba, Sessao};
@@ -192,6 +192,28 @@ fn vista_nao_toma_o_lugar_do_desenho_livre_qualquer_que_seja_o_identificador() {
         assert_eq!(s2.planta().desenho_livre(s2.projeto()), Some(livre));
         assert_ne!(corte, livre);
     }
+}
+
+#[test]
+fn voltar_para_a_planta_tira_a_vista_de_corte_da_frente_e_o_desenho_mantem_a_escolha() {
+    let (p, livre) = com_desenho_livre();
+    let mut s = Sessao::com_projeto(p);
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
+    s.alternar_corte_3d();
+    let corte = gerar_e_guardar(&mut s, "16/12/2026 10:00");
+    s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
+    assert_eq!(s.planta().desenho_livre(s.projeto()), Some(corte));
+
+    // Pedir a Planta, mesmo com a vista escolhida: a vista de corte sai da frente e o desenho livre volta.
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Planta(Escopo::Nivel(None))));
+    assert_eq!(s.planta().desenho_escolhido(), None);
+    assert_eq!(s.planta().desenho_livre(s.projeto()), Some(livre));
+
+    // Escolher a vista de novo e pedir o desenho: a escolha fica (só a Planta a tira).
+    s.planta_com(|pl, _| pl.escolher_desenho(Some(corte)));
+    s.planta_com(|pl, _| pl.mostrar(QueMostrar::Desenho));
+    assert_eq!(s.planta().desenho_escolhido(), Some(corte));
+    assert_eq!(s.planta().desenho_livre(s.projeto()), Some(corte));
 }
 
 #[test]

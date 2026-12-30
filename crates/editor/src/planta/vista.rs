@@ -534,8 +534,15 @@ impl Planta {
 
     /// Muda o que o seletor mostra. Pedir uma vista, mesmo a que já está na tela, encerra a volta
     /// ao nível desfeito: foi a pessoa que escolheu. Não enquadra sozinho: [`Planta::enquadrar_tudo`].
+    ///
+    /// A vista de corte é escolhida no seletor e não fica por cima da planta: pedir qualquer vista
+    /// que não seja o desenho tira a escolha, e o desenho livre volta a ser o primeiro do projeto.
+    /// Pedir o desenho mantém a escolha.
     pub fn mostrar(&mut self, que: QueMostrar) {
         self.niveis_que_sumiram.clear();
+        if que != QueMostrar::Desenho {
+            self.desenho_escolhido = None;
+        }
         self.trocar_vista(que);
     }
 

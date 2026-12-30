@@ -17,6 +17,9 @@ pub(super) enum Icone {
     Apagar,
     Mais,
     Ajustar,
+    Ponto,
+    Movel,
+    OutroLado,
 }
 
 impl Icone {
@@ -34,6 +37,11 @@ impl Icone {
             Icone::Apagar => "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
             Icone::Mais => "M5 12h.01M12 12h.01M19 12h.01",
             Icone::Ajustar => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 9h6v6H9z",
+            Icone::Ponto => {
+                "M12 21s-6-6.2-6-11a6 6 0 0 1 12 0c0 4.8-6 11-6 11zM12 7.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z"
+            }
+            Icone::Movel => "M4 3h16v18H4zM12 3v18M9.5 12h.01M14.5 12h.01",
+            Icone::OutroLado => "M4 8h14l-4-4M20 16H6l4 4",
         }
     }
 }

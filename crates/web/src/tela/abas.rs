@@ -99,6 +99,16 @@ pub struct PreviaGuardada {
     pub posicao: PosicaoDoPainel,
 }
 
+/// O que o cabeçalho do celular pede à vista da parede de frente (ela é quem age; ver `VistaDaParede`). O cabeçalho
+/// não mexe no desfazer, no refazer nem no salvar da vista: põe o pedido, e a vista consome e faz o mesmo do botão.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PedidoDaVista {
+    Voltar,
+    Desfazer,
+    Refazer,
+    Salvar,
+}
+
 /// Os sinais da folha do croqui de uma aba (todos `Copy`): câmera, nível, espessura, "desenhar com o dedo"
 /// e o aviso da faixa sobre a folha (ver `avisar_folha` e `avisar_falha`).
 #[derive(Clone, Copy)]
@@ -136,6 +146,12 @@ pub struct CroquiSinais {
     /// Há uma medida digitada no painel da folha (um campo de cota ou de abertura mexido). Segura o "Salvar", o
     /// "Desfazer" e o "Refazer" do cabeçalho do celular (ver `cabecalho.rs`). Quem a mantém é a folha (`folha.rs`).
     pub medida_digitada: RwSignal<bool>,
+    /// O pedido do cabeçalho do celular para a vista da parede de frente (Voltar, Desfazer, Refazer ou Salvar). A
+    /// vista o consome: põe `None` antes de agir. Só existe com a parede de frente aberta na aba do croqui.
+    pub pedido_da_vista: RwSignal<Option<PedidoDaVista>>,
+    /// Se o "Móvel novo" (a prévia) está aberto na vista da parede. Copiado pela vista; o cabeçalho lê para ligar o
+    /// "Desfazer" (que, com a prévia, só a fecha).
+    pub previa_na_vista: RwSignal<bool>,
 }
 
 /// Um aviso da faixa da folha. `numero` identifica o aviso: o timer de 6 s só apaga o que ainda é ele. Quem
@@ -621,6 +637,8 @@ fn descartar_aba(aba: Aberta) {
         passagem,
         camera_da_vista,
         medida_digitada,
+        pedido_da_vista,
+        previa_na_vista,
     } = croqui;
     depois_de_desmontar(move || {
         sinal_da_aba.dispose();
@@ -645,6 +663,8 @@ fn descartar_aba(aba: Aberta) {
         passagem.dispose();
         camera_da_vista.dispose();
         medida_digitada.dispose();
+        pedido_da_vista.dispose();
+        previa_na_vista.dispose();
     });
 }
 
@@ -698,6 +718,8 @@ fn abrir_aba(ctx: Ctx, base: String, na_frente: bool, aba_inicial: Aba) -> u64 {
             passagem: RwSignal::new(None),
             camera_da_vista: RwSignal::new(None),
             medida_digitada: RwSignal::new(false),
+            pedido_da_vista: RwSignal::new(None),
+            previa_na_vista: RwSignal::new(false),
         },
     };
     ctx.abertos.update_value(|abertas| {

@@ -9,6 +9,7 @@
 
 mod abas;
 mod barra;
+mod barra_da_parede;
 mod cabecalho;
 mod celular;
 mod faixa;

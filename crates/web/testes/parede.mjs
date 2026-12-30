@@ -171,6 +171,8 @@
 //  52l (Q4g, 375 x 667 e 1180 x 820): o teclado não sobe quando a nota do trecho some com o primeiro dígito ("5" no mesmo lugar depois do "7"); com a nota de "passa" (cima 2000), "1100" pelas teclas guardadas antes do primeiro dígito.
 //  52m (Q4g, 375 x 667): "Faz curva" do Baixo com a linha "Vira para:" inteira no miolo; sem rolar antes, ela não caberia.
 //  os blocos 3, 14 e 28 também rodam "(com movimento)", com o mesmo corpo (a passagem anima de verdade);
+//  60 a 69 (contrato 3b, parte 2): o celular na parede de frente (402 x 874 e 874 x 402): comandos alcançáveis, voltar, salvar com
+//      medida digitada, desfazer da prévia e da janela, "Mais", teclado inteiro, dedo desligado, girar e só leitura.
 //  por último: nenhum erro no console.
 // Capturas nos blocos 1, 2, 7, 8, 13, 14, 16, 18, 20, 21, 23, 30, 30b, 37 (ponto-grade-*, ponto-novo-*) e 39
 // (ponto-recado-*) (AXIORDOS_CAPTURAS). O bloco 7 tem porta a 97 mm do canto e janela.
@@ -549,7 +551,7 @@ const textoDaFaixa = (pagina) => pagina.locator('.faixas-folha').innerText().cat
 const contarParedes = async (pagina) => Object.keys((await exportarProjeto(pagina)).paredes).length;
 
 // Um botão da barra da vista, pelo começo do nome ("Desfazer", "Refazer", "Salvar").
-const botaoDaVista = (pagina, nome) => pagina.locator('section.vista-parede').getByRole('button', { name: nome });
+const botaoDaVista = (pagina, nome) => pagina.locator('section.vista-parede, header.barra-celular').getByRole('button', { name: nome });
 
 // Parede solta, longe da sala (x de 5000 a 6500 mm, sem cômodo em volta).
 const SOLTA = [
@@ -1996,7 +1998,7 @@ async function recadoDoPainel(pagina) {
 
 // O botão "Salvar" ou "Salvar alterações" da barra da vista, pelo nome exato.
 const botaoSalvarDaVista = (pagina, nome) =>
-  pagina.locator('section.vista-parede').getByRole('button', { name: nome, exact: true });
+  pagina.locator('section.vista-parede, header.barra-celular').getByRole('button', { name: nome, exact: true });
 
 // A distância gravada de um ponto, medida a partir do `inicio` da parede, para a distância `daEsquerda` medida do canto
 // esquerdo visto de dentro (a parede `comprimento` mm). A sala de baixo fica ao norte da parede (y maior): visto de
@@ -2060,7 +2062,8 @@ async function abrirSalaDeBaixo(pagina, { travada = false, tipo = 'pen' } = {}) 
   await pagina.waitForTimeout(300);
 }
 
-// O painel da vista cabe na tela: o miolo sem rolagem, nenhum botão com menos de 44 px e o rodapé dentro da folha.
+// O painel da vista cabe na tela: o miolo sem rolagem, nenhum botão com menos de 44 px e o rodapé dentro da folha. No
+// celular o painel é preso à janela, e não à folha: o rodapé tem de estar inteiro na janela, sem nada por cima.
 async function conferirCabeNaTela(pagina, rotulo) {
   const medidas = await painelDaVista(pagina).evaluate((painel) => {
     const miolo = painel.querySelector('.painel-miolo');
@@ -2068,7 +2071,15 @@ async function conferirCabeNaTela(pagina, rotulo) {
     const folha = document.querySelector('.folha-caixa')?.getBoundingClientRect();
     const alturas = [...painel.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height);
     const r = rodape?.getBoundingClientRect();
+    const celular = document.body.classList.contains('celular');
+    const tocaveis = [...(rodape?.querySelectorAll('button') ?? [])].every((b) => {
+      const c = b.getBoundingClientRect();
+      const alvo = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+      return alvo === b || b.contains(alvo);
+    });
     return {
+      celular,
+      rodapeNaJanela: Boolean(r && r.top >= 0 && r.bottom <= window.innerHeight && tocaveis),
       sh: miolo?.scrollHeight ?? -1,
       ch: miolo?.clientHeight ?? -1,
       menorBotao: alturas.length ? Math.min(...alturas) : 0,
@@ -2077,7 +2088,8 @@ async function conferirCabeNaTela(pagina, rotulo) {
   });
   confere(medidas.sh <= medidas.ch + 1, `${rotulo}: o miolo não rola (scrollHeight ${medidas.sh}, clientHeight ${medidas.ch})`);
   confere(medidas.menorBotao >= 44, `${rotulo}: nenhum botão com menos de 44 px (menor ${medidas.menorBotao.toFixed(1)} px)`);
-  confere(medidas.rodapeNaFolha, `${rotulo}: o rodapé está dentro da folha`);
+  if (medidas.celular) confere(medidas.rodapeNaJanela, `${rotulo}: o rodapé está inteiro na janela e tocável`);
+  else confere(medidas.rodapeNaFolha, `${rotulo}: o rodapé está dentro da folha`);
 }
 
 await bloco('31 marcar uma tomada', async (contexto, erros) => {
@@ -7098,12 +7110,17 @@ await bloco('48 balcão de 3000 (mais largo que a chapa): a pergunta "Dividir em
     (await textoDoPainel(pagina)).includes(MSG_COM_MODULOS_48) && (await estaNaDivisao48(pagina)),
     `48. com a pergunta na tela, "Salvar alterações" diz "${MSG_COM_MODULOS_48}" (${(await textoDoPainel(pagina)).slice(0, 160)})`,
   );
+  // No celular em pé o painel cobre a barra de baixo, onde fica o "Móvel": este toque é com ele deitado.
+  await pagina.setViewportSize({ width: 874, height: 402 });
+  await pagina.waitForTimeout(400);
   await pagina.locator('section.vista-parede button').filter({ hasText: /^Móvel$/ }).first().click();
   await pagina.waitForTimeout(300);
   confere(
     (await textoDoPainel(pagina)).includes(MSG_COM_MODULOS_48) && (await estaNaDivisao48(pagina)),
     '48. com a pergunta na tela, "Móvel" diz a mesma frase, e a pergunta continua',
   );
+  await pagina.setViewportSize(IPHONE_402);
+  await pagina.waitForTimeout(400);
   await pagina.keyboard.press('Escape');
   await pagina.waitForTimeout(300);
   confere(
@@ -7476,7 +7493,7 @@ await bloco('47f iPhone, painel aberto: rolada até o fim, o painel fica no luga
       const caixa = { x: r.x, y: r.y, width: r.width, height: r.height };
       return { caixa, coberto: no === null ? 'fora da tela' : el === no || el.contains(no) ? 'ok' : `coberto por ${no.tagName}.${no.className}` };
     };
-    const voltar = [...document.querySelectorAll('section.vista-parede button')].find((b) => b.textContent.trim() === 'Voltar para a planta');
+    const voltar = [...document.querySelectorAll('section.vista-parede button, header.barra-celular button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent.trim()) === 'Voltar para a planta');
     const rodape = document.querySelector('footer.rodape');
     return {
       voltar: voltar ? topo(voltar) : null,
@@ -9953,6 +9970,437 @@ await bloco('52m escolha do Baixo (375 x 667): "Cima" com duas curvas e "Baixo" 
     linha.texto.includes('Vira para:') && linha.texto.includes('Esquerda') && linha.texto.includes('Direita'),
     `52m. a linha traz "Vira para:", Esquerda e Direita (${JSON.stringify(linha.texto)})`,
   );
+});
+
+// Parte 2 do contrato 3b (blocos 60 a 69): o celular na parede de frente. Cada bloco monta a própria parede com janela.
+const CELULAR_402 = { largura: 402, altura: 874 };
+const CELULAR_874 = { largura: 874, altura: 402 };
+
+// `true` se o centro do elemento está na janela e é ele (ou um filho) o que recebe o toque.
+async function alcancavel(loc) {
+  return loc
+    .evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) return false;
+      const no = document.elementFromPoint(cx, cy);
+      return !!no && (no === el || el.contains(no));
+    })
+    .catch(() => false);
+}
+
+// Um projeto com uma janela na parede de baixo, com a vista aberta, no tamanho do celular.
+async function celularNaParede(contexto, erros, nome, tamanho) {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, nome);
+  await salaComAbertura(pagina, 'Janela', 0);
+  await pagina.setViewportSize({ width: tamanho.largura, height: tamanho.altura });
+  await pagina.waitForTimeout(400);
+  return pagina;
+}
+
+// Com a parede aberta por trás (Planta ou 3D): a seta se chama "Projetos", e Salvar fica, sem Desfazer nem Refazer.
+async function cabecalhoComParedeAtras(pagina, rotulo) {
+  const cab = pagina.locator('header.barra-celular');
+  confere((await cab.getByRole('button', { name: 'Projetos', exact: true }).count()) === 1, `61. ${rotulo}: a seta tem o nome "Projetos"`);
+  confere((await cab.getByRole('button', { name: /^Salvar( alterações)?$/ }).count()) === 1, `61. ${rotulo}: "Salvar" presente`);
+  confere((await cab.getByRole('button', { name: /^Desfazer/ }).count()) === 0, `61. ${rotulo}: sem "Desfazer"`);
+  confere((await cab.getByRole('button', { name: /^Refazer/ }).count()) === 0, `61. ${rotulo}: sem "Refazer"`);
+}
+
+// O teclado da medida e os dois botões do rodapé, dentro da janela e sem rolar, no painel aberto.
+async function conferirTeclado(pagina, rotulo) {
+  const medidas = await painelDaVista(pagina).evaluate((painel) => {
+    const teclado = painel.querySelector('[role="group"][aria-label="Teclado da medida"]');
+    const teclas = teclado ? [...teclado.querySelectorAll('button')] : [];
+    const dentro = (r) => r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+    const miolo = painel.querySelector('.painel-miolo');
+    return {
+      teclas: teclas.length,
+      teclasDentro: teclas.every((b) => dentro(b.getBoundingClientRect())),
+      textoCabe: teclas.every((b) => b.scrollWidth <= b.clientWidth),
+      mioloSemRolar: miolo ? miolo.scrollHeight <= miolo.clientHeight + 1 : false,
+    };
+  });
+  confere(medidas.teclas > 0 && medidas.teclasDentro, `${rotulo}: as teclas inteiras na janela (${medidas.teclas} teclas)`);
+  confere(medidas.textoCabe, `${rotulo}: nenhum texto de tecla cortado`);
+  confere(medidas.mioloSemRolar, `${rotulo}: o miolo do painel não rola`);
+  const { width, height } = pagina.viewportSize();
+  for (const nome of ['Cancelar', 'Confirmar']) {
+    const caixa = await botaoDoPainel(pagina, nome).boundingBox();
+    confere(
+      !!caixa && caixa.x >= -1 && caixa.y >= -1 && caixa.x + caixa.width <= width + 1 && caixa.y + caixa.height <= height + 1,
+      `${rotulo}: "${nome}" inteiro na janela (${JSON.stringify(caixa)})`,
+    );
+  }
+}
+
+await bloco('60 celular: comandos alcançáveis na parede de frente (402 x 874 e 874 x 402)', async (contexto, erros) => {
+  for (const tamanho of [CELULAR_402, CELULAR_874]) {
+    const rotulo = `60 ${tamanho.largura} x ${tamanho.altura}`;
+    const pagina = await celularNaParede(contexto, erros, 'Celular comandos', tamanho);
+    const cab = pagina.locator('header.barra-celular');
+    const comandos = {
+      'Voltar para a planta': cab.getByRole('button', { name: 'Voltar para a planta', exact: true }),
+      Desfazer: cab.getByRole('button', { name: /^Desfazer/ }),
+      Refazer: cab.getByRole('button', { name: /^Refazer/ }),
+      Salvar: cab.getByRole('button', { name: /^Salvar( alterações)?$/ }),
+      'nome do projeto': cab.locator('.nome-do-projeto'),
+      Croqui: pagina.getByRole('tab', { name: 'Croqui', exact: true }),
+      Planta: pagina.getByRole('tab', { name: 'Planta', exact: true }),
+      '3D': pagina.getByRole('tab', { name: '3D', exact: true }),
+      'Marcar ponto': botaoDaVista(pagina, 'Marcar ponto'),
+      'Desenhar móvel': botaoDaVista(pagina, 'Desenhar móvel'),
+      Mais: pagina.getByRole('button', { name: 'Mais', exact: true }),
+    };
+    for (const [nome, loc] of Object.entries(comandos)) {
+      confere(await alcancavel(loc), `${rotulo}: "${nome}" alcançável`);
+    }
+    confere(
+      await pagina.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1),
+      `${rotulo}: sem rolagem vertical da página`,
+    );
+    await pagina.getByRole('button', { name: 'Mais', exact: true }).click();
+    await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+    const mais = pagina.locator('section[aria-label="Mais"]');
+    for (const nome of ['Ajustar', 'Desenhar com o dedo', 'Exportar', 'Renomear']) {
+      // Deitado, o "Mais" rola por dentro.
+      await mais.getByRole('button', { name: nome, exact: true }).scrollIntoViewIfNeeded();
+      confere(await alcancavel(mais.getByRole('button', { name: nome, exact: true })), `${rotulo}: no "Mais", "${nome}" alcançável`);
+    }
+    confere((await pagina.getByRole('button', { name: 'Como desenhar', exact: true }).count()) === 0, `${rotulo}: sem "Como desenhar"`);
+    await pagina.close();
+  }
+});
+
+await bloco('60b celular: numa parede com outro lado, as quatro colunas da barra ficam ao alcance (402 x 874 e 874 x 402)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Celular-outro-lado');
+  await salaComDivisoria(pagina, { divisoria: true });
+  await abrirVistaEm(pagina, -40, -900);
+  for (const tamanho of [CELULAR_402, CELULAR_874]) {
+    await pagina.setViewportSize({ width: tamanho.largura, height: tamanho.altura });
+    await pagina.waitForTimeout(400);
+    for (const nome of ['Marcar ponto', 'Desenhar móvel', 'Ver do outro lado', 'Mais']) {
+      const botao = pagina.locator('section.vista-parede').getByRole('button', { name: nome, exact: true });
+      confere((await botao.count()) === 1 && (await alcancavel(botao)), `60b ${tamanho.largura} x ${tamanho.altura}: "${nome}" alcançável`);
+    }
+  }
+  const titulo = () => pagina.locator('.titulo-da-vista').getAttribute('title');
+  const antes = await titulo();
+  await pagina.getByRole('button', { name: 'Ver do outro lado', exact: true }).click();
+  await pagina.waitForTimeout(400);
+  confere((await titulo()) !== antes, `60b. "Ver do outro lado" troca o lado (${antes} -> ${await titulo()})`);
+});
+
+await bloco('61 celular: a seta volta à planta do croqui, de novo à lista; em Planta e 3D a parede fica aberta por trás', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular voltar', CELULAR_402);
+  const seta = pagina.locator('header.barra-celular').getByRole('button', { name: 'Voltar para a planta', exact: true });
+  await seta.click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  confere((await abaEscolhida(pagina)).includes('Croqui'), `61. a seta leva à planta do croqui (aba: ${await abaEscolhida(pagina)})`);
+  confere((await pagina.locator('svg.folha').count()) === 1, '61. a folha do croqui está na tela');
+  confere(
+    (await pagina.locator('header.barra-celular').getByRole('button', { name: 'Projetos', exact: true }).count()) === 1,
+    '61. no croqui sem parede, a seta tem o nome "Projetos"',
+  );
+  await abrirVistaEm(pagina, -900, -1470);
+  await clicarAba(pagina, 'Planta');
+  await pagina.waitForTimeout(400);
+  await cabecalhoComParedeAtras(pagina, 'Planta');
+  await clicarAba(pagina, '3D');
+  await pagina.waitForTimeout(400);
+  await cabecalhoComParedeAtras(pagina, '3D');
+  await clicarAba(pagina, 'Croqui');
+  await esperarFolhaParada(pagina);
+  confere((await pagina.locator('section.vista-parede').count()) === 1, '61. de volta ao Croqui, a parede continua aberta');
+  // Toque duplo na seta: o segundo toque, já em "Projetos", não tira a pessoa do projeto.
+  const caixa = await seta.boundingBox();
+  await pagina.mouse.dblclick(caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 5_000 }).catch(() => {});
+  await pagina.waitForTimeout(700);
+  confere((await pagina.locator('svg.folha').count()) === 1, '61. o toque duplo na seta para na planta');
+  await pagina.locator('header.barra-celular').getByRole('button', { name: 'Projetos', exact: true }).click();
+  const naLista = await esperarLista(pagina).then(() => true, () => false);
+  confere(naLista, '61. a segunda toque da seta leva à lista dos projetos');
+});
+
+await bloco('62 celular: "Salvar" com a medida digitada recusa dentro do painel; confirmada e salva, a largura fica depois de recarregar', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular-salvar', CELULAR_402);
+  const salvar = pagina.locator('header.barra-celular').getByRole('button', { name: /^Salvar( alterações)?$/ });
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '850');
+  await salvar.click();
+  await pagina.waitForTimeout(300);
+  confere((await textoDoPainel(pagina)).includes(MSG_SALVAR_ANTES), '62. "Salvar" com 850 digitado põe a frase dentro do painel');
+  confere((await numeroDoCampo(pagina, 'Largura')) === 850, '62. o 850 continua no campo');
+  // Com as outras medidas tocadas, "Confirmar" fecha (sem isso ele grava e continua pedindo as que faltam).
+  await conferirCampos(pagina, ['Do canto esquerdo', 'Altura', 'Peitoril']);
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  confere(await painelSumiu(pagina), '62. "Confirmar" fecha o painel');
+  await salvar.click();
+  await pagina.waitForTimeout(500);
+  await pagina.reload();
+  await esperarLista(pagina);
+  await pagina
+    .locator('article.projeto', { has: pagina.locator('h3:text-is("Celular-salvar")') })
+    .getByRole('button', { name: /^Abrir$/ })
+    .click();
+  // Um projeto que já existe abre na Planta.
+  await clicarAba(pagina, 'Croqui');
+  await esperarFolhaParada(pagina);
+  await abrirVistaEm(pagina, -900, -1470);
+  const largura = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(Math.abs(largura - 850) <= 1, `62. depois de recarregar, a janela tem 850 (${largura})`);
+});
+
+await bloco('63 celular: "Desfazer móvel novo" com a prévia aberta só tira a prévia, e o desenho segue ligado', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular previa', CELULAR_402);
+  const janela = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO);
+  await esperarPainel(pagina);
+  const desfazer = pagina.locator('header.barra-celular').getByRole('button', { name: 'Desfazer móvel novo', exact: true });
+  confere((await desfazer.count()) === 1, '63. o botão do cabeçalho diz "Desfazer móvel novo"');
+  await desfazer.click();
+  confere(await painelSumiu(pagina), '63. "Desfazer móvel novo" tira a prévia e o painel');
+  await pagina.waitForTimeout(300);
+  const depois = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(depois === janela, `63. a janela, que era o último passo, continua (${depois}, era ${janela})`);
+  confere(!(await textoDaFaixa(pagina)).includes(MSG_LIMITE), '63. e não tenta desfazer outro passo (sem a frase do limite)');
+  confere(
+    (await pagina.locator('section.vista-parede button[aria-label="Parar de desenhar móvel"]').count()) === 1,
+    '63. o desenho segue ligado',
+  );
+});
+
+await bloco('64 celular: "Desfazer" e "Refazer" de uma largura de janela confirmada na vista', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular desfazer janela', CELULAR_402);
+  const antes = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await botaoDoPainel(pagina, 'Confirmar').click();
+  await painelSumiu(pagina);
+  const depois = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(Math.abs(depois - 900) <= 1, `64. a janela vira 900 (${depois})`);
+  await pagina.locator('section.vista-parede, header.barra-celular').getByRole('button', { name: /^Desfazer/ }).click();
+  await pagina.waitForTimeout(400);
+  const volta = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(Math.abs(volta - antes) <= 1, `64. "Desfazer" devolve a largura de antes (${volta}, era ${antes})`);
+  await pagina.locator('section.vista-parede, header.barra-celular').getByRole('button', { name: /^Refazer/ }).click();
+  await pagina.waitForTimeout(400);
+  const refeito = (await cotasDe(pagina, 'abertura-largura'))[0]?.valor ?? NaN;
+  confere(Math.abs(refeito - 900) <= 1, `64. "Refazer" põe 900 de volta (${refeito})`);
+});
+
+await bloco('65 celular: "Mais" com painel, prévia e janela; Esc e "Ajustar" fecham; "Renomear" mantém a parede', async (contexto, erros) => {
+  const mais = (pagina) => pagina.getByRole('button', { name: 'Mais', exact: true });
+  const painelMais = (pagina) => pagina.locator('section[aria-label="Mais"]');
+  // De a até c, deitado: em pé o painel cobre a barra de baixo, como no croqui.
+  let pagina = await celularNaParede(contexto, erros, 'Celular mais a', CELULAR_874);
+  try {
+    await tocarCorpoDaAbertura(pagina);
+    await esperarPainel(pagina);
+    await mais(pagina).click({ timeout: 8_000 });
+    await painelMais(pagina).waitFor({ timeout: 5_000 });
+    confere((await painelMais(pagina).count()) === 1, '65a. com o painel aberto e nada digitado, "Mais" abre');
+    confere(
+      (await pagina.locator('section.painel-croqui:not([aria-label="Mais"])').count()) === 0,
+      '65a. e o painel da janela fecha',
+    );
+  } catch (erro) {
+    confere(false, `65a. "Mais" com o painel aberto e nada digitado: ${erro.message.split('\n')[0]}`);
+  }
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais b', CELULAR_874);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '900');
+  await mais(pagina).click();
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0 && (await painelDaVista(pagina).count()) === 1, '65b. com medida digitada, "Mais" recusa e o painel fica');
+  confere((await numeroDoCampo(pagina, 'Largura')) === 900, '65b. o 900 continua no campo');
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais c', CELULAR_874);
+  await ligarDesenho(pagina);
+  await riscarNaVista(pagina, CONTORNO_BALCAO_EXATO);
+  await esperarPainel(pagina);
+  await mais(pagina).click();
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0 && (await painelDaVista(pagina).count()) === 1, '65c. com "Móvel novo" aberto, "Mais" recusa e a prévia fica');
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais d', CELULAR_402);
+  await mais(pagina).click();
+  await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+  await tocarCorpoDaAbertura(pagina);
+  await pagina.waitForTimeout(400);
+  confere((await painelMais(pagina).count()) === 0 && (await tituloDoPainel(pagina)) === 'Janela', '65d. tocar na janela com "Mais" aberto fecha o "Mais" e abre a janela');
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais e', CELULAR_402);
+  await mais(pagina).click();
+  await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+  await pagina.keyboard.press('Escape');
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0, '65e. Esc fecha o "Mais"');
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais f', CELULAR_402);
+  await mais(pagina).click();
+  await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+  await painelMais(pagina).getByRole('button', { name: 'Ajustar', exact: true }).click();
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0, '65f. "Ajustar" fecha o "Mais"');
+  await pagina.close();
+
+  pagina = await celularNaParede(contexto, erros, 'Celular mais g', CELULAR_402);
+  await mais(pagina).click();
+  await pagina.waitForSelector('section[aria-label="Mais"]', { timeout: 5_000 });
+  await painelMais(pagina).getByRole('button', { name: 'Renomear', exact: true }).click();
+  await pagina.waitForTimeout(300);
+  confere((await pagina.locator('section.vista-parede').count()) === 1, '65g. "Renomear" mantém a parede de frente aberta');
+  await pagina.close();
+
+  // Nome vazio: a frase sai dentro do "Mais", e o aviso da largura estimada não cobre os botões dele.
+  for (const tamanho of [CELULAR_402, { largura: 375, altura: 667 }, CELULAR_874, { largura: 667, altura: 375 }]) {
+    const rotulo = `65h ${tamanho.largura} x ${tamanho.altura}`;
+    pagina = await celularNaParede(contexto, erros, 'Celular mais h', tamanho);
+    await mais(pagina).click();
+    await painelMais(pagina).waitFor({ timeout: 5_000 });
+    await painelMais(pagina).locator('input').fill('');
+    await painelMais(pagina).getByRole('button', { name: 'Renomear', exact: true }).click();
+    const frase = painelMais(pagina).getByText('Dê um nome ao projeto.');
+    await frase.waitFor({ timeout: 5_000 }).catch(() => {});
+    confere(await alcancavel(frase), `${rotulo}: "Dê um nome ao projeto." aparece no "Mais"`);
+    const ajustarDoMais = painelMais(pagina).getByRole('button', { name: 'Ajustar', exact: true });
+    await ajustarDoMais.scrollIntoViewIfNeeded();
+    // A faixa não recebe toque (`pointer-events: none`): para medir quem está por cima, ela passa a receber.
+    await pagina.addStyleTag({ content: '.faixas-folha, .faixas-folha * { pointer-events: auto !important; }' });
+    confere((await textoDaFaixa(pagina)).includes(AVISO_ESTIMADA), `${rotulo}: o aviso da largura estimada ainda está na faixa`);
+    confere(await alcancavel(ajustarDoMais), `${rotulo}: nada cobre o "Ajustar"`);
+    await capturar(pagina, `parede-65h-${tamanho.largura}.png`);
+    await pagina.close();
+  }
+
+  // Deitado, a barra fica livre com o "Mais" aberto: "Móvel" e o tipo armado o fecham.
+  pagina = await celularNaParede(contexto, erros, 'Celular mais i', CELULAR_874);
+  await mais(pagina).click();
+  await painelMais(pagina).waitFor({ timeout: 5_000 });
+  await botaoDaVista(pagina, 'Desenhar móvel').click();
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0, '65i. "Móvel" com o "Mais" aberto o fecha');
+  confere((await botaoDaVista(pagina, 'Parar de desenhar móvel').count()) === 1, '65i. e o desenho liga');
+  await armarTipo(pagina, 'Registro de água');
+  await mais(pagina).click();
+  await painelMais(pagina).waitFor({ timeout: 5_000 });
+  await botaoDaVista(pagina, /^Parar de marcar/).click();
+  await pagina.waitForTimeout(300);
+  confere((await painelMais(pagina).count()) === 0, '65i. desarmar o ponto com o "Mais" aberto o fecha');
+  await pagina.close();
+});
+
+await bloco('66 celular: teclado inteiro nos painéis do ponto, da janela e do móvel (667 x 375, 874 x 402, 402 x 874; ponto e janela também em 375 x 667)', async (contexto, erros) => {
+  const tamanhos = [
+    { largura: 667, altura: 375 },
+    { largura: 874, altura: 402 },
+    { largura: 402, altura: 874 },
+    { largura: 375, altura: 667 },
+  ];
+  for (const tamanho of tamanhos) {
+    const rotulo = `66 ${tamanho.largura} x ${tamanho.altura}`;
+    let pagina = await celularNaParede(contexto, erros, 'Celular teclado janela', tamanho);
+    await tocarCorpoDaAbertura(pagina);
+    await esperarPainel(pagina);
+    await campoDoPainel(pagina, 'Largura').click();
+    await conferirTeclado(pagina, `${rotulo} janela`);
+    await pagina.close();
+
+    pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, 'Celular teclado ponto');
+    await abrirSalaDeBaixo(pagina, { travada: true });
+    await pagina.setViewportSize({ width: tamanho.largura, height: tamanho.altura });
+    await pagina.waitForTimeout(400);
+    await armarTipo(pagina, 'Registro de água');
+    await tocarNaVista(pagina, 1234, 500);
+    await esperarPainel(pagina);
+    await campoDoPainel(pagina, 'Do canto esquerdo').click();
+    await conferirTeclado(pagina, `${rotulo} ponto`);
+    await pagina.close();
+
+    if (tamanho.largura !== 375) {
+      pagina = await paginaNova(contexto, erros);
+      await novoProjeto(pagina, 'Celular teclado movel');
+      await balcaoNaSala(pagina);
+      await pagina.setViewportSize({ width: tamanho.largura, height: tamanho.altura });
+      await pagina.waitForTimeout(400);
+      await tocarNoBalcao(pagina);
+      await esperarPainel(pagina);
+      await campoDoPainel(pagina, 'Largura').click();
+      await conferirTeclado(pagina, `${rotulo} móvel`);
+      await pagina.close();
+    }
+  }
+});
+
+await bloco('67 celular: móvel ligado com o dedo desligado mostra "Dedo desligado. Ligar"; tocar liga e o botão some', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular dedo', CELULAR_402);
+  await ligarDesenho(pagina);
+  const ligar = pagina.locator('button', { hasText: 'Dedo desligado. Ligar' });
+  confere((await ligar.count()) === 1, '67. aparece "Dedo desligado. Ligar"');
+  await ligar.click();
+  await pagina.waitForTimeout(400);
+  confere((await ligar.count()) === 0, '67. tocar liga o dedo e o botão some');
+});
+
+await bloco('68 celular: girar 402 x 874 → 874 x 402 → 402 x 874 com 850 digitado na janela: painel, número e parede continuam', async (contexto, erros) => {
+  const pagina = await celularNaParede(contexto, erros, 'Celular girar', CELULAR_402);
+  await tocarCorpoDaAbertura(pagina);
+  await esperarPainel(pagina);
+  await campoDoPainel(pagina, 'Largura').click();
+  await digitarNoTeclado(pagina, '850');
+  for (const tamanho of [CELULAR_874, CELULAR_402]) {
+    await pagina.setViewportSize({ width: tamanho.largura, height: tamanho.altura });
+    await pagina.waitForTimeout(500);
+    const rotulo = `68 ${tamanho.largura} x ${tamanho.altura}`;
+    confere((await painelDaVista(pagina).count()) === 1, `${rotulo}: o painel continua`);
+    confere((await numeroDoCampo(pagina, 'Largura')) === 850, `${rotulo}: o 850 continua`);
+    confere((await pagina.locator('section.vista-parede').count()) === 1, `${rotulo}: a parede continua aberta`);
+  }
+});
+
+await bloco('69 celular: numa aba só leitura, o cabeçalho não tem "Salvar", na Planta nem no Croqui (a parede de frente não abre: bloco 25)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Celular-so-leitura');
+  await salaComAbertura(pagina, 'Janela', 0);
+  await pagina.getByRole('button', { name: 'Salvar', exact: false }).first().click().catch(() => {});
+  await pagina.waitForTimeout(500);
+  const outra = await contexto.newPage();
+  ligarErros(outra, erros);
+  await outra.goto(base, { waitUntil: 'load' });
+  await esperarLista(outra);
+  await outra.setViewportSize({ width: CELULAR_402.largura, height: CELULAR_402.altura });
+  await outra
+    .locator('article.projeto', { has: outra.locator('h3:text-is("Celular-so-leitura")') })
+    .getByRole('button', { name: /^Abrir$/ })
+    .click();
+  await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+  for (const aba of ['Planta', 'Croqui']) {
+    await clicarAba(outra, aba);
+    await outra.waitForTimeout(300);
+    const cab = outra.locator('header.barra-celular');
+    confere((await cab.locator('.nome-do-projeto').count()) === 1, `69. ${aba}: o cabeçalho do celular está na tela`);
+    confere((await cab.getByRole('button', { name: /^Salvar/ }).count()) === 0, `69. ${aba}: sem "Salvar" no cabeçalho`);
+  }
 });
 
 await navegador.close();

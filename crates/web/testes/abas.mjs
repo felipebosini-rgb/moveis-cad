@@ -312,6 +312,17 @@ async function pinca(pagina) {
   });
 }
 
+// "Abrir os 2" abre um projeto depois do outro: o resumo da sala já aparece com o quarto ainda abrindo, e uma gravação que
+// para nessa hora derruba a abertura dele. Espera o quarto abrir e volta para a sala.
+async function esperarOsDois(pagina) {
+  await botaoDaAba(pagina, 'quarto').click();
+  await esperarAbaAtual(pagina, 'quarto');
+  await resumoDaTela(pagina);
+  await botaoDaAba(pagina, 'sala').click();
+  await esperarAbaAtual(pagina, 'sala');
+  await resumoDaTela(pagina);
+}
+
 // Renomear com a gravação já parada: a alteração fica só na memória (o rodapé não volta a "Guardado").
 async function renomearSemEsperar(pagina, nome) {
   await pagina.locator('label.rotulo-campo input.campo').fill(nome);
@@ -614,6 +625,7 @@ await bloco('gravacao parada', async (contexto, erros) => {
   await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
     timeout: 60_000,
   });
+  await esperarOsDois(pagina);
 
   // "Abrir os 2" deixa sala na frente. A gravação para na alteração dela; depois quarto também fica só na memória.
   await testeDoWorker(pagina, { falharProxima: 1 });
@@ -727,6 +739,7 @@ await bloco('gravacao parada nas abas', async (contexto, erros) => {
   await pagina.waitForFunction(() => document.querySelectorAll('.projeto-aberto').length === 2 && !!document.querySelector('.resumo'), null, {
     timeout: 60_000,
   });
+  await esperarOsDois(pagina);
 
   // Salvar, trocar de aba, falhar: a sala (de trás) fica só na memória, e o botão de exportar é dela.
   await renomearEEsperar(pagina, 'Sala Nova');
@@ -1522,7 +1535,7 @@ await bloco('celular: cabeçalho grava e protege', async (contexto, erros) => {
   await fecharMais(pagina);
 }, { largura: 402, altura: 874 });
 
-// Celular, nome vazio pelo "Mais" (botão e Enter): a faixa diz "Dê um nome ao projeto.", o cabeçalho segue com o nome de
+// Celular, nome vazio pelo "Mais" (botão e Enter): ele diz "Dê um nome ao projeto.", o cabeçalho segue com o nome de
 // antes, e o "Mais" fica aberto (etapa 2i).
 await bloco('celular: nome vazio pelo Mais', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
@@ -1536,21 +1549,23 @@ await bloco('celular: nome vazio pelo Mais', async (contexto, erros) => {
   const nomeAntes = (await nomeDoCabecalho()).trim();
   const maisAberto = async () => pagina.locator('.painel-mais').isVisible().catch(() => false);
   const avisoDoNome = () =>
-    pagina.locator('.faixa-folha', { hasText: 'Dê um nome ao projeto.' }).first().waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
+    pagina.locator('.painel-mais .painel-erro', { hasText: 'Dê um nome ao projeto.' }).first().waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
 
   // Pelo botão "Renomear", com espaços só: nada muda no cabeçalho, e o "Mais" continua aberto.
   await abrirMais(pagina);
   await renomearPeloMais(pagina, '   ');
-  confere(await avisoDoNome(), 'nome vazio pelo botão: a faixa diz "Dê um nome ao projeto."');
+  confere(await avisoDoNome(), 'nome vazio pelo botão: o "Mais" diz "Dê um nome ao projeto."');
   confere((await nomeDoCabecalho()).trim() === nomeAntes, `nome vazio pelo botão: o cabeçalho segue com "${nomeAntes}"`);
   confere(await maisAberto(), 'nome vazio pelo botão: o "Mais" fica aberto');
 
   // Pelo Enter, com o "Mais" ainda aberto (se ele fechou, abre de novo).
   if (!(await maisAberto())) await abrirMais(pagina);
   await renomearPeloMais(pagina, '', { enter: true });
-  confere(await avisoDoNome(), 'nome vazio pelo Enter: a faixa diz "Dê um nome ao projeto."');
+  confere(await avisoDoNome(), 'nome vazio pelo Enter: o "Mais" diz "Dê um nome ao projeto."');
   confere((await nomeDoCabecalho()).trim() === nomeAntes, `nome vazio pelo Enter: o cabeçalho segue com "${nomeAntes}"`);
   confere(await maisAberto(), 'nome vazio pelo Enter: o "Mais" fica aberto');
+  await pagina.locator('.renomear-do-mais input').fill('S');
+  confere((await pagina.locator('.painel-mais .painel-erro').count()) === 0, 'nome vazio: a frase some ao digitar');
 }, { largura: 402, altura: 874 });
 
 // C2. Só leitura na segunda janela, em 402 x 874 e em 874 x 402: sem Salvar, sem campo Renomear no "Mais", com

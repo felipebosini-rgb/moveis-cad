@@ -715,8 +715,8 @@
         body.celular.com-projeto .corpo { order: 2; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); gap: 8px; }
         body.celular.com-projeto .abas .aba { min-height: 44px; font-size: 16px; }
         /* Croqui do celular (etapa 2c): o desenho em cima e a barra de baixo, petróleo, com as seis colunas. */
-        body.celular.com-projeto .croqui-secao:not(.vista-parede) { display: flex; flex-direction: column; gap: 6px; }
-        body.celular.com-projeto .croqui-secao:not(.vista-parede) .folha-caixa { min-height: 240px; flex: 1 1 auto; }
+        body.celular.com-projeto .croqui-secao { display: flex; flex-direction: column; gap: 6px; }
+        body.celular.com-projeto .croqui-secao .folha-caixa { min-height: 240px; flex: 1 1 auto; }
         body.celular.com-projeto .croqui-barra.barra-de-baixo { position: relative; order: 1; flex-direction: column; align-items: stretch; gap: 6px; }
         body.celular.com-projeto .nivel-no-desenho { position: absolute; right: 8px; bottom: 100%; margin-bottom: 14px; }
         body.celular.com-projeto .opcoes-da-ferramenta { height: 48px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; text-align: center; font-size: 15px; overflow: hidden; }
@@ -737,15 +737,20 @@
         /* Celular (etapa 2i): o aviso da folha ("Confirme ou cancele a medida antes de salvar.") fica por cima do painel
            preso (5), também quando o painel está à esquerda e cobre o canto de cima da folha. */
         body.celular.com-projeto .croqui-secao:not(.vista-parede) .faixas-folha { z-index: 6; }
+        /* Na parede de frente, por cima da miniatura (1) e abaixo do painel: a recusa dela sai dentro do painel. */
+        body.celular.com-projeto .vista-parede .faixas-folha { z-index: 2; }
+        body.celular.com-projeto .camada-da-passagem ~ .vista-parede .faixas-folha { z-index: 4; }
+        /* A falha ao renomear sai na faixa: com o "Mais" aberto, ela fica por cima do painel. */
+        body.celular.com-projeto .vista-parede .folha-caixa:has(.painel-mais) > .faixas-folha:has(.faixa-falha) { z-index: 6; }
         @media (min-width: 601px) {
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui { position: fixed; top: 8px; bottom: auto; right: calc(8px + env(safe-area-inset-right)); left: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); z-index: 5; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui.painel-esquerda { left: calc(8px + env(safe-area-inset-left)); right: auto; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui:has(.painel-mais) { top: calc(60px + env(safe-area-inset-top)); max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top)); }
+            body.celular.com-projeto .croqui-secao .painel-croqui { position: fixed; top: 8px; bottom: auto; right: calc(8px + env(safe-area-inset-right)); left: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); z-index: 5; }
+            body.celular.com-projeto .croqui-secao .painel-croqui.painel-esquerda { left: calc(8px + env(safe-area-inset-left)); right: auto; }
+            body.celular.com-projeto .croqui-secao .painel-croqui:has(.painel-mais) { top: calc(60px + env(safe-area-inset-top)); max-height: calc(100vh - 68px); max-height: calc(100dvh - 68px - env(safe-area-inset-top)); }
             /* O teclado fica ao lado dos textos: embaixo deles, os dígitos de 7 a 0 só apareciam rolando o painel. */
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada:has(> .teclado-medida) { display: grid; grid-template-columns: minmax(0, 1fr) 204px; grid-template-rows: repeat(5, auto) 1fr; column-gap: 12px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > * { grid-column: 1; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > .teclado-medida { grid-column: 2; grid-row: 1 / span 6; gap: 6px; align-self: start; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada:has(> .teclado-medida) .numero-do-painel { font-size: 21px; white-space: nowrap; }
+            body.celular.com-projeto .croqui-secao .painel-entrada:has(> .teclado-medida) { display: grid; grid-template-columns: minmax(0, 1fr) 204px; grid-template-rows: repeat(5, auto) 1fr; column-gap: 12px; }
+            body.celular.com-projeto .croqui-secao .painel-entrada > * { grid-column: 1; }
+            body.celular.com-projeto .croqui-secao .painel-entrada > .teclado-medida { grid-column: 2; grid-row: 1 / span 6; gap: 6px; align-self: start; }
+            body.celular.com-projeto .croqui-secao .painel-entrada:has(> .teclado-medida) .numero-do-painel { font-size: 21px; white-space: nowrap; }
             /* Com o painel à esquerda (448 px), o aviso fica no espaço livre à direita dele, sem tapar as teclas. */
             body.celular.com-projeto .croqui-secao:not(.vista-parede) > .folha-caixa:has(> .painel-esquerda) > .faixas-folha { left: auto; right: 8px; max-width: calc(100vw - 472px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
             /* Celular deitado (etapa 2g): as ferramentas à vista, sem rolar. As abas sobem para dentro do cabeçalho; a
@@ -753,21 +758,61 @@
             body.celular.com-projeto .abas { position: absolute; top: calc(4px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 280px; z-index: 1; }
             body.celular.com-projeto .nome-do-projeto { max-width: calc(50vw - 200px - env(safe-area-inset-left)); }
             body.celular.com-projeto .nome-do-projeto + * { margin-left: auto; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) { flex-direction: row; position: relative; gap: 8px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo { order: -1; position: static; flex: none; width: 148px; justify-content: flex-start; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo { order: -1; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .opcoes-da-ferramenta { height: auto; overflow: visible; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .opcoes-da-ferramenta > .botao-medida { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 14px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .botao-medida .medida-valor { font-size: 14px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .folha-caixa { flex: 1 1 auto; min-height: 200px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .nivel-no-desenho { right: 8px; bottom: 8px; margin-bottom: 0; }
+            body.celular.com-projeto .croqui-secao { flex-direction: row; position: relative; gap: 8px; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo { order: -1; position: static; flex: none; width: 148px; justify-content: flex-start; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo .ferramentas-de-baixo { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo .ferramentas-de-baixo { order: -1; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo .opcoes-da-ferramenta { height: auto; overflow: visible; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo .opcoes-da-ferramenta > .botao-medida { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 14px; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo .botao-medida .medida-valor { font-size: 14px; }
+            body.celular.com-projeto .croqui-secao > .folha-caixa { flex: 1 1 auto; min-height: 200px; }
+            body.celular.com-projeto .croqui-secao .nivel-no-desenho { right: 8px; bottom: 8px; margin-bottom: 0; }
             /* Celular deitado com 350 px de altura (874 x 350, com as barras do Safari): sem rolar, a coluna de ferramentas
                e o "Corrigir medida" cabem na janela. Botões da barra com 48 px; o painel com teclado tem 8 px por dentro e
                vãos de 4 px (as teclas continuam com 44 px ou mais; a letra não muda). */
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo button { min-height: 48px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-croqui:has(.teclado-medida) { padding: 8px; gap: 4px; }
-            body.celular.com-projeto .croqui-secao:not(.vista-parede) .painel-entrada > .teclado-medida { gap: 4px; }
+            body.celular.com-projeto .croqui-secao > .barra-de-baixo button { min-height: 48px; }
+            body.celular.com-projeto .croqui-secao .painel-croqui:has(.teclado-medida) { padding: 8px; gap: 4px; }
+            body.celular.com-projeto .croqui-secao .painel-entrada > .teclado-medida { gap: 4px; }
+        }
+        /* Parede de frente no celular (etapa 3a): a seção e a barra de baixo seguem as do croqui (acima). Em pé, a legenda
+           da tubulação fica entre o desenho e a barra; deitado, a barra à esquerda e a legenda embaixo do desenho, na coluna
+           dele. A barra da parede não herda a largura nem o padding da barra de cima do tablet. */
+        /* A barra de baixo é uma coluna que não quebra: com quebra, a coluna se alarga até o rótulo mais longo (178 px
+           numa coluna de 148 px, na paisagem). */
+        body.celular.com-projeto .vista-parede .croqui-barra.barra-de-baixo { flex-wrap: nowrap; }
+        body.celular.com-projeto .vista-parede .croqui-barra button { padding: 0 2px; }
+        body.celular.com-projeto .vista-parede .croqui-barra > button:last-child,
+        body.celular.com-projeto .vista-parede .croqui-barra .botao-movel { min-width: 0; }
+        body.celular.com-projeto .vista-parede .ferramentas-de-baixo button[aria-pressed="true"] { background: var(--ouro); color: var(--azul); }
+        /* A faixa de opções tem 48 px em pé: o título divide a linha com o "Dedo desligado. Ligar" (que não quebra). */
+        body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .titulo-da-vista { flex: 1 1 0; min-width: 0; max-width: 100%; }
+        body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .botao { flex: none; padding: 0 12px; white-space: nowrap; }
+        /* O rótulo de cada coluna corta com reticências quando a coluna é estreita ("Tomada baixa ×" na paisagem). */
+        body.celular.com-projeto .vista-parede .ferramentas-de-baixo button { min-width: 0; }
+        body.celular.com-projeto .vista-parede .ferramentas-de-baixo button > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Em pé, a barra da parede tem quatro colunas com o "Outro lado"; sem ele, as três dividem a largura. */
+        @media (max-width: 600px) {
+            body.celular.com-projeto .vista-parede .ferramentas-de-baixo { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+            body.celular.com-projeto .vista-parede .ferramentas-de-baixo.sem-outro-lado { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+        }
+        @media (min-width: 601px) {
+            /* Deitado, a faixa de opções é a coluna de 148 px: o título ocupa até duas linhas e o botão quebra o texto. */
+            body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .titulo-da-vista { display: block; flex: 0 1 100%; width: 100%; white-space: normal; }
+            body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .titulo-da-vista > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; }
+            body.celular.com-projeto .vista-parede .opcoes-da-ferramenta .botao { flex: 0 1 100%; max-width: 100%; height: auto; white-space: normal; }
+            /* Na coluna de 148 px, o rótulo das colunas quebra em duas linhas ("Marcar" e "ponto") em vez de cortar. */
+            body.celular.com-projeto .vista-parede .ferramentas-de-baixo button > span { white-space: normal; line-height: 1.15; }
+            body.celular.com-projeto .croqui-secao.vista-parede { display: grid; grid-template-columns: 148px minmax(0, 1fr); grid-template-rows: minmax(200px, 1fr) auto; }
+            body.celular.com-projeto .croqui-secao.vista-parede > .barra-de-baixo { grid-column: 1; grid-row: 1 / span 2; align-self: start; }
+            body.celular.com-projeto .croqui-secao.vista-parede > .folha-caixa { grid-column: 2; grid-row: 1; }
+            body.celular.com-projeto .croqui-secao.vista-parede > .legenda-da-tubulacao { grid-column: 2; grid-row: 2; }
+            /* Deitado, o teclado do painel fica ao lado dos campos (embaixo deles só aparecia rolando). A última fileira,
+               `1fr`, recebe a sobra de altura do teclado: sem ela, os campos se espalhariam. */
+            body.celular.com-projeto .vista-parede .painel-croqui:has(.painel-miolo > .teclado-compacto) { width: 500px; }
+            body.celular.com-projeto .vista-parede .painel-miolo:has(> .teclado-compacto) { display: grid; grid-template-columns: minmax(0, 1fr) 204px; grid-template-rows: repeat(12, auto) 1fr; column-gap: 12px; row-gap: 0; align-items: start; }
+            body.celular.com-projeto .vista-parede .painel-miolo:has(> .teclado-compacto) > * { grid-column: 1; margin-bottom: 6px; }
+            body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto { grid-column: 2; grid-row: 1 / span 13; }
+            body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto .tecla-larga { padding: 0; font-size: 13px; }
         }
     </style>
 </head>

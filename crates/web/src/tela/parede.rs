@@ -26,7 +26,8 @@ use web_sys::{Element, KeyboardEvent, PointerEvent, ResizeObserver};
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, PreviaGuardada};
-use super::barra;
+use super::barra_da_parede;
+use super::celular;
 use super::folha::{self, Medida};
 use super::painel::{Acao as AcaoDoPainel, Quando};
 use super::painel_da_parede::painel_da_parede_view;
@@ -522,6 +523,8 @@ struct Vista {
     /// O traço em curso vale: começou com o desenho ligado e nada o interrompeu. Só um traço que vale põe tinta e
     /// vira móvel (ver `largar_traco`).
     traco_vale: RwSignal<bool>,
+    /// O "Mais" da barra de baixo (celular) está aberto. Local da vista: voltar, o outro lado e o Esc o fecham.
+    mais: RwSignal<bool>,
 }
 
 impl Vista {
@@ -649,6 +652,7 @@ impl Vista {
     /// conforme a parede já tenha móvel).
     fn botao_desenhar(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
+        self.mais.set(false);
         if self.desenhando.get_untracked() {
             self.desligar_desenho();
             return;
@@ -944,6 +948,21 @@ impl Vista {
         let _ = abas::salvar_id(self.ctx, self.id);
     }
 
+    /// O "Mais" da barra de baixo: aberto, fecha. Com medida digitada, ou com o "Móvel novo" aberto (a prévia não se
+    /// perde), recusa com a frase de sempre. Senão, fecha o painel aberto e abre o "Mais".
+    fn tocar_mais(self, rolagem: &Cell<i32>) {
+        if self.mais.get_untracked() {
+            self.mais.set(false);
+            return;
+        }
+        if self.tem_medida_digitada() || self.movel_novo_aberto() {
+            self.recusar(MSG_CONFIRME_PRIMEIRO, rolagem);
+            return;
+        }
+        self.fechar();
+        self.mais.set(true);
+    }
+
     /// Fecha o painel, sem aplicar nada. O recado vai com ele, e a prévia guardada pelo salvar também (ver
     /// `PreviaGuardada`).
     fn fechar(self) {
@@ -954,6 +973,7 @@ impl Vista {
 
     /// Volta à planta: o painel, a câmera guardada, a parede aberta e a marcação de ponto vão embora.
     fn voltar(self) {
+        self.mais.set(false);
         // A passagem sai primeiro, com a vista ainda na tela: ela mede a vista e guarda a câmera dela.
         if let Some(alvo) = self.alvo() {
             let nivel = abas::ler(self.ctx, self.id, |p, _| {
@@ -2165,6 +2185,7 @@ impl Vista {
     /// fecha; senão, abre a grade.
     fn botao_de_marcar(self, rolagem: &Cell<i32>) {
         folha::tirar_foco_dos_controles();
+        self.mais.set(false);
         // Com o "Desenhar móvel" ligado, ele desliga primeiro (e fecha a prévia); os dois nunca ficam ligados juntos.
         if self.desenhando.get_untracked() {
             self.desligar_desenho();
@@ -2598,6 +2619,8 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         (Camera, bool, Option<(AlvoDaFace, Camera)>),
     >::new()));
     let ultimo_toque = StoredValue::new(None::<(f64, f64)>);
+    // O "Mais" da barra de baixo (celular): ver `Vista::tocar_mais`.
+    let mais = RwSignal::new(false);
     let vista_do_painel = Vista {
         ctx,
         id,
@@ -2615,6 +2638,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         desenhando,
         tinta,
         traco_vale,
+        mais,
         ultimo_toque,
     };
     // O que o painel e a vista pedem: uma ação do painel (com a rolagem do miolo), e um toque na vista.
@@ -2757,6 +2781,13 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     });
 
+    // Qualquer painel da vista que abrir fecha o "Mais" (ver `Vista::tocar_mais`).
+    Effect::new(move |_| {
+        if painel.with(Option::is_some) {
+            mais.set(false);
+        }
+    });
+
     // A falha do aparelho aparece aqui também (a folha a mostra, uma vez por erro).
     Effect::new(move |_| folha::avisar_falha_do_aparelho(ctx, id));
 
@@ -2797,8 +2828,11 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
             }) else {
                 let sem_modificador = !(ev.ctrl_key() || ev.meta_key() || ev.alt_key());
                 let marcando = armado.with_untracked(Option::is_some) || desenhando.get_untracked();
-                if sem_modificador && ev.key() == "Escape" && marcando {
-                    vista_teclado.desarmar();
+                if sem_modificador && ev.key() == "Escape" {
+                    if marcando {
+                        vista_teclado.desarmar();
+                    }
+                    mais.set(false);
                 }
                 return;
             };
@@ -3067,6 +3101,7 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
     let ver_do_outro_lado = move || {
         let outro = dados.with_untracked(|d| d.as_ref().and_then(|d| d.outro_lado));
         if let Some(alvo) = outro {
+            vista_do_painel.mais.set(false);
             vista_do_painel.tirar_faixa_do_desenho();
             // Trocar de lado mantém o topo do histórico que a vista guardou ao abrir, e apaga a câmera e o aviso.
             // O painel era da parede de antes: fecha. O traço em curso também não vale mais.
@@ -3082,121 +3117,75 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
         }
     };
 
+    // A barra (`barra_da_parede.rs`): os comandos são as regras dos botões desta vista, e os dados são sinais.
+    let pecas = barra_da_parede::PecasDaVista {
+        ctx,
+        id,
+        rev,
+        s,
+        titulo: Signal::derive(move || {
+            dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())
+        }),
+        tem_outro_lado: Signal::derive(move || {
+            dados.with(|d| d.as_ref().is_some_and(|d| d.outro_lado.is_some()))
+        }),
+        armado: armado.into(),
+        desenhando: desenhando.into(),
+        previa: previa.into(),
+        voltar,
+        outro_lado: StoredValue::new_local(Rc::new(ver_do_outro_lado) as Rc<dyn Fn()>),
+        marcar: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.botao_de_marcar(&rolagem);
+        }) as Rc<dyn Fn()>),
+        desenho_movel: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.botao_desenhar(&rolagem);
+        }) as Rc<dyn Fn()>),
+        desfazer: StoredValue::new_local(Rc::new(move || {
+            // Com o "Móvel novo" aberto, "Desfazer" só tira a prévia: nada é desfeito e o desenho segue.
+            if vista_do_painel.movel_novo_aberto() {
+                vista_do_painel.fechar();
+                return;
+            }
+            vista_do_painel.limpar_faixa();
+            desfazer_na_vista(ctx, id, s)
+        }) as Rc<dyn Fn()>),
+        limpar_faixa: StoredValue::new_local(
+            Rc::new(move || vista_do_painel.limpar_faixa()) as Rc<dyn Fn()>
+        ),
+        ajustar: StoredValue::new_local(Rc::new(ajustar) as Rc<dyn Fn()>),
+        salvar,
+        mais: StoredValue::new_local(Rc::new(move || {
+            let rolagem = rolagem_guardada.get_value();
+            vista_do_painel.tocar_mais(&rolagem);
+        }) as Rc<dyn Fn()>),
+        mais_aberto: mais.into(),
+    };
+    barra_da_parede::ligar_efeitos(pecas, s);
+    // O "Mais" do celular: o painel dele (`celular::painel_mais`, sem "Como desenhar") pede estas ações. "Ajustar" ajusta e
+    // fecha; "Desenhar com o dedo" alterna sem fechar; "Exportar" exporta como a folha e fecha; "Fechar" fecha.
+    let quando_do_mais: Quando = Rc::new(move |acao: AcaoDoPainel| match acao {
+        AcaoDoPainel::Ajustar => {
+            mais.set(false);
+            pecas.ajustar.with_value(|acao| acao());
+        }
+        AcaoDoPainel::AlternarDedo => {
+            s.dedo.update(|ligado| *ligado = !*ligado);
+            s.dedo_manual.set(true);
+        }
+        AcaoDoPainel::Exportar => {
+            mais.set(false);
+            abas::exportar_id(ctx, id);
+        }
+        AcaoDoPainel::Fechar => mais.set(false),
+        _ => {}
+    });
+    let quando_do_mais = StoredValue::new_local(quando_do_mais);
+    let rolagem_do_mais = StoredValue::new_local(Rc::new(Cell::new(0_i32)));
     view! {
         <section class="croqui-secao vista-parede">
-            <div class="croqui-barra">
-                <button
-                    class="botao"
-                    on:click=move |_| {
-                        let voltar = voltar.get_value();
-                        voltar();
-                    }
-                >
-                    "Voltar para a planta"
-                </button>
-                <p
-                    class="titulo-da-vista"
-                    title=move || dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())
-                >
-                    <span>
-                        {move || dados.with(|d| d.as_ref().map(|d| d.titulo.clone()).unwrap_or_default())}
-                    </span>
-                </p>
-                {move || {
-                    dados
-                        .with(|d| d.as_ref().is_some_and(|d| d.outro_lado.is_some()))
-                        .then(|| {
-                            view! {
-                                <button
-                                    class="botao secundario"
-                                    on:click=move |_| ver_do_outro_lado()
-                                >
-                                    "Ver do outro lado"
-                                </button>
-                            }
-                        })
-                }}
-                {move || {
-                    let rolagem = rolagem_guardada.get_value();
-                    match armado.get() {
-                        None => view! {
-                            <button
-                                type="button"
-                                class="botao secundario"
-                                on:click=move |_| vista_do_painel.botao_de_marcar(&rolagem)
-                            >
-                                "Marcar ponto"
-                            </button>
-                        }
-                        .into_any(),
-                        Some(tipo) => view! {
-                            <button
-                                type="button"
-                                class="botao"
-                                aria-pressed="true"
-                                aria-label=format!("Parar de marcar: {}", tipo.nome())
-                                on:click=move |_| vista_do_painel.botao_de_marcar(&rolagem)
-                            >
-                                {format!("{} ×", tipo.nome())}
-                            </button>
-                        }
-                        .into_any(),
-                    }
-                }}
-                {move || {
-                    let rolagem = rolagem_guardada.get_value();
-                    if desenhando.get() {
-                        view! {
-                            <button
-                                type="button"
-                                class="botao botao-movel"
-                                aria-pressed="true"
-                                aria-label=movel::PARAR
-                                on:click=move |_| vista_do_painel.botao_desenhar(&rolagem)
-                            >
-                                {format!("{} ×", movel::MOVEL)}
-                            </button>
-                        }
-                        .into_any()
-                    } else {
-                        view! {
-                            <button
-                                type="button"
-                                class="botao secundario botao-movel"
-                                aria-pressed="false"
-                                aria-label=movel::DESENHAR
-                                on:click=move |_| vista_do_painel.botao_desenhar(&rolagem)
-                            >
-                                {movel::MOVEL}
-                            </button>
-                        }
-                        .into_any()
-                    }
-                }}
-                {barra::botao_desfazer(
-                    ctx,
-                    id,
-                    rev,
-                    previa.into(),
-                    StoredValue::new_local(Rc::new(move || {
-                        // Com o "Móvel novo" aberto, "Desfazer" só tira a prévia: nada é desfeito e o desenho segue.
-                        if vista_do_painel.movel_novo_aberto() {
-                            vista_do_painel.fechar();
-                            return;
-                        }
-                        vista_do_painel.limpar_faixa();
-                        desfazer_na_vista(ctx, id, s)
-                    })),
-                )}
-                // O "Refazer" é o da barra (`barra::botao_refazer`), sem gancho: a captura limpa a faixa antes.
-                <span style="display: contents" on:click:capture=move |_| vista_do_painel.limpar_faixa()>
-                    {barra::botao_refazer(ctx, id, rev)}
-                </span>
-                <button class="botao secundario" on:click=move |_| ajustar()>
-                    "Ajustar"
-                </button>
-                {barra::botao_salvar(ctx, id, rev, salvar)}
-            </div>
+            {barra_da_parede::barra_da_vista(pecas)}
             <div class="folha-caixa">
                 <div class="faixas-folha">
                     {folha::faixa_da_falha(ctx, id, s)}
@@ -3579,6 +3568,16 @@ pub(super) fn VistaDaParede(ctx: Ctx, id: u64) -> impl IntoView {
                             rolagem,
                             recado_do_painel.as_deref(),
                         )
+                    })
+                }}
+                {move || {
+                    mais.get().then(|| {
+                        let quando = quando_do_mais.get_value();
+                        let lugar = PosicaoDoPainel {
+                            esquerda: false,
+                            em_cima: false,
+                        };
+                        celular::painel_mais(ctx, id, s, &quando, lugar, rolagem_do_mais.get_value(), true)
                     })
                 }}
             </div>

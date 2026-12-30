@@ -98,6 +98,7 @@ impl PainelDoMovelNovo {
     pub fn mudar_modulos(&mut self, mudar: impl FnOnce(&mut PerguntaDeModulos), agora_ms: f64) {
         if let Some(pergunta) = self.dividindo.as_mut() {
             mudar(pergunta);
+            pergunta.marcar_toque(agora_ms);
             self.modulos_escolhidos = Some(pergunta.modulos);
         }
         self.erro = None;
@@ -476,6 +477,9 @@ mod testes {
         assert!(!painel.cancelar_cedo_demais(0.0), "sem toque ainda");
         painel.mudar_modulos(|p| p.mais(), 1000.0);
         assert!(painel.cancelar_cedo_demais(1499.0), "499 ms depois: espera");
+        let pergunta = painel.dividindo.as_ref().expect("pergunta");
+        assert!(pergunta.cedo_demais(1499.0), "\"Criar\" espera igual");
+        assert!(!pergunta.cedo_demais(1500.0), "e age igual");
         assert!(!painel.cancelar_cedo_demais(1500.0), "500 ms depois: age");
         let mut sem =
             PainelDoMovelNovo::novo(&projeto, &face, ret(500.0, 1300.0, 40.0, 870.0), 0.0)

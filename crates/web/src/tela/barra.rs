@@ -1,8 +1,7 @@
-//! A barra do croqui (T1, PR 5a; etapa 2a; etapa 4a): o seletor de nível, as ferramentas, "Desenhar com o dedo",
-//! o "Ajustar", o desfazer, o refazer e o salvar. A folha (`folha.rs`) entrega as peças; cada ação vira a regra de
-//! `abas.rs`, e o "Ajustar" chama `folha::ajustar`. No celular a barra de baixo é de `celular.rs`; no tablet e no
-//! computador, a barra do lado e a do pé são de `tablet.rs`. O desfazer, o refazer e o salvar da barra são usados
-//! pela parede de frente (`barra_da_parede.rs`).
+//! A barra do croqui (T1, PR 5a; etapa 2a; etapa 4a; etapa 5a): o seletor de nível, as ferramentas, "Desenhar com o
+//! dedo" e o "Ajustar". A folha (`folha.rs`) entrega as peças; cada ação vira a regra de `abas.rs`, e o "Ajustar"
+//! chama `folha::ajustar`. No celular a barra de baixo é de `celular.rs`; no tablet e no computador, a barra do lado e
+//! a do pé são de `tablet.rs`. Os rótulos do desfazer e do refazer ficam aqui: o cabeçalho (`cabecalho.rs`) os usa.
 
 use std::rc::Rc;
 
@@ -97,76 +96,6 @@ pub(super) fn rotulo_do_desfazer(nome: Option<&str>, com_previa: bool) -> String
 pub(super) fn rotulo_do_refazer(nome: Option<&str>) -> String {
     nome.map(|nome| format!("Refazer {nome}"))
         .unwrap_or_else(|| "Refazer".to_owned())
-}
-
-/// O botão "Desfazer" da barra. `ao_clicar` é o que o clique faz: a folha desfaz; a vista da parede desfaz até o
-/// topo que ela guardou (ver `VistaDaParede`). O botão fica habilitado sempre que o projeto tem o que desfazer.
-/// Com `previa` (o "Móvel novo" da vista está aberto), ele fica habilitado mesmo sem passo, com o nome "Desfazer móvel
-/// novo": o clique só tira a prévia (quem o faz é `ao_clicar`).
-pub(super) fn botao_desfazer(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    previa: Signal<bool>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let com_previa = previa.get();
-        let desfazer = abas::nome_do_desfazer(ctx, id);
-        let rotulo = rotulo_do_desfazer(desfazer.as_deref(), com_previa);
-        view! {
-            <button
-                class="botao secundario"
-                disabled=desfazer.is_none() && !com_previa
-                aria-label=rotulo
-                on:click=move |_| ao_clicar.with_value(|acao| acao())
-            >
-                "Desfazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Refazer" da barra (o mesmo na folha e na vista da parede).
-pub(super) fn botao_refazer(ctx: Ctx, id: u64, rev: RwSignal<u64>) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let refazer = abas::nome_do_refazer(ctx, id);
-        let rotulo = rotulo_do_refazer(refazer.as_deref());
-        view! {
-            <button
-                class="botao secundario"
-                disabled=refazer.is_none()
-                aria-label=rotulo
-                on:click=move |_| abas::refazer(ctx, id)
-            >
-                "Refazer"
-            </button>
-        }
-    }
-}
-
-/// O botão "Salvar" (ou "Salvar alterações", com alteração pendente). Some em só leitura.
-/// `ao_clicar` é o que ele faz: a folha da planta passa `abas::salvar_id`; a vista passa a regra
-/// dela (com medida digitada, não salva).
-pub(super) fn botao_salvar(
-    ctx: Ctx,
-    id: u64,
-    rev: RwSignal<u64>,
-    ao_clicar: StoredValue<Rc<dyn Fn()>, LocalStorage>,
-) -> impl IntoView {
-    move || {
-        let _ = rev.get();
-        let pendentes = abas::alteracoes_pendentes(ctx, id);
-        (!abas::somente_leitura(ctx, id)).then(|| {
-            view! {
-                <button class="botao" on:click=move |_| ao_clicar.with_value(|acao| acao())>
-                    {if pendentes { "Salvar alterações" } else { "Salvar" }}
-                </button>
-            }
-        })
-    }
 }
 
 /// O seletor de nível (só com mais de um nível ou com "Sem nível").

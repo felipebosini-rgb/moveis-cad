@@ -1,7 +1,8 @@
-//! A barra de cima da parede de frente (etapa 3a): "Voltar para a planta", o título, "Marcar ponto", "Móvel", "Ver do
-//! outro lado" (quando existe), "Desfazer", "Refazer", "Ajustar" e "Salvar". A vista (`parede.rs`) entrega os comandos
-//! (cada um é a regra do botão dela) e os dados (sinais). No celular, o cabeçalho (`cabecalho.rs`) pede as mesmas
-//! ações por `PedidoDaVista`, e `ligar_efeitos` as consome.
+//! A barra da parede de frente (etapas 3a e 5a). No celular, a barra de baixo: a faixa de opções, "Marcar ponto",
+//! "Móvel", "Outro lado" (quando existe) e "Mais". No tablet e no computador, a barra da esquerda e o pé, que são de
+//! `parede_do_tablet.rs`, com os mesmos três botões (`botoes_da_vista`). O "Desfazer", o "Refazer", o "Salvar" e o
+//! "Mais" do cabeçalho pedem à vista por `PedidoDaVista`, e `ligar_efeitos` os consome. A vista (`parede.rs`) entrega
+//! os comandos (cada um é a regra do botão dela) e os dados (sinais).
 
 use std::rc::Rc;
 
@@ -11,9 +12,10 @@ use modelo::TipoDePonto;
 
 use super::Ctx;
 use super::abas::{self, CroquiSinais, PedidoDaVista};
-use super::barra;
 use super::celular;
 use super::icones::{Icone, icone};
+use super::parede_do_tablet;
+use crate::croqui_tela::Camera;
 use crate::medir_parede::PainelDaVista;
 use crate::movel_na_parede as movel;
 
@@ -33,7 +35,6 @@ pub(super) type Comando = StoredValue<Rc<dyn Fn()>, LocalStorage>;
 pub(super) struct PecasDaVista {
     pub(super) ctx: Ctx,
     pub(super) id: u64,
-    pub(super) rev: RwSignal<u64>,
     /// Os sinais da aba (o dedo, para o "Dedo desligado. Ligar" da faixa de opções).
     pub(super) s: CroquiSinais,
     pub(super) titulo: Signal<String>,
@@ -52,7 +53,12 @@ pub(super) struct PecasDaVista {
     pub(super) salvar: Comando,
     /// O "Mais" do celular (a coluna da barra de baixo): abre e fecha o painel dele (ver `parede.rs`).
     pub(super) mais: Comando,
+    /// O painel "Mais" da vista está aberto. `ligar_efeitos` copia para `CroquiSinais::mais_aberto` (o cabeçalho lê).
     pub(super) mais_aberto: Signal<bool>,
+    /// A câmera da parede (a vista da barra e o zoom da barra do tablet leem e mudam esta).
+    pub(super) camera: RwSignal<Camera>,
+    /// O zoom da barra do tablet: um passo (`fator` > 1 aproxima, < 1 afasta), pelo centro da tela.
+    pub(super) zoom: StoredValue<Rc<dyn Fn(f64)>, LocalStorage>,
     /// Há uma medida digitada no painel da vista (a mesma regra de `Vista::tem_medida_digitada`, mas rastreada). Quem
     /// a grava em `CroquiSinais::medida_digitada` é `ligar_efeitos`.
     pub(super) digitada: Signal<bool>,
@@ -61,129 +67,15 @@ pub(super) struct PecasDaVista {
     pub(super) recusar: Comando,
 }
 
-/// A barra da parede de frente: no celular, a de baixo (`barra_da_vista_do_celular`); no resto, a de cima de sempre
-/// (`barra_de_hoje`). Reage a `ctx.celular`, como a barra do croqui (`barra::barra_do_croqui`).
+/// A barra da parede de frente: no celular, a de baixo (`barra_da_vista_do_celular`); no tablet e no computador, a
+/// da esquerda e a do pé (`parede_do_tablet::barra`). Reage a `ctx.celular`, como a barra do croqui.
 pub(super) fn barra_da_vista(pecas: PecasDaVista) -> impl IntoView {
     move || {
         if pecas.ctx.celular.get() {
             barra_da_vista_do_celular(pecas).into_any()
         } else {
-            barra_de_hoje(pecas).into_any()
+            parede_do_tablet::barra(pecas).into_any()
         }
-    }
-}
-
-/// A barra de cima da parede de frente, como ela é no tablet e no computador (o mesmo HTML de sempre).
-fn barra_de_hoje(pecas: PecasDaVista) -> impl IntoView {
-    let PecasDaVista {
-        ctx,
-        id,
-        rev,
-        titulo,
-        tem_outro_lado,
-        armado,
-        desenhando,
-        previa,
-        voltar,
-        outro_lado,
-        marcar,
-        desenho_movel,
-        desfazer,
-        limpar_faixa,
-        ajustar,
-        salvar,
-        ..
-    } = pecas;
-    view! {
-        <div class="croqui-barra">
-            <button
-                class="botao"
-                on:click=move |_| voltar.with_value(|acao| acao())
-            >
-                "Voltar para a planta"
-            </button>
-            <p class="titulo-da-vista" title=move || titulo.get()>
-                <span>{move || titulo.get()}</span>
-            </p>
-            {move || {
-                tem_outro_lado
-                    .get()
-                    .then(|| {
-                        view! {
-                            <button
-                                class="botao secundario"
-                                on:click=move |_| outro_lado.with_value(|acao| acao())
-                            >
-                                "Ver do outro lado"
-                            </button>
-                        }
-                    })
-            }}
-            {move || {
-                match armado.get() {
-                    None => view! {
-                        <button
-                            type="button"
-                            class="botao secundario"
-                            on:click=move |_| marcar.with_value(|acao| acao())
-                        >
-                            "Marcar ponto"
-                        </button>
-                    }
-                    .into_any(),
-                    Some(tipo) => view! {
-                        <button
-                            type="button"
-                            class="botao"
-                            aria-pressed="true"
-                            aria-label=format!("Parar de marcar: {}", tipo.nome())
-                            on:click=move |_| marcar.with_value(|acao| acao())
-                        >
-                            {format!("{} ×", tipo.nome())}
-                        </button>
-                    }
-                    .into_any(),
-                }
-            }}
-            {move || {
-                if desenhando.get() {
-                    view! {
-                        <button
-                            type="button"
-                            class="botao botao-movel"
-                            aria-pressed="true"
-                            aria-label=movel::PARAR
-                            on:click=move |_| desenho_movel.with_value(|acao| acao())
-                        >
-                            {format!("{} ×", movel::MOVEL)}
-                        </button>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <button
-                            type="button"
-                            class="botao secundario botao-movel"
-                            aria-pressed="false"
-                            aria-label=movel::DESENHAR
-                            on:click=move |_| desenho_movel.with_value(|acao| acao())
-                        >
-                            {movel::MOVEL}
-                        </button>
-                    }
-                    .into_any()
-                }
-            }}
-            {barra::botao_desfazer(ctx, id, rev, previa, desfazer)}
-            // O "Refazer" é o da barra (`barra::botao_refazer`), sem gancho: a captura limpa a faixa antes.
-            <span style="display: contents" on:click:capture=move |_| limpar_faixa.with_value(|acao| acao())>
-                {barra::botao_refazer(ctx, id, rev)}
-            </span>
-            <button class="botao secundario" on:click=move |_| ajustar.with_value(|acao| acao())>
-                "Ajustar"
-            </button>
-            {barra::botao_salvar(ctx, id, rev, salvar)}
-        </div>
     }
 }
 
@@ -193,11 +85,6 @@ fn barra_de_hoje(pecas: PecasDaVista) -> impl IntoView {
 fn barra_da_vista_do_celular(pecas: PecasDaVista) -> impl IntoView {
     let PecasDaVista {
         tem_outro_lado,
-        armado,
-        desenhando,
-        marcar,
-        desenho_movel,
-        outro_lado,
         mais,
         mais_aberto,
         ..
@@ -208,82 +95,7 @@ fn barra_da_vista_do_celular(pecas: PecasDaVista) -> impl IntoView {
             <div class=move || {
                 if tem_outro_lado.get() { "ferramentas-de-baixo" } else { "ferramentas-de-baixo sem-outro-lado" }
             }>
-                {move || {
-                    match armado.get() {
-                        None => view! {
-                            <button
-                                type="button"
-                                class="ferramenta"
-                                on:click=move |_| marcar.with_value(|acao| acao())
-                            >
-                                {icone(Icone::Ponto)}
-                                <span>"Marcar ponto"</span>
-                            </button>
-                        }
-                        .into_any(),
-                        Some(tipo) => view! {
-                            <button
-                                type="button"
-                                class="ferramenta"
-                                aria-pressed="true"
-                                aria-label=format!("Parar de marcar: {}", tipo.nome())
-                                on:click=move |_| marcar.with_value(|acao| acao())
-                            >
-                                {icone(Icone::Ponto)}
-                                <span>{format!("{} ×", tipo.nome())}</span>
-                            </button>
-                        }
-                        .into_any(),
-                    }
-                }}
-                {move || {
-                    if desenhando.get() {
-                        view! {
-                            <button
-                                type="button"
-                                class="ferramenta botao-movel"
-                                aria-pressed="true"
-                                aria-label=movel::PARAR
-                                on:click=move |_| desenho_movel.with_value(|acao| acao())
-                            >
-                                {icone(Icone::Movel)}
-                                <span>{format!("{} ×", movel::MOVEL)}</span>
-                            </button>
-                        }
-                        .into_any()
-                    } else {
-                        view! {
-                            <button
-                                type="button"
-                                class="ferramenta botao-movel"
-                                aria-pressed="false"
-                                aria-label=movel::DESENHAR
-                                on:click=move |_| desenho_movel.with_value(|acao| acao())
-                            >
-                                {icone(Icone::Movel)}
-                                <span>{movel::MOVEL}</span>
-                            </button>
-                        }
-                        .into_any()
-                    }
-                }}
-                {move || {
-                    tem_outro_lado
-                        .get()
-                        .then(|| {
-                            view! {
-                                <button
-                                    type="button"
-                                    class="ferramenta"
-                                    aria-label="Ver do outro lado"
-                                    on:click=move |_| outro_lado.with_value(|acao| acao())
-                                >
-                                    {icone(Icone::OutroLado)}
-                                    <span>"Outro lado"</span>
-                                </button>
-                            }
-                        })
-                }}
+                {botoes_da_vista(pecas, "Marcar ponto")}
                 <button
                     type="button"
                     class="ferramenta botao-mais"
@@ -296,6 +108,100 @@ fn barra_da_vista_do_celular(pecas: PecasDaVista) -> impl IntoView {
                 </button>
             </div>
         </div>
+    }
+}
+
+/// Os três botões da barra da parede: o do ponto (com `nome_do_ponto` quando está desligado: "Marcar ponto" no celular,
+/// "Ponto" no tablet), "Móvel" e "Outro lado" (só quando existe). O ponto desligado tem `aria-label` "Marcar ponto" nos
+/// dois lugares. Cada um pede a regra da vista (`PecasDaVista`).
+pub(super) fn botoes_da_vista(pecas: PecasDaVista, nome_do_ponto: &'static str) -> impl IntoView {
+    let PecasDaVista {
+        tem_outro_lado,
+        armado,
+        desenhando,
+        marcar,
+        desenho_movel,
+        outro_lado,
+        ..
+    } = pecas;
+    view! {
+        {move || {
+            match armado.get() {
+                None => view! {
+                    <button
+                        type="button"
+                        class="ferramenta"
+                        aria-label="Marcar ponto"
+                        on:click=move |_| marcar.with_value(|acao| acao())
+                    >
+                        {icone(Icone::Ponto)}
+                        <span>{nome_do_ponto}</span>
+                    </button>
+                }
+                .into_any(),
+                Some(tipo) => view! {
+                    <button
+                        type="button"
+                        class="ferramenta"
+                        aria-pressed="true"
+                        aria-label=format!("Parar de marcar: {}", tipo.nome())
+                        on:click=move |_| marcar.with_value(|acao| acao())
+                    >
+                        {icone(Icone::Ponto)}
+                        <span>{format!("{} ×", tipo.nome())}</span>
+                    </button>
+                }
+                .into_any(),
+            }
+        }}
+        {move || {
+            if desenhando.get() {
+                view! {
+                    <button
+                        type="button"
+                        class="ferramenta botao-movel"
+                        aria-pressed="true"
+                        aria-label=movel::PARAR
+                        on:click=move |_| desenho_movel.with_value(|acao| acao())
+                    >
+                        {icone(Icone::Movel)}
+                        <span>{format!("{} ×", movel::MOVEL)}</span>
+                    </button>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <button
+                        type="button"
+                        class="ferramenta botao-movel"
+                        aria-pressed="false"
+                        aria-label=movel::DESENHAR
+                        on:click=move |_| desenho_movel.with_value(|acao| acao())
+                    >
+                        {icone(Icone::Movel)}
+                        <span>{movel::MOVEL}</span>
+                    </button>
+                }
+                .into_any()
+            }
+        }}
+        {move || {
+            tem_outro_lado
+                .get()
+                .then(|| {
+                    view! {
+                        <button
+                            type="button"
+                            class="ferramenta"
+                            aria-label="Ver do outro lado"
+                            on:click=move |_| outro_lado.with_value(|acao| acao())
+                        >
+                            {icone(Icone::OutroLado)}
+                            <span>"Outro lado"</span>
+                        </button>
+                    }
+                })
+        }}
     }
 }
 
@@ -321,8 +227,8 @@ fn opcoes_da_vista(pecas: PecasDaVista) -> AnyView {
 /// Os efeitos que ligam a barra e o cabeçalho à vista. (1) Consome o pedido do cabeçalho: põe `None` antes de agir, e
 /// faz o mesmo que o botão da barra (o "Refazer" tira a faixa antes, como o da barra). (2) Copia a prévia para
 /// `previa_na_vista`, só quando ela muda. (3) Copia a medida digitada do painel para `medida_digitada`, só quando ela
-/// muda (é o que segura as saídas do croqui; ver `abas::segura_a_saida`). Ao sair da vista, zera os sinais (com
-/// `try_set`).
+/// muda (é o que segura as saídas do croqui; ver `abas::segura_a_saida`). (4) Copia `mais_aberto` para o sinal da aba,
+/// só quando ele muda (o cabeçalho lê para o "Mais" ficar marcado). Ao sair da vista, zera os sinais (com `try_set`).
 pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
     let PecasDaVista {
         ctx,
@@ -334,8 +240,15 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
         salvar,
         digitada,
         recusar,
+        mais,
+        mais_aberto,
         ..
     } = pecas;
+    // Um pedido "Mais" que chegou antes desta vista montar não vale agora: sai antes de o efeito existir (como
+    // `tablet::ouvir_o_mais`).
+    if s.pedido_da_vista.get_untracked() == Some(PedidoDaVista::Mais) {
+        s.pedido_da_vista.set(None);
+    }
     Effect::new(move |_| {
         let Some(pedido) = s.pedido_da_vista.get() else {
             return;
@@ -351,8 +264,8 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
             }
             PedidoDaVista::Salvar => salvar.with_value(|acao| acao()),
             PedidoDaVista::Recusar => recusar.with_value(|acao| acao()),
-            // O cabeçalho do tablet só pede o "Mais" no croqui (a parede é da etapa 5).
-            PedidoDaVista::Mais => {}
+            // O "Mais" do cabeçalho (tablet, parede de frente): o mesmo que o botão "Mais" da barra.
+            PedidoDaVista::Mais => mais.with_value(|acao| acao()),
         });
     });
     Effect::new(move |_| {
@@ -367,9 +280,16 @@ pub(super) fn ligar_efeitos(pecas: PecasDaVista, s: CroquiSinais) {
             s.medida_digitada.set(agora);
         }
     });
+    Effect::new(move |_| {
+        let agora = mais_aberto.get();
+        if s.mais_aberto.get_untracked() != agora {
+            s.mais_aberto.set(agora);
+        }
+    });
     on_cleanup(move || {
         s.pedido_da_vista.try_set(None);
         s.previa_na_vista.try_set(false);
         s.medida_digitada.try_set(false);
+        s.mais_aberto.try_set(false);
     });
 }

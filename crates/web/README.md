@@ -184,6 +184,8 @@ Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules nod
 
 Teste do navegador da tela do iPad fora do croqui (Planta, 3D, "Mais", lista e recuperação):
 `NODE_PATH=/opt/node-tools/node_modules node testes/ipad.mjs`.
+A parede de frente no iPad (barra do lado, zoom, "Mais", tipos de ponto e saídas) tem o `testes/parede-ipad.mjs`, e as
+regras dela, com medidas e móveis, o `testes/parede.mjs`.
 
 ## Vários projetos abertos
 

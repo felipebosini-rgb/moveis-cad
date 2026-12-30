@@ -20,9 +20,9 @@ use acervo::Acervos;
 use importador::recursos::RecursosEmMemoria;
 use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
-use vista3d::matematica::{Caixa3, V3, somar as add_ou};
+use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{
-    CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, PlanoDeCorte, ReferenciaObjeto,
+    CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto,
     acrescentar_pisos_e_forros,
 };
 
@@ -193,6 +193,7 @@ mod arquitetura;
 mod arremate;
 mod ceu;
 mod chapa_livre;
+mod contorno_do_corte;
 mod correr;
 mod corte_3d;
 mod seta_do_corte;
@@ -749,42 +750,6 @@ impl std::fmt::Display for AvisoAoAbrir {
     }
 }
 
-/// Cor (sRGB) da linha do corte e da seta da alça (laranja, como a seleção).
-const COR_DO_CORTE: [u8; 4] = [255, 138, 0, 255];
-
-/// Se algum canto da caixa fica do lado que fica do plano (se nenhum, o objeto está inteiro
-/// retirado).
-fn caixa_tem_algo_que_fica(cantos: impl Iterator<Item = V3>, plano: &PlanoDeCorte) -> bool {
-    cantos.into_iter().any(|p| plano.fica(p))
-}
-
-/// As linhas do corte: a linha em que o plano corta cada objeto (a seta da alça é da `seta_do_corte`).
-fn linhas_do_corte(cena: &CenaVista, plano: &PlanoDeCorte) -> Vec<Linha3d> {
-    let mut linhas = Vec::new();
-    for o in &cena.objetos {
-        // Objeto inteiro do lado retirado não tem linha de corte: nem mede os triângulos.
-        let (mn, mx) = (o.caixa.min, o.caixa.max);
-        let cantos = (0..8).map(|k| {
-            [
-                if k & 1 == 0 { mn[0] } else { mx[0] },
-                if k & 2 == 0 { mn[1] } else { mx[1] },
-                if k & 4 == 0 { mn[2] } else { mx[2] },
-            ]
-        });
-        if !caixa_tem_algo_que_fica(cantos, plano) {
-            continue;
-        }
-        for (a, b) in vista3d::corte::segmentos_do_corte(&o.malha, plano) {
-            linhas.push(Linha3d {
-                a,
-                b,
-                cor: COR_DO_CORTE,
-            });
-        }
-    }
-    linhas
-}
-
 /// Cota padrão (mm) do plano horizontal de corte da vista 3D: 1,50 m, como a planta 2D.
 pub const ALTURA_CORTE_3D_PADRAO: f64 = 1500.0;
 
@@ -868,6 +833,10 @@ pub struct Sessao {
     /// Os mesmos avisos com o id do móvel dono de cada ferragem, para filtrar no painel do móvel.
     avisos_das_ferragens_3d_por_movel: Vec<chapas::forma3d::AvisoFerragem3d>,
     versao_cena: u64,
+    /// O contorno do corte guardado, com a chave em que foi feito (ver `contorno_do_corte.rs`).
+    contorno_do_corte: std::cell::RefCell<Option<Box<contorno_do_corte::ContornoGuardado>>>,
+    /// Quantas vezes o contorno do corte foi refeito pela conta (ver `contas_do_contorno`).
+    contas_do_contorno: std::cell::Cell<u64>,
     /// Identidade desta sessão, fixa desde a criação e única no processo (ver
     /// [`Sessao::identidade`]).
     identidade: u64,
@@ -1058,6 +1027,8 @@ impl Sessao {
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
+            contorno_do_corte: std::cell::RefCell::new(None),
+            contas_do_contorno: std::cell::Cell::new(0),
             camera_antes_da_edicao: None,
             mensagem: String::new(),
             registros_aplicados: Vec::new(),
@@ -2921,8 +2892,12 @@ impl Sessao {
     /// atraído.
     pub fn anotacoes(&self) -> Vec<Linha3d> {
         let mut linhas: Vec<Linha3d> = self.guias.iter().map(Medicao::linha).collect();
-        if let (Some(plano), Some(cena)) = (self.corte_3d(), self.cena.as_deref()) {
-            linhas.extend(linhas_do_corte(cena, &plano));
+        // O contorno do corte não aparece no Realista (só nos outros modos).
+        let mostra_contorno = self.modo_vista() != ModoVista::Realista;
+        if let (Some(plano), Some(cena), true) =
+            (self.corte_3d(), self.cena.as_ref(), mostra_contorno)
+        {
+            linhas.extend(self.linhas_do_contorno(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linhas_dos_grupos());

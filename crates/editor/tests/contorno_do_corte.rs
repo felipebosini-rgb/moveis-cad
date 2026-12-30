@@ -539,7 +539,25 @@ fn medicao() {
     }
     let med_iv = mediana(arrasto);
 
+    // (v): arrasto pela barra com os 2 milhões cruzando: o contorno leve, só o retângulo.
+    todos.mover_corte_pela_barra(true);
+    let mut arrastando = Vec::new();
+    // Cotas que ainda não foram medidas: 200 e 201 estão guardadas da parte (i), e o guardado não é leve.
+    for k in 0..REPETICOES {
+        todos.definir_altura_corte_3d(202.0 + (k % 2) as f64);
+        arrastando.push(tempo_ms(|| {
+            let _ = todos.anotacoes();
+        }));
+        assert!(
+            todos.contorno_leve(),
+            "(v): o arrasto pela barra com 2 milhões cruzando é leve"
+        );
+    }
+    todos.mover_corte_pela_barra(false);
+    let med_v = mediana(arrastando);
+
     println!("medicao: objetos={objetos} triangulos={triangulos} repeticoes={REPETICOES}");
+    println!("medicao: (v) anotacoes, arrasto pela barra, todos cruzam: {med_v:.2} ms");
     println!(
         "medicao: contas do contorno: {contas_mudando} com o plano mudando, {contas_parado} depois de {REPETICOES} com o plano parado"
     );
@@ -551,4 +569,270 @@ fn medicao() {
         med_iii * 10.0 < med_i,
         "o plano parado ({med_iii:.2} ms) não ficou abaixo de 1/10 do plano mudando ({med_i:.2} ms)"
     );
+}
+
+/// Uma sessão com `n` blocos de 4000 triângulos, todos na origem, e o corte Deitado ligado a 200 mm: os blocos cruzam
+/// o plano (os blocos vão de 0 a 398 mm).
+fn sessao_com_corte_nos_blocos(n: usize) -> Sessao {
+    let (mut s, _) = sessao_com_blocos(n, 4000, &|_| [0.0, 0.0, 0.0]);
+    preparar(&mut s, DirecaoDoCorte::Deitado, None);
+    assert!(s.definir_altura_corte_3d(200.0));
+    s
+}
+
+#[test]
+fn arrasto_com_muitos_triangulos_desenha_so_o_retangulo_e_volta_ao_soltar() {
+    // 60 blocos de 4000 triângulos: 240 mil cruzando, acima do limite do arrasto leve.
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    let contas = s.contas_do_contorno();
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(250.0));
+    let durante = linhas_do_corte(&mut s);
+    assert_eq!(
+        durante.len(),
+        4,
+        "durante o arrasto, só o retângulo do plano"
+    );
+    assert!(s.contorno_leve());
+    assert_eq!(s.contas_do_contorno(), contas, "o arrasto leve não conta");
+    s.mover_corte_pela_barra(false);
+    let depois = linhas_do_corte(&mut s);
+    assert!(depois.len() > 4, "ao soltar, o contorno volta");
+    assert!(!s.contorno_leve());
+    assert_eq!(s.contas_do_contorno(), contas + 1);
+}
+
+#[test]
+fn arrasto_com_160_e_200_mil_triangulos_acompanha() {
+    // 40 blocos (160 mil) e 49 blocos (196 mil, mais 216 do móvel de exemplo que cruza o plano): abaixo do limite.
+    for n in [40, 49] {
+        let mut s = sessao_com_corte_nos_blocos(n);
+        let _ = linhas_do_corte(&mut s);
+        let contas = s.contas_do_contorno();
+        s.mover_corte_pela_barra(true);
+        assert!(s.definir_altura_corte_3d(250.0));
+        let durante = linhas_do_corte(&mut s);
+        assert!(durante.len() > 4, "{n} blocos: a linha acompanha o arrasto");
+        assert!(!s.contorno_leve(), "{n} blocos: não é leve");
+        assert_eq!(s.contas_do_contorno(), contas + 1, "{n} blocos");
+        s.mover_corte_pela_barra(false);
+    }
+}
+
+#[test]
+fn parar_completa_o_contorno_e_mover_de_novo_volta_ao_leve() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(250.0));
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    s.completar_contorno_do_corte();
+    let parado = linhas_do_corte(&mut s);
+    assert!(parado.len() > 4, "parado, o contorno completo volta");
+    assert!(!s.contorno_leve());
+    assert!(s.definir_altura_corte_3d(300.0));
+    assert_eq!(
+        linhas_do_corte(&mut s).len(),
+        4,
+        "mover de novo volta ao leve"
+    );
+    assert!(s.contorno_leve());
+    s.mover_corte_pela_barra(false);
+}
+
+#[test]
+fn sem_pisca_pisca_o_leve_continua_ate_soltar() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(250.0));
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    let contas = s.contas_do_contorno();
+    // Acima dos blocos, onde quase nada cruza: o leve continua até soltar.
+    assert!(s.definir_altura_corte_3d(5000.0));
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    assert!(s.contorno_leve());
+    assert_eq!(s.contas_do_contorno(), contas, "o leve não virou completo");
+    s.mover_corte_pela_barra(false);
+}
+
+#[test]
+fn esc_no_arrasto_da_seta_volta_a_completa() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    let contas = s.contas_do_contorno();
+    let posicao = s.painel_do_corte().posicao;
+    let ponta = s.seta_do_corte().expect("há seta").ponta_mais;
+    assert!(s.iniciar_arrasto_alca_corte(ponta), "a seta pega na ponta");
+    // Sem mexer o plano, o guardado ainda vale (o contorno completo). Com o ponteiro movido, o arrasto fica leve.
+    assert!(
+        s.atualizar_arrasto_alca_corte((ponta.0, ponta.1 + 10.0)),
+        "o ponteiro move a cota"
+    );
+    assert_eq!(
+        linhas_do_corte(&mut s).len(),
+        4,
+        "arrastando a seta, só o retângulo"
+    );
+    assert!(s.contorno_leve());
+    assert!(s.cancelar_arrasto_alca_corte(), "o Esc cancela o arrasto");
+    assert_eq!(
+        s.painel_do_corte().posicao,
+        posicao,
+        "o Esc volta à cota do começo"
+    );
+    let depois = linhas_do_corte(&mut s);
+    assert!(depois.len() > 4, "depois do Esc, o contorno completo volta");
+    assert!(!s.contorno_leve());
+    assert_eq!(
+        s.contas_do_contorno(),
+        contas,
+        "o Esc volta ao contorno guardado, sem conta nova"
+    );
+}
+
+#[test]
+fn barra_com_definir_posicao_fica_leve_ate_soltar() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    let contas = s.contas_do_contorno();
+    let posicao = s.painel_do_corte().posicao;
+    s.mover_corte_pela_barra(true);
+    assert!(
+        s.definir_posicao_do_corte(posicao + 50.0),
+        "a barra move o corte"
+    );
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    assert!(s.contorno_leve());
+    assert!(
+        s.definir_posicao_do_corte(posicao + 5000.0),
+        "para fora dos blocos"
+    );
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    assert_eq!(s.contas_do_contorno(), contas, "a barra não vira completo");
+    s.mover_corte_pela_barra(false);
+    let _ = linhas_do_corte(&mut s);
+    assert_eq!(
+        s.contas_do_contorno(),
+        contas + 1,
+        "ao soltar, a conta completa volta"
+    );
+}
+
+#[test]
+fn soltar_a_seta_traz_a_linha_e_o_proximo_arrasto_nao_herda_o_leve() {
+    // 60 blocos (240 mil cruzando): o arrasto da seta fica leve. Soltar a seta traz a linha de volta; um arrasto novo
+    // pela barra, com o plano acima dos blocos (nada cruza), não pode herdar o leve: a conta completa roda.
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    let ponta = s.seta_do_corte().expect("há seta").ponta_mais;
+    assert!(s.iniciar_arrasto_alca_corte(ponta), "a seta pega na ponta");
+    assert!(s.atualizar_arrasto_alca_corte((ponta.0, ponta.1 + 10.0)));
+    assert_eq!(
+        linhas_do_corte(&mut s).len(),
+        4,
+        "arrastando a seta, só o retângulo"
+    );
+    assert!(s.contorno_leve());
+    s.encerrar_arrasto_alca_corte();
+    assert!(
+        linhas_do_corte(&mut s).len() > 4,
+        "soltar a seta traz a linha"
+    );
+    assert!(!s.contorno_leve());
+    let contas = s.contas_do_contorno();
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(5000.0));
+    let _ = linhas_do_corte(&mut s);
+    assert!(
+        !s.contorno_leve(),
+        "o arrasto novo não herda o leve da seta"
+    );
+    assert_eq!(s.contas_do_contorno(), contas + 1, "a conta completa roda");
+    s.mover_corte_pela_barra(false);
+}
+
+#[test]
+fn ao_soltar_a_seta_as_linhas_voltam_iguais_a_uma_sessao_nova_na_mesma_cota() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    let ponta = s.seta_do_corte().expect("há seta").ponta_mais;
+    assert!(s.iniciar_arrasto_alca_corte(ponta));
+    assert!(s.atualizar_arrasto_alca_corte((ponta.0, ponta.1 + 10.0)));
+    s.encerrar_arrasto_alca_corte();
+    let solta = ordenadas(linhas_do_corte(&mut s));
+    let cota = s.corte_ajustavel().cota();
+    let mut nova = sessao_com_corte_nos_blocos(60);
+    assert!(nova.definir_altura_corte_3d(cota));
+    let limpa = ordenadas(linhas_do_corte(&mut nova));
+    assert_eq!(solta.len(), limpa.len(), "mesmo número de linhas");
+    for (a, b) in solta.iter().zip(limpa.iter()) {
+        assert_eq!(
+            a, b,
+            "a linha volta igual, uma a uma (na mesma ordem depois de ordenar)"
+        );
+    }
+}
+
+#[test]
+fn desligar_com_a_barra_apertada_nao_prende_o_leve() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(250.0));
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    s.alternar_corte_3d();
+    s.alternar_corte_3d();
+    assert!(
+        linhas_do_corte(&mut s).len() > 4,
+        "ligado de novo, a linha volta completa"
+    );
+    assert!(!s.contorno_leve());
+    // Pegar e soltar a seta depois disso: o soltar traz a linha (a barra não ficou presa).
+    let ponta = s.seta_do_corte().expect("há seta").ponta_mais;
+    assert!(s.iniciar_arrasto_alca_corte(ponta));
+    assert!(s.atualizar_arrasto_alca_corte((ponta.0, ponta.1 + 10.0)));
+    s.encerrar_arrasto_alca_corte();
+    assert!(
+        linhas_do_corte(&mut s).len() > 4,
+        "soltar a seta traz a linha"
+    );
+    assert!(!s.contorno_leve());
+}
+
+#[test]
+fn completar_se_parou_so_vale_com_arrasto_em_curso() {
+    let mut s = sessao_com_corte_nos_blocos(60);
+    let _ = linhas_do_corte(&mut s);
+    s.mover_corte_pela_barra(true);
+    assert!(s.definir_altura_corte_3d(250.0));
+    assert_eq!(linhas_do_corte(&mut s).len(), 4);
+    assert!(
+        s.completar_se_parou(),
+        "com a barra em curso, a parada completa"
+    );
+    assert!(linhas_do_corte(&mut s).len() > 4, "a linha volta completa");
+    assert!(!s.contorno_leve());
+    s.mover_corte_pela_barra(false);
+    assert!(!s.completar_se_parou(), "sem arrasto, nada");
+    let ponta = s.seta_do_corte().expect("há seta").ponta_mais;
+    assert!(s.iniciar_arrasto_alca_corte(ponta));
+    assert!(
+        s.completar_se_parou(),
+        "com a seta em curso, a parada completa"
+    );
+    s.encerrar_arrasto_alca_corte();
+    s.alternar_corte_3d();
+    assert!(!s.completar_se_parou(), "desligado, nada");
+}
+
+/// As linhas na ordem das coordenadas: a comparação de duas sessões não depende da ordem em que cada uma as devolve.
+fn ordenadas(mut linhas: Vec<Linha3d>) -> Vec<Linha3d> {
+    linhas.sort_by(|p, q| {
+        p.a.partial_cmp(&q.a)
+            .expect("coordenada finita")
+            .then(p.b.partial_cmp(&q.b).expect("coordenada finita"))
+    });
+    linhas
 }

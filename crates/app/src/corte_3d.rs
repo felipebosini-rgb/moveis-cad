@@ -29,6 +29,8 @@ pub struct EstadoDoCorte3d {
     /// A trava: depois do Esc, ou do botão do meio ou direito que cancelou o arrasto da seta, o resto do clique esquerdo
     /// não faz nada (`main.rs`).
     pub seta_cancelada: bool,
+    /// A parada do arrasto: 150 ms sem atualização completam o contorno (ver `armar_parada`).
+    pub parada: slint::Timer,
     faixa_congelada: Option<(f64, f64)>,
     geracao: i32,
     #[cfg(debug_assertions)]
@@ -249,6 +251,45 @@ pub fn descartar_pendente(app: &Janela, e: &mut Estado) {
     espelhar(app, e);
 }
 
+/// Quanto tempo (ms) o arrasto precisa ficar parado para o contorno completo voltar.
+const PARADA_DO_ARRASTO_MS: u64 = 150;
+
+/// Arma (ou reinicia) a parada do arrasto da seta ou da barra: `Corte3dUi.corte-parou()` dispara uma vez, 150 ms depois
+/// da última atualização. Sem arrasto, não arma. Chama-se a cada atualização do arrasto, sem olhar o contorno leve (ele
+/// só muda quando o quadro é desenhado).
+pub fn armar_parada(app: &Janela, e: &mut Estado) {
+    if e.projeto.sessao.arrastando_alca_corte() || e.corte_3d.faixa_congelada.is_some() {
+        armar_parada_com(&e.corte_3d.parada, app);
+    }
+}
+
+/// Reinicia `parada` para disparar `corte-parou` 150 ms depois. A função do timer guarda só a janela (fraca), sem o `ctx`.
+pub fn armar_parada_com(parada: &slint::Timer, app: &Janela) {
+    let janela = app.as_weak();
+    parada.start(
+        slint::TimerMode::SingleShot,
+        std::time::Duration::from_millis(PARADA_DO_ARRASTO_MS),
+        move || {
+            if let Some(app) = janela.upgrade() {
+                app.global::<Corte3dUi>().invoke_corte_parou();
+            }
+        },
+    );
+}
+
+/// Para a parada: o arrasto acabou. Um disparo que já estava na fila não faz mal, porque `contorno_leve` já é falso.
+pub fn parar_parada(e: &mut Estado) {
+    e.corte_3d.parada.stop();
+}
+
+/// A parada: com o arrasto da seta ou da barra em curso, a conta completa roda para o plano de agora e a vista é
+/// redesenhada. Sem arrasto, ou com o corte desligado, nada.
+fn corte_parou(app: &Janela, e: &mut Estado) {
+    if e.projeto.sessao.completar_se_parou() {
+        crate::redesenhar(app, e);
+    }
+}
+
 /// Espelha e redesenha: a aba muda de tamanho e a vista 3D acompanha.
 fn atualizar(app: &Janela, e: &mut Estado) {
     // O redesenhar passa pela sincronização, que já espelha a aba.
@@ -258,13 +299,16 @@ fn atualizar(app: &Janela, e: &mut Estado) {
 /// Depois de cada campo, botão ou comando: o campo volta ao valor do plano (inclusive quando o texto digitado era
 /// inválido ou igual ao anterior).
 fn depois_de_mudar(app: &Janela, e: &mut Estado) {
+    parar_parada(e);
     e.corte_3d.faixa_congelada = None;
+    e.projeto.sessao.mover_corte_pela_barra(false);
     e.corte_3d.geracao = e.corte_3d.geracao.wrapping_add(1);
     atualizar(app, e);
 }
 
 /// Liga o corte pelo menu ou pela chave da aba. Ligado, desliga; com o corte desligado, liga e abre a aba.
 pub fn alternar_ligado(app: &Janela, e: &mut Estado) {
+    parar_parada(e);
     if e.projeto.sessao.corte_ajustavel().ligado() {
         e.corte_3d.faixa_congelada = None;
         e.projeto.sessao.alternar_corte_3d();
@@ -292,6 +336,10 @@ pub fn botao(app: &Janela, e: &mut Estado) {
             crate::trocar_de_aba(app, e, Aba::Vista3d);
         }
         AcaoDoBotao::AbrirOuRecolher => {
+            // Recolher com a barra apertada solta a barra: o soltar dela já não chega à aba.
+            parar_parada(e);
+            e.corte_3d.faixa_congelada = None;
+            e.projeto.sessao.mover_corte_pela_barra(false);
             e.corte_3d.aberta = !e.corte_3d.aberta;
             atualizar(app, e);
         }
@@ -328,12 +376,16 @@ fn digitar_posicao(app: &Janela, e: &mut Estado, texto: &str) {
 fn arrastar(app: &Janela, e: &mut Estado, mm: f64) {
     let faixa_atual = e.projeto.sessao.painel_do_corte().faixa;
     let alvo = valor_do_arrasto(&mut e.corte_3d.faixa_congelada, faixa_atual, mm);
+    e.projeto.sessao.mover_corte_pela_barra(true);
     e.projeto.sessao.definir_posicao_do_corte(alvo);
     atualizar(app, e);
+    armar_parada(app, e);
 }
 
 fn soltar(app: &Janela, e: &mut Estado) {
+    parar_parada(e);
     e.corte_3d.faixa_congelada = None;
+    e.projeto.sessao.mover_corte_pela_barra(false);
     atualizar(app, e);
 }
 
@@ -486,6 +538,10 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_inverter(move || ctx.com_estado_e_janela(inverter));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_corte_parou(move || ctx.com_estado_e_janela(corte_parou));
     }
     {
         // Enter, Esc e os botões devolvem o teclado à vista 3D (o `focar-vista` do `principal.slint`).

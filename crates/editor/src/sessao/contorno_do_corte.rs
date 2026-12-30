@@ -3,6 +3,7 @@
 //! O contorno é caro (percorre os triângulos da cena), então fica guardado: refaz-se só quando o plano, a cena ou a
 //! versão da cena mudam. Girar a câmera não refaz a conta. Só desenha: a seta da alça é da `seta_do_corte`.
 
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use vista3d::corte::segmentos_do_corte;
@@ -24,20 +25,89 @@ pub(super) struct ContornoGuardado {
     linhas: Vec<Linha3d>,
 }
 
+/// Acima deste total de triângulos (somados os objetos que cruzam o plano), o arrasto desenha só o retângulo do plano
+/// e a seta. Medição: 2 milhões cruzando dão 26 ms por atualização, e o limite do plano é 8 ms; 200 mil dão perto de
+/// 2,6 ms (decisão do Fable, 30/12/2026).
+const TRIANGULOS_DO_ARRASTO_LEVE: usize = 200_000;
+
+/// Se o total de triângulos que cruzam o plano pede o arrasto leve: passa do limite. Função pura, para o limite exato
+/// ser testado sem cena.
+fn e_leve(triangulos: usize) -> bool {
+    triangulos > TRIANGULOS_DO_ARRASTO_LEVE
+}
+
+/// O estado do contorno do corte: o guardado, as contas e o arrasto que deixa o contorno leve. Fica numa caixa, para a
+/// sessão continuar com o tamanho de antes.
+#[derive(Default)]
+pub(super) struct EstadoDoContorno {
+    /// O contorno completo guardado, com a chave em que foi feito.
+    guardado: RefCell<Option<ContornoGuardado>>,
+    /// Quantas vezes o contorno foi refeito pela conta completa.
+    contas: Cell<u64>,
+    /// A barra da posição está sendo arrastada (ver `mover_corte_pela_barra`).
+    pela_barra: Cell<bool>,
+    /// O arrasto em curso desenha só o retângulo do plano, até o fim do arrasto.
+    leve: Cell<bool>,
+    /// O plano em que o ponteiro parou: a próxima conta é a completa para ele.
+    completo_em: Cell<Option<PlanoDeCorte>>,
+    /// O último pedido do contorno devolveu só o retângulo (ver `contorno_leve`).
+    ultimo_leve: Cell<bool>,
+}
+
+impl EstadoDoContorno {
+    /// O fim do arrasto: o contorno leve some e o ponto parado é esquecido.
+    pub(super) fn zerar_leve(&self) {
+        self.leve.set(false);
+        self.completo_em.set(None);
+        self.ultimo_leve.set(false);
+    }
+
+    /// A barra deixa de estar apertada: o arrasto dela acabou (o corte desligou, trocou de forma ou a seta fechou o arrasto).
+    pub(super) fn soltar_a_barra(&self) {
+        self.pela_barra.set(false);
+    }
+
+    /// Para os campos e a barra que não são arrasto: só zera o leve quando a barra não está ligada.
+    pub(super) fn zerar_leve_fora_da_barra(&self) {
+        if !self.pela_barra.get() {
+            self.zerar_leve();
+        }
+    }
+
+    /// Tira o contorno guardado (o corte foi desligado).
+    pub(super) fn esquecer_o_guardado(&self) {
+        *self.guardado.borrow_mut() = None;
+    }
+}
+
+/// Se a caixa do objeto cruza o plano (algum canto fica do lado que fica, algum é retirado).
+fn caixa_do_objeto_cruza(caixa: &Caixa3, plano: &PlanoDeCorte) -> bool {
+    let (mn, mx) = (caixa.min, caixa.max);
+    let cantos = (0..8).map(|k| {
+        [
+            if k & 1 == 0 { mn[0] } else { mx[0] },
+            if k & 2 == 0 { mn[1] } else { mx[1] },
+            if k & 4 == 0 { mn[2] } else { mx[2] },
+        ]
+    });
+    caixa_cruza_o_plano(cantos, plano)
+}
+
+/// O total de triângulos dos objetos cuja caixa cruza o plano. Não percorre triângulo: usa o tamanho de cada malha.
+fn triangulos_que_cruzam(cena: &CenaVista, plano: &PlanoDeCorte) -> usize {
+    cena.objetos
+        .iter()
+        .filter(|o| caixa_do_objeto_cruza(&o.caixa, plano))
+        .map(|o| o.malha.triangulos.len())
+        .sum()
+}
+
 /// As linhas do corte: a linha em que o plano corta cada objeto. Objeto que não cruza o plano (todos os cantos da
 /// caixa do mesmo lado) não é medido: nenhum triângulo dele cruza o plano.
 fn linhas_do_corte(cena: &CenaVista, plano: &PlanoDeCorte) -> Vec<Linha3d> {
     let mut linhas = Vec::new();
     for o in &cena.objetos {
-        let (mn, mx) = (o.caixa.min, o.caixa.max);
-        let cantos = (0..8).map(|k| {
-            [
-                if k & 1 == 0 { mn[0] } else { mx[0] },
-                if k & 2 == 0 { mn[1] } else { mx[1] },
-                if k & 4 == 0 { mn[2] } else { mx[2] },
-            ]
-        });
-        if !caixa_cruza_o_plano(cantos, plano) {
+        if !caixa_do_objeto_cruza(&o.caixa, plano) {
             continue;
         }
         for (a, b) in segmentos_do_corte(&o.malha, plano) {
@@ -128,38 +198,83 @@ pub(super) fn retangulo_do_plano(caixa: &Caixa3, plano: &PlanoDeCorte) -> Vec<Li
 impl Sessao {
     /// Quantas vezes o contorno do corte foi refeito pela conta (não pelo cache). Para os testes e a medição.
     pub fn contas_do_contorno(&self) -> u64 {
-        self.contas_do_contorno.get()
+        self.contorno_do_corte.contas.get()
+    }
+
+    /// Diz se o último pedido do contorno devolveu só o retângulo (o arrasto está leve). Para o app saber quando
+    /// armar a parada de 150 ms.
+    pub fn contorno_leve(&self) -> bool {
+        self.contorno_do_corte.ultimo_leve.get()
+    }
+
+    /// Diz se a barra da posição está sendo arrastada. Com `false`, o arrasto acaba: o contorno leve some e a próxima
+    /// conta é a completa.
+    pub fn mover_corte_pela_barra(&mut self, sim: bool) {
+        self.contorno_do_corte.pela_barra.set(sim);
+        if !sim {
+            self.contorno_do_corte.zerar_leve();
+        }
+    }
+
+    /// O ponteiro ou a barra parou (150 ms sem atualização). Com a seta ou a barra em curso e o corte ligado, o contorno
+    /// completo passa a valer para o plano de agora, e devolve `true` (a vista deve ser redesenhada). Sem arrasto, ou com
+    /// o corte desligado, não faz nada e devolve `false`.
+    pub fn completar_se_parou(&mut self) -> bool {
+        let movendo = self.arrastando_alca_corte() || self.contorno_do_corte.pela_barra.get();
+        if !movendo || !self.corte_ajustavel().ligado() {
+            return false;
+        }
+        self.completar_contorno_do_corte();
+        true
+    }
+
+    /// O ponteiro parou: o plano de agora passa a ter o contorno completo na próxima conta. Sem corte ligado, não faz
+    /// nada.
+    pub fn completar_contorno_do_corte(&mut self) {
+        self.contorno_do_corte.completo_em.set(self.corte_3d());
     }
 
     /// O contorno do corte da cena dada: as linhas do corte e o retângulo do plano. Refeito só quando o plano, a
-    /// versão da cena ou a própria cena mudam; senão, devolve o guardado.
+    /// versão da cena ou a própria cena mudam; senão, devolve o guardado. Durante um arrasto em projeto pesado, devolve
+    /// só o retângulo, sem guardar (ver `TRIANGULOS_DO_ARRASTO_LEVE`).
     pub(super) fn linhas_do_contorno(
         &self,
         cena: &Arc<CenaVista>,
         plano: &PlanoDeCorte,
     ) -> Vec<Linha3d> {
+        let estado = &self.contorno_do_corte;
         let endereco = Arc::as_ptr(cena) as usize;
         let versao = self.versao_cena;
         // O empréstimo do cache acaba nesta linha, antes de gravar o contorno novo.
-        let guardado = self
-            .contorno_do_corte
+        let guardado = estado
+            .guardado
             .borrow()
             .as_ref()
             .filter(|g| g.plano == *plano && g.versao_cena == versao && g.cena == endereco)
             .map(|g| g.linhas.clone());
         if let Some(linhas) = guardado {
+            estado.ultimo_leve.set(false);
             return linhas;
         }
+        let movendo = self.arrastando_alca_corte() || estado.pela_barra.get();
+        if movendo
+            && (estado.leve.get() || e_leve(triangulos_que_cruzam(cena, plano)))
+            && estado.completo_em.get() != Some(*plano)
+        {
+            estado.leve.set(true);
+            estado.ultimo_leve.set(true);
+            return retangulo_do_plano(&cena.caixa(), plano);
+        }
+        estado.ultimo_leve.set(false);
         let mut linhas = linhas_do_corte(cena, plano);
         linhas.extend(retangulo_do_plano(&cena.caixa(), plano));
-        self.contas_do_contorno
-            .set(self.contas_do_contorno.get() + 1);
-        *self.contorno_do_corte.borrow_mut() = Some(Box::new(ContornoGuardado {
+        estado.contas.set(estado.contas.get() + 1);
+        *estado.guardado.borrow_mut() = Some(ContornoGuardado {
             plano: *plano,
             versao_cena: versao,
             cena: endereco,
             linhas: linhas.clone(),
-        }));
+        });
         linhas
     }
 }
@@ -224,6 +339,16 @@ mod testes {
         for l in &linhas {
             assert!((comprimento(subtrair(l.b, l.a)) - 100.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn e_leve_so_passa_do_limite() {
+        assert!(!e_leve(0));
+        assert!(
+            !e_leve(TRIANGULOS_DO_ARRASTO_LEVE),
+            "no limite exato não é leve"
+        );
+        assert!(e_leve(TRIANGULOS_DO_ARRASTO_LEVE + 1));
     }
 
     #[test]

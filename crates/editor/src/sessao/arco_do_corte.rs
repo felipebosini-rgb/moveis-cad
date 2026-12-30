@@ -250,8 +250,8 @@ impl Sessao {
         (longe_do_centro && p.iter().all(|v| v.is_finite())).then_some(p)
     }
 
-    /// A geometria do arco: o centro (a âncora do giro se cai na tela; senão a base da seta), o giro do meio e os 21
-    /// pontos projetados. `None` nos casos de `arco_do_corte`.
+    /// A geometria do arco: o centro (o do arrasto, se há arrasto; senão a âncora do giro se cai na tela; senão a base
+    /// da seta), o giro do meio e os 21 pontos projetados. `None` nos casos de `arco_do_corte`.
     fn geometria_do_arco(&mut self) -> Option<Geometria> {
         if self.modo_vista() == ModoVista::Realista {
             return None;
@@ -272,9 +272,11 @@ impl Sessao {
         let (largura, altura) = self.viewport;
         let escala = self.escala;
         let cam = self.camera_vista();
-        let centro = match corte.ancora_do_giro() {
-            Some(c) if na_tela(&cam, c, largura, altura) => c,
-            _ => base_a,
+        // Com o arrasto em curso, o arco é o do centro do arrasto, mesmo fora da tela: é o que o giro usa.
+        let centro = match (self.arrasto_do_arco(), corte.ancora_do_giro()) {
+            (Some(arrasto), _) => arrasto.centro,
+            (None, Some(c)) if na_tela(&cam, c, largura, altura) => c,
+            (None, _) => base_a,
         };
         let (cx, cy, _) = cam.projetar(centro, largura, altura)?;
         let raio_do_centro = cam.raio_do_pixel(cx, cy, largura, altura)?;
@@ -374,5 +376,35 @@ mod ancora_do_arrasto {
             "o centro do arrasto vira a âncora"
         );
         assert!((s.corte.giro() - 30.0).abs() < 1e-9, "giro 30");
+    }
+
+    /// Com o arrasto do arco em curso, o arco é desenhado em volta do `centro` do arrasto, mesmo fora da tela. Sem o
+    /// arrasto, o arco é o de sempre (`centro` da âncora na tela, ou a base da seta). Se o desenho usasse a base, o
+    /// arco mudaria de lugar no meio do arrasto, em volta de um ponto que o giro não usa.
+    #[test]
+    fn arco_em_arrasto_fica_em_volta_do_centro_do_arrasto_mesmo_fora_da_tela() {
+        let mut s = Sessao::com_projeto(projeto_de_exemplo());
+        s.definir_vista(crate::camera::VistaPronta::Isometrica);
+        s.definir_viewport(1000.0, 700.0);
+        s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+        assert!(s.definir_angulo_do_corte(45.0, 0.0), "o ângulo pega");
+        s.alternar_corte_3d();
+        s.enquadrar_tudo();
+        let parado = s.arco_do_corte().expect("há arco parado");
+        let longe = [1.0e4, 1.0e4, 0.0];
+        let arrasto = ArrastoArcoCorte {
+            corte: *s.corte_ajustavel(),
+            centro: longe,
+            g0: 0.0,
+            ultimo: 0.0,
+            acumulado: 0.0,
+            aplicado: 0.0,
+        };
+        s.arrasto_do_corte = Some(Box::new(ArrastoDoCorte::Arco(arrasto)));
+        let em_arrasto = s.arco_do_corte().expect("há arco no arrasto");
+        assert_ne!(
+            em_arrasto.pontos, parado.pontos,
+            "o arco em arrasto gira em volta de `longe`, não da base da seta"
+        );
     }
 }

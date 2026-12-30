@@ -776,7 +776,7 @@
         /* Na parede de frente, o alto é da miniatura e dos avisos: o contador fica embaixo. */
         body.nova.com-projeto .vista-parede .contador-medidas { top: auto; bottom: 2px; }
         body.nova .passagem-fundo { fill: var(--papel); }
-        /* Croqui do celular (etapa 2c): o desenho em cima e a barra de baixo, petróleo, com as seis colunas. */
+        /* Croqui do celular (etapa 2c): o desenho em cima e a barra de baixo, petróleo, com as sete colunas. */
         body.nova.com-projeto .croqui-secao { display: flex; flex-direction: column; gap: 6px; }
         body.nova.com-projeto .croqui-secao .folha-caixa { min-height: 240px; flex: 1 1 auto; }
         body.nova.com-projeto .croqui-barra.barra-de-baixo { position: relative; order: 1; flex-direction: column; align-items: stretch; gap: 6px; }
@@ -919,6 +919,27 @@
             body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto { grid-column: 2; grid-row: 1 / span 13; }
             body.celular.com-projeto .vista-parede .painel-miolo > .teclado-compacto .tecla-larga { padding: 0; font-size: 13px; }
         }
+        /* Sete botões na barra de baixo: em pé, "Selecionar" ocupa a largura do texto e os outros ficam com 44 px ou mais.
+           Em telas mais estreitas, a fonte e o vão diminuem para os sete caberem. */
+        @media (max-width: 600px) {
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo { grid-template-columns: 1.5fr repeat(6, 1fr); gap: 2px; padding: 6px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo button { min-width: 44px; padding: 0 1px; font-size: 13px; }
+        }
+        @media (max-width: 389px) { body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo button { font-size: 12px; } }
+        @media (max-width: 374px) { body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo { gap: 0; } }
+        /* Abaixo de 360 px, duas linhas de quatro botões. */
+        @media (max-width: 359px) {
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo button { gap: 2px; min-height: 46px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-de-baixo .icone { width: 24px; height: 24px; }
+        }
+        /* Deitado, três colunas com o "Mais" na linha de baixo, para a barra não crescer na altura. */
+        @media (min-width: 601px) {
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo { width: 178px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo { grid-template-columns: 1.35fr 1fr 1fr; gap: 4px; padding: 6px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo button { min-width: 44px; padding: 0; font-size: 12px; }
+            body.celular.com-projeto .croqui-secao:not(.vista-parede) > .barra-de-baixo .ferramentas-de-baixo .botao-mais { grid-column: 1 / -1; }
+        }
         /* Tablet e computador com o croqui na tela (tela/tablet.rs): o cabeçalho e as peças são os do celular; aqui fica só o
            que muda. A barra petróleo à esquerda, o desenho no meio, as opções e o zoom embaixo dele e, deitado, o painel numa
            coluna própria à direita, que fica livre também sem painel (o desenho não pula quando ele abre). */
@@ -954,6 +975,8 @@
         /* O "Dedo" ligado não é ferramenta: fundo claro, e não o dourado da ferramenta da vez. */
         body.tablet.com-projeto .ferramentas-do-lado button[aria-pressed="true"] { background: #dff0ee; color: var(--tinta); font-weight: 600; }
         body.tablet.com-projeto .ferramentas-do-lado .icone { width: 29px; height: 29px; stroke-width: 1.6; }
+        /* No iPad, menos vão e menos margem nos botões da coluna, para "Selecionar" caber. */
+        body.tablet.com-projeto .croqui-secao:not(.vista-parede) .ferramentas-do-lado button { gap: 8px; padding: 0 6px; }
         body.tablet.com-projeto .barra-do-lado .nivel-no-desenho { position: static; margin: 0; padding: 10px; border-radius: 20px; background: var(--vidro); box-shadow: var(--vidro-sombra); }
         body.tablet.com-projeto .barra-do-lado .nivel-no-desenho .campo { width: 100%; }
         /* 40 px acima da folha para o contador "Faltam N medidas". */

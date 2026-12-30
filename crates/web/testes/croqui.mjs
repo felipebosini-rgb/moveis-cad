@@ -426,12 +426,12 @@ async function coresDaBarraDeBaixo(pagina) {
   );
 }
 
-// Contraste de 4,5 ou mais no texto dos 6 botões da barra de baixo, no estado atual (e todos com fundo).
+// Contraste de 4,5 ou mais no texto dos 7 botões da barra de baixo, no estado atual (e todos com fundo).
 async function conferirContrastes(pagina, rotulo) {
   const cores = await coresDaBarraDeBaixo(pagina);
   const semFundo = cores.filter((c) => c.fundo === 'rgba(0, 0, 0, 0)').map((c) => c.nome);
   const pior = Math.min(...cores.map((c) => (c.fundo === 'rgba(0, 0, 0, 0)' ? 0 : contraste(c.texto, c.fundo))));
-  confere(cores.length === 6 && semFundo.length === 0 && pior >= 4.5, `${rotulo}: 6 botões, todos com fundo, e o pior contraste é ${pior.toFixed(2)} (>= 4,5)`);
+  confere(cores.length === 7 && semFundo.length === 0 && pior >= 4.5, `${rotulo}: 7 botões, todos com fundo, e o pior contraste é ${pior.toFixed(2)} (>= 4,5)`);
 }
 
 // A faixa de opções da ferramenta: altura, se cada parte cabe dentro dela, se corta, e o texto.
@@ -1872,6 +1872,230 @@ await bloco('T1 porta, janela e vão por toque', async (contexto, erros) => {
   confere(Object.keys(projeto.aberturas).length === 3, `(f) o toque longe não criou nada (${Object.keys(projeto.aberturas).length} aberturas)`);
 });
 
+// Ferramenta "Selecionar" (contrato 6b, sobre o 6a): com ela ligada, nenhum contato desenha. Tocar abre o painel da
+// parede, da porta ou da medida; arrastar com caneta, dedo ou mouse move a vista.
+const FRASE_DO_SELECIONAR = 'Toque numa parede, porta, janela ou medida.';
+const PAINEL_DA_PAREDE = 'section[aria-label="Parede"]';
+const PAINEL_DA_PORTA = 'section[aria-label="Porta na parede"]';
+const PAINEL_DA_MEDIDA = 'section[aria-label="Corrigir medida"]';
+
+// Um arraste na horizontal, de `de` (px) por `px` pixels, com o ponteiro `tipo`. Antes de soltar, devolve o que a
+// tinta da folha guarda (tem de ser vazio: nada é desenhado durante o arraste).
+async function arrasteSelecionar(pagina, tipo, id, de, px) {
+  const ate = [de[0] + px, de[1]];
+  await enviar(pagina, arrastePx(id, tipo, de, ate));
+  const tinta = await pagina.$eval('svg.folha polyline.tinta', (e) => (e.getAttribute('points') ?? '').trim());
+  await enviar(pagina, [{ t: 'pointerup', id, tipo, x: ate[0], y: ate[1] }]);
+  return tinta;
+}
+
+// "Desenhar com o dedo" na barra do iPad: deixa o botão como `ligado`; devolve se ficou assim.
+async function dedoComo(pagina, ligado) {
+  const botao = pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true });
+  if ((await botao.getAttribute('aria-pressed')) !== String(ligado)) await botao.click();
+  const estado = await botao.getAttribute('aria-pressed');
+  if (estado !== String(ligado)) console.log(`   (dedo: aria-pressed ${estado}, esperado ${ligado})`);
+  return estado === String(ligado);
+}
+
+// Se a ferramenta Selecionar é a ligada; se não for, diz qual é (as ligadas, pelo aria-checked).
+async function selecionarLigada(pagina) {
+  const ligadas = await pagina.$$eval('[role=radio][aria-checked="true"]', (els) => els.map((e) => e.getAttribute('aria-label') ?? e.textContent.trim()));
+  if (!ligadas.includes('Selecionar')) console.log(`   (ferramenta ligada agora: ${JSON.stringify(ligadas)})`);
+  return ligadas.includes('Selecionar');
+}
+
+// Espera o painel abrir (`deveAbrir`) ou fechar, e devolve se ele está aberto.
+async function esperaPainel(pagina, seletor, deveAbrir) {
+  await pagina.waitForSelector(seletor, { state: deveAbrir ? 'attached' : 'detached', timeout: 3_000 }).catch(() => {});
+  return (await pagina.locator(seletor).count()) > 0;
+}
+
+await bloco('selecionar: tocar abre, arrastar move, nada é desenhado (1180x820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Selecionar-tocar');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await ferramenta(pagina, 'Porta').click();
+  await tocarMm(pagina, -1000, 1500);
+  await pagina.waitForSelector(PAINEL_DA_PORTA, { timeout: 5_000 });
+  await digitarNoTeclado(pagina, '900');
+  await pagina.getByRole('button', { name: 'Aplicar', exact: true }).click();
+  await pagina.waitForSelector(PAINEL_DA_PORTA, { state: 'detached', timeout: 5_000 }).catch(() => {});
+  confere((await ferramenta(pagina, 'Parede').getAttribute('aria-checked')) === 'true', 'com a porta criada, a ferramenta ligada é Parede');
+  const antes = await exportarProjeto(pagina);
+  confere(contarAberturas(antes) === 1, `a sala tem uma porta antes do gesto (${contarAberturas(antes)})`);
+
+  await ferramenta(pagina, 'Selecionar').click();
+  confere(await selecionarLigada(pagina), 'Selecionar fica ligada');
+  // A folha é montada de novo ao trocar de aba e ao salvar: Selecionar continua ligada, e Porta volta a Parede, como sempre.
+  await clicarAba(pagina, 'Planta');
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  confere(await selecionarLigada(pagina), 'depois de ir à Planta e voltar, Selecionar continua ligada');
+  await pagina.getByRole('button', { name: /^Salvar/ }).first().click();
+  await esperarRodape(pagina, 'Guardado só aqui');
+  confere(await selecionarLigada(pagina), 'depois de salvar, Selecionar continua ligada');
+  await ferramenta(pagina, 'Porta').click();
+  await clicarAba(pagina, 'Planta');
+  await clicarAba(pagina, 'Croqui');
+  await pagina.waitForSelector('svg.folha');
+  confere((await ferramenta(pagina, 'Parede').getAttribute('aria-checked')) === 'true', 'com Porta, ir à Planta e voltar religa Parede');
+  await ferramenta(pagina, 'Selecionar').click();
+  const faixa = ((await pagina.locator('.opcoes-da-ferramenta').first().innerText().catch(() => '')) ?? '').trim();
+  confere(faixa.includes(FRASE_DO_SELECIONAR), `a barra diz "${FRASE_DO_SELECIONAR}" (${JSON.stringify(faixa)})`);
+
+  // Caneta, toque, mouse e toque com "Desenhar com o dedo" ligado: arrastar move a vista, dentro da sala e em cima de uma parede.
+  const casos = [
+    ['pen', 'caneta', false],
+    ['touch', 'toque', false],
+    ['mouse', 'mouse', false],
+    ['touch', 'toque com o dedo ligado', true],
+  ];
+  for (const [tipo, nome, dedo] of casos) {
+    confere(await dedoComo(pagina, dedo), `(${nome}) "Desenhar com o dedo" ${dedo ? 'ligado' : 'desligado'}`);
+    for (const [onde, mm] of [['dentro da sala', [-1000, -500]], ['em cima de uma parede', [1000, 1500]]]) {
+      // Um arraste para cada lado: a sala não sai da folha.
+      const px = onde === 'dentro da sala' ? 120 : -120;
+      const cam = await camera(pagina);
+      const [x, y] = naTela(cam, mm[0], mm[1]);
+      const tinta = await arrasteSelecionar(pagina, tipo, 1, [x, y], px);
+      const depois = await camera(pagina);
+      confere(
+        Math.abs(depois.e - cam.e - px) <= 1 && Math.abs(depois.a - cam.a) < 1e-9,
+        `(${nome}, ${onde}) arrastar ${px} px move a câmera ${px} px e não muda a escala (e: ${cam.e.toFixed(1)} para ${depois.e.toFixed(1)}; a: ${cam.a} para ${depois.a})`,
+      );
+      confere(tinta === '', `(${nome}, ${onde}) durante o arraste não há tinta na folha (${JSON.stringify(tinta)})`);
+    }
+  }
+  const depoisDeTudo = await exportarProjeto(pagina);
+  confere(isDeepStrictEqual(depoisDeTudo, antes), 'depois dos arrastes, o projeto exportado é igual ao de antes');
+  confere(((await avisoDaFolha(pagina)) ?? '').trim() === '', 'não há aviso na faixa');
+
+  // Dois dedos se afastando: a escala aumenta.
+  const escalaAntes = (await camera(pagina)).a;
+  await pinçarParaFora(pagina);
+  const escalaDepois = (await camera(pagina)).a;
+  confere(escalaDepois > escalaAntes, `dois dedos se afastando aumentam a escala (${escalaAntes} para ${escalaDepois})`);
+
+  // Tocar: a parede abre o painel da parede; a porta, o da porta; a cota, o da medida; o vazio fecha. A ferramenta segue Selecionar.
+  await tocarMm(pagina, 1000, 1500);
+  confere(await esperaPainel(pagina, PAINEL_DA_PAREDE, true), 'tocar na parede abre o painel da parede');
+  confere(await selecionarLigada(pagina), 'com o painel da parede aberto, a ferramenta continua Selecionar');
+  await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
+  await pagina.waitForSelector('section.vista-parede', { timeout: 10_000 });
+  await pagina.waitForFunction(() => document.querySelector('.camada-da-passagem') === null, undefined, { timeout: 5_000 }); // a passagem da planta para a parede: um toque durante ela não conta
+  await pagina.getByRole('button', { name: 'Voltar para a planta', exact: true }).click();
+  await pagina.waitForSelector('section.vista-parede', { state: 'detached', timeout: 10_000 });
+  confere(await selecionarLigada(pagina), 'depois de "Detalhar parede" e voltar, Selecionar continua ligada');
+  await pagina.waitForFunction(() => document.querySelector('.camada-da-passagem') === null, undefined, { timeout: 5_000 }); // e a passagem de volta
+  await tocarMm(pagina, 1000, 1500);
+  confere(await esperaPainel(pagina, PAINEL_DA_PAREDE, true), 'de volta, tocar na parede abre o painel de novo');
+  await tocarMm(pagina, 0, -800);
+  confere(!(await esperaPainel(pagina, PAINEL_DA_PAREDE, false)), 'tocar no vazio fecha o painel da parede');
+
+  await tocarMm(pagina, -1000, 1500);
+  confere(await esperaPainel(pagina, PAINEL_DA_PORTA, true), 'tocar na porta abre o painel "Porta na parede"');
+  confere(await selecionarLigada(pagina), 'com o painel da porta aberto, a ferramenta continua Selecionar');
+  await tocarMm(pagina, 0, -800);
+  confere(!(await esperaPainel(pagina, PAINEL_DA_PORTA, false)), 'tocar no vazio fecha o painel da porta');
+
+  const cota = await cotaComValorAprox(pagina, 4000);
+  confere(cota !== null, 'há uma cota de 4000 mm na folha');
+  await tocarNaCota(pagina, cota);
+  confere(await esperaPainel(pagina, PAINEL_DA_MEDIDA, true), 'tocar numa cota abre o "Corrigir medida"');
+  confere(await selecionarLigada(pagina), 'com o painel da medida aberto, a ferramenta continua Selecionar');
+  await tocarMm(pagina, 0, -800);
+  confere(!(await esperaPainel(pagina, PAINEL_DA_MEDIDA, false)), 'tocar no vazio fecha o "Corrigir medida"');
+
+  // Com o painel da medida, digitar um número e Aplicar muda a medida; a ferramenta continua Selecionar.
+  await tocarNaCota(pagina, await cotaComValorAprox(pagina, 4000));
+  await digitarNoTeclado(pagina, '3250');
+  await aplicarMedida(pagina);
+  confere((await valoresDasCotas(pagina)).includes('3250'), 'digitar 3250 e Aplicar muda a medida (a cota mostra 3250)');
+  confere(await selecionarLigada(pagina), 'depois de Aplicar, a ferramenta continua Selecionar');
+
+  // Voltar a Parede e arrastar com a caneta no vazio: cria uma parede.
+  await ferramenta(pagina, 'Parede').click();
+  const paredesAntes = contarParedes(await exportarProjeto(pagina));
+  await tracar(pagina, [[-1000, -800], [1000, -800]], { tipo: 'pen', id: 4 });
+  const paredesDepois = contarParedes(await exportarProjeto(pagina));
+  confere(paredesDepois > paredesAntes, `com Parede de novo, a caneta no vazio cria parede (${paredesAntes} para ${paredesDepois})`);
+});
+
+await bloco('selecionar: folha vazia diz como desenhar (402x874)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Selecionar-vazio');
+  await ferramenta(pagina, 'Selecionar').click();
+  const dica = async () => ((await pagina.locator('p.dica-folha').innerText().catch(() => '')) ?? '').trim();
+  confere((await dica()) === 'Para desenhar, toque em Parede.', `com Selecionar, a dica diz "Para desenhar, toque em Parede." (${JSON.stringify(await dica())})`);
+
+  // Caneta e, depois, dedo com "Desenhar com o dedo" ligado: arrastar não cria parede, e a dica continua a mesma.
+  const meio = await meioDaFolha(pagina);
+  await enviar(pagina, [...arrastePx(1, 'pen', meio, [meio[0] + 150, meio[1]]), { t: 'pointerup', id: 1, tipo: 'pen', x: meio[0] + 150, y: meio[1] }]);
+  confere(contarParedes(await exportarProjeto(pagina)) === 0, 'a caneta, com Selecionar, não cria parede');
+  confere(await ligarDedoPeloMais(pagina), '"Desenhar com o dedo" fica ligado pelo Mais');
+  await enviar(pagina, [...arrastePx(2, 'touch', meio, [meio[0] + 150, meio[1]]), { t: 'pointerup', id: 2, tipo: 'touch', x: meio[0] + 150, y: meio[1] }]);
+  const paredesComDedo = contarParedes(await exportarProjeto(pagina));
+  confere(paredesComDedo === 0, `o dedo, com Selecionar e o dedo ligado, não cria parede (paredes: ${paredesComDedo})`);
+  confere((await dica()) === 'Para desenhar, toque em Parede.', 'com o dedo ligado, a dica com Selecionar não muda');
+
+  // Com Parede, volta a dica de sempre, com a segunda linha.
+  await ferramenta(pagina, 'Parede').click();
+  const d = await dica();
+  confere(
+    d.includes('Desenhe as paredes com a caneta ou o dedo. Elas saem retas.') && d.includes('Arco na parede vira porta, retângulo vira janela, rabisco apaga.'),
+    `com Parede, a dica volta com a segunda linha (${JSON.stringify(d)})`,
+  );
+}, { width: 402, height: 874 });
+
+await bloco('selecionar: dedo desligado mostra a frase, sem "Ligar" (402x874)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'Selecionar-sem-dedo');
+  await abrirMais(pagina);
+  const dedo = pagina.locator('section[aria-label="Mais"]').getByRole('button', { name: 'Desenhar com o dedo', exact: true });
+  if ((await dedo.getAttribute('aria-pressed')) !== 'false') await dedo.click();
+  confere((await dedo.getAttribute('aria-pressed')) === 'false', '(402) "Desenhar com o dedo" fica desligado');
+  await fecharMais(pagina);
+
+  await ferramenta(pagina, 'Selecionar').click();
+  const faixa = ((await pagina.locator('.opcoes-da-ferramenta').first().innerText().catch(() => '')) ?? '').trim();
+  confere(faixa.includes(FRASE_DO_SELECIONAR), `com Selecionar e o dedo desligado, a barra diz a frase (${JSON.stringify(faixa)})`);
+  confere((await pagina.getByRole('button', { name: 'Ligar desenhar com o dedo', exact: true }).count()) === 0, 'com Selecionar, não há "Ligar desenhar com o dedo"');
+
+  await ferramenta(pagina, 'Parede').click();
+  confere((await pagina.getByRole('button', { name: 'Ligar desenhar com o dedo', exact: true }).count()) === 1, 'com Parede, o "Ligar desenhar com o dedo" volta');
+}, { width: 402, height: 874 });
+
+await bloco('selecionar: só leitura avisa e move (1180x820)', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await novoProjeto(pagina, 'So-leitura-selecionar');
+  await salaComDivisoria(pagina, { divisoria: false });
+  await pagina.getByRole('button', { name: /^Salvar/ }).click();
+  await esperarRodape(pagina, 'Guardado só aqui');
+  const outra = await contexto.newPage();
+  ligarErros(outra, erros);
+  await outra.goto(base, { waitUntil: 'load' });
+  await esperarLista(outra);
+  await outra.locator('article.projeto', { has: outra.locator('h3:text-is("So-leitura-selecionar")') })
+    .getByRole('button', { name: /^Abrir$/ })
+    .click();
+  await outra.waitForSelector('p.aviso:has-text("só leitura")', { timeout: 30_000 });
+  await clicarAba(outra, 'Croqui');
+  await outra.waitForSelector('svg.folha');
+  await ferramenta(outra, 'Selecionar').click();
+
+  const cam0 = await camera(outra);
+  const meio = await meioDaFolha(outra);
+  await enviar(outra, [...arrastePx(1, 'pen', meio, [meio[0] + 120, meio[1]]), { t: 'pointerup', id: 1, tipo: 'pen', x: meio[0] + 120, y: meio[1] }]);
+  const cam1 = await camera(outra);
+  confere(Math.abs(cam1.e - cam0.e - 120) <= 1, `(só leitura) a caneta, com Selecionar, move a câmera 120 px (e: ${cam0.e} para ${cam1.e})`);
+  confere(!((await avisoDaFolha(outra)) ?? '').includes('só leitura'), '(só leitura) arrastar com a caneta não mostra o aviso');
+
+  await tocarMm(outra, 1000, 1500);
+  confere(await esperarAvisoDaFolha(outra, 'só leitura'), '(só leitura) tocar numa parede mostra o aviso de só leitura');
+  await outra.close();
+}, { width: 1180, height: 820 });
+
 await bloco('T1 apagar por toque', async (contexto, erros) => {
   const pagina = await paginaNova(contexto, erros);
   await novoProjeto(pagina, 'Apagar');
@@ -1980,7 +2204,7 @@ await bloco('T1 layout nas duas orientações', async (contexto, erros) => {
     const vertical = await pagina.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight);
     const folha = await pagina.locator('svg.folha').boundingBox();
     const sem = await pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-    confere(lado.length === 6, `(k) ${rotulo}: a barra do lado tem 6 botões (${lado.length})`);
+    confere(lado.length === 7, `(k) ${rotulo}: a barra do lado tem 7 botões (${lado.length})`);
     confere(new Set(lado.map((r) => Math.round(r.top))).size === lado.length && new Set(lado.map((r) => Math.round(r.width))).size === 1, `(k) ${rotulo}: os botões da barra do lado estão um embaixo do outro, com a mesma largura`);
     confere(lado.every((r) => r.left >= 0 && r.top >= 0 && r.right <= janela.width && r.bottom <= janela.height), `(k) ${rotulo}: os botões da barra do lado estão dentro da janela`);
     confere(pe === 1, `(k) ${rotulo}: os botões da barra do pé ficam numa linha só (${pe})`);
@@ -3324,12 +3548,15 @@ await bloco('C3 porta e janela com o dedo no iPhone', async (contexto, erros) =>
 }, { width: 402, height: 874 });
 
 // Etapa 2e (contrato etapa2e-croqui-mjs.md): a barra de baixo, o "Mais", girar e os dois níveis no celular.
-const FERRAMENTAS_DE_BAIXO = ['Parede', 'Porta', 'Janela', 'Vão', 'Apagar'];
+// As ferramentas da barra de baixo; "Selecionar" (contrato 6a) é a primeira.
+const FERRAMENTAS_DE_BAIXO = ['Selecionar', 'Parede', 'Porta', 'Janela', 'Vão', 'Apagar'];
 const TAMANHOS_DO_CELULAR = [
   { largura: 402, altura: 874, desenhoMinimo: 550 },
   { largura: 402, altura: 714, desenhoMinimo: 390 },
   { largura: 375, altura: 667, desenhoMinimo: 340 },
   { largura: 320, altura: 568, desenhoMinimo: 230 },
+  { largura: 360, altura: 740, desenhoMinimo: 390 },
+  { largura: 390, altura: 760, desenhoMinimo: 390 },
 ];
 
 // O estilo novo (30/12/2026): o que a cor e o lugar dizem no celular. As regras gerais de botão do celular são fortes e
@@ -3454,7 +3681,7 @@ for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
     confere(alturaDaFolha > desenhoMinimo, `${rotulo} o desenho tem mais de ${desenhoMinimo} px de altura (${alturaDaFolha} px)`);
     await capturar(pagina, `2-celular-barra-${largura}x${altura}.png`);
 
-    // Trocar pelas 5 ferramentas não muda a caixa da folha nem o transform da câmera.
+    // Trocar pelas 6 ferramentas não muda a caixa da folha nem o transform da câmera.
     const caixaDaFolha = () =>
       pagina.evaluate(() => {
         const r = document.querySelector('svg.folha').getBoundingClientRect();
@@ -3467,16 +3694,16 @@ for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
       await ferramenta(pagina, nome).click();
       if ((await caixaDaFolha()) !== caixaAntes || (await transformacaoDaCamera(pagina)) !== cameraAntes) mudaram.push(nome);
     }
-    confere(mudaram.length === 0, `${rotulo} trocar pelas 5 ferramentas não muda a caixa da folha nem a câmera (mudaram: ${JSON.stringify(mudaram)})`);
+    confere(mudaram.length === 0, `${rotulo} trocar pelas 6 ferramentas não muda a caixa da folha nem a câmera (mudaram: ${JSON.stringify(mudaram)})`);
 
-    // As 6 colunas: 44 x 44 ou mais, sem uma cobrir a outra, e o texto de cada uma inteiro.
+    // As 7 colunas: 44 x 44 ou mais, sem uma cobrir a outra, e o texto de cada uma inteiro.
     const colunas = await pagina.$$eval('.ferramentas-de-baixo button', (els) =>
       els.map((e) => {
         const r = e.getBoundingClientRect();
         return { nome: e.getAttribute('aria-label') ?? e.textContent.trim(), x: r.left, y: r.top, w: r.width, h: r.height, cabe: e.scrollWidth <= e.clientWidth };
       }),
     );
-    confere(colunas.length === 6, `${rotulo} a barra de baixo tem 6 colunas (${colunas.length})`);
+    confere(colunas.length === 7, `${rotulo} a barra de baixo tem 7 colunas (${colunas.length})`);
     confere(colunas.every((c) => c.w >= 44 && c.h >= 44), `${rotulo} as colunas têm 44 x 44 ou mais (${JSON.stringify(colunas.map((c) => [c.nome, Math.round(c.w), Math.round(c.h)]))})`);
     const cobertas = [];
     colunas.forEach((a, i) =>
@@ -3488,7 +3715,7 @@ for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
     confere(cobertas.length === 0, `${rotulo} nenhum botão cobre o outro (${JSON.stringify(cobertas)})`);
     confere(colunas.every((c) => c.cabe), `${rotulo} o texto de cada coluna cabe (scrollWidth <= clientWidth) (não cabem: ${JSON.stringify(colunas.filter((c) => !c.cabe).map((c) => c.nome))})`);
 
-    // Contraste de 4,5 ou mais no texto dos 6 botões: com cada ferramenta ligada, e com o "Mais" aberto.
+    // Contraste de 4,5 ou mais no texto dos 7 botões: com cada ferramenta ligada, e com o "Mais" aberto.
     for (const nome of FERRAMENTAS_DE_BAIXO) {
       await ferramenta(pagina, nome).click();
       await conferirContrastes(pagina, `${rotulo} com ${nome} ligada`);
@@ -4612,7 +4839,7 @@ for (const { largura, altura } of [{ largura: 874, altura: 402 }, { largura: 667
     const cobertos = await naoTocaveis(cabecalho);
     confere(cobertos.length === 0, `${rotulo} um toque no centro de cada item da barra chega nele (não chegam: ${JSON.stringify(cobertos)})`);
 
-    // 5. Trocar entre as 5 ferramentas não muda a caixa da folha (0,5 px de tolerância).
+    // 5. Trocar entre as 6 ferramentas não muda a caixa da folha (0,5 px de tolerância).
     const caixaDaFolha = () =>
       pagina.evaluate(() => {
         const r = document.querySelector('.folha-caixa').getBoundingClientRect();
@@ -4625,7 +4852,20 @@ for (const { largura, altura } of [{ largura: 874, altura: 402 }, { largura: 667
       const agora = await caixaDaFolha();
       if (agora.some((v, i) => Math.abs(v - caixaAntes[i]) > 0.5)) mudaram.push(nome);
     }
-    confere(mudaram.length === 0, `${rotulo} trocar entre as 5 ferramentas não muda a caixa da folha (mudaram: ${JSON.stringify(mudaram)})`);
+    confere(mudaram.length === 0, `${rotulo} trocar entre as 6 ferramentas não muda a caixa da folha (mudaram: ${JSON.stringify(mudaram)})`);
+
+    // Com os 7 botões de baixo (6b): o texto de cada um cabe; com Selecionar ligada, a página não rola na vertical e a
+    // faixa de opções fica inteira na janela.
+    const botoesDeBaixo = await pagina.$$eval('.ferramentas-de-baixo button', (els) =>
+      els.map((e) => ({ nome: e.getAttribute('aria-label') ?? e.textContent.trim(), cabe: e.scrollWidth <= e.clientWidth })),
+    );
+    confere(botoesDeBaixo.length === 7, `${rotulo} a barra de baixo tem 7 botões (${botoesDeBaixo.length})`);
+    confere(botoesDeBaixo.every((b) => b.cabe), `${rotulo} o texto dos 7 botões de baixo cabe (não cabem: ${JSON.stringify(botoesDeBaixo.filter((b) => !b.cabe).map((b) => b.nome))})`);
+    await ferramenta(pagina, 'Selecionar').click();
+    const semRolagemComSelecionar = await pagina.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1);
+    confere(semRolagemComSelecionar, `${rotulo} com Selecionar ligada, a página não rola na vertical`);
+    confere(await inteiroNaJanela(pagina.locator('.opcoes-da-ferramenta').first()), `${rotulo} com Selecionar ligada, a faixa de opções fica inteira na janela`);
+    await ferramenta(pagina, 'Parede').click();
 
     // 6. "Mais" aberto: Voltar, o nome, Croqui, Planta, 3D e Salvar seguem tocáveis; rolando o miolo, Exportar e Renomear também.
     await abrirMais(pagina);
@@ -5237,6 +5477,16 @@ for (const [largura, altura] of TELAS_DO_IPAD) {
     confere(corpo.nova && corpo.tablet, `${rotulo}: o body tem "nova" e "tablet"`);
     confere(corpo.vertical && corpo.lateral, `${rotulo}: a página não rola (vertical ${corpo.vertical}, lateral ${corpo.lateral})`);
     await conferirBotoesDaTelaNova(pagina, rotulo);
+
+    // Com cada ferramenta ligada por vez (Selecionar inclusive), o texto de cada botão da barra do lado cabe (6b).
+    for (const nome of FERRAMENTAS_DE_BAIXO) {
+      await ferramenta(pagina, nome).click();
+      const naoCabem = await pagina.$$eval('.ferramentas-do-lado button', (els) =>
+        els.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.getAttribute('aria-label') ?? e.textContent.trim()),
+      );
+      confere(naoCabem.length === 0, `${rotulo} com ${nome} ligada, o texto de cada botão da barra do lado cabe (não cabem: ${JSON.stringify(naoCabem)})`);
+    }
+    await ferramenta(pagina, 'Parede').click();
 
     const geo = await pagina.evaluate(() => {
       const f = document.querySelector('svg.folha').getBoundingClientRect();

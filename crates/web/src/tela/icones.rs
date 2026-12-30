@@ -27,6 +27,7 @@ pub(crate) enum Icone {
     Afastar,
     Aproximar,
     Dedo,
+    Selecionar,
 }
 
 impl Icone {
@@ -61,6 +62,7 @@ impl Icone {
             Icone::Dedo => {
                 "M9 21l-4-6a1.5 1.5 0 0 1 2.4-1.8L9 15V5a1.5 1.5 0 0 1 3 0v6l5 1.2a2.5 2.5 0 0 1 2 2.6L18.5 21z"
             }
+            Icone::Selecionar => "M5 3l6 17 2.5-7 7-2.5z",
         }
     }
 }

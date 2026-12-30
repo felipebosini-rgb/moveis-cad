@@ -312,6 +312,9 @@ pub const JANELA_DA_CANETA_MS: f64 = 100.0;
 /// Um contato com menos deste afastamento (px) e menos deste tempo (ms) é toque, não traço.
 pub const TOQUE_PX: f64 = 8.0;
 pub const TOQUE_MS: f64 = 300.0;
+/// Com Selecionar não há traço parado a distinguir, e o toque demorado também conta, até este tempo (ms). Mais que
+/// isso é a mão apoiada, que não pode fechar o painel com uma medida digitada.
+pub const TOQUE_DE_SELECIONAR_MS: f64 = 1000.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Contato {
@@ -356,7 +359,9 @@ struct Navegacao {
 ///   desenha, e o segundo que chega em até 150 ms, ou antes de o traço ter 12 px, desiste do traço e vira
 ///   pinça; depois disso é ignorado até soltar;
 /// - contato de menos de 8 px e 300 ms é toque, não traço;
-/// - cancelar (`pointercancel`) desiste do traço.
+/// - cancelar (`pointercancel`) desiste do traço;
+/// - com Selecionar (`definir_so_move`), nenhum contato desenha: caneta, dedo e mouse movem a câmera, a partir de
+///   8 px; menos que isso é toque, até 1 s. O mouse só entra se não há outro gesto em curso.
 #[derive(Debug)]
 pub struct Entrada {
     contatos: Vec<Contato>,
@@ -365,6 +370,7 @@ pub struct Entrada {
     navegacao: Option<Navegacao>,
     caneta: Option<i32>,
     dedo_desenha: bool,
+    so_move: bool,
 }
 
 fn quadro_do_toque(c: &Contato) -> bool {
@@ -380,12 +386,18 @@ impl Entrada {
             navegacao: None,
             caneta: None,
             dedo_desenha,
+            so_move: false,
         }
     }
 
     /// Liga ou desliga "Desenhar com o dedo". Vale para os próximos contatos.
     pub fn definir_dedo_desenha(&mut self, ligado: bool) {
         self.dedo_desenha = ligado;
+    }
+
+    /// Com a ferramenta Selecionar, nenhum contato desenha: caneta, dedo e mouse movem a câmera. Vale para os próximos contatos.
+    pub fn definir_so_move(&mut self, ligado: bool) {
+        self.so_move = ligado;
     }
 
     /// Há um traço em curso?
@@ -405,6 +417,7 @@ impl Entrada {
         // perdeu e o navegador reusou o id. Não se fica preso nele.
         self.ignorados.remove(&id);
         self.contatos.retain(|c| c.id != id);
+        self.sair_do_gesto(id, quadro);
         match tipo {
             Tipo::Caneta => self.pressionar_caneta(id, ponto, quadro),
             Tipo::Mouse => self.pressionar_mouse(id, ponto, quadro),
@@ -476,13 +489,48 @@ impl Entrada {
         self.contatos
             .push(Self::contato(id, Tipo::Caneta, ponto, quadro));
         self.caneta = Some(id);
-        acoes.extend(self.comecar_traco(id, Tipo::Caneta, ponto, quadro.agora));
+        if self.so_move {
+            // A base é a câmera que a palma deixou (se ela desfez um gesto de dedo), senão a de agora.
+            let base = acoes
+                .iter()
+                .find_map(|acao| match acao {
+                    Acao::Camera(camera) => Some(*camera),
+                    _ => None,
+                })
+                .unwrap_or(quadro.camera);
+            self.navegacao = Some(Navegacao {
+                base,
+                ids: vec![id],
+                iniciais: vec![ponto],
+            });
+        } else {
+            acoes.extend(self.comecar_traco(id, Tipo::Caneta, ponto, quadro.agora));
+        }
         acoes
     }
 
     fn pressionar_mouse(&mut self, id: i32, ponto: Ponto, quadro: Quadro) -> Vec<Acao> {
         let mut acoes = Vec::new();
         self.desistir_do_traco(&mut acoes);
+        if self.so_move {
+            // Com Selecionar, o mouse só arrasta a câmera; se um contato ainda na folha já navega, ele é ignorado.
+            let ocupada = self
+                .navegacao
+                .as_ref()
+                .is_some_and(|nav| self.contatos.iter().any(|c| nav.ids.contains(&c.id)));
+            if ocupada {
+                self.ignorados.insert(id);
+                return acoes;
+            }
+            self.contatos
+                .push(Self::contato(id, Tipo::Mouse, ponto, quadro));
+            self.navegacao = Some(Navegacao {
+                base: quadro.camera,
+                ids: vec![id],
+                iniciais: vec![ponto],
+            });
+            return acoes;
+        }
         self.contatos
             .push(Self::contato(id, Tipo::Mouse, ponto, quadro));
         acoes.extend(self.comecar_traco(id, Tipo::Mouse, ponto, quadro.agora));
@@ -542,7 +590,7 @@ impl Entrada {
                 self.ignorados.insert(id);
                 Vec::new()
             }
-            None if self.dedo_desenha => {
+            None if self.dedo_desenha && !self.so_move => {
                 if !self.contatos.iter().any(quadro_do_toque) {
                     self.contatos
                         .push(Self::contato(id, Tipo::Dedo, ponto, quadro));
@@ -578,6 +626,7 @@ impl Entrada {
         };
         contato.atual = ponto;
         contato.maximo = contato.maximo.max(distancia(contato.inicio, ponto));
+        let toque_ate_agora = !contato.em_gesto && contato.maximo < TOQUE_PX;
         if let Some(traco) = self.traco.as_mut().filter(|t| t.id == id) {
             traco.comprimento += distancia(traco.ultimo, ponto);
             traco.ultimo = ponto;
@@ -587,6 +636,10 @@ impl Entrada {
             return Vec::new();
         };
         if !nav.ids.contains(&id) {
+            return Vec::new();
+        }
+        // Com Selecionar, o tremor de um toque não arrasta a vista: ela só anda quando o contato deixa de ser toque.
+        if self.so_move && toque_ate_agora {
             return Vec::new();
         }
         let atuais: Vec<Ponto> = nav
@@ -620,8 +673,13 @@ impl Entrada {
         if self.caneta == Some(id) {
             self.caneta = None;
         }
+        let limite = if self.so_move {
+            TOQUE_DE_SELECIONAR_MS
+        } else {
+            TOQUE_MS
+        };
         let toque =
-            !contato.em_gesto && contato.maximo < TOQUE_PX && quadro.agora - contato.t0 < TOQUE_MS;
+            !contato.em_gesto && contato.maximo < TOQUE_PX && quadro.agora - contato.t0 < limite;
         if self.traco.is_some_and(|t| t.id == id) {
             self.traco = None;
             return if toque {
@@ -759,8 +817,11 @@ pub fn nivel_inicial(projeto: &Projeto) -> Option<Id<Nivel>> {
 }
 
 /// O texto da dica do projeto vazio: com "Desenhar com o dedo" ligado, a dica diz que o dedo também desenha.
-pub fn texto_da_dica(dedo_desenha: bool) -> &'static str {
-    if dedo_desenha {
+/// Com Selecionar, a dica diz como desenhar (tocar em Parede), seja qual for o dedo.
+pub fn texto_da_dica(dedo_desenha: bool, ferramenta: Ferramenta) -> &'static str {
+    if ferramenta == Ferramenta::Selecionar {
+        "Para desenhar, toque em Parede."
+    } else if dedo_desenha {
         "Desenhe as paredes com a caneta ou o dedo. Elas saem retas."
     } else {
         "Desenhe as paredes com a caneta. Elas saem retas."
@@ -2378,6 +2439,7 @@ pub fn rotulo_da_altura_nova(altura_mm: Option<f64>) -> String {
 /// A ferramenta da barra. Só uma fica ligada por vez.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ferramenta {
+    Selecionar,
     Parede,
     Porta,
     Janela,
@@ -2387,7 +2449,8 @@ pub enum Ferramenta {
 
 impl Ferramenta {
     /// Todas, na ordem da barra.
-    pub const TODAS: [Ferramenta; 5] = [
+    pub const TODAS: [Ferramenta; 6] = [
+        Ferramenta::Selecionar,
         Ferramenta::Parede,
         Ferramenta::Porta,
         Ferramenta::Janela,
@@ -2397,6 +2460,7 @@ impl Ferramenta {
 
     pub fn rotulo(self) -> &'static str {
         match self {
+            Ferramenta::Selecionar => "Selecionar",
             Ferramenta::Parede => "Parede",
             Ferramenta::Porta => "Porta",
             Ferramenta::Janela => "Janela",
@@ -2411,7 +2475,7 @@ impl Ferramenta {
             Ferramenta::Porta => Some(croqui::itens::ModeloDeAbertura::porta()),
             Ferramenta::Janela => Some(croqui::itens::ModeloDeAbertura::janela()),
             Ferramenta::Vao => Some(croqui::itens::ModeloDeAbertura::vao()),
-            Ferramenta::Parede | Ferramenta::Apagar => None,
+            Ferramenta::Parede | Ferramenta::Apagar | Ferramenta::Selecionar => None,
         }
     }
 
@@ -2422,7 +2486,7 @@ impl Ferramenta {
             Ferramenta::Porta => Some("Toque ou arraste na parede em que a porta fica."),
             Ferramenta::Janela => Some("Toque ou arraste na parede em que a janela fica."),
             Ferramenta::Vao => Some("Toque ou arraste na parede em que o vão fica."),
-            Ferramenta::Parede | Ferramenta::Apagar => None,
+            Ferramenta::Parede | Ferramenta::Apagar | Ferramenta::Selecionar => None,
         }
     }
 }
@@ -2634,6 +2698,168 @@ mod testes {
         assert_eq!(acoes, vec![Acao::Tinta(vec![p(200.0, 12.0)])]);
         assert_eq!(e.soltar(1, quadro(c, 500.0)), vec![Acao::Terminar]);
         assert!(!e.desenhando());
+    }
+
+    #[test]
+    fn so_move_a_caneta_arrasta_e_nao_risca() {
+        let mut e = Entrada::nova(false);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        assert!(
+            e.pressionar(1, Tipo::Caneta, p(10.0, 10.0), quadro(c, 0.0))
+                .is_empty()
+        );
+        assert!(!e.desenhando());
+        let acoes = e.mover(1, p(110.0, 10.0), quadro(c, 16.0));
+        assert_eq!(acoes, vec![Acao::Camera(c.deslocar(100.0, 0.0))]);
+        assert!(!e.desenhando());
+        assert!(e.soltar(1, quadro(c, 500.0)).is_empty());
+        assert!(!e.desenhando());
+    }
+
+    #[test]
+    fn so_move_o_mouse_arrasta_e_nao_risca() {
+        let mut e = Entrada::nova(false);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        assert!(
+            e.pressionar(1, Tipo::Mouse, p(10.0, 10.0), quadro(c, 0.0))
+                .is_empty()
+        );
+        assert!(!e.desenhando());
+        let acoes = e.mover(1, p(110.0, 10.0), quadro(c, 16.0));
+        assert_eq!(acoes, vec![Acao::Camera(c.deslocar(100.0, 0.0))]);
+        assert!(!e.desenhando());
+        assert!(e.soltar(1, quadro(c, 500.0)).is_empty());
+        assert!(!e.desenhando());
+    }
+
+    #[test]
+    fn so_move_o_dedo_arrasta_mesmo_com_o_dedo_ligado() {
+        let mut e = Entrada::nova(true);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        assert!(
+            e.pressionar(1, Tipo::Dedo, p(100.0, 100.0), quadro(c, 0.0))
+                .is_empty()
+        );
+        assert!(!e.desenhando());
+        let acoes = e.mover(1, p(200.0, 100.0), quadro(c, 16.0));
+        assert_eq!(acoes, vec![Acao::Camera(c.deslocar(100.0, 0.0))]);
+        assert!(!e.desenhando());
+        assert!(e.soltar(1, quadro(c, 500.0)).is_empty());
+
+        // Dois dedos pinçam: afastar os dois dobra a escala, como sem Selecionar.
+        let mut e = Entrada::nova(true);
+        e.definir_so_move(true);
+        e.pressionar(1, Tipo::Dedo, p(100.0, 100.0), quadro(c, 0.0));
+        e.pressionar(2, Tipo::Dedo, p(300.0, 100.0), quadro(c, 20.0));
+        assert!(!e.desenhando());
+        let acoes = e.mover(2, p(500.0, 100.0), quadro(c, 40.0));
+        let Acao::Camera(zoom) = acoes[0] else {
+            panic!("{acoes:?}")
+        };
+        assert!(perto(zoom.px_por_mm, 1.0));
+    }
+
+    #[test]
+    fn so_move_o_toque_e_toque_nos_tres() {
+        for tipo in [Tipo::Caneta, Tipo::Mouse, Tipo::Dedo] {
+            let mut e = Entrada::nova(true);
+            e.definir_so_move(true);
+            let c = cam(0.0, 0.0, 0.5);
+            e.pressionar(1, tipo, p(10.0, 10.0), quadro(c, 0.0));
+            // O tremor de 3 px não arrasta a vista.
+            assert!(
+                e.mover(1, p(13.0, 10.0), quadro(c, 16.0)).is_empty(),
+                "{tipo:?}"
+            );
+            assert_eq!(
+                e.soltar(1, quadro(c, 120.0)),
+                vec![Acao::Toque(p(10.0, 10.0))],
+                "{tipo:?}"
+            );
+            // Segurar 0,9 s sem mover também é toque; 1 s é a mão apoiada.
+            e.pressionar(2, tipo, p(10.0, 10.0), quadro(c, 1000.0));
+            assert_eq!(
+                e.soltar(2, quadro(c, 1900.0)),
+                vec![Acao::Toque(p(10.0, 10.0))],
+                "{tipo:?}"
+            );
+            e.pressionar(3, tipo, p(10.0, 10.0), quadro(c, 3000.0));
+            assert!(e.soltar(3, quadro(c, 4000.0)).is_empty(), "{tipo:?}");
+        }
+    }
+
+    #[test]
+    fn so_move_a_caneta_desfaz_a_palma_recente() {
+        let mut e = Entrada::nova(false);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        e.pressionar(1, Tipo::Dedo, p(100.0, 100.0), quadro(c, 0.0));
+        let acoes = e.mover(1, p(130.0, 100.0), quadro(c, 60.0));
+        let Acao::Camera(movida) = acoes[0] else {
+            panic!("{acoes:?}")
+        };
+        assert!(movida != c);
+        // A caneta chega 100 ms depois do dedo: a palma devolve a câmera ao que era antes do dedo.
+        let acoes = e.pressionar(2, Tipo::Caneta, p(10.0, 10.0), quadro(movida, 100.0));
+        assert_eq!(acoes[0], Acao::Camera(c));
+        assert!(!e.desenhando());
+        // A caneta arrasta a partir dessa câmera, não da movida.
+        let acoes = e.mover(2, p(110.0, 10.0), quadro(movida, 116.0));
+        assert_eq!(acoes, vec![Acao::Camera(c.deslocar(100.0, 0.0))]);
+        // O dedo (a palma) já não move a câmera.
+        assert!(
+            e.mover(1, p(200.0, 100.0), quadro(movida, 120.0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn so_move_o_mouse_nao_toma_o_gesto_do_dedo() {
+        let mut e = Entrada::nova(false);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        e.pressionar(1, Tipo::Dedo, p(100.0, 100.0), quadro(c, 0.0));
+        assert!(
+            e.pressionar(2, Tipo::Mouse, p(300.0, 300.0), quadro(c, 10.0))
+                .is_empty()
+        );
+        assert!(e.soltar(2, quadro(c, 20.0)).is_empty());
+        let acoes = e.mover(1, p(130.0, 100.0), quadro(c, 30.0));
+        assert_eq!(acoes, vec![Acao::Camera(c.deslocar(30.0, 0.0))]);
+    }
+
+    #[test]
+    fn so_move_contato_perdido_nao_prende_o_mouse() {
+        // O pointerup do mouse se perdeu: o próximo arraste com o mesmo id move a câmera.
+        let mut e = Entrada::nova(false);
+        e.definir_so_move(true);
+        let c = cam(0.0, 0.0, 0.5);
+        e.pressionar(1, Tipo::Mouse, p(10.0, 10.0), quadro(c, 0.0));
+        e.pressionar(1, Tipo::Mouse, p(10.0, 10.0), quadro(c, 500.0));
+        assert_eq!(
+            e.mover(1, p(110.0, 10.0), quadro(c, 516.0)),
+            vec![Acao::Camera(c.deslocar(100.0, 0.0))]
+        );
+        e.soltar(1, quadro(c, 600.0));
+        assert!(!e.em_gesto());
+    }
+
+    #[test]
+    fn so_move_desligado_volta_a_riscar() {
+        let mut e = Entrada::nova(false);
+        let c = cam(0.0, 0.0, 0.5);
+        e.definir_so_move(true);
+        e.pressionar(1, Tipo::Caneta, p(10.0, 10.0), quadro(c, 0.0));
+        e.soltar(1, quadro(c, 500.0));
+        e.definir_so_move(false);
+        assert_eq!(
+            e.pressionar(1, Tipo::Caneta, p(10.0, 10.0), quadro(c, 1000.0)),
+            vec![Acao::Comecar(p(10.0, 10.0))]
+        );
+        assert!(e.desenhando());
     }
 
     #[test]
@@ -3199,12 +3425,20 @@ mod testes {
     #[test]
     fn dica_do_projeto_vazio_fala_do_dedo_quando_ele_desenha() {
         assert_eq!(
-            texto_da_dica(false),
+            texto_da_dica(false, Ferramenta::Parede),
             "Desenhe as paredes com a caneta. Elas saem retas."
         );
         assert_eq!(
-            texto_da_dica(true),
+            texto_da_dica(true, Ferramenta::Parede),
             "Desenhe as paredes com a caneta ou o dedo. Elas saem retas."
+        );
+        assert_eq!(
+            texto_da_dica(false, Ferramenta::Selecionar),
+            "Para desenhar, toque em Parede."
+        );
+        assert_eq!(
+            texto_da_dica(true, Ferramenta::Selecionar),
+            "Para desenhar, toque em Parede."
         );
     }
 }
@@ -4122,7 +4356,11 @@ mod testes_de_medida {
 
     #[test]
     fn ferramentas_e_seus_avisos() {
-        assert_eq!(Ferramenta::TODAS.len(), 5);
+        assert_eq!(Ferramenta::TODAS.len(), 6);
+        assert_eq!(Ferramenta::TODAS[0], Ferramenta::Selecionar);
+        assert_eq!(Ferramenta::Selecionar.rotulo(), "Selecionar");
+        assert!(Ferramenta::Selecionar.modelo_de_abertura().is_none());
+        assert_eq!(Ferramenta::Selecionar.aviso_fora_da_parede(), None);
         assert_eq!(Ferramenta::Vao.rotulo(), "Vão");
         assert!(Ferramenta::Parede.modelo_de_abertura().is_none());
         assert!(Ferramenta::Porta.modelo_de_abertura().is_some());

@@ -129,7 +129,15 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
     let planta = RwSignal::new(None::<ct::PlantaDoCroqui>);
     let tinta = RwSignal::new(Vec::<Ponto>::new());
     let ativos = Rc::new(RefCell::new(BTreeSet::new()));
-    let ferramenta = RwSignal::new(Ferramenta::Parede);
+    // Selecionar sobrevive à folha montada de novo (ver `CroquiSinais::selecionando`); as outras voltam a Parede.
+    let ferramenta = RwSignal::new(match s.selecionando.get_untracked() {
+        true => Ferramenta::Selecionar,
+        false => Ferramenta::Parede,
+    });
+    Effect::new(move |_| {
+        s.selecionando
+            .set(ferramenta.get() == Ferramenta::Selecionar)
+    });
     let painel = RwSignal::new(None::<Painel>);
     let cotas = RwSignal::new(Vec::<Cota>::new());
     let situacoes = RwSignal::new(Vec::<Situacao>::new());
@@ -358,9 +366,11 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                 tela: medida.tela,
                 agora: ev.time_stamp(),
             };
-            entrada
-                .borrow_mut()
-                .definir_dedo_desenha(t.s.dedo.get_untracked());
+            {
+                let mut maquina = entrada.borrow_mut();
+                maquina.definir_dedo_desenha(t.s.dedo.get_untracked());
+                maquina.definir_so_move(t.ferramenta.get_untracked() == Ferramenta::Selecionar);
+            }
             let acoes = entrada.borrow_mut().pressionar(
                 ev.pointer_id(),
                 tipo,
@@ -473,7 +483,7 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                 <svg
                     class="folha"
                     node_ref=folha_ref
-                    aria-label="Folha do croqui: desenhe as paredes com a caneta"
+                    aria-label="Folha do croqui: desenhe com Parede, toque com Selecionar"
                     on:pointerdown=ao_pressionar
                     on:pointermove=ao_mover
                     on:pointerup=ao_soltar
@@ -650,8 +660,10 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                     let com_painel = painel.with(|p| p.is_some());
                     (vazio && !com_painel).then(|| view! {
                         <p class="dica-folha">
-                            {ct::texto_da_dica(s.dedo.get())}
-                            <span class="dica-linha">{ct::TEXTO_DOS_GESTOS}</span>
+                            {move || ct::texto_da_dica(s.dedo.get(), ferramenta.get())}
+                            {move || (ferramenta.get() != Ferramenta::Selecionar).then(|| view! {
+                                <span class="dica-linha">{ct::TEXTO_DOS_GESTOS}</span>
+                            })}
                         </p>
                     })
                 }}
@@ -821,7 +833,8 @@ fn agendar_tinta(t: &Trabalho) {
 
 /// O traço da ferramenta Parede vira o que `croqui::gestos::reconhecer` diz: parede, porta, janela ou apagar.
 /// Com Porta, Janela ou Vão ligada, o traço é a abertura pelo arraste (`arrastar_abertura`). Com Apagar, o traço
-/// não cria nada: a faixa diz em que parede tocar. Só leitura avisa antes de tudo.
+/// não cria nada: a faixa diz em que parede tocar. Com Selecionar, também não cria nada: é um traço que estava
+/// em curso quando a ferramenta trocou. Só leitura avisa antes de tudo.
 fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
     if abas::somente_leitura(t.ctx, t.id) {
         abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
@@ -830,6 +843,7 @@ fn concluir_traco(t: &Trabalho, mundo: Vec<PontoPlanta>) {
     let ferramenta = t.ferramenta.get_untracked();
     match ferramenta {
         Ferramenta::Parede => {}
+        Ferramenta::Selecionar => return,
         Ferramenta::Porta | Ferramenta::Janela | Ferramenta::Vao => {
             arrastar_abertura(t, ferramenta, mundo);
             return;
@@ -1990,8 +2004,8 @@ fn executar(t: &Trabalho, acao: AcaoDoPainel) {
     }
 }
 
-/// O toque conforme a ferramenta. Parede: cota (corrigir), depois abertura ou parede (painel). Porta, janela
-/// ou vão: abre a abertura na parede tocada, ou avisa. Apagar: apaga ou pergunta.
+/// O toque conforme a ferramenta. Parede e Selecionar: cota (corrigir), depois abertura ou parede (painel). Porta,
+/// janela ou vão: abre a abertura na parede tocada, ou avisa. Apagar: apaga ou pergunta.
 fn tocar(t: &Trabalho, ponto: Ponto) {
     if abas::somente_leitura(t.ctx, t.id) {
         abas::avisar_folha(t.ctx, t.id, abas::SO_LEITURA.to_owned());
@@ -2004,7 +2018,7 @@ fn tocar(t: &Trabalho, ponto: Ponto) {
     let raio = ct::raio_do_toque_mm(camera.px_por_mm);
     let ferramenta = t.ferramenta.get_untracked();
     match ferramenta {
-        Ferramenta::Parede => {
+        Ferramenta::Parede | Ferramenta::Selecionar => {
             let cotas = t.cotas.get_untracked();
             let em_edicao = t.painel.with_untracked(|p| match p {
                 Some(Painel::Medida { cota, .. }) => Some(cota.alvo.clone()),

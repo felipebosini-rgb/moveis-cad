@@ -92,7 +92,7 @@ pub(super) fn acompanhar(ctx: Ctx) {
     });
 }
 
-/// A barra de baixo do croqui no celular: a faixa de opções (46 px) e, embaixo, as seis colunas (Parede, Porta,
+/// A barra de baixo do croqui no celular: a faixa de opções (46 px) e, embaixo, as sete colunas (Selecionar, Parede, Porta,
 /// Janela, Vão, Apagar e Mais). O seletor de nível flutua sobre o desenho.
 pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
     let PecasDaBarra {
@@ -124,10 +124,11 @@ pub(super) fn barra_do_celular(pecas: PecasDaBarra) -> impl IntoView {
     }
 }
 
-/// A faixa de opções da ferramenta da vez (em pé, sempre 46 px, na página). Parede: os dois botões da parede nova. Porta,
-/// Janela e Vão: o aviso de fora da parede. Apagar: a frase do apagar. Com o dedo desligado, o "Ligar" (na Parede,
-/// ao lado de Espessura e Altura; nas outras, no lugar da frase). `com_ligar` é `false` no tablet, onde o "Dedo" já
-/// está na barra do lado: então o "Ligar" nunca aparece.
+/// A faixa de opções da ferramenta da vez (em pé, sempre 46 px, na página). Selecionar: a frase dele, sempre, mesmo
+/// com o dedo desligado (com ela o dedo não desenha, então o "Ligar" não aparece). Parede: os dois botões da parede
+/// nova. Porta, Janela e Vão: o aviso de fora da parede. Apagar: a frase do apagar. Com o dedo desligado, o "Ligar"
+/// (na Parede, ao lado de Espessura e Altura; nas outras, no lugar da frase). `com_ligar` é `false` no tablet, onde o
+/// "Dedo" já está na barra do lado: então o "Ligar" nunca aparece.
 pub(super) fn opcoes_da_ferramenta(pecas: PecasDaBarra, com_ligar: bool) -> AnyView {
     let PecasDaBarra {
         painel,
@@ -139,6 +140,9 @@ pub(super) fn opcoes_da_ferramenta(pecas: PecasDaBarra, com_ligar: bool) -> AnyV
     let quando = quando.get_value();
     let ligar = (com_ligar && !s.dedo.get()).then(|| botao_ligar_o_dedo(s));
     match ferramenta.get() {
+        Ferramenta::Selecionar => {
+            view! { <p class="frase-da-ferramenta">{barra::FRASE_DO_SELECIONAR}</p> }.into_any()
+        }
         Ferramenta::Parede => {
             let (espessura, altura) = (s.espessura.get(), s.altura.get());
             view! {

@@ -42,7 +42,7 @@ export global Corte3dUi {
     callback devolver-foco();
 }
 
-// Um campo que mostra o valor do plano e guarda o que a pessoa digitou (`editado`). Enter aplica e devolve o foco
+// Um campo que mostra o valor do plano e guarda o que a pessoa digitou (o canal `pendente-de`). Enter aplica e devolve o foco
 // à vista 3D; Esc repõe o valor do plano sem aplicar; sair do campo com texto digitado aplica uma vez. Quando o
 // plano repõe o texto (`valor` ou `geracao`), o texto pendente some.
 component CampoDoCorte inherits VerticalLayout {
@@ -63,7 +63,10 @@ component CampoDoCorte inherits VerticalLayout {
         }
     }
 
-    init => { entrada.text = root.valor; }
+    init => {
+        root.limpar();
+        entrada.text = root.valor;
+    }
     changed valor => {
         entrada.text = root.valor;
         root.limpar();
@@ -100,9 +103,11 @@ component CampoDoCorte inherits VerticalLayout {
                 Corte3dUi.pendente-texto = self.text;
             }
             changed has-focus => {
-                if (!self.has-focus && Corte3dUi.pendente-de == root.quem && self.text != root.valor) {
+                if (!self.has-focus && Corte3dUi.pendente-de == root.quem) {
                     root.limpar();
-                    root.aplicar(self.text);
+                    if (self.text != root.valor) {
+                        root.aplicar(self.text);
+                    }
                 }
             }
             key-pressed(ev) => {
@@ -177,17 +182,24 @@ component BotaoDeDirecao inherits Rectangle {
     }
 }
 
-// A barra de posição. A bolinha tem 14 px e anda em `largura − 14px`; a fração do ponteiro sai de uma função só,
-// usada no apertar e no mover. Só o botão esquerdo arrasta; `cancel` solta como `up`.
+// A barra de posição. A bolinha tem 14 px e anda em `largura − 14px`. Apertar sobre a bolinha não move o valor: a
+// folga entre o ponteiro e o centro da bolinha fica guardada, e o arrasto só anda quando o ponteiro anda. Apertar no
+// trilho leva a bolinha ao ponteiro. Só o botão esquerdo arrasta; `cancel` solta como `up`.
 component BarraDoCorte inherits Rectangle {
     in property <float> fracao: 0;
     callback arrastar(float);
     callback soltar();
     property <bool> arrastando: false;
+    property <bool> andou: false;
+    property <length> inicio-x: 0px;
+    property <length> folga: 0px;
     height: 22px;
 
     function fracao-do-ponteiro(x: length) -> float {
         return max(0.0, min(1.0, (x - 7px) / max(1px, root.width - 14px)));
+    }
+    function centro-da-bolinha() -> length {
+        return 7px + (root.width - 14px) * root.fracao;
     }
 
     trilho := Rectangle {
@@ -211,7 +223,15 @@ component BarraDoCorte inherits Rectangle {
         pointer-event(ev) => {
             if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
                 root.arrastando = true;
-                root.arrastar(root.fracao-do-ponteiro(self.mouse-x));
+                root.inicio-x = self.mouse-x;
+                root.andou = false;
+                if ((self.mouse-x - root.centro-da-bolinha()) <= 7px && (root.centro-da-bolinha() - self.mouse-x) <= 7px) {
+                    root.folga = self.mouse-x - root.centro-da-bolinha();
+                } else {
+                    root.folga = 0px;
+                    root.andou = true;
+                    root.arrastar(root.fracao-do-ponteiro(self.mouse-x));
+                }
             }
             if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                 if (root.arrastando) {
@@ -222,7 +242,12 @@ component BarraDoCorte inherits Rectangle {
         }
         moved => {
             if (root.arrastando) {
-                root.arrastar(root.fracao-do-ponteiro(self.mouse-x));
+                if (self.mouse-x != root.inicio-x) {
+                    root.andou = true;
+                }
+                if (root.andou) {
+                    root.arrastar(root.fracao-do-ponteiro(self.mouse-x - root.folga));
+                }
             }
         }
     }
@@ -307,6 +332,7 @@ export component AbaCorte3d inherits Rectangle {
                     text: "Ligado";
                     checked: true;
                     toggled => {
+                        Corte3dUi.pendente-de = 0;
                         Corte3dUi.alternar();
                         Corte3dUi.devolver-foco();
                     }
@@ -379,7 +405,10 @@ export component AbaCorte3d inherits Rectangle {
                     arrastar(f) => {
                         Corte3dUi.arrastar-barra(Corte3dUi.barra-min + f * (Corte3dUi.barra-max - Corte3dUi.barra-min));
                     }
-                    soltar => { Corte3dUi.soltar-barra(); }
+                    soltar => {
+                        Corte3dUi.soltar-barra();
+                        Corte3dUi.devolver-foco();
+                    }
                 }
 
                 if Corte3dUi.direcao == 3: VerticalLayout {

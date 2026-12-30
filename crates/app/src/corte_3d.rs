@@ -7,6 +7,7 @@
 //! abrir a aba inteira ou recolhida é a mesma (`abre_inteira`, pela largura da vista 3D). Abrir, recolher e
 //! redimensionar nunca mudam a cota.
 
+#[cfg(debug_assertions)]
 use std::path::PathBuf;
 
 use editor::{Aba, DirecaoDoCorte};
@@ -603,6 +604,7 @@ mod testes {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn gancho_aceita_as_direcoes_e_a_recolhida() {
         assert_eq!(gancho_do_texto("1").direcao, None);
         assert_eq!(

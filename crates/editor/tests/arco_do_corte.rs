@@ -7,7 +7,7 @@ use editor::camera::{TipoProjecao, VistaPronta};
 use editor::exemplo::projeto_de_exemplo;
 use editor::recurso_arquivo::hash_sha256;
 use editor::sessao::Ferramenta;
-use editor::{ArcoDoCorte, DirecaoDoCorte, Sessao};
+use editor::{ArcoDoCorte, DirecaoDoCorte, Sessao, SetaDoCorte};
 use importador::Formato;
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No};
@@ -508,6 +508,111 @@ fn setters_inverter_direcao_e_desligar_soltam_o_arrasto_do_arco() {
             "{nome}: o arrasto não foi solto"
         );
     }
+}
+
+/// O sentido unitário da seta, da base para a ponta (a cota sobe nesse sentido), como em `seta_do_corte.rs`.
+fn sentido_mais(seta: &SetaDoCorte) -> (f64, f64) {
+    let (dx, dy) = (
+        seta.ponta_mais.0 - seta.base.0,
+        seta.ponta_mais.1 - seta.base.1,
+    );
+    let n = (dx * dx + dy * dy).sqrt();
+    (dx / n, dy / n)
+}
+
+/// O ponto para pegar a alça: a base da seta, ou o meio do arco (índice 10).
+fn ponto_da_alca(s: &mut Sessao, alca: &str) -> (f64, f64) {
+    match alca {
+        "seta" => s.alca_do_corte_px().expect("há seta"),
+        _ => arco(s).pontos[10],
+    }
+}
+
+/// Pegar a alça (a seta ou o arco) e sair com `soltar_alca_do_corte` ou com o Esc (`cancelar_alca_do_corte`) deixa
+/// nenhum arrasto em curso.
+#[test]
+fn pegar_e_sair_deixa_a_alca_solta_na_seta_e_no_arco() {
+    for alca in ["seta", "arco"] {
+        for saida in ["soltar", "cancelar"] {
+            let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+            let ponto = ponto_da_alca(&mut s, alca);
+            assert!(s.pegar_alca_do_corte(ponto), "{alca}: não pegou");
+            assert!(
+                s.arrastando_alca_corte(),
+                "{alca}: o arrasto devia estar em curso"
+            );
+            if saida == "soltar" {
+                s.soltar_alca_do_corte();
+            } else {
+                assert!(s.cancelar_alca_do_corte(), "{alca}: o Esc não cancelou");
+            }
+            assert!(
+                !s.arrastando_alca_corte(),
+                "{alca} com {saida}: o arrasto não saiu"
+            );
+        }
+    }
+}
+
+/// O Esc devolve o corte inteiro ao do começo: o giro no arco, a cota na seta.
+#[test]
+fn cancelar_pela_alca_devolve_o_corte_inteiro() {
+    // Arco: o giro volta a 0 e a âncora volta à que tinha antes do arrasto (a que aparece).
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    let giro0 = s.corte_ajustavel().giro();
+    let ancora0 = s.corte_ajustavel().ancora_do_giro();
+    let c = centro(&s);
+    let meio = arco(&mut s).pontos[10];
+    let r = raio_do_arco(&mut s, c, 0.0, meio);
+    assert!(s.pegar_alca_do_corte(meio));
+    let p = projeta(&mut s, c, r, 30.0).expect("projeta");
+    assert!(s.arrastar_alca_do_corte(p, false), "o giro deveria mudar");
+    assert!((s.corte_ajustavel().giro() - 30.0).abs() < 1e-6);
+    assert!(s.cancelar_alca_do_corte());
+    assert_eq!(s.corte_ajustavel().giro(), giro0, "o giro volta");
+    assert_eq!(
+        s.corte_ajustavel().ancora_do_giro(),
+        ancora0,
+        "a âncora volta"
+    );
+
+    // Seta: a cota volta à do começo.
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    let cota0 = s.corte_ajustavel().cota();
+    let seta = s.seta_do_corte().expect("há seta");
+    let (ux, uy) = sentido_mais(&seta);
+    let esc = s.escala();
+    assert!(s.pegar_alca_do_corte(seta.base));
+    let mais = (seta.base.0 + ux * 40.0 * esc, seta.base.1 + uy * 40.0 * esc);
+    assert!(
+        s.arrastar_alca_do_corte(mais, false),
+        "a cota deveria ter mudado"
+    );
+    assert!(s.cancelar_alca_do_corte());
+    assert_eq!(s.corte_ajustavel().cota(), cota0, "a cota volta");
+    assert!(!s.arrastando_alca_corte());
+}
+
+/// Com Ctrl (`fino`), `arrastar_alca_do_corte` gira o arco de 1 em 1 grau; sem Ctrl, 1 grau não encaixa em 15 e o giro
+/// fica.
+#[test]
+fn arrastar_alca_com_ctrl_gira_o_arco_de_1_em_1() {
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    let c = centro(&s);
+    let meio = arco(&mut s).pontos[10];
+    let r = raio_do_arco(&mut s, c, 0.0, meio);
+    assert!(s.pegar_alca_do_corte(meio));
+    let um = projeta(&mut s, c, r, 1.0).expect("projeta");
+    assert!(
+        !s.arrastar_alca_do_corte(um, false),
+        "sem Ctrl, 1° não muda o giro"
+    );
+    assert!(s.arrastar_alca_do_corte(um, true), "com Ctrl, 1° gira");
+    assert!((s.corte_ajustavel().giro() - 1.0).abs() < 1e-6);
+    let dois = projeta(&mut s, c, r, 2.0).expect("projeta");
+    assert!(s.arrastar_alca_do_corte(dois, true), "com Ctrl, mais 1°");
+    assert!((s.corte_ajustavel().giro() - 2.0).abs() < 1e-6);
+    s.soltar_alca_do_corte();
 }
 
 /// Cena de `n` blocos iguais no mesmo lugar, cada um de `triangulos` triângulos (como em `contorno_do_corte.rs`).

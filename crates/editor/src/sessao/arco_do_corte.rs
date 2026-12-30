@@ -196,6 +196,32 @@ impl Sessao {
         self.arrasto_do_arco().is_some()
     }
 
+    /// Pega a alça do corte: a seta, se o ponteiro pega a seta; senão o arco. `true` se pegou alguma.
+    pub fn pegar_alca_do_corte(&mut self, pos: (f64, f64)) -> bool {
+        self.iniciar_arrasto_alca_corte(pos) || self.iniciar_arrasto_arco_corte(pos)
+    }
+
+    /// Leva a alça em curso ao ponteiro: o arco, se é ele que arrasta; senão a seta. `fino` (Ctrl) faz o giro do arco
+    /// de 1 em 1 grau. `true` se o corte mudou.
+    pub fn arrastar_alca_do_corte(&mut self, pos: (f64, f64), fino: bool) -> bool {
+        if self.arrastando_arco_corte() {
+            self.atualizar_arrasto_arco_corte(pos, fino)
+        } else {
+            self.atualizar_arrasto_alca_corte(pos)
+        }
+    }
+
+    /// Solta a alça: o arrasto do arco e o da seta, cada um só se é ele que está em curso.
+    pub fn soltar_alca_do_corte(&mut self) {
+        self.encerrar_arrasto_arco_corte();
+        self.encerrar_arrasto_alca_corte();
+    }
+
+    /// O Esc com a alça em curso: o corte volta ao do começo. `true` se havia arrasto (do arco ou da seta).
+    pub fn cancelar_alca_do_corte(&mut self) -> bool {
+        self.cancelar_arrasto_arco_corte() || self.cancelar_arrasto_alca_corte()
+    }
+
     /// O arrasto do arco, se é ele que está em curso.
     fn arrasto_do_arco(&self) -> Option<ArrastoArcoCorte> {
         match self.arrasto_do_corte.as_deref() {

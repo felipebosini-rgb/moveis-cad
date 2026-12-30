@@ -299,6 +299,7 @@ impl Sessao {
             return false;
         };
         self.corte = arrasto.corte;
+        self.contorno_do_corte.zerar_leve();
         true
     }
 
@@ -308,6 +309,7 @@ impl Sessao {
 
     pub fn encerrar_arrasto_alca_corte(&mut self) {
         self.arrasto_alca_corte = None;
+        self.contorno_do_corte.zerar_leve();
     }
 
     /// A seta com o eixo e o ponto `A` dela (mm), que o arrasto precisa. Durante o arrasto, `A` anda com a cota.

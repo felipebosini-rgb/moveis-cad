@@ -777,6 +777,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         } else {
             if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
                 redesenhar(app, e);
+                corte_3d::armar_parada(app, e);
             }
             return;
         }
@@ -964,6 +965,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     }
     if botao == 0 && e.projeto.sessao.arrastando_alca_corte() {
         e.projeto.sessao.encerrar_arrasto_alca_corte();
+        corte_3d::parar_parada(e);
         zerar_arrastos_sem_botao(e);
         redesenhar(app, e);
         return;
@@ -1093,6 +1095,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     if texto == "\u{1b}" {
         if e.projeto.sessao.arrastando_alca_corte() {
             e.projeto.sessao.cancelar_arrasto_alca_corte();
+            corte_3d::parar_parada(e);
             e.corte_3d.seta_cancelada = true;
             redesenhar(app, e);
             return;

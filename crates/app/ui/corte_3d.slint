@@ -44,6 +44,8 @@ export global Corte3dUi {
     callback inverter();
     callback botao();
     callback devolver-foco();
+    // A parada do arrasto: o ponteiro ficou parado 150 ms (o Rust completa o contorno do corte).
+    callback corte-parou();
 }
 
 // Um campo que mostra o valor do plano e guarda o que a pessoa digitou (o canal `pendente-de`). Enter aplica e devolve o foco

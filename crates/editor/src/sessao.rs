@@ -833,10 +833,8 @@ pub struct Sessao {
     /// Os mesmos avisos com o id do móvel dono de cada ferragem, para filtrar no painel do móvel.
     avisos_das_ferragens_3d_por_movel: Vec<chapas::forma3d::AvisoFerragem3d>,
     versao_cena: u64,
-    /// O contorno do corte guardado, com a chave em que foi feito (ver `contorno_do_corte.rs`).
-    contorno_do_corte: std::cell::RefCell<Option<Box<contorno_do_corte::ContornoGuardado>>>,
-    /// Quantas vezes o contorno do corte foi refeito pela conta (ver `contas_do_contorno`).
-    contas_do_contorno: std::cell::Cell<u64>,
+    /// O contorno do corte: o guardado, as contas e o arrasto leve (ver `contorno_do_corte.rs`).
+    contorno_do_corte: Box<contorno_do_corte::EstadoDoContorno>,
     /// Identidade desta sessão, fixa desde a criação e única no processo (ver
     /// [`Sessao::identidade`]).
     identidade: u64,
@@ -1027,8 +1025,7 @@ impl Sessao {
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
-            contorno_do_corte: std::cell::RefCell::new(None),
-            contas_do_contorno: std::cell::Cell::new(0),
+            contorno_do_corte: Box::default(),
             camera_antes_da_edicao: None,
             mensagem: String::new(),
             registros_aplicados: Vec::new(),

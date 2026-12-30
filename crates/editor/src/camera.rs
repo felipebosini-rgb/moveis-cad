@@ -15,16 +15,22 @@
 use vista3d::matematica::{
     Caixa3, V3, cruz, distancia as dist, escalar, normalizar, somar, subtrair,
 };
-use vista3d::{CameraVista, Projecao};
+use vista3d::{CameraVista, Projecao, Raio};
 
-/// Menor distância câmera–alvo.
-pub const DISTANCIA_MINIMA: f64 = 10.0;
+/// Menor distância câmera–alvo, em mm. Com 1 mm, a altura visível no plano do alvo é de cerca de
+/// 0,8 mm: é o limite de perto. Abaixo disso a placa de vídeo (f32) treme.
+pub const DISTANCIA_MINIMA: f64 = 1.0;
 /// Maior distância câmera–alvo.
 pub const DISTANCIA_MAXIMA: f64 = 10_000_000.0;
 /// Graus de órbita por pixel arrastado.
 pub const GRAUS_POR_PIXEL: f64 = 0.4;
 /// Fator de distância por passo de roda (0,85 = 15% mais perto a cada passo).
 pub const FATOR_POR_PASSO: f64 = 0.85;
+/// Abaixo desta distância (mm) o plano próximo da perspectiva é 40% da distância; a partir dela, 1%.
+/// As duas dão 1 mm em 2,5 mm, então a passagem é contínua.
+const LIMIAR_DA_BASE_DO_PERTO: f64 = 2.5;
+/// Teto mínimo do plano próximo quando há cena (mm). Dentro de um cômodo de 4 m, o plano fica como era.
+const TETO_MINIMO_DO_PERTO: f64 = 40.0;
 
 /// Perspectiva ou paralela.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +209,42 @@ impl Camera {
         self.distancia = nova;
     }
 
+    /// Põe a referência do alvo a `profundidade` mm na frente do olho (a distância passa a ser
+    /// essa, limitada a [`DISTANCIA_MINIMA`] e [`DISTANCIA_MAXIMA`]). Só na perspectiva e com
+    /// número finito; senão não faz nada.
+    ///
+    /// O olho e os ângulos não mudam, e o alvo fica sobre o eixo da visão: a imagem é a mesma. Só
+    /// o passo da roda e o do deslocar mudam, porque andam em proporção à distância.
+    pub fn ancorar(&mut self, profundidade: f64) {
+        if self.projecao != TipoProjecao::Perspectiva || !profundidade.is_finite() {
+            return;
+        }
+        let olho = self.posicao();
+        let (frente, _, _) = self.direcoes();
+        self.distancia = profundidade.clamp(DISTANCIA_MINIMA, DISTANCIA_MAXIMA);
+        self.alvo = somar(olho, escalar(frente, self.distancia));
+    }
+
+    /// O raio da perspectiva que passa pelo cursor. `ndc` é (x, y) de −1 a 1, com y para cima, e
+    /// `aspecto` é largura / altura.
+    ///
+    /// A direção é `frente + direita · (nx · t · aspecto) + cima · (ny · t)`, com `t = tan(campo/2)`,
+    /// **sem normalizar**: assim o parâmetro `t` do raio é a própria profundidade (a distância ao
+    /// longo da direção de visão), e não a distância em linha reta.
+    pub fn raio_do_cursor(&self, ndc: (f64, f64), aspecto: f64) -> Raio {
+        let (frente, direita, cima) = self.direcoes();
+        let t = (self.campo_de_visao.to_radians() / 2.0).tan();
+        let (nx, ny) = ndc;
+        let direcao = somar(
+            frente,
+            somar(escalar(direita, nx * t * aspecto), escalar(cima, ny * t)),
+        );
+        Raio {
+            origem: self.posicao(),
+            direcao,
+        }
+    }
+
     /// Gira para o azimute dado, em graus (passa de 360 volta), sem mexer na elevação.
     pub fn definir_azimute(&mut self, graus: f64) {
         self.azimute = normalizar_azimute(graus);
@@ -246,6 +288,31 @@ impl Camera {
         self.distancia = (raio / meio_v.min(meio_h)).clamp(DISTANCIA_MINIMA, DISTANCIA_MAXIMA);
     }
 
+    /// Plano próximo da perspectiva, em mm. A base acompanha a distância: 1% da distância, com
+    /// piso de 1 mm e teto de 500 mm, a partir de [`LIMIAR_DA_BASE_DO_PERTO`]; abaixo dele, 40% da
+    /// distância.
+    ///
+    /// Com cena, o plano não passa de `max(40 mm, 0,5 · distância do olho à caixa da cena)`. O
+    /// alvo pode estar numa parede distante, e o plano não pode cortar a peça perto do olho: a
+    /// caixa é que limita. Com o olho dentro da caixa, a distância é 0 e vale o piso de 40 mm.
+    /// Sem cena (ou com a caixa vazia), não há teto.
+    fn perto_da_perspectiva(&self, cena: Option<&Caixa3>) -> f64 {
+        let base = if self.distancia >= LIMIAR_DA_BASE_DO_PERTO {
+            (self.distancia * 0.01).clamp(1.0, 500.0)
+        } else {
+            self.distancia * 0.4
+        };
+        let teto = match cena.filter(|c| !c.e_vazia()) {
+            None => f64::INFINITY,
+            Some(caixa) => {
+                let olho = self.posicao();
+                let mais_perto = [0, 1, 2].map(|i| olho[i].clamp(caixa.min[i], caixa.max[i]));
+                (0.5 * dist(olho, mais_perto)).max(TETO_MINIMO_DO_PERTO)
+            }
+        };
+        base.min(teto)
+    }
+
     /// A câmera como a vista 3D a entende. `cena` (caixa de tudo) serve para escolher os
     /// planos próximo e distante.
     pub fn para_vista(&self, cena: Option<&Caixa3>) -> CameraVista {
@@ -259,7 +326,7 @@ impl Camera {
                 Projecao::Perspectiva {
                     campo_de_visao: self.campo_de_visao,
                 },
-                (self.distancia * 0.01).clamp(1.0, 500.0),
+                self.perto_da_perspectiva(cena),
             ),
             TipoProjecao::Paralela => (
                 Projecao::Ortogonal {
@@ -444,11 +511,14 @@ mod testes {
             assert_eq!(c.distancia, DISTANCIA_MINIMA);
             let andou = subtrair(c.alvo, alvo);
             assert!(
-                vista3d::matematica::dot(andou, frente) > 3.0,
+                vista3d::matematica::dot(andou, frente) > 0.3 * DISTANCIA_MINIMA,
                 "{cursor:?}: o alvo devia andar para a frente ({andou:?})"
             );
             // O olho foi junto, para a frente.
-            assert!(vista3d::matematica::dot(subtrair(c.posicao(), olho), frente) > 3.0);
+            assert!(
+                vista3d::matematica::dot(subtrair(c.posicao(), olho), frente)
+                    > 0.3 * DISTANCIA_MINIMA
+            );
         }
         // Afastar não mexe no alvo.
         let mut c = Camera::default();
@@ -595,6 +665,62 @@ mod testes {
         let antes = c;
         c.enquadrar(&Caixa3::VAZIA, 1.0);
         assert_eq!(c, antes);
+    }
+
+    // Plano próximo da perspectiva nos casos da regra (dentro da caixa, fora dela, distância 1 mm).
+    #[test]
+    fn plano_proximo_da_perspectiva_nos_casos_da_regra() {
+        let de_frente = |distancia: f64| {
+            let mut c = Camera {
+                distancia,
+                ..Camera::default()
+            };
+            c.definir_vista(VistaPronta::Frente);
+            c
+        };
+        let dentro = Caixa3 {
+            min: [-20000.0; 3],
+            max: [20000.0; 3],
+        };
+        // Dentro da caixa, alvo a 10.000 mm: o teto de 40 mm.
+        assert_eq!(de_frente(10000.0).para_vista(Some(&dentro)).perto, 40.0);
+        // Dentro da caixa, alvo a 2.000 mm: 1% da distância, como antes.
+        assert!((de_frente(2000.0).para_vista(Some(&dentro)).perto - 20.0).abs() < 1e-9);
+        // Olho a 200 mm da caixa, alvo a 10.000 mm: metade da distância à caixa, 100 mm.
+        let ao_lado = Caixa3 {
+            min: [-1000.0, -9800.0, -1000.0],
+            max: [1000.0, -9000.0, 1000.0],
+        };
+        assert!((de_frente(10000.0).para_vista(Some(&ao_lado)).perto - 100.0).abs() < 1e-9);
+        // Distância de 1 mm: 40% da distância.
+        assert!((de_frente(1.0).para_vista(None).perto - 0.4).abs() < 1e-12);
+    }
+
+    // Teste 3: ancorar não muda a projeção de um ponto qualquer nem o olho; na paralela não faz nada.
+    #[test]
+    fn ancorar_nao_muda_a_imagem_nem_o_olho() {
+        let mut c = Camera::default();
+        c.alvo = [100.0, 200.0, 300.0];
+        let olho = c.posicao();
+        let p = [500.0, -300.0, 900.0];
+        let antes = c.para_vista(None).projetar(p, 1600.0, 1000.0).unwrap();
+        c.ancorar(2500.0);
+        let depois = c.para_vista(None).projetar(p, 1600.0, 1000.0).unwrap();
+        assert!((antes.0 - depois.0).abs() < 1e-6, "x: {antes:?} {depois:?}");
+        assert!((antes.1 - depois.1).abs() < 1e-6, "y: {antes:?} {depois:?}");
+        assert!(dist(c.posicao(), olho) < 1e-6);
+        assert!((c.distancia - 2500.0).abs() < 1e-9);
+        // Na paralela não faz nada.
+        let mut par = Camera::default();
+        par.projecao = TipoProjecao::Paralela;
+        let antes_par = par;
+        par.ancorar(2500.0);
+        assert_eq!(par, antes_par);
+        // Número não finito não faz nada.
+        let mut nan = Camera::default();
+        let antes_nan = nan;
+        nan.ancorar(f64::NAN);
+        assert_eq!(nan, antes_nan);
     }
 
     #[test]

@@ -187,6 +187,7 @@ pub use quarentena::{
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
 };
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
+mod ancora_da_camera;
 mod arquitetura;
 mod arremate;
 mod ceu;
@@ -863,6 +864,8 @@ pub struct Sessao {
     passos_desfazer: Vec<PassoSessao>,
     passos_refazer: Vec<PassoSessao>,
     camera: Camera,
+    /// A referência de perspectiva na face sob o cursor (ver `ancora_da_camera`).
+    ancora: ancora_da_camera::AncoraDaCamera,
     configuracao: Configuracao,
     selecao: Selecao,
     comodo_selecionado: Option<Id<modelo::Comodo>>,
@@ -1075,6 +1078,7 @@ impl Sessao {
             passos_desfazer: Vec::new(),
             passos_refazer: Vec::new(),
             camera: Camera::default(),
+            ancora: Default::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
             comodo_selecionado: None,
@@ -1954,6 +1958,7 @@ impl Sessao {
     }
 
     pub fn definir_vista(&mut self, vista: VistaPronta) {
+        self.assentar_alvo();
         self.camera.definir_vista(vista);
     }
 
@@ -2121,10 +2126,12 @@ impl Sessao {
     }
 
     pub fn alternar_projecao(&mut self) {
+        self.assentar_alvo();
         self.camera.alternar_projecao();
     }
 
     pub fn definir_projecao(&mut self, projecao: TipoProjecao) {
+        self.assentar_alvo();
         self.camera.definir_projecao(projecao);
     }
 
@@ -2132,6 +2139,7 @@ impl Sessao {
         let caixa = self.cena().caixa();
         let aspecto = self.aspecto();
         self.camera.enquadrar(&caixa, aspecto);
+        self.ancora.saltou = false;
     }
 
     /// Enquadra a seleção; sem seleção, enquadra tudo.
@@ -2147,6 +2155,7 @@ impl Sessao {
         } else {
             let aspecto = self.aspecto();
             self.camera.enquadrar(&caixa, aspecto);
+            self.ancora.saltou = false;
         }
     }
 
@@ -2156,6 +2165,21 @@ impl Sessao {
     /// devolve. `dx` e `dy` em pixels desde o último evento.
     pub fn arrastar_camera(
         &mut self,
+        botoes: Botoes,
+        mods: Modificadores,
+        dx: f64,
+        dy: f64,
+    ) -> AcaoCamera {
+        let (largura, altura) = self.viewport;
+        self.arrastar_camera_em((largura / 2.0, altura / 2.0), botoes, mods, dx, dy)
+    }
+
+    /// O arrasto da câmera com o cursor em `de` (pixels, no começo do movimento). Deslocar põe a
+    /// âncora no cursor, uma vez por arrasto; girar mede o centro da vista antes (ver
+    /// `assentar_alvo`). O zoom da ferramenta Zoom vai para o centro da vista.
+    pub fn arrastar_camera_em(
+        &mut self,
+        de: (f64, f64),
         botoes: Botoes,
         mods: Modificadores,
         dx: f64,
@@ -2187,17 +2211,23 @@ impl Sessao {
             };
         }
         match acao {
-            AcaoCamera::Orbitar => self.camera.orbitar(dx / self.escala, dy / self.escala),
+            AcaoCamera::Orbitar => {
+                self.assentar_alvo();
+                self.camera.orbitar(dx / self.escala, dy / self.escala);
+            }
             AcaoCamera::Deslocar => {
+                if !self.ancora.deslocando {
+                    self.ancorar_para_deslocar(de);
+                }
                 let altura = self.viewport.1;
                 self.camera.deslocar(dx, dy, altura);
             }
             AcaoCamera::Aproximar { passos, .. } if self.ferramenta == Ferramenta::Zoom => {
-                let aspecto = self.aspecto();
-                self.camera.aproximar(passos, None, aspecto);
+                self.aproximar_do_cursor(passos, None);
             }
             _ => {}
         }
+        self.ancora.deslocando = acao == AcaoCamera::Deslocar;
         acao
     }
 
@@ -2209,10 +2239,7 @@ impl Sessao {
             self.cancelar_borracha();
         }
         if let AcaoCamera::Aproximar { passos, no_cursor } = acao {
-            let (l, a) = self.viewport;
-            let ndc = no_cursor.then(|| (2.0 * cursor.0 / l - 1.0, 1.0 - 2.0 * cursor.1 / a));
-            let aspecto = self.aspecto();
-            self.camera.aproximar(passos, ndc, aspecto);
+            self.aproximar_do_cursor(passos, no_cursor.then_some(cursor));
         }
         acao
     }

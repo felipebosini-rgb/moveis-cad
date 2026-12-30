@@ -623,11 +623,15 @@ pub fn origem_para(camera: &crate::CameraVista) -> V3 {
     camera.alvo
 }
 
-/// Se a origem atual já está longe demais do alvo para a precisão em `f32`: mais que
-/// `max(5 m, 0,5 · distância olho-alvo)`.
+/// Se a origem atual já está longe demais para a precisão em `f32`: mais que
+/// `max(5 m, 0,5 · distância olho-alvo)`, medida até o alvo ou até o olho, a menor das duas.
+///
+/// A precisão do `f32` só importa perto do olho ou do alvo. Por isso a menor das duas distâncias
+/// conta: um alvo que salta para uma parede distante (zoom no cursor) não reenvia a malha inteira
+/// à placa de vídeo, enquanto o olho continuar perto da origem.
 pub fn origem_precisa_mudar(origem: V3, camera: &crate::CameraVista) -> bool {
     let limite = DISTANCIA_MAXIMA_ORIGEM.max(0.5 * distancia(camera.olho, camera.alvo));
-    distancia(origem, camera.alvo) > limite
+    distancia(origem, camera.alvo).min(distancia(origem, camera.olho)) > limite
 }
 
 #[cfg(test)]
@@ -901,6 +905,17 @@ mod testes {
             [0.0; 3],
             &camera_a(1000.0, [6000.0, 0.0, 0.0])
         ));
+    }
+
+    #[test]
+    fn alvo_que_salta_para_longe_nao_reenvia_a_malha() {
+        // Origem em 0, olho a 1 m dela, alvo a 20 m: a precisão do f32 só importa perto do olho.
+        let c = crate::CameraVista {
+            olho: [0.0, -1000.0, 0.0],
+            alvo: [20000.0, 0.0, 0.0],
+            ..crate::CameraVista::default()
+        };
+        assert!(!origem_precisa_mudar([0.0; 3], &c));
     }
 
     #[test]

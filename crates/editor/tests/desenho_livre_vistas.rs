@@ -1532,3 +1532,74 @@ fn roda_do_mouse_com_a_borracha_apertada_cancela_e_soltar_nao_apaga() {
     );
     assert!(s.editando_livre().is_some(), "o modo continua");
 }
+
+// --- Edição livre no vazio: a referência é o piso, sem o máximo com a distância antiga -------------------------
+
+fn soma3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vezes3(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn produto3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Com o modelo livre em edição e nada sob o cursor nem no centro, o passo anda 15% da profundidade do centro do
+/// objeto (500 mm, abaixo do piso de 1.000 mm), e não 15% da distância antiga da câmera (bem maior que 1.000 mm).
+#[test]
+fn edicao_livre_no_vazio_passo_anda_pela_profundidade_do_objeto_e_nao_pela_distancia_antiga() {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    s.definir_projecao(TipoProjecao::Perspectiva);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    s.posicionar_modelo_livre(id, 0.0, 0.0, 0.0, 0.0)
+        .expect("posicionar");
+    s.enquadrar_tudo();
+    // Afasta com a roda, no centro, até a distância passar de 1.000 mm.
+    let centro = (500.0, 400.0);
+    for _ in 0..40 {
+        if s.camera().distancia > 1000.0 {
+            break;
+        }
+        s.roda(-1.0, centro);
+    }
+    let distancia_antiga = s.camera().distancia;
+    assert!(
+        distancia_antiga > 1000.0,
+        "a distância não passou de 1.000 mm: {distancia_antiga}"
+    );
+    // O objeto (cubo de 600 mm, canto no ponto dado) fica à frente do olho, com o centro a 500 mm, e 1.000 mm para a
+    // direita: nem o centro da tela nem o cursor o acertam.
+    let (frente, direita, _) = s.camera().direcoes();
+    let olho_inicial = s.camera().posicao();
+    let centro_do_objeto = soma3(
+        soma3(olho_inicial, vezes3(frente, 500.0)),
+        vezes3(direita, 1000.0),
+    );
+    let canto = sub3(centro_do_objeto, [300.0; 3]);
+    s.posicionar_modelo_livre(id, canto[0], canto[1], canto[2], 0.0)
+        .expect("posicionar ao lado");
+    let alvo_antes = s.camera().alvo;
+    entrar(&mut s, id);
+    assert_eq!(s.editando_livre(), Some(id));
+    assert_eq!(
+        s.camera().alvo,
+        alvo_antes,
+        "entrar na edição não deveria mexer na câmera"
+    );
+    let antes = s.camera().posicao();
+    s.roda(1.0, centro);
+    let passo = produto3(sub3(s.camera().posicao(), antes), frente);
+    let esperado = 0.15 * 500.0;
+    assert!(
+        (passo - esperado).abs() < 1e-3,
+        "o passo foi de {passo} mm; o esperado é {esperado} mm (15% de 500 mm, não de {distancia_antiga} mm)"
+    );
+}

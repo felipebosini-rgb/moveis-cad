@@ -211,14 +211,14 @@ pub fn cota_da_peca(peca: &PecaDoMovel, camera: Camera, tela: Tela) -> Option<Co
         }
     };
     let (a, b) = (camera.para_tela(de, tela), camera.para_tela(ate, tela));
-    let g = ct::geometria_da_cota(a, b, normal);
+    let g = ct::geometria_da_cota_na_parede(a, b, normal);
     let (texto, angulo) = texto_da_cota(
         (a, b),
         &g,
         peca.livre,
         vertical,
         normal,
-        ct::DESLOCAMENTO_DA_COTA_PX,
+        ct::DESLOCAMENTO_NA_PAREDE_PX,
     );
     Some(CotaDaPeca {
         linha: g.linha,

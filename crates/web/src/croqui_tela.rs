@@ -91,6 +91,30 @@ impl Camera {
         }
     }
 
+    /// Como `enquadrar`, com `alto_px` px tirados do alto da folha (o contador de medidas fica ali): a caixa cabe no
+    /// que sobra e o desenho desce `alto_px / 2` px, para ficar no meio da faixa de baixo. Com `alto_px` zero,
+    /// negativo ou não finito, ou se sobrarem menos de 100 px, é `enquadrar`.
+    pub fn enquadrar_abaixo(
+        caixa: Option<(PontoPlanta, PontoPlanta)>,
+        tela: Tela,
+        alto_px: f64,
+    ) -> Camera {
+        let sobra = tela.altura - alto_px;
+        if !alto_px.is_finite() || alto_px <= 0.0 || sobra < 100.0 {
+            return Camera::enquadrar(caixa, tela);
+        }
+        let mut camera = Camera::enquadrar(
+            caixa,
+            Tela {
+                altura: sobra,
+                ..tela
+            },
+        );
+        // O centro do mundo sobe: o desenho desce. São `alto_px / 2` px até o meio da faixa de baixo.
+        camera.centro.y += alto_px / 2.0 / camera.px_por_mm;
+        camera
+    }
+
     /// Ponto do mundo (mm) na folha, em pixels.
     pub fn para_tela(&self, p: PontoPlanta, tela: Tela) -> Ponto {
         let s = limitar_escala(self.px_por_mm);
@@ -967,7 +991,7 @@ pub fn contorno_do_item(projeto: &Projeto, item: croqui::itens::Item) -> Option<
 }
 
 /// Quanto a cota (a linha e o texto, que ficam por dentro do cômodo) se afasta da aresta, em mm, para o
-/// enquadramento. Uma folga, não a medida exata: o texto sai a 26 px da linha, e a escala muda com o zoom.
+/// enquadramento. Uma folga, não a medida exata: o texto sai a 18 px da aresta, e a escala muda com o zoom.
 const FOLGA_DA_COTA_MM: f64 = 300.0;
 
 /// O enquadramento do nível: as paredes, os arcos das portas e as cotas (com uma folga por dentro, onde ficam
@@ -1007,7 +1031,8 @@ pub struct PlantaDoCroqui {
     pub formas: usize,
 }
 
-pub fn planta_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<PlantaDoCroqui> {
+/// O SVG da planta do nível sem o fundo branco (`<rect`), com as cores do `cad2d`. `None` sem paredes no nível.
+fn svg_da_planta_sem_fundo(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<String> {
     // Só os ambientes sem cômodo levam nome na planta: os cômodos são nomeados pela folha, com a área.
     let parametros = ParametrosVista {
         cotas: false,
@@ -1019,15 +1044,19 @@ pub fn planta_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<Pl
         return None;
     }
     let svg = para_svg(&mut vista.documento, 50.0);
-    let (x, y, largura, altura) = caixa_do_viewbox(&svg)?;
-    // As cores vivas do desenho (ciano e azul puro) ficam mais sóbrias na folha; o `cad2d` não muda.
-    let sem_fundo: String = svg
-        .lines()
-        .filter(|linha| !linha.trim_start().starts_with("<rect "))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace("#00ffff", "#0e7490")
-        .replace("#0000ff", "#15434d");
+    Some(
+        svg.lines()
+            .filter(|linha| !linha.trim_start().starts_with("<rect "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+pub fn planta_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<PlantaDoCroqui> {
+    let sem_fundo = svg_da_planta_sem_fundo(projeto, nivel)?;
+    let (x, y, largura, altura) = caixa_do_viewbox(&sem_fundo)?;
+    // As cores do `cad2d` ficam mais sóbrias na folha (ver `cores_da_folha`); o `cad2d` não muda.
+    let sem_fundo = cores_da_folha(&sem_fundo);
     Some(PlantaDoCroqui {
         url: crate::planta::url_do_svg(&sem_fundo),
         x,
@@ -1036,6 +1065,60 @@ pub fn planta_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<Pl
         altura,
         formas: contar_formas(&sem_fundo),
     })
+}
+
+/// As cores da planta na folha. A parede (preta, de 25 no `cad2d`) vira `#10292e` com 20; a hachura (cinza)
+/// vira `#3f5357`; qualquer outra cor (porta, janela, vão, móvel) vira `#10292e`, e a linha de 25 que não
+/// é parede cai para 12,5. Um `stroke` que não seja `#rrggbb` fica como está.
+pub fn cores_da_folha(svg: &str) -> String {
+    const ABRE: &str = "stroke=\"";
+    const LARGURA_DA_PAREDE: &str = " stroke-width=\"25.00\"";
+    let mut saida = String::with_capacity(svg.len());
+    let mut resto = svg;
+    while let Some(i) = resto.find(ABRE) {
+        let depois = &resto[i + ABRE.len()..];
+        saida.push_str(&resto[..i + ABRE.len()]);
+        let cor = depois.get(..7).filter(|c| cor_hexadecimal(c));
+        let fecha = depois.as_bytes().get(7) == Some(&b'"');
+        match cor {
+            Some(cor) if fecha => {
+                let depois_da_cor = &depois[8..];
+                if cor.eq_ignore_ascii_case("#000000")
+                    && depois_da_cor.starts_with(LARGURA_DA_PAREDE)
+                {
+                    saida.push_str("#10292e\" stroke-width=\"20.00\"");
+                    resto = &depois_da_cor[LARGURA_DA_PAREDE.len()..];
+                } else {
+                    saida.push_str(cor_da_folha(cor));
+                    saida.push('"');
+                    resto = depois_da_cor;
+                    // Móvel, escada e o que mais o `cad2d` faz com a largura da parede: metade, para a parede mandar.
+                    if let Some(fim) = resto.strip_prefix(LARGURA_DA_PAREDE) {
+                        saida.push_str(" stroke-width=\"12.50\"");
+                        resto = fim;
+                    }
+                }
+            }
+            _ => resto = depois,
+        }
+    }
+    saida.push_str(resto);
+    // Preenchimento (texto e polígono) nas cores vivas do `cad2d`, ciano e azul.
+    saida
+        .replace("fill=\"#00ffff\"", "fill=\"#10292e\"")
+        .replace("fill=\"#0000ff\"", "fill=\"#10292e\"")
+}
+
+/// A cor da folha no lugar de `cor` (`#rrggbb`): cinza (r = g = b, sem ser preto) vira `#3f5357`; o resto, `#10292e`.
+fn cor_da_folha(cor: &str) -> &'static str {
+    let c = cor.to_ascii_lowercase();
+    let cinza = c != "#000000" && c[1..3] == c[3..5] && c[3..5] == c[5..7];
+    if cinza { "#3f5357" } else { "#10292e" }
+}
+
+/// `#` seguido de seis dígitos hexadecimais.
+fn cor_hexadecimal(cor: &str) -> bool {
+    cor.len() == 7 && cor.starts_with('#') && cor[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// O `viewBox` de um SVG, como `(x, y, largura, altura)`.
@@ -1062,13 +1145,24 @@ fn caixa_do_viewbox(svg: &str) -> Option<(f64, f64, f64, f64)> {
 
 /// Lado da caixa de toque (px): o alvo mínimo do iPad é 44 px.
 pub const LADO_DO_TOQUE_PX: f64 = 44.0;
-/// Distância da linha da cota para dentro do cômodo, em px.
-pub const DESLOCAMENTO_DA_COTA_PX: f64 = 26.0;
+/// Distância da linha da cota para dentro do cômodo, no croqui, em px.
+pub const DESLOCAMENTO_DA_COTA_PX: f64 = 18.0;
+/// Distância do centro da caixa de toque da cota para dentro do cômodo, no croqui, em px. A caixa tem 22 px para cada
+/// lado: com 26 ela não chega à parede, e um toque na parede (ou na porta e na janela do meio dela) é da parede.
+pub const DESLOCAMENTO_DO_TOQUE_PX: f64 = 26.0;
+/// Distância da linha da cota para dentro, na parede de frente (e no móvel e na peça tocados nela), em px.
+pub const DESLOCAMENTO_NA_PAREDE_PX: f64 = 26.0;
 /// Altura do valor da cota (px).
-pub const ALTURA_DO_VALOR_PX: f64 = 18.0;
+pub const ALTURA_DO_VALOR_PX: f64 = 17.0;
 /// Altura do nome do cômodo e da área (px). Tamanho fixo de tela, não de papel.
-pub const ALTURA_DO_NOME_PX: f64 = 15.0;
-pub const ALTURA_DA_AREA_PX: f64 = 13.0;
+pub const ALTURA_DO_NOME_PX: f64 = 20.0;
+pub const ALTURA_DA_AREA_PX: f64 = 16.0;
+/// Centro do nome do cômodo, a partir do centro do rótulo, em px (para cima é negativo).
+pub const DESLOCAMENTO_DO_NOME_PX: f64 = -11.0;
+/// Centro da área do cômodo, a partir do centro do rótulo, em px.
+pub const DESLOCAMENTO_DA_AREA_PX: f64 = 12.0;
+/// Vão entre o nome e a área no rótulo do cômodo, em px.
+pub const VAO_DO_ROTULO_PX: f64 = 5.0;
 /// A parte decimal de um valor em mm só aparece quando passa disto (mm).
 const LIMITE_DA_PARTE_DECIMAL_MM: f64 = 0.05;
 /// Raio do toque para achar parede ou abertura, em px (vira mm pelo zoom).
@@ -1204,8 +1298,24 @@ pub struct GeometriaDaCota {
     pub angulo: f64,
 }
 
-/// A geometria da cota de `de` a `ate` (px da tela). `normal`: a unitária, na tela, para dentro do cômodo.
+/// A geometria da cota de `de` a `ate` (px da tela), no croqui: a linha fica `DESLOCAMENTO_DA_COTA_PX` para
+/// dentro. `normal`: a unitária, na tela, para dentro do cômodo.
 pub fn geometria_da_cota(de: Ponto, ate: Ponto, normal: (f64, f64)) -> GeometriaDaCota {
+    geometria_da_cota_a(de, ate, normal, DESLOCAMENTO_DA_COTA_PX)
+}
+
+/// A mesma geometria na parede de frente (e no móvel e na peça tocados nela): a linha fica
+/// `DESLOCAMENTO_NA_PAREDE_PX` para dentro.
+pub fn geometria_da_cota_na_parede(de: Ponto, ate: Ponto, normal: (f64, f64)) -> GeometriaDaCota {
+    geometria_da_cota_a(de, ate, normal, DESLOCAMENTO_NA_PAREDE_PX)
+}
+
+fn geometria_da_cota_a(
+    de: Ponto,
+    ate: Ponto,
+    normal: (f64, f64),
+    desloca_px: f64,
+) -> GeometriaDaCota {
     let (dx, dy) = (ate.x - de.x, ate.y - de.y);
     let comprimento = dx.hypot(dy);
     let (ux, uy) = if comprimento > 1e-9 {
@@ -1219,8 +1329,8 @@ pub fn geometria_da_cota(de: Ponto, ate: Ponto, normal: (f64, f64)) -> Geometria
         (0.0, -1.0)
     };
     let desloca = |p: Ponto| Ponto {
-        x: p.x + nx * DESLOCAMENTO_DA_COTA_PX,
-        y: p.y + ny * DESLOCAMENTO_DA_COTA_PX,
+        x: p.x + nx * desloca_px,
+        y: p.y + ny * desloca_px,
     };
     let a = desloca(de);
     let b = desloca(ate);
@@ -1463,6 +1573,8 @@ pub struct CotaDaTela {
     /// A cota na tela (linha e texto), para ver se ela se cobre com outra ou com um nome de cômodo.
     pub na_tela: CotaNaTela,
     pub visivel: bool,
+    /// Centro da caixa de toque (ver `DESLOCAMENTO_DO_TOQUE_PX`).
+    pub toque: Ponto,
 }
 
 /// As cotas na tela pela câmera de agora. `em_edicao`: a medida que o painel está corrigindo (sempre aparece).
@@ -1481,7 +1593,9 @@ pub fn cotas_na_tela(
             let ate = camera.para_tela(cota.ate, tela);
             let eixo = matches!(cota.alvo, Alvo::Eixo { .. });
             let texto = texto_do_valor(cota.valor, eixo);
-            let geometria = geometria_da_cota(de, ate, (cota.normal.0, -cota.normal.1));
+            let normal = (cota.normal.0, -cota.normal.1);
+            let geometria = geometria_da_cota(de, ate, normal);
+            let toque = geometria_da_cota_a(de, ate, normal, DESLOCAMENTO_DO_TOQUE_PX).texto;
             let largura = largura_do_texto_px(&texto, ALTURA_DO_VALOR_PX);
             let na_tela = CotaNaTela {
                 linha: geometria.linha,
@@ -1502,6 +1616,7 @@ pub fn cotas_na_tela(
                 texto,
                 na_tela,
                 visivel: false,
+                toque,
             }
         })
         .collect();
@@ -1825,10 +1940,7 @@ pub fn caixa_cabe_na_tela(de: PontoPlanta, ate: PontoPlanta, camera: Camera, tel
 
 /// A cota (índice em `medidas_da_planta`) que um toque pega: só entre as visíveis, pela de centro mais perto.
 pub fn cota_no_toque(cotas: &[CotaDaTela], toque: Ponto) -> Option<usize> {
-    let centros: Vec<Option<Ponto>> = cotas
-        .iter()
-        .map(|c| c.visivel.then_some(c.geometria.texto))
-        .collect();
+    let centros: Vec<Option<Ponto>> = cotas.iter().map(|c| c.visivel.then_some(c.toque)).collect();
     cota_sob_toque(toque, &centros).map(|i| cotas[i].indice)
 }
 
@@ -1850,7 +1962,9 @@ pub fn rotulo_do_comodo(caixa: Caixa, nome: &str, area: &str) -> RotuloDoComodo 
     let larg_nome = largura_do_texto_px(nome, ALTURA_DO_NOME_PX);
     let larg_area = largura_do_texto_px(area, ALTURA_DA_AREA_PX);
     let cabe_largura = |w: f64| w <= largura * 0.9;
-    if cabe_largura(larg_nome.max(larg_area)) && ALTURA_DO_NOME_PX + ALTURA_DA_AREA_PX <= altura {
+    if cabe_largura(larg_nome.max(larg_area))
+        && ALTURA_DO_NOME_PX + ALTURA_DA_AREA_PX + VAO_DO_ROTULO_PX <= altura
+    {
         RotuloDoComodo::NomeEArea
     } else if cabe_largura(larg_nome) && ALTURA_DO_NOME_PX <= altura {
         RotuloDoComodo::SoNome
@@ -1859,31 +1973,65 @@ pub fn rotulo_do_comodo(caixa: Caixa, nome: &str, area: &str) -> RotuloDoComodo 
     }
 }
 
-/// A caixa ocupada pelo rótulo de um cômodo, centrado em `centro`. `None` se não há rótulo.
+/// A caixa ocupada pelo rótulo de um cômodo: centrada em `centro` na horizontal; na vertical, do topo do nome
+/// ao fundo da área (com nome e área), ou o nome sozinho centrado em `centro`. `None` se não há rótulo.
 pub fn caixa_do_rotulo(
     centro: Ponto,
     nome: &str,
     area: &str,
     rotulo: RotuloDoComodo,
 ) -> Option<Caixa> {
-    let (largura, altura) = match rotulo {
+    // O topo é relativo a `centro`: o texto do nome é centrado em `DESLOCAMENTO_DO_NOME_PX`.
+    let (largura, altura, topo) = match rotulo {
         RotuloDoComodo::NomeEArea => (
             largura_do_texto_px(nome, ALTURA_DO_NOME_PX)
                 .max(largura_do_texto_px(area, ALTURA_DA_AREA_PX)),
-            ALTURA_DO_NOME_PX + ALTURA_DA_AREA_PX,
+            ALTURA_DO_NOME_PX + ALTURA_DA_AREA_PX + VAO_DO_ROTULO_PX,
+            DESLOCAMENTO_DO_NOME_PX - ALTURA_DO_NOME_PX / 2.0,
         ),
         RotuloDoComodo::SoNome => (
             largura_do_texto_px(nome, ALTURA_DO_NOME_PX),
             ALTURA_DO_NOME_PX,
+            -ALTURA_DO_NOME_PX / 2.0,
         ),
         RotuloDoComodo::Nada => return None,
     };
     Some(Caixa {
         x0: centro.x - largura / 2.0,
-        y0: centro.y - altura / 2.0,
+        y0: centro.y + topo,
         x1: centro.x + largura / 2.0,
-        y1: centro.y + altura / 2.0,
+        y1: centro.y + topo + altura,
     })
+}
+
+/// Os meios dos dois lados curtos do contorno de uma parede (quatro pontos, como `retangulo_do_trecho`), onde
+/// vão as marcas da parede escolhida. Compara a soma dos lados 0-1 e 2-3 com a dos lados 1-2 e 3-0 e devolve os
+/// meios do par mais curto; empate, o primeiro par. Outro número de pontos, ou um valor não finito: `None`.
+pub fn pontas_da_parede(contorno: &[PontoPlanta]) -> Option<(PontoPlanta, PontoPlanta)> {
+    let [a, b, c, d] = contorno else {
+        return None;
+    };
+    if !contorno.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return None;
+    }
+    let lado = |p: &PontoPlanta, q: &PontoPlanta| (q.x - p.x).hypot(q.y - p.y);
+    let meio =
+        |p: &PontoPlanta, q: &PontoPlanta| PontoPlanta::novo((p.x + q.x) / 2.0, (p.y + q.y) / 2.0);
+    if lado(a, b) + lado(c, d) <= lado(b, c) + lado(d, a) {
+        Some((meio(a, b), meio(c, d)))
+    } else {
+        Some((meio(b, c), meio(d, a)))
+    }
+}
+
+/// O alto (px) que o contador de medidas tira do alto da folha: 46 no celular com a folha de até 600 px de largura (em
+/// pé, e no aparelho pequeno deitado, em que o contador também chega ao desenho), senão 0.
+pub fn alto_do_contador(celular: bool, tela: Tela) -> f64 {
+    if celular && tela.largura <= 600.0 {
+        46.0
+    } else {
+        0.0
+    }
 }
 
 /// A área de um cômodo como a planta a escreve: m², 2 casas, vírgula.
@@ -2724,6 +2872,156 @@ mod testes {
     }
 
     #[test]
+    fn cores_da_folha_por_regra() {
+        let entrada = "<line stroke=\"#000000\" stroke-width=\"25.00\"/><line stroke=\"#000000\" stroke-width=\"6.50\"/><line stroke=\"#414141\" stroke-width=\"6.50\"/><line stroke=\"#00ffff\" stroke-width=\"12.50\"/><line stroke=\"#ffff00\" stroke-width=\"25.00\"/><line stroke=\"none\"/>";
+        let esperado = "<line stroke=\"#10292e\" stroke-width=\"20.00\"/><line stroke=\"#10292e\" stroke-width=\"6.50\"/><line stroke=\"#3f5357\" stroke-width=\"6.50\"/><line stroke=\"#10292e\" stroke-width=\"12.50\"/><line stroke=\"#10292e\" stroke-width=\"12.50\"/><line stroke=\"none\"/>";
+        assert_eq!(cores_da_folha(entrada), esperado);
+        assert_eq!(
+            cores_da_folha(
+                "<text fill=\"#00ffff\"/><polygon fill=\"#0000ff\"/><text fill=\"#414141\"/>"
+            ),
+            "<text fill=\"#10292e\"/><polygon fill=\"#10292e\"/><text fill=\"#414141\"/>"
+        );
+    }
+
+    #[test]
+    fn cores_da_folha_tira_as_cores_vivas_do_exemplo() {
+        let bytes = include_bytes!("../../arquivo/tests/dados/exemplo-v22.axarq");
+        let relogio = crate::relogio::RelogioFixo { ms: 1_000.0 };
+        let aberto =
+            crate::abrir::abrir_bytes(bytes, std::sync::Arc::new(relogio)).expect("o exemplo abre");
+        let nivel = nivel_inicial(&aberto.projeto);
+        let cru = svg_da_planta_sem_fundo(&aberto.projeto, nivel).expect("o exemplo tem paredes");
+        let trocado = cores_da_folha(&cru);
+        assert!(!trocado.contains("#00ffff") && !trocado.contains("#0000ff"));
+        assert!(!trocado.contains("stroke=\"#000000\""));
+        assert!(trocado.contains("stroke=\"#10292e\" stroke-width=\"20.00\""));
+        assert!(trocado.contains("stroke=\"#3f5357\""));
+        assert_eq!(contar_formas(&trocado), contar_formas(&cru));
+    }
+
+    #[test]
+    fn pontas_da_parede_sao_os_meios_dos_lados_curtos() {
+        let q = |x: f64, y: f64| PontoPlanta::novo(x, y);
+        let perto =
+            |a: PontoPlanta, b: PontoPlanta| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6;
+        // Horizontal: de (0, 0) a (4000, 0), com 100 de espessura.
+        let h = retangulo_do_trecho(q(0.0, 0.0), q(4000.0, 0.0), 0.0, 4000.0, -50.0, 50.0);
+        let (a, b) = pontas_da_parede(&h).expect("quatro pontos");
+        assert!(perto(a, q(4000.0, 0.0)) && perto(b, q(0.0, 0.0)));
+        // Vertical: de (0, 0) a (0, 4000).
+        let v = retangulo_do_trecho(q(0.0, 0.0), q(0.0, 4000.0), 0.0, 4000.0, -50.0, 50.0);
+        let (a, b) = pontas_da_parede(&v).expect("quatro pontos");
+        assert!(perto(a, q(0.0, 4000.0)) && perto(b, q(0.0, 0.0)));
+        // Inclinada: de (0, 0) a (3000, 4000), comprimento 5000.
+        let i = retangulo_do_trecho(q(0.0, 0.0), q(3000.0, 4000.0), 0.0, 5000.0, -100.0, 100.0);
+        let (a, b) = pontas_da_parede(&i).expect("quatro pontos");
+        assert!(perto(a, q(3000.0, 4000.0)) && perto(b, q(0.0, 0.0)));
+        // Empate (quadrado de 10 mm): o primeiro par, lados 0-1 e 2-3.
+        let quadrado = [q(0.0, 0.0), q(10.0, 0.0), q(10.0, 10.0), q(0.0, 10.0)];
+        let (a, b) = pontas_da_parede(&quadrado).expect("quatro pontos");
+        assert!(perto(a, q(5.0, 0.0)) && perto(b, q(5.0, 10.0)));
+        // Três pontos e um NaN: sem marca.
+        assert!(pontas_da_parede(&[q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0)]).is_none());
+        assert!(
+            pontas_da_parede(&[q(f64::NAN, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0)]).is_none()
+        );
+    }
+
+    #[test]
+    fn rotulo_com_nome_e_area_tem_caixa_que_cobre_os_dois_textos() {
+        let centro = p(100.0, 200.0);
+        let caixa = caixa_do_rotulo(centro, "Sala", "12,00 m²", RotuloDoComodo::NomeEArea)
+            .expect("há rótulo");
+        let topo_do_nome = centro.y + DESLOCAMENTO_DO_NOME_PX - ALTURA_DO_NOME_PX / 2.0;
+        let fundo_da_area = centro.y + DESLOCAMENTO_DA_AREA_PX + ALTURA_DA_AREA_PX / 2.0;
+        assert!(caixa.y0 <= topo_do_nome && caixa.y1 >= fundo_da_area);
+        assert_eq!(caixa.y0, topo_do_nome);
+        assert_eq!(caixa.y1 - caixa.y0, 41.0);
+        // Com 40 px de altura o nome e a área não cabem juntos (faltam os 5 px do vão): só o nome.
+        let baixa = Caixa {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 500.0,
+            y1: 40.0,
+        };
+        assert_eq!(
+            rotulo_do_comodo(baixa, "Sala", "12,00 m²"),
+            RotuloDoComodo::SoNome
+        );
+        let alta = Caixa {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 500.0,
+            y1: 41.0,
+        };
+        assert_eq!(
+            rotulo_do_comodo(alta, "Sala", "12,00 m²"),
+            RotuloDoComodo::NomeEArea
+        );
+    }
+
+    #[test]
+    fn enquadrar_abaixo_deixa_o_topo_livre_do_contador() {
+        let caixa = Some((
+            PontoPlanta::novo(-2000.0, -2500.0),
+            PontoPlanta::novo(2000.0, 2500.0),
+        ));
+        let tela = Tela {
+            largura: 402.0,
+            altura: 560.0,
+        };
+        let c = Camera::enquadrar_abaixo(caixa, tela, 46.0);
+        let topo = c.para_tela(PontoPlanta::novo(0.0, 2500.0), tela).y;
+        let fundo = c.para_tela(PontoPlanta::novo(0.0, -2500.0), tela).y;
+        let esquerda = c.para_tela(PontoPlanta::novo(-2000.0, 0.0), tela).x;
+        let direita = c.para_tela(PontoPlanta::novo(2000.0, 0.0), tela).x;
+        assert!(topo >= 46.0, "o topo fica a {topo} px");
+        assert!(fundo <= 560.0 && esquerda >= 0.0 && direita <= 402.0);
+        // Sem alto, é o enquadrar de sempre; alto negativo também.
+        for alto in [0.0, -5.0, f64::NAN] {
+            let igual = Camera::enquadrar_abaixo(caixa, tela, alto);
+            let ref_ = Camera::enquadrar(caixa, tela);
+            assert_eq!(igual.px_por_mm, ref_.px_por_mm);
+            assert_eq!(igual.centro.y, ref_.centro.y);
+        }
+    }
+
+    #[test]
+    fn contador_so_tira_alto_no_celular_estreito() {
+        assert_eq!(
+            alto_do_contador(
+                true,
+                Tela {
+                    largura: 402.0,
+                    altura: 560.0
+                }
+            ),
+            46.0
+        );
+        assert_eq!(
+            alto_do_contador(
+                true,
+                Tela {
+                    largura: 800.0,
+                    altura: 560.0
+                }
+            ),
+            0.0
+        );
+        assert_eq!(
+            alto_do_contador(
+                false,
+                Tela {
+                    largura: 402.0,
+                    altura: 560.0
+                }
+            ),
+            0.0
+        );
+    }
+
+    #[test]
     fn planta_do_exemplo_tem_formas_e_sem_fundo_branco() {
         let bytes = include_bytes!("../../arquivo/tests/dados/exemplo-v22.axarq");
         let relogio = crate::relogio::RelogioFixo { ms: 1_000.0 };
@@ -3372,12 +3670,21 @@ mod testes_de_medida {
     }
 
     #[test]
-    fn geometria_da_cota_fica_a_26_px_para_dentro_e_tem_dois_tracos() {
-        // Aresta horizontal de (100, 200) a (300, 200), normal para baixo na tela (dentro do cômodo).
-        let g = geometria_da_cota(p(100.0, 200.0), p(300.0, 200.0), (0.0, 1.0));
+    fn geometria_da_cota_na_parede_fica_a_26_px_para_dentro() {
+        // Mesma aresta do teste do croqui: na parede de frente, a linha fica a 26 px.
+        let g = geometria_da_cota_na_parede(p(100.0, 200.0), p(300.0, 200.0), (0.0, 1.0));
         assert_eq!(g.linha.0, p(100.0, 226.0));
         assert_eq!(g.linha.1, p(300.0, 226.0));
         assert_eq!(g.texto, p(200.0, 226.0));
+    }
+
+    #[test]
+    fn geometria_da_cota_fica_a_18_px_para_dentro_e_tem_dois_tracos() {
+        // Aresta horizontal de (100, 200) a (300, 200), normal para baixo na tela (dentro do cômodo).
+        let g = geometria_da_cota(p(100.0, 200.0), p(300.0, 200.0), (0.0, 1.0));
+        assert_eq!(g.linha.0, p(100.0, 218.0));
+        assert_eq!(g.linha.1, p(300.0, 218.0));
+        assert_eq!(g.texto, p(200.0, 218.0));
         assert_eq!(g.tracos.len(), 2);
         assert_eq!(g.angulo, 0.0);
     }
@@ -3945,6 +4252,18 @@ mod testes_de_medida {
         // Toque sobre o texto da cota visível pega a visível; a escondida não recebe toque.
         let centro = pronta[0].geometria.texto;
         assert_eq!(cota_no_toque(&pronta, centro), Some(0));
+        // No meio da parede, o toque é da parede (ou da porta e da janela dela), não da cota ao lado.
+        let com_normal = [Cota {
+            normal: (0.0, 1.0),
+            ..cotas[0].clone()
+        }];
+        let pronta = cotas_na_tela(&com_normal, camera, tela, None);
+        let na_parede = meio(
+            camera.para_tela(cotas[0].de, tela),
+            camera.para_tela(cotas[0].ate, tela),
+        );
+        assert_eq!(cota_no_toque(&pronta, pronta[0].geometria.texto), Some(0));
+        assert_eq!(cota_no_toque(&pronta, na_parede), None);
         assert_eq!(cota_no_toque(&pronta, p(-500.0, -500.0)), None);
     }
 

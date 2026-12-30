@@ -559,7 +559,22 @@ const navegador = await chromium.launch({ headless: true, args: ARGS_WEBGPU });
 const errosGerais = [];
 
 // `viewport` (opcional) troca a tela do contexto do bloco; sem ele, é o iPad de 1180 x 820.
+// AXIORDOS_SO=C3 roda só os blocos cujo nome começa por C3; AXIORDOS_PARTE=2/4 roda a segunda de quatro partes (para
+// rodar as quatro ao mesmo tempo). Sem elas, roda tudo. Se nenhum bloco rodar, o teste falha.
+const SO = process.env.AXIORDOS_SO ?? '';
+const [PARTE, PARTES] = (process.env.AXIORDOS_PARTE ?? '1/1').split('/').map(Number);
+let blocosVistos = 0;
+let blocosRodados = 0;
+function pulaBloco(nome) {
+  if (SO && !nome.startsWith(SO)) return true;
+  blocosVistos += 1;
+  if ((blocosVistos - 1) % PARTES !== PARTE - 1) return true;
+  blocosRodados += 1;
+  return false;
+}
+
 async function bloco(nome, corpo, viewport) {
+  if (pulaBloco(nome)) return;
   const contexto = await novoContexto(navegador, viewport);
   const erros = [];
   try {
@@ -2106,9 +2121,9 @@ await bloco('C1 painel do lado oposto e cota em edição (2)', async (contexto, 
   confere(!dentro, '(2) o painel não cobre a cota que ele edita');
   confere((await pagina.locator('g.cota.cota-edicao').count()) === 1, '(2) a cota em edição sai destacada');
   const cor = await pagina.$eval('g.cota.cota-edicao .cota-valor', (e) => getComputedStyle(e).fill);
-  confere(cor === 'rgb(179, 38, 30)', `(2) texto da cota em edição em #b3261e (${cor})`);
+  confere(cor === 'rgb(7, 122, 112)', `(2) texto da cota em edição em #077a70 (${cor})`);
   const grossura = await pagina.$eval('g.cota.cota-edicao .cota-linha', (e) => getComputedStyle(e).strokeWidth);
-  confere(grossura === '3px', `(2) linha da cota em edição com 3 px (${grossura})`);
+  confere(grossura === '2.5px', `(2) linha da cota em edição com 2,5 px (${grossura})`);
   await capturar(pagina, 'croqui-painel-medida.png');
   await pagina.getByRole('button', { name: 'Cancelar', exact: true }).click();
   const esquerda = await cotaNoLado(pagina, 'esq');
@@ -2472,7 +2487,7 @@ await bloco('C1 visual: botões, cotas e a planta (visual a, b, c, g, h)', async
   await novoProjeto(pagina, 'Visual');
   await salaComDivisoria(pagina, { divisoria: false });
   const fonte = await pagina.$eval('g.cotas g.cota text.cota-valor', (e) => getComputedStyle(e).fontSize);
-  confere(fonte === '18px', `(a) o valor da cota tem 18 px (${fonte})`);
+  confere(fonte === '17px', `(a) o valor da cota tem 17 px (${fonte})`);
   const dedo = await pagina.getByRole('button', { name: 'Desenhar com o dedo', exact: true }).innerText();
   confere(dedo.trim() === 'Dedo', `(g) o botão do dedo diz "Dedo" e tem o nome completo (${JSON.stringify(dedo)})`);
   const href = await pagina.$eval('image.planta-croqui', (e) => e.getAttribute('href'));
@@ -2794,7 +2809,7 @@ await bloco('C2 S8: painel com erro de 4 linhas, deitado e em pé', async (conte
   await tocarPx(pagina, caixa.x + caixa.width / 2, caixa.y + caixa.height / 2);
   await pagina.waitForSelector('section[aria-label="Corrigir medida"]', { timeout: 5_000 });
   const corOposta = await pagina.$eval('g.cota-edicao text.cota-valor', (e) => getComputedStyle(e).fill);
-  confere(corOposta === 'rgb(179, 38, 30)', `(S8) cota da oposta em edição sai em #b3261e, sem o azul destacado (${corOposta})`);
+  confere(corOposta === 'rgb(7, 122, 112)', `(S8) cota da oposta em edição sai em #077a70, sem o azul destacado (${corOposta})`);
   const bordaAplicar = await pagina.getByRole('button', { name: 'Aplicar', exact: true }).evaluate((e) => getComputedStyle(e).borderTopStyle);
   confere(bordaAplicar === 'none', `(S8) "Aplicar" sem borda do navegador (${bordaAplicar})`);
   await digitarNoTeclado(pagina, '2000');
@@ -3203,7 +3218,95 @@ const TAMANHOS_DO_CELULAR = [
   { largura: 402, altura: 874, desenhoMinimo: 550 },
   { largura: 402, altura: 714, desenhoMinimo: 390 },
   { largura: 375, altura: 667, desenhoMinimo: 340 },
+  { largura: 320, altura: 568, desenhoMinimo: 230 },
 ];
+
+// O estilo novo (30/12/2026): o que a cor e o lugar dizem no celular. As regras gerais de botão do celular são fortes e
+// já apagaram estes sinais uma vez: ferramenta desligada, botão de perigo, "Desenhar com o dedo" ligado e os avisos.
+for (const { largura, altura } of [{ largura: 402, altura: 874 }, { largura: 874, altura: 402 }]) {
+  const rotulo = `(sinais ${largura} x ${altura})`;
+  await bloco(`celular: sinais de cor e avisos ${largura} x ${altura}`, async (contexto, erros) => {
+    const pagina = await paginaNova(contexto, erros);
+    await novoProjeto(pagina, 'Sinais');
+    const estilo = (localizador) =>
+      localizador.evaluate((e) => {
+        const c = getComputedStyle(e);
+        return { fundo: c.backgroundColor, imagem: c.backgroundImage, texto: c.color, altura: e.getBoundingClientRect().height };
+      });
+
+    await abrirMais(pagina);
+    const dedo = pagina.locator('section[aria-label="Mais"]').getByRole('button', { name: 'Desenhar com o dedo', exact: true });
+    if ((await dedo.getAttribute('aria-pressed')) === 'true') await dedo.click();
+    const desligado = await estilo(dedo);
+    await dedo.click();
+    const ligado = await estilo(dedo);
+    confere(desligado.fundo === 'rgb(255, 255, 255)' && ligado.fundo === 'rgb(15, 90, 88)' && ligado.texto === 'rgb(255, 255, 255)', `${rotulo} "Desenhar com o dedo" é branco desligado e verde ligado (${JSON.stringify([desligado, ligado])})`);
+    await dedo.click();
+    await fecharMais(pagina);
+
+    await ferramenta(pagina, 'Parede').click();
+    const porta = await estilo(ferramenta(pagina, 'Porta'));
+    confere(porta.fundo === 'rgba(0, 0, 0, 0)' && porta.imagem === 'none' && porta.texto === 'rgb(255, 255, 255)', `${rotulo} a ferramenta desligada não tem fundo e a letra é branca (${JSON.stringify(porta)})`);
+    const ligar = pagina.getByRole('button', { name: 'Ligar desenhar com o dedo', exact: true });
+    const caixaDoLigar = await estilo(ligar);
+    confere(caixaDoLigar.altura >= 44, `${rotulo} "Dedo desligado. Ligar" tem 44 px de toque (${caixaDoLigar.altura})`);
+    await ligar.click();
+
+    await tracar(pagina, RETANGULO, { tipo: 'touch' });
+    await ajustar(pagina);
+    await pagina.waitForSelector('g.cotas g.cota', { timeout: 10_000 });
+    await ferramenta(pagina, 'Porta').click();
+    await tocarMm(pagina, -2000, 0);
+    await pagina.waitForSelector('section[aria-label="Porta na parede"]', { timeout: 5_000 });
+    await pagina.getByRole('button', { name: 'Fechar', exact: true }).click();
+    await ferramenta(pagina, 'Janela').click();
+    await tocarMm(pagina, 2000, 0);
+    await pagina.waitForSelector('section[aria-label="Janela na parede"]', { timeout: 5_000 });
+    const bordas = await pagina.$$eval('.painel-croqui .campo-medida', (els) => els.map((e) => [e.classList.contains('ativo'), getComputedStyle(e).borderTopColor]));
+    confere(bordas.length > 1 && bordas.every(([ativo, cor]) => cor === (ativo ? 'rgb(10, 125, 117)' : 'rgb(205, 218, 219)')) && bordas.filter(([ativo]) => ativo).length === 1, `${rotulo} só o campo que o teclado mexe tem a borda verde (${JSON.stringify(bordas)})`);
+    await capturar(pagina, `sinais-janela-${largura}.png`);
+    await pagina.getByRole('button', { name: 'Fechar', exact: true }).click();
+    await ferramenta(pagina, 'Apagar').click();
+    await tocarMm(pagina, -2000, 1000);
+    const perigo = pagina.locator('.painel-croqui .botao-perigo');
+    await perigo.waitFor({ timeout: 5_000 });
+    const corDoPerigo = await estilo(perigo);
+    confere(corDoPerigo.fundo === 'rgb(155, 44, 44)' && corDoPerigo.imagem === 'none', `${rotulo} o botão que apaga a parede com porta é vermelho (${JSON.stringify(corDoPerigo)})`);
+    await capturar(pagina, `sinais-perigo-${largura}.png`);
+    await pagina.locator('.painel-croqui').getByRole('button', { name: 'Cancelar', exact: true }).click();
+
+    // Parede de frente: o contador não cobre a miniatura.
+    await ferramenta(pagina, 'Parede').click();
+    await ajustar(pagina);
+    await tocarMm(pagina, 1000, 1500);
+    await pagina.getByRole('button', { name: 'Detalhar parede', exact: true }).click();
+    await pagina.waitForSelector('section.vista-parede .contador-medidas', { timeout: 5_000 });
+    await pagina.waitForTimeout(800);
+    const cobre = await pagina.evaluate(() => {
+      const [a, b] = ['.contador-medidas', '.miniatura-da-parede'].map((q) => document.querySelector(`section.vista-parede ${q}`).getBoundingClientRect());
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    });
+    confere(!cobre, `${rotulo} na parede de frente, o contador não cobre a miniatura`);
+    await capturar(pagina, `sinais-parede-${largura}.png`);
+
+    // Planta: a falha de salvar aparece sem rolar a página.
+    await clicarAba(pagina, 'Planta');
+    await testeDoWorker(pagina, { falharProxima: 1 });
+    await pagina.getByRole('button', { name: /^Salvar/ }).first().click();
+    await pagina.getByText('Não foi possível guardar').first().waitFor({ timeout: 10_000 });
+    await pagina.getByRole('button', { name: /^Salvar/ }).first().click(); // com o aparelho parado, salvar recusa
+    await pagina.locator('.corpo').getByText('Não foi possível salvar').first().waitFor({ timeout: 10_000 });
+    await pagina.waitForTimeout(300);
+    const avisos = await pagina.evaluate(() =>
+      [...document.querySelectorAll('.corpo > .erro, .corpo > .aviso, .corpo > .avisos, .erro-forte')].map((e) => {
+        const r = e.getBoundingClientRect();
+        return { texto: e.textContent.slice(0, 60), topo: Math.round(r.top), base: Math.round(r.bottom), janela: window.innerHeight };
+      }),
+    );
+    confere(avisos.length > 1 && avisos.every((a) => a.topo >= 0 && a.base <= a.janela), `${rotulo} na Planta, a falha de salvar aparece sem rolar (${JSON.stringify(avisos)})`);
+    await capturar(pagina, `sinais-planta-${largura}.png`);
+  }, { width: largura, height: altura });
+}
 
 // Celular: a barra de baixo e o desenho, com uma sala desenhada com o dedo (4 paredes no projeto exportado).
 for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
@@ -3270,13 +3373,13 @@ for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
     await conferirContrastes(pagina, `${rotulo} com o Mais aberto`);
     await fecharMais(pagina);
 
-    // A frase de cada ferramenta cabe inteira na faixa de 48 px.
+    // A frase de cada ferramenta cabe inteira na faixa de 46 px.
     const faixas = {};
     for (const nome of FERRAMENTAS_DE_BAIXO) {
       await ferramenta(pagina, nome).click();
       faixas[nome] = await opcoesCabem(pagina);
     }
-    confere(Object.values(faixas).every((f) => f && f.altura === 48 && f.dentro && !f.cortado && f.texto.length > 0), `${rotulo} a faixa de opções tem 48 px e a frase de cada ferramenta cabe inteira (${JSON.stringify(faixas)})`);
+    confere(Object.values(faixas).every((f) => f && f.altura === 46 && f.dentro && !f.cortado && f.texto.length > 0), `${rotulo} a faixa de opções tem 46 px e a frase de cada ferramenta cabe inteira (${JSON.stringify(faixas)})`);
     confere(Boolean(faixas.Apagar?.texto.includes('Toque na parede ou na abertura que quer apagar.')), `${rotulo} a frase de Apagar é a de sempre`);
 
     // Com "Desenhar com o dedo" desligado, a faixa do Parede traz "Ligar" junto de Espessura e Altura, e cabe.
@@ -3288,8 +3391,8 @@ for (const { largura, altura, desenhoMinimo } of TAMANHOS_DO_CELULAR) {
     const textoDoLigar = await ligar.innerText().catch(() => '');
     const desligado = await opcoesCabem(pagina);
     confere(
-      Boolean(desligado && desligado.altura === 48 && desligado.dentro && !desligado.cortado && /Espessura/.test(desligado.texto) && /Altura/.test(desligado.texto) && textoDoLigar.includes('Dedo desligado. Ligar')),
-      `${rotulo} com o dedo desligado, "Ligar", Espessura e Altura cabem na faixa de 48 px (${JSON.stringify(desligado)})`,
+      Boolean(desligado && desligado.altura === 46 && desligado.dentro && !desligado.cortado && /Espessura/.test(desligado.texto) && /Altura/.test(desligado.texto) && textoDoLigar.includes('Dedo desligado. Ligar')),
+      `${rotulo} com o dedo desligado, "Ligar", Espessura e Altura cabem na faixa de 46 px (${JSON.stringify(desligado)})`,
     );
     await ligar.click();
     confere((await ligar.count()) === 0, `${rotulo} "Ligar" some quando o dedo volta a ligar`);
@@ -3830,7 +3933,7 @@ await bloco('P0 estimada, calculada e contador', async (contexto, erros) => {
     const valor = getComputedStyle(e.querySelector('.cota-valor'));
     return { traco: linha.stroke, tracejado: linha.strokeDasharray, texto: valor.fill };
   });
-  confere(estilo.traco === 'rgb(107, 107, 102)' && estilo.texto === 'rgb(107, 107, 102)', `P0 a estimada sai em cinza (traço ${estilo.traco}, texto ${estilo.texto})`);
+  confere(estilo.traco === 'rgb(125, 142, 145)' && estilo.texto === 'rgb(95, 113, 117)', `P0 a estimada sai em cinza (traço ${estilo.traco}, texto ${estilo.texto})`);
   confere(estilo.tracejado === 'none', `P0 a estimada sai em linha cheia (stroke-dasharray ${estilo.tracejado})`);
   confere(JSON.stringify(await contadorDaFolha(pagina)) === JSON.stringify({ texto: 'Faltam 4 medidas', desligado: false }), 'P0 o contador diz "Faltam 4 medidas" e está ligado');
   await capturar(pagina, 'p0-estimadas.png');
@@ -4569,6 +4672,7 @@ async function temClasseCelular(pagina) {
 
 // Um bloco com as opções do contexto trocadas (sem toque, por exemplo). Trata erro como `bloco`.
 async function blocoComOpcoes(nome, opcoes, corpo) {
+  if (pulaBloco(nome)) return;
   const contexto = await navegador.newContext({ ...OPCOES_IPAD, ...opcoes });
   await contexto.addInitScript(GANCHO);
   const erros = [];
@@ -4851,6 +4955,7 @@ await bloco('medida digitada, outras saídas: o "Abrir" do aviso de importação
 await navegador.close();
 servidor.close();
 
+confere(blocosRodados > 0, `${blocosRodados} de ${blocosVistos} blocos rodaram`);
 confere(errosGerais.length === 0, `sem erro no console (${errosGerais.length})`);
 for (const e of errosGerais) console.log(`  ${e}`);
 

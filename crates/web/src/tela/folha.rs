@@ -594,7 +594,26 @@ pub(super) fn Folha(ctx: Ctx, id: u64) -> impl IntoView {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            Some(view! { <polygon class="item-selecionado" points=pontos /> })
+                            // A parede escolhida leva uma marca de 12 px em cada ponta (os lados curtos do contorno).
+                            let pontas: Vec<(f64, f64)> = match item {
+                                Some(Item::Parede(_)) => ct::pontas_da_parede(&contorno)
+                                    .map(|(a, b)| vec![a, b])
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|q| {
+                                        let t = camera.para_tela(q, tela);
+                                        (t.x - 6.0, t.y - 6.0)
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            Some(view! {
+                                <polygon class="item-selecionado" points=pontos />
+                                {pontas
+                                    .into_iter()
+                                    .map(|(x, y)| view! { <rect class="marca-da-ponta" x=x y=y width="12" height="12" /> })
+                                    .collect_view()}
+                            })
                         }}
                     </g>
                 </svg>
@@ -679,7 +698,8 @@ pub(super) fn ajustar(ctx: Ctx, id: u64, s: CroquiSinais, tela: Tela, provisorio
     .flatten()
     .unwrap_or(provisorio);
     let caixa = caixa_da_folha(ctx, id, nivel, efetivo);
-    s.camera.set(Camera::enquadrar(caixa, tela));
+    let alto = ct::alto_do_contador(ctx.celular.get_untracked(), tela);
+    s.camera.set(Camera::enquadrar_abaixo(caixa, tela, alto));
 }
 
 /// O enquadramento do nível da folha: paredes, arcos e cotas (`efetivo` é o nível que as cotas leem).
@@ -718,7 +738,9 @@ fn reenquadrar_se_saiu(t: &Trabalho, cabia_antes: bool) {
     };
     let cabe_agora = ct::caixa_cabe_na_tela(de, ate, camera, tela);
     if ct::deve_reenquadrar(cabia_antes, cabe_agora) {
-        t.s.camera.set(Camera::enquadrar(Some((de, ate)), tela));
+        let alto = ct::alto_do_contador(t.ctx.celular.get_untracked(), tela);
+        t.s.camera
+            .set(Camera::enquadrar_abaixo(Some((de, ate)), tela, alto));
     }
 }
 
@@ -1282,11 +1304,13 @@ fn rotulo_na_folha(
         return None;
     }
     let nome = r.nome.clone();
+    let y_do_nome = centro.y + ct::DESLOCAMENTO_DO_NOME_PX;
+    let y_da_area = centro.y + ct::DESLOCAMENTO_DA_AREA_PX;
     Some(match tipo {
         ct::RotuloDoComodo::NomeEArea => view! {
             <g class="rotulo-comodo-item">
-                <text class="rotulo-nome" x=centro.x y=centro.y - 8.0 text-anchor="middle" dominant-baseline="central">{nome}</text>
-                <text class="rotulo-area" x=centro.x y=centro.y + 8.0 text-anchor="middle" dominant-baseline="central">{area}</text>
+                <text class="rotulo-nome" x=centro.x y=y_do_nome text-anchor="middle" dominant-baseline="central">{nome}</text>
+                <text class="rotulo-area" x=centro.x y=y_da_area text-anchor="middle" dominant-baseline="central">{area}</text>
             </g>
         }
         .into_any(),

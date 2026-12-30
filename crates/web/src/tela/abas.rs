@@ -1961,10 +1961,11 @@ pub fn iniciar_croqui(ctx: Ctx, id: u64, tela: crate::croqui_tela::Tela) {
     if sinais.iniciado.get_untracked() {
         return;
     }
+    let alto = crate::croqui_tela::alto_do_contador(ctx.celular.get_untracked(), tela);
     let Some((nivel, camera)) = ler(ctx, id, |projeto, _| {
         let nivel = crate::croqui_tela::nivel_inicial(projeto);
         let caixa = crate::croqui_tela::caixa_do_nivel(projeto, nivel);
-        (nivel, Camera::enquadrar(caixa, tela))
+        (nivel, Camera::enquadrar_abaixo(caixa, tela, alto))
     }) else {
         return;
     };

@@ -282,10 +282,10 @@ pub fn parar_parada(e: &mut Estado) {
     e.corte_3d.parada.stop();
 }
 
-/// A parada: se o contorno ainda está leve, a conta completa roda para o plano de agora e a vista é redesenhada.
+/// A parada: com o arrasto da seta ou da barra em curso, a conta completa roda para o plano de agora e a vista é
+/// redesenhada. Sem arrasto, ou com o corte desligado, nada.
 fn corte_parou(app: &Janela, e: &mut Estado) {
-    if e.projeto.sessao.corte_ajustavel().ligado() && e.projeto.sessao.contorno_leve() {
-        e.projeto.sessao.completar_contorno_do_corte();
+    if e.projeto.sessao.completar_se_parou() {
         crate::redesenhar(app, e);
     }
 }
@@ -336,6 +336,10 @@ pub fn botao(app: &Janela, e: &mut Estado) {
             crate::trocar_de_aba(app, e, Aba::Vista3d);
         }
         AcaoDoBotao::AbrirOuRecolher => {
+            // Recolher com a barra apertada solta a barra: o soltar dela já não chega à aba.
+            parar_parada(e);
+            e.corte_3d.faixa_congelada = None;
+            e.projeto.sessao.mover_corte_pela_barra(false);
             e.corte_3d.aberta = !e.corte_3d.aberta;
             atualizar(app, e);
         }

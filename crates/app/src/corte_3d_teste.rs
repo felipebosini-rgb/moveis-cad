@@ -11,7 +11,11 @@ use slint::platform::Key;
 
 use crate::{Corte3dUi, Janela, VistaCorteUi};
 
-struct Plataforma(std::time::Instant);
+struct Plataforma {
+    inicio: std::time::Instant,
+    /// O relógio de teste, quando o teste precisa avançar o tempo; sem ele, o relógio real.
+    relogio: Option<Rc<Cell<std::time::Duration>>>,
+}
 
 impl slint::platform::Platform for Plataforma {
     fn create_window_adapter(
@@ -22,7 +26,10 @@ impl slint::platform::Platform for Plataforma {
     }
 
     fn duration_since_start(&self) -> std::time::Duration {
-        self.0.elapsed()
+        match &self.relogio {
+            Some(r) => r.get(),
+            None => self.inicio.elapsed(),
+        }
     }
 }
 
@@ -82,8 +89,16 @@ type Registro = Rc<RefCell<Vec<String>>>;
 
 /// A janela em 1440x900, com a aba aberta e ligada, na direção De frente, posição 1600 e barra de 0 a 3000.
 fn tela() -> (Janela, Registro) {
-    slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
-        .expect("plataforma de teste");
+    tela_com(None)
+}
+
+/// A janela de `tela`, com o relógio de teste dado (ver `Plataforma`).
+fn tela_com(relogio: Option<Rc<Cell<std::time::Duration>>>) -> (Janela, Registro) {
+    slint::platform::set_platform(Box::new(Plataforma {
+        inicio: std::time::Instant::now(),
+        relogio,
+    }))
+    .expect("plataforma de teste");
     let app = Janela::new().expect("janela de teste");
     app.window()
         .set_size(slint::LogicalSize::new(1440.0, 900.0));
@@ -617,7 +632,8 @@ fn corpo_da_funcao<'a>(codigo: &'a str, assinatura: &str) -> &'a str {
 
 #[test]
 fn parada_dispara_corte_parou_uma_vez_150_ms_depois_da_ultima_atualizacao() {
-    let (app, _) = tela();
+    let relogio = Rc::new(Cell::new(std::time::Duration::ZERO));
+    let (app, _) = tela_com(Some(relogio.clone()));
     let disparos = Rc::new(Cell::new(0));
     {
         let d = disparos.clone();
@@ -625,21 +641,23 @@ fn parada_dispara_corte_parou_uma_vez_150_ms_depois_da_ultima_atualizacao() {
             .on_corte_parou(move || d.set(d.get() + 1));
     }
     let parada = slint::Timer::default();
+    let avanca = |ms: u64| {
+        relogio.set(relogio.get() + std::time::Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    };
     crate::corte_3d::armar_parada_com(&parada, &app);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    // A segunda atualização reinicia a contagem: 60 ms depois dela, ainda não dispara.
+    avanca(60);
+    // A segunda atualização reinicia a contagem: 149 ms depois dela, ainda não dispara.
     crate::corte_3d::armar_parada_com(&parada, &app);
-    std::thread::sleep(std::time::Duration::from_millis(60));
-    slint::platform::update_timers_and_animations();
+    avanca(149);
     assert_eq!(
         disparos.get(),
         0,
         "disparou antes de 150 ms da última atualização"
     );
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    slint::platform::update_timers_and_animations();
+    avanca(2);
     assert_eq!(disparos.get(), 1, "o corte-parou devia disparar uma vez");
-    slint::platform::update_timers_and_animations();
+    avanca(500);
     assert_eq!(disparos.get(), 1, "um disparo só, sem repetir");
 }
 

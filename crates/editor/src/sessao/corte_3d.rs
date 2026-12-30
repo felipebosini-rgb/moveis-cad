@@ -44,6 +44,7 @@ impl Sessao {
     pub fn alternar_corte_3d(&mut self) {
         self.arrasto_alca_corte = None;
         self.contorno_do_corte.zerar_leve();
+        self.contorno_do_corte.soltar_a_barra();
         if self.corte.ligado() {
             self.corte.desligar();
             self.contorno_do_corte.esquecer_o_guardado();
@@ -66,6 +67,7 @@ impl Sessao {
     pub fn inverter_corte_3d(&mut self) {
         self.arrasto_alca_corte = None;
         self.contorno_do_corte.zerar_leve();
+        self.contorno_do_corte.soltar_a_barra();
         self.corte.alternar_lado();
     }
 
@@ -73,6 +75,7 @@ impl Sessao {
     pub fn escolher_direcao_do_corte(&mut self, direcao: DirecaoDoCorte) {
         self.arrasto_alca_corte = None;
         self.contorno_do_corte.zerar_leve();
+        self.contorno_do_corte.soltar_a_barra();
         let caixa = self.cena().caixa();
         self.corte.escolher_direcao(direcao, &caixa);
     }

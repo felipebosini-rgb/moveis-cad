@@ -62,6 +62,11 @@ impl EstadoDoContorno {
         self.ultimo_leve.set(false);
     }
 
+    /// A barra deixa de estar apertada: o arrasto dela acabou (o corte desligou, trocou de forma ou a seta fechou o arrasto).
+    pub(super) fn soltar_a_barra(&self) {
+        self.pela_barra.set(false);
+    }
+
     /// Para os campos e a barra que não são arrasto: só zera o leve quando a barra não está ligada.
     pub(super) fn zerar_leve_fora_da_barra(&self) {
         if !self.pela_barra.get() {
@@ -213,6 +218,18 @@ impl Sessao {
 
     /// O ponteiro parou: o plano de agora passa a ter o contorno completo na próxima conta. Sem corte ligado, não faz
     /// nada.
+    /// O ponteiro ou a barra parou (150 ms sem atualização). Com a seta ou a barra em curso e o corte ligado, o contorno
+    /// completo passa a valer para o plano de agora, e devolve `true` (a vista deve ser redesenhada). Sem arrasto, ou com
+    /// o corte desligado, não faz nada e devolve `false`.
+    pub fn completar_se_parou(&mut self) -> bool {
+        let movendo = self.arrastando_alca_corte() || self.contorno_do_corte.pela_barra.get();
+        if !movendo || !self.corte_ajustavel().ligado() {
+            return false;
+        }
+        self.completar_contorno_do_corte();
+        true
+    }
+
     pub fn completar_contorno_do_corte(&mut self) {
         self.contorno_do_corte.completo_em.set(self.corte_3d());
     }

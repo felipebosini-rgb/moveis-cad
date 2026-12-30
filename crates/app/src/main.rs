@@ -772,8 +772,8 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         if !e.botoes.esquerdo {
             // O soltar se perdeu: a alça não segue o ponteiro sem botão.
             e.projeto.sessao.encerrar_arrasto_alca_corte();
-            // A seta espelha de novo sem o arrasto (o realce não fica de um arrasto que acabou).
-            crate::seta_corte_ui::espelhar(app, &mut e.projeto.sessao, pos, !tem_botao);
+            corte_3d::parar_parada(e);
+            redesenhar(app, e);
         } else {
             if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
                 redesenhar(app, e);
@@ -906,6 +906,7 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
         // A seta pegou: o texto digitado e não aplicado (sem Enter) é descartado, para o foco que sai não o aplicar.
         corte_3d::descartar_pendente(app, e);
+        corte_3d::armar_parada(app, e);
         return;
     }
     // A borracha só marca enquanto o botão está apertado: o aperto começa o arrasto dela.
@@ -4377,13 +4378,15 @@ mod testes",
             bloco.contains("corte_3d::descartar_pendente("),
             "o aperto que pega a seta não descarta o texto pendente"
         );
-        // O soltar perdido encerra o arrasto e espelha a seta de novo (o realce não fica de um arrasto que acabou).
+        // O soltar perdido encerra o arrasto, para a parada e redesenha (o redesenhar já espelha a seta).
         let encerra = mover
             .find("encerrar_arrasto_alca_corte()")
             .expect("o soltar perdido encerra o arrasto");
+        let perdido = &mover[encerra..];
+        let perdido = &perdido[..perdido.find("} else {").expect("o ramo do soltar perdido")];
         assert!(
-            mover[encerra..].contains("espelhar(app, &mut e.projeto.sessao, pos, !tem_botao)"),
-            "o soltar perdido não espelha a seta depois de encerrar"
+            perdido.contains("corte_3d::parar_parada(e)") && perdido.contains("redesenhar(app, e)"),
+            "o soltar perdido não para a parada e redesenha depois de encerrar"
         );
         // Esc repetido com a trava e o botão esquerdo apertado não chega ao resto (a tecla repete sozinha).
         let engole = digitar

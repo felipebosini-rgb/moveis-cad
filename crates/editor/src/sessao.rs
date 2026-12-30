@@ -864,8 +864,9 @@ pub struct Sessao {
     passos_desfazer: Vec<PassoSessao>,
     passos_refazer: Vec<PassoSessao>,
     camera: Camera,
-    /// A referência de perspectiva na face sob o cursor (ver `ancora_da_camera`).
-    ancora: ancora_da_camera::AncoraDaCamera,
+    /// A referência de perspectiva na face sob o cursor (ver `ancora_da_camera`). Em `Box`: a âncora tem
+    /// medida e flags, e sem a caixa a `Sessao` passa do teto de tamanho de `tests/tamanho_da_sessao.rs`.
+    ancora: Box<ancora_da_camera::AncoraDaCamera>,
     configuracao: Configuracao,
     selecao: Selecao,
     comodo_selecionado: Option<Id<modelo::Comodo>>,

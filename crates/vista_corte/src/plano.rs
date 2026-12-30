@@ -11,7 +11,8 @@ pub struct Plano {
     normal: V3,
     ponto: V3,
     /// Só no corte vertical por dois pontos: de onde a horizontal da vista conta (o `a` quando fica o lado
-    /// esquerdo, o `b` quando fica o direito), como em `cad2d::vistas::gerar_corte`. `None` no horizontal.
+    /// esquerdo, o `b` quando fica o direito), como em `cad2d::vistas::gerar_corte`. `None` em todo `Plano::novo`
+    /// (deitado, em pé ou inclinado).
     origem_h: Option<V3>,
 }
 
@@ -71,7 +72,7 @@ impl Plano {
         self.ponto
     }
 
-    /// A origem da horizontal no corte vertical (ver o campo). `None` no plano horizontal.
+    /// A origem da horizontal no corte vertical por dois pontos (ver o campo). `None` nos demais planos.
     pub fn origem_h(&self) -> Option<V3> {
         self.origem_h
     }

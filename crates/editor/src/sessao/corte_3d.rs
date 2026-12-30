@@ -5,7 +5,8 @@
 use vista3d::PlanoDeCorte;
 use vista3d::matematica::{Caixa3, V3};
 
-use super::{Sessao, seta_da_alca};
+use super::Sessao;
+use super::seta_do_corte::base_da_alca;
 use crate::corte_ajustavel::{CorteAjustavel, DirecaoDoCorte};
 
 /// O que o painel do corte mostra, tirado da sessão. A posição e a faixa são contadas a partir do menor ponto da
@@ -44,6 +45,7 @@ impl Sessao {
         self.arrasto_alca_corte = None;
         if self.corte.ligado() {
             self.corte.desligar();
+            *self.contorno_do_corte.borrow_mut() = None;
         } else {
             let caixa = self.cena().caixa();
             self.corte.ligar(&caixa);
@@ -53,6 +55,7 @@ impl Sessao {
     /// Troca a cota do Deitado (mm). Recusa valor que não é número finito; devolve se aceitou. Com o Deitado ativo e o
     /// corte ligado, o plano se move na hora.
     pub fn definir_altura_corte_3d(&mut self, mm: f64) -> bool {
+        self.arrasto_alca_corte = None;
         self.corte.definir_altura(mm)
     }
 
@@ -72,6 +75,7 @@ impl Sessao {
 
     /// Põe o corte na posição `mm` (contada no sentido da seta). Não limita à faixa. Recusa valor que não é finito.
     pub fn definir_posicao_do_corte(&mut self, mm: f64) -> bool {
+        self.arrasto_alca_corte = None;
         let caixa = self.cena().caixa();
         self.corte.definir_posicao(mm, &caixa)
     }
@@ -79,6 +83,7 @@ impl Sessao {
     /// Põe o ângulo do Inclinado e gira o plano em volta do ponto dele mais perto do centro da cena. Só vale com o
     /// Inclinado ativo. No primeiro giro, a âncora é esse ponto; nos seguintes, a regra usa a guardada.
     pub fn definir_angulo_do_corte(&mut self, inclinacao: f64, giro: f64) -> bool {
+        self.arrasto_alca_corte = None;
         let caixa = self.cena().caixa();
         let ancora = self.ancora_do_corte(&caixa);
         self.corte.definir_angulo(inclinacao, giro, ancora)
@@ -108,6 +113,6 @@ impl Sessao {
         let e = self.corte.eixo();
         let c = self.corte.cota_na(caixa);
         let plano = PlanoDeCorte::novo(e, [e[0] * c, e[1] * c, e[2] * c])?;
-        Some(seta_da_alca(caixa, &plano).0)
+        Some(base_da_alca(caixa, &plano))
     }
 }

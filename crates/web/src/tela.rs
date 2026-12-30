@@ -20,6 +20,7 @@ mod mais_do_projeto;
 mod painel;
 mod painel_da_parede;
 mod parede;
+mod parede_do_tablet;
 mod passagem;
 mod tablet;
 

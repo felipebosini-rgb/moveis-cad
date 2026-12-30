@@ -1,9 +1,8 @@
-//! O cabeçalho da tela. Fora da tela nova, ou sem projeto na frente, é a barra de sempre (o título, a faixa
-//! dos projetos abertos e o "Abrir…"). Na tela nova (no celular, ou no tablet e no computador fora da parede de
-//! frente; ver `tablet::tela_nova`), com um projeto na frente, é uma linha de 48 px: voltar, o nome do projeto (que
-//! abre a lista dos abertos), desfazer, refazer, o "Mais" do tablet (só no tablet) e Salvar. A lista é a faixa em
-//! coluna, com o "Abrir…" embaixo. O CSS da tela nova vale com as classes `nova` e `com-projeto` no `<body>` (ver
-//! `celular.rs` e `tablet.rs`).
+//! O cabeçalho da tela. Sem projeto na frente, é a barra de sempre (o título, a faixa dos projetos abertos e o
+//! "Abrir…"). Com um projeto na frente (no celular, no tablet e no computador, inclusive na parede de frente), é a
+//! tela nova: uma linha de 48 px: voltar, o nome do projeto (que abre a lista dos abertos), desfazer, refazer, o
+//! "Mais" do tablet (só no tablet) e Salvar. A lista é a faixa em coluna, com o "Abrir…" embaixo. O CSS da tela nova
+//! vale com as classes `nova` e `com-projeto` no `<body>` (ver `celular.rs` e `tablet.rs`).
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -17,17 +16,16 @@ use super::passagem;
 use super::tablet;
 use super::{Aba, Ctx, Estado};
 
-/// O cabeçalho da tela: o da tela nova quando há um projeto na frente e a tela nova vale (no celular, ou no tablet
-/// fora da parede de frente); o de sempre no resto. A lista do celular (`lista_aberta`) é desta função, para sobreviver
-/// às trocas.
+/// O cabeçalho da tela: o da tela nova quando há um projeto na frente; o de sempre no resto. A lista do celular
+/// (`lista_aberta`) é desta função, para sobreviver às trocas.
 pub(super) fn cabecalho(ctx: Ctx) -> impl IntoView {
     let lista_aberta = RwSignal::new(false);
-    let tela_nova = Memo::new(move |_| tablet::tela_nova(ctx) && ctx.frente.with(Option::is_some));
-    // A lista fecha quando a aba da frente muda (outro projeto, ou a volta à lista), ou quando a tela nova entra
-    // ou sai. Quando a frente muda, o "Mais" da aba que saiu da frente também fecha (ele não some sozinho).
+    let com_projeto = Memo::new(move |_| ctx.frente.with(Option::is_some));
+    // A lista fecha quando a aba da frente muda (outro projeto, ou a volta à lista), ou quando entra ou sai o projeto
+    // da frente. Quando a frente muda, o "Mais" da aba que saiu da frente também fecha (ele não some sozinho).
     Effect::new(move |anterior: Option<Option<u64>>| {
         let frente = ctx.frente.get();
-        tela_nova.track();
+        com_projeto.track();
         lista_aberta.set(false);
         if let Some(s) = anterior
             .flatten()
@@ -39,7 +37,7 @@ pub(super) fn cabecalho(ctx: Ctx) -> impl IntoView {
         frente
     });
     move || {
-        if tela_nova.get() {
+        if com_projeto.get() {
             cabecalho_do_celular(ctx, lista_aberta).into_any()
         } else {
             cabecalho_de_hoje(ctx).into_any()
@@ -67,15 +65,16 @@ fn cabecalho_do_celular(ctx: Ctx, lista_aberta: RwSignal<bool>) -> impl IntoView
     // A hora do último "Voltar para a planta": o segundo toque de um toque duplo cairia em "Projetos", no mesmo lugar.
     let voltou_em = StoredValue::new(f64::NEG_INFINITY);
     fechar_a_lista_ao_tocar_fora(ctx, lista_aberta);
+    fechar_a_lista_com_esc(lista_aberta);
     view! {
         <header class="barra barra-celular">
             <h1 class="sr-only">"Axiordos Arq"</h1>
             <button
                 type="button"
                 class="botao-icone projetos-lista"
-                aria-label=move || if parede_de_frente_na_frente(ctx).is_some() { "Voltar para a planta" } else { "Projetos" }
+                aria-label=move || if seta_volta_para_a_planta(ctx).is_some() { "Voltar para a planta" } else { "Projetos" }
                 on:click=move |_| {
-                    if let Some((_, s)) = parede_de_frente_na_frente(ctx) {
+                    if let Some(s) = seta_volta_para_a_planta(ctx) {
                         voltou_em.set_value(passagem::agora());
                         s.pedido_da_vista.set(Some(PedidoDaVista::Voltar));
                     } else if passagem::agora() - voltou_em.get_value() >= TOQUE_DUPLO_MS
@@ -216,6 +215,54 @@ fn fechar_a_lista_ao_tocar_fora(ctx: Ctx, lista_aberta: RwSignal<bool>) {
 /// Fora do navegador não há toque para ouvir.
 #[cfg(not(target_arch = "wasm32"))]
 fn fechar_a_lista_ao_tocar_fora(_ctx: Ctx, _lista_aberta: RwSignal<bool>) {}
+
+/// Esc com a lista dos abertos na tela fecha só a lista. O ouvinte é de captura no `window` (como `ouvinte_de_toque`
+/// em `parede.rs`), então roda antes dos ouvintes de Esc da fase seguinte, que não rodam. Sai com o cabeçalho.
+#[cfg(target_arch = "wasm32")]
+fn fechar_a_lista_com_esc(lista_aberta: RwSignal<bool>) {
+    let chamada = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+        move |ev: web_sys::KeyboardEvent| {
+            if ev.key() == "Escape" && lista_aberta.get_untracked() {
+                lista_aberta.set(false);
+                ev.prevent_default();
+                ev.stop_propagation();
+            }
+        },
+    );
+    if let Some(janela) = web_sys::window() {
+        let _ = janela.add_event_listener_with_callback_and_bool(
+            "keydown",
+            chamada.as_ref().unchecked_ref(),
+            true,
+        );
+    }
+    let guardada = StoredValue::new_local(Some(chamada));
+    on_cleanup(move || {
+        if let Some(chamada) = guardada.try_update_value(Option::take).flatten()
+            && let Some(janela) = web_sys::window()
+        {
+            let _ = janela.remove_event_listener_with_callback_and_bool(
+                "keydown",
+                chamada.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
+}
+
+/// Fora do navegador não há teclado para ouvir.
+#[cfg(not(target_arch = "wasm32"))]
+fn fechar_a_lista_com_esc(_lista_aberta: RwSignal<bool>) {}
+
+/// A seta do cabeçalho volta à planta só no celular, com a parede de frente na tela. No tablet ela é sempre "Projetos"
+/// (o "Voltar para a planta" está no alto do desenho). O rótulo e o clique leem esta função.
+fn seta_volta_para_a_planta(ctx: Ctx) -> Option<CroquiSinais> {
+    if ctx.celular.get() {
+        parede_de_frente_na_frente(ctx).map(|(_, sinais)| sinais)
+    } else {
+        None
+    }
+}
 
 /// `true` se o clique foi num projeto da lista (o nome ou o ×).
 #[cfg(target_arch = "wasm32")]

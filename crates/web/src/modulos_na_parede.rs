@@ -20,8 +20,9 @@ pub struct PerguntaDeModulos {
     pub nome: String,
     /// Quantos módulos estão escolhidos. Nasce no mínimo.
     pub modulos: u32,
-    /// Quando a pergunta abriu (ms do relógio), para o segundo toque de um toque duplo em "Confirmar" não criar.
-    pub aberta_em_ms: f64,
+    /// Quando a pergunta abriu, ou quando "−" ou "+" tocou por último (ms do relógio): o segundo toque de um toque duplo
+    /// em "Confirmar", "−" ou "+" pode cair em "Criar", que muda de lugar com o tamanho da frase, e não pode criar.
+    pub tocada_em_ms: f64,
 }
 
 impl PerguntaDeModulos {
@@ -32,7 +33,7 @@ impl PerguntaDeModulos {
             oferta,
             nome,
             modulos,
-            aberta_em_ms: agora_ms,
+            tocada_em_ms: agora_ms,
         }
     }
 
@@ -60,9 +61,14 @@ impl PerguntaDeModulos {
         }
     }
 
-    /// Se "Criar" toca cedo demais depois de a pergunta abrir (ver `aplicar_cedo_demais`).
+    /// "−" ou "+" tocou agora: "Criar" volta a esperar (`cedo_demais`).
+    pub fn marcar_toque(&mut self, agora_ms: f64) {
+        self.tocada_em_ms = agora_ms;
+    }
+
+    /// Se "Criar" toca cedo demais depois de a pergunta abrir ou de "−" ou "+" (ver `aplicar_cedo_demais`).
     pub fn cedo_demais(&self, agora_ms: f64) -> bool {
-        aplicar_cedo_demais(Some(self.aberta_em_ms), agora_ms)
+        aplicar_cedo_demais(Some(self.tocada_em_ms), agora_ms)
     }
 
     /// As frases da pergunta, um parágrafo por item, nesta ordem: o total e o limite; "Contando o refilo e a chapa
@@ -358,13 +364,16 @@ mod testes {
 
     #[test]
     fn cedo_demais_ate_500_ms() {
-        let p = PerguntaDeModulos::nova(
+        let mut p = PerguntaDeModulos::nova(
             oferta(3000.0, None, 2, 8, None),
             "Balcão".to_owned(),
             1000.0,
         );
         assert!(p.cedo_demais(1499.0));
         assert!(!p.cedo_demais(1500.0));
+        p.marcar_toque(3000.0);
+        assert!(p.cedo_demais(3499.0), "depois de − ou +, espera de novo");
+        assert!(!p.cedo_demais(3500.0));
     }
 
     #[test]

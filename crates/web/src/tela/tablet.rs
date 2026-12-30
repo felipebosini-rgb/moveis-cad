@@ -1,10 +1,10 @@
-//! A tela nova no tablet e no computador (etapas 4a e 5b do croqui). Fora da parede de frente, o cabeçalho é o do
-//! celular: uma linha, com o botão "Mais" à direita. Com o croqui na tela, a barra fica à esquerda (ferramentas e
+//! A tela nova no tablet e no computador (etapas 4a, 5b e 5a do croqui). O cabeçalho é o do celular, com um projeto na
+//! frente: uma linha, com o botão "Mais" à direita. Com o croqui na tela, a barra fica à esquerda (ferramentas e
 //! "Desenhar com o dedo", com o seletor de nível embaixo), e as opções e o zoom ficam embaixo do desenho. Na Planta
 //! e no 3D, o "Mais" do cabeçalho abre o painel de `mais_do_projeto.rs`, e o "Desfazer" e o "Refazer" ficam
-//! desligados ("Só no croqui"). O "Mais" do croqui pede à folha (`PedidoDaVista::Mais`), e a folha abre ou fecha o
-//! painel dela. No celular a tela nova já vale sempre, e este módulo não muda nada nele (a barra do celular é de
-//! `celular.rs`). A parede de frente no tablet continua como está (outro contrato).
+//! desligados ("Só no croqui"). O "Mais" do croqui e o da parede de frente pedem à vista (`PedidoDaVista::Mais`), e
+//! a vista abre ou fecha o painel dela. No celular a tela nova já vale sempre, e este módulo não muda nada nele (a
+//! barra do celular é de `celular.rs`). A barra da parede de frente no tablet é de `parede_do_tablet.rs`.
 //!
 //! O CSS das classes `tablet` e `nova` do `<body>` está no `index.html`, no fim do `<style>`.
 
@@ -23,20 +23,13 @@ use crate::croqui_tela::{Camera, ESCALA_MAXIMA, ESCALA_MINIMA, Tela};
 use crate::gesto::Ponto;
 use crate::pe_do_desenho::grupo_do_zoom;
 
-/// A tela nova está valendo: sempre no celular; no tablet e no computador, em tudo menos na parede de frente (a
-/// lista, a abertura, a recuperação, o croqui, a Planta e o 3D). Os dois sinais são lidos sempre.
-pub(super) fn tela_nova(ctx: Ctx) -> bool {
-    let celular = ctx.celular.get();
-    let sem_parede = cabecalho::parede_de_frente_na_frente(ctx).is_none();
-    celular || sem_parede
-}
-
-/// O botão "Mais" do cabeçalho, com o traço que o separa do resto. Só no tablet e no computador, sem a parede de
-/// frente, com um projeto na frente. `aria-expanded` segue `mais_aberto`. No croqui, o clique pede à folha que abra
-/// ou feche o "Mais"; na Planta e no 3D, inverte `mais_aberto` (o painel é `mais_do_projeto.rs`).
+/// O botão "Mais" do cabeçalho, com o traço que o separa do resto. Só no tablet e no computador, com um projeto na
+/// frente (a parede de frente também tem o botão). `aria-expanded` segue `mais_aberto`. No croqui e na parede de
+/// frente, o clique pede à vista que abra ou feche o "Mais"; na Planta e no 3D, inverte `mais_aberto` (o painel é
+/// `mais_do_projeto.rs`).
 pub(super) fn botao_mais_do_cabecalho(ctx: Ctx) -> impl IntoView {
     move || -> Option<AnyView> {
-        if ctx.celular.get() || cabecalho::parede_de_frente_na_frente(ctx).is_some() {
+        if ctx.celular.get() {
             return None;
         }
         let id = cabecalho::projeto_na_frente(ctx)?;
@@ -51,7 +44,9 @@ pub(super) fn botao_mais_do_cabecalho(ctx: Ctx) -> impl IntoView {
                     aria-label="Mais"
                     aria-expanded=if aberto { "true" } else { "false" }
                     on:click=move |_| {
-                        if cabecalho::croqui_na_frente(ctx).is_some() {
+                        if cabecalho::croqui_na_frente(ctx).is_some()
+                            || cabecalho::parede_de_frente_na_frente(ctx).is_some()
+                        {
                             s.pedido_da_vista.set(Some(PedidoDaVista::Mais));
                         } else {
                             s.mais_aberto.update(|a| *a = !*a);
@@ -150,7 +145,7 @@ fn aproximar(s: CroquiSinais, tela: RwSignal<Tela>, fator: f64) {
 
 /// A câmera depois do zoom de `fator`, pelo centro da tela: a escala muda (respeitando os limites) e o centro do
 /// mundo que estava no meio da folha continua no meio.
-fn camera_com_zoom(c: &Camera, tela: Tela, fator: f64) -> Camera {
+pub(super) fn camera_com_zoom(c: &Camera, tela: Tela, fator: f64) -> Camera {
     let centro_da_tela = Ponto {
         x: tela.largura / 2.0,
         y: tela.altura / 2.0,

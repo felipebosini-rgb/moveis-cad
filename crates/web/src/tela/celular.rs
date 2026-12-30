@@ -3,8 +3,9 @@
 //! janela é de celular) e `com-projeto` (há uma aba na frente), e o CSS do cabeçalho do celular vale só
 //! com as duas (ver `cabecalho.rs` e o `index.html`). Também aqui: a barra de baixo do croqui no celular
 //! (`barra_do_celular`) e o painel "Mais" (`painel_mais`). Desde a etapa 4a, o `<body>` ganha também `nova` (a tela
-//! nova vale: sempre no celular, e no tablet fora da parede de frente) e `tablet` (a tela nova fora do celular). Com as
-//! duas classes, o CSS do celular e o do tablet são o mesmo `body.nova` (ver `tablet.rs`).
+//! nova) e `tablet` (a tela nova fora do celular). Desde a etapa 5a, `nova` vale em toda a página, inclusive na parede
+//! de frente; `tablet` é o que não é celular. Com `nova`, o CSS do celular e o do tablet são o mesmo `body.nova` (ver
+//! `tablet.rs`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,7 +21,6 @@ use super::painel::{
     Acao as AcaoDoPainel, Painel, Quando, barra_de_ferramentas, botao, botoes_da_parede_nova,
     moldura,
 };
-use super::tablet;
 use super::{Aba, Estado};
 use crate::croqui_tela::{Ferramenta, PosicaoDoPainel};
 use crate::resumo::Resumo;
@@ -44,10 +44,11 @@ fn janela_e_celular() -> bool {
     false
 }
 
-/// Põe ou tira as classes `celular`, `com-projeto`, `nova` e `tablet` do `<body>`. `nova` é a tela nova (ver
-/// `tablet::tela_nova`); `tablet` é a tela nova fora do celular.
+/// Põe ou tira as classes `celular`, `com-projeto`, `nova` e `tablet` do `<body>`. `nova` é sempre posta: a tela nova
+/// vale em toda a página (no celular, no tablet e no computador, inclusive na parede de frente). `tablet` é a tela
+/// nova fora do celular.
 #[cfg(target_arch = "wasm32")]
-fn marcar_o_corpo(celular: bool, com_projeto: bool, nova: bool) {
+fn marcar_o_corpo(celular: bool, com_projeto: bool) {
     let corpo = web_sys::window()
         .and_then(|janela| janela.document())
         .and_then(|documento| documento.body());
@@ -57,13 +58,13 @@ fn marcar_o_corpo(celular: bool, com_projeto: bool, nova: bool) {
     let classes = corpo.class_list();
     let _ = classes.toggle_with_force("celular", celular);
     let _ = classes.toggle_with_force("com-projeto", com_projeto);
-    let _ = classes.toggle_with_force("nova", nova);
-    let _ = classes.toggle_with_force("tablet", nova && !celular);
+    let _ = classes.toggle_with_force("nova", true);
+    let _ = classes.toggle_with_force("tablet", !celular);
 }
 
 /// Fora do navegador não há `<body>` para marcar.
 #[cfg(not(target_arch = "wasm32"))]
-fn marcar_o_corpo(_celular: bool, _com_projeto: bool, _nova: bool) {}
+fn marcar_o_corpo(_celular: bool, _com_projeto: bool) {}
 
 /// Escuta o `resize` da janela (girar o aparelho dispara o evento) e repete a conta.
 #[cfg(target_arch = "wasm32")]
@@ -87,11 +88,7 @@ pub(super) fn acompanhar(ctx: Ctx) {
     conferir();
     ouvir_redimensionar(conferir);
     Effect::new(move |_| {
-        marcar_o_corpo(
-            ctx.celular.get(),
-            ctx.frente.get().is_some(),
-            tablet::tela_nova(ctx),
-        );
+        marcar_o_corpo(ctx.celular.get(), ctx.frente.get().is_some());
     });
 }
 
@@ -185,19 +182,43 @@ pub(super) fn botao_ligar_o_dedo(s: CroquiSinais) -> AnyView {
     .into_any()
 }
 
-/// Onde o painel "Mais" está: no croqui do celular, na parede de frente, ou no cabeçalho do tablet (`Tablet`), onde
+/// Onde o painel "Mais" está: no croqui do celular (`Croqui`); na parede de frente, no celular (`Parede`) ou no tablet
+/// e no computador (`ParedeDoTablet`, onde o "Ajustar" já está no zoom); ou no cabeçalho do tablet (`Tablet`), onde
 /// "Ajustar" e "Desenhar com o dedo" já estão na tela.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OndeEstaOMais {
     Croqui,
     Parede,
+    ParedeDoTablet,
     Tablet,
+}
+
+impl OndeEstaOMais {
+    /// A parede de frente: o "Mais" dela no celular ou no tablet.
+    pub(super) fn na_parede(ctx: Ctx) -> Self {
+        if ctx.celular.get() {
+            Self::Parede
+        } else {
+            Self::ParedeDoTablet
+        }
+    }
+
+    /// O que o painel mostra em cada lugar: ("Ajustar", "Desenhar com o dedo", "Como desenhar"). Sem `_`: lugar novo
+    /// tem de decidir.
+    fn linhas(self) -> (bool, bool, bool) {
+        match self {
+            Self::Croqui => (true, true, true),
+            Self::Parede => (true, true, false),
+            Self::Tablet => (false, false, true),
+            Self::ParedeDoTablet => (false, true, false),
+        }
+    }
 }
 
 /// O painel "Mais": "Ajustar", "Desenhar com o dedo", "Como desenhar", "Exportar", o nome do projeto e o resumo. A
 /// folha o desenha (precisa de `ctx` e do id); cada toque passa por `quando`, como nos outros painéis. Na parede de
-/// frente (`Parede`), não há "Como desenhar": a ajuda é a do croqui. No tablet (`Tablet`), não há "Ajustar" nem
-/// "Desenhar com o dedo", que estão na tela.
+/// frente, não há "Como desenhar": a ajuda é a do croqui. No tablet (`Tablet`), não há "Ajustar" nem "Desenhar com o
+/// dedo", que estão na tela (`linhas`).
 pub(super) fn painel_mais(
     ctx: Ctx,
     id: u64,
@@ -207,13 +228,12 @@ pub(super) fn painel_mais(
     rolagem: Rc<Cell<i32>>,
     onde: OndeEstaOMais,
 ) -> AnyView {
+    let (com_ajustar, com_dedo, com_ajuda) = onde.linhas();
     let conteudo = view! {
         <div class="painel-mais">
-            {(onde != OndeEstaOMais::Tablet)
-                .then(|| linha_do_mais(quando, Some(Icone::Ajustar), "Ajustar", AcaoDoPainel::Ajustar))}
-            {(onde != OndeEstaOMais::Tablet).then(|| botao_do_dedo(quando, s))}
-            {(onde != OndeEstaOMais::Parede)
-                .then(|| linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda))}
+            {com_ajustar.then(|| linha_do_mais(quando, Some(Icone::Ajustar), "Ajustar", AcaoDoPainel::Ajustar))}
+            {com_dedo.then(|| botao_do_dedo(quando, s))}
+            {com_ajuda.then(|| linha_do_mais(quando, None, "Como desenhar", AcaoDoPainel::AbrirAjuda))}
             {linha_do_mais(quando, None, "Exportar", AcaoDoPainel::Exportar)}
             {campo_do_nome(ctx, id)}
             {resumo_do_projeto(ctx, id)}
@@ -391,5 +411,14 @@ mod testes {
     fn fora_do_navegador_a_janela_nunca_e_celular() {
         // Sem navegador não há janela: os testes nativos seguem com a tela de sempre.
         assert!(!janela_e_celular());
+    }
+
+    #[test]
+    fn cada_lugar_do_mais_mostra_as_linhas_certas() {
+        // (Ajustar, Desenhar com o dedo, Como desenhar), um lugar por vez.
+        assert_eq!(OndeEstaOMais::Croqui.linhas(), (true, true, true));
+        assert_eq!(OndeEstaOMais::Parede.linhas(), (true, true, false));
+        assert_eq!(OndeEstaOMais::Tablet.linhas(), (false, false, true));
+        assert_eq!(OndeEstaOMais::ParedeDoTablet.linhas(), (false, true, false));
     }
 }

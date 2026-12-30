@@ -25,6 +25,9 @@ use crate::selecao::Item;
 
 /// Lados da caixa inserida (largura, profundidade, altura), em mm.
 pub const LADOS_DA_CAIXA_MM: [f64; 3] = [600.0, 600.0, 600.0];
+/// Alcance, em pixels lógicos, do cursor até uma linha solta (vezes a escala da tela). Igual para a
+/// escolha de linha e para a medição da câmera (ver `ancora_da_camera`).
+pub(super) const ALCANCE_DA_LINHA_PX: f64 = 7.0;
 
 /// Nome da primeira caixa; as seguintes levam número ("Modelo livre 2", ...).
 const NOME_BASE: &str = "Modelo livre";
@@ -358,14 +361,13 @@ impl Sessao {
         &mut self,
         pos: (f64, f64),
     ) -> Option<vista3d::ReferenciaObjeto> {
-        const ALCANCE_PX: f64 = 7.0;
         // Tolerância de profundidade: uma linha sobre a face que a sustenta conta como na frente (mm).
         const TOLERANCIA_MM: f64 = 0.5;
         let (w, h) = self.viewport;
         let camera = self.camera_vista();
         let m = camera.matriz_visao_projecao(w / h);
         let raio = camera.raio_do_pixel(pos.0, pos.1, w, h)?;
-        let alcance = ALCANCE_PX * self.escala;
+        let alcance = ALCANCE_DA_LINHA_PX * self.escala;
         let cena = self.cena();
         // O corte retira o que está acima (ou abaixo) do plano: a linha e o sólido que a tapa contam só o que ele deixa,
         // como na inferência (`crate::inferencia`, que usa o mesmo `retirado`).

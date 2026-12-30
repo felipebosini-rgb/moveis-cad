@@ -765,7 +765,10 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     }
     if tem_botao && (dx != 0.0 || dy != 0.0) {
         let botoes = e.botoes;
-        let acao = e.projeto.sessao.arrastar_camera(botoes, mods, dx, dy);
+        let acao = e
+            .projeto
+            .sessao
+            .arrastar_camera_em(antes, botoes, mods, dx, dy);
         if acao != AcaoCamera::Nada {
             // A câmera cancela a borracha no meio do arrasto (B5).
             e.projeto.sessao.cancelar_borracha();
@@ -862,6 +865,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
         2 => e.botoes.direito = true,
         _ => return,
     }
+    // Um arrasto novo da câmera: o deslocar põe a âncora no cursor de novo.
+    e.projeto.sessao.comecar_arrasto_da_camera();
     e.pressionado_em = pos;
     e.cursor = pos;
     e.caixa_inicio = None;

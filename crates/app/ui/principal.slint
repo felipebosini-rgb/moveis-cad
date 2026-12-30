@@ -2196,6 +2196,20 @@ export component Janela inherits Window {
                     }
 
 
+                    if Corte3dUi.seta-visivel : Path {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: self.width / 1px;
+                        viewbox-height: self.height / 1px;
+                        commands: Corte3dUi.seta-comandos;
+                        fill: Corte3dUi.seta-pega ? #ff8a00 : #8a8a8a;
+                        stroke: #ffffff;
+                        stroke-width: 1px;
+                    }
                     if root.livre-marca-visivel : Rectangle {
                         x: root.livre-marca-x;
                         y: root.livre-marca-y;
@@ -2244,7 +2258,8 @@ export component Janela inherits Window {
                             }
                         }
                         toque := TouchArea {
-                            mouse-cursor: root.ferramenta-id == "fita" ? MouseCursor.crosshair
+                            mouse-cursor: Corte3dUi.seta-realce ? MouseCursor.move
+                                : root.ferramenta-id == "fita" ? MouseCursor.crosshair
                                 : root.ferramenta-id == "orbitar" ? MouseCursor.grab
                                 : root.ferramenta-id == "panoramica" ? MouseCursor.move
                                 : root.ferramenta-id == "zoom" ? MouseCursor.row-resize

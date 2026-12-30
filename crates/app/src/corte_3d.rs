@@ -26,6 +26,8 @@ pub const LARGURA_MINIMA_DA_3D: f64 = 480.0;
 #[derive(Default)]
 pub struct EstadoDoCorte3d {
     pub aberta: bool,
+    /// A trava do Esc e do clique cancelado da seta: o resto daquele clique não faz nada (`main.rs`).
+    pub seta_cancelada: bool,
     faixa_congelada: Option<(f64, f64)>,
     geracao: i32,
     #[cfg(debug_assertions)]
@@ -205,10 +207,10 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_aberta(e.corte_3d.aberta);
     ui.set_geracao(e.corte_3d.geracao);
     let realista = crate::indice_do_modo(e.projeto.sessao.modo_vista()) == 7;
-    let editando = e.projeto.sessao.edicao_do_movel().is_some();
-    let deitado = e.projeto.sessao.corte_ajustavel().direcao() == DirecaoDoCorte::Deitado;
     ui.set_aviso_realista(aviso_do_realista(realista).into());
-    ui.set_ajuda(ajuda(realista, editando, deitado).into());
+    // A seta e a ajuda da aba (a ajuda junta a frase da seta com a de `ajuda`): sempre, ligado ou não.
+    let sem_botao = !(e.botoes.esquerdo || e.botoes.meio || e.botoes.direito);
+    crate::seta_corte_ui::espelhar(app, &mut e.projeto.sessao, e.cursor, sem_botao);
     if !ligado {
         ui.set_barra_visivel(false);
         return;

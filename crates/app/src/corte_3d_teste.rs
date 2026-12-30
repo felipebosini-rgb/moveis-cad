@@ -1,6 +1,6 @@
 //! Testes de tela da aba "Corte 3D" (rodada 1 do PR 3). Abrem a `Janela` inteira em 1440x900 com a aba aberta, clicam e
-//! digitam como a pessoa, e gravam o que os callbacks do `Corte3dUi` recebem. O texto que aparece no campo não é lido
-//! daqui: o que se prova é a chamada (quantas vezes, com qual valor e em que ordem). As coordenadas são as da aba na
+//! digitam como a pessoa, e gravam o que os callbacks do `Corte3dUi` recebem. O texto que aparece no campo é lido pelos
+//! pixels (`regiao`); o que se prova também é a chamada (quantas vezes, com qual valor e em que ordem). As coordenadas são as da aba na
 //! captura de 1440x900 (coluna de 240 px à direita da vista; campo "Posição" em 1000,483).
 
 use std::cell::{Cell, RefCell};
@@ -485,4 +485,70 @@ fn regiao(app: &Janela, x0: u32, x1: u32, y0: u32, y1: u32) -> Vec<(u8, u8, u8)>
         }
     }
     cores
+}
+
+#[test]
+fn giro_habilitado_recebe_digitacao() {
+    let (app, registro) = tela();
+    let g = app.global::<Corte3dUi>();
+    g.set_direcao(3);
+    g.set_giro("0".into());
+    g.set_giro_habilitado(true);
+    assentar(&app);
+    clique(&app, GIRO.0, GIRO.1);
+    tecla(&app, "5");
+    tecla(&app, Key::Return);
+    clique(&app, VISTA.0, VISTA.1);
+    let vistos = chamadas(&registro);
+    assert!(
+        vistos.iter().any(|c| c.starts_with("digitar-giro:")),
+        "{vistos:?}"
+    );
+}
+
+/// A origem (px da janela) da vista 3D na captura de 1440x900. Estimada pela caixa dos pixels laranja de uma seta de
+/// teste: x de 215 a 408, y de 257 a 266 (as pontas e a cabeça perdem a borda para o contorno branco). A seta de teste
+/// vai de (100, 100) a (300, 100) em px lógicos da vista.
+const ORIGEM_DA_VISTA: (u32, u32) = (112, 162);
+const LARANJA: (u8, u8, u8) = (0xff, 0x8a, 0x00);
+const CINZA: (u8, u8, u8) = (0x8a, 0x8a, 0x8a);
+
+/// Põe a seta de teste na vista: visível ou não, pega ou não.
+fn seta_de_teste(app: &Janela, visivel: bool, pega: bool) {
+    let g = app.global::<Corte3dUi>();
+    g.set_seta_comandos(
+        crate::seta_corte_ui::comandos_da_seta((100.0, 100.0), (300.0, 100.0), false).into(),
+    );
+    g.set_seta_visivel(visivel);
+    g.set_seta_pega(pega);
+    assentar(app);
+}
+
+/// Há um pixel da cor numa área de 3 × 3 px em volta do ponto (`dx`, `dy`, px lógicos) a partir do meio da haste.
+fn tem_cor_perto_do_meio_da_haste(app: &Janela, dx: i32, dy: i32, cor: (u8, u8, u8)) -> bool {
+    let (ox, oy) = ORIGEM_DA_VISTA;
+    let x = (ox as i32 + 200 + dx) as u32;
+    let y = (oy as i32 + 100 + dy) as u32;
+    regiao(app, x - 1, x + 2, y - 1, y + 2).contains(&cor)
+}
+
+#[test]
+fn seta_pega_e_laranja_na_coordenada_pedida_e_cinza_sem_pega() {
+    let (app, _) = tela();
+    seta_de_teste(&app, true, true);
+    assert!(tem_cor_perto_do_meio_da_haste(&app, 0, 0, LARANJA));
+    // A 20 px acima da haste, fora da seta: não há cor de seta. Prova que o viewbox não estica o desenho.
+    assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, -20, LARANJA));
+    assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, -20, CINZA));
+    seta_de_teste(&app, true, false);
+    assert!(tem_cor_perto_do_meio_da_haste(&app, 0, 0, CINZA));
+    assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, LARANJA));
+}
+
+#[test]
+fn seta_invisivel_nao_desenha_nem_laranja_nem_cinza() {
+    let (app, _) = tela();
+    seta_de_teste(&app, false, true);
+    assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, LARANJA));
+    assert!(!tem_cor_perto_do_meio_da_haste(&app, 0, 0, CINZA));
 }

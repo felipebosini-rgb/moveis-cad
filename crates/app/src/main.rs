@@ -133,6 +133,7 @@ mod reconhecimento_disco;
 mod revit_ui;
 mod saida_disco;
 mod saidas_arquitetura_ui;
+mod seta_corte_ui;
 mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
@@ -759,6 +760,13 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     let antes = e.cursor;
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
+    // Depois de um arrasto da seta cancelado por outro botão, o resto do clique esquerdo não faz nada.
+    if e.corte_3d.seta_cancelada && e.botoes.esquerdo {
+        return;
+    }
+    if e.projeto.sessao.corte_ajustavel().ligado() {
+        crate::seta_corte_ui::espelhar(app, &mut e.projeto.sessao, pos, !tem_botao);
+    }
     if e.projeto.sessao.arrastando_alca_corte() {
         if !e.botoes.esquerdo {
             // O soltar se perdeu: a alça não segue o ponteiro sem botão.
@@ -872,6 +880,15 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
         2 => e.botoes.direito = true,
         _ => return,
     }
+    if botao == 0 {
+        e.corte_3d.seta_cancelada = false;
+    } else if e.projeto.sessao.arrastando_alca_corte() {
+        // Meio ou direito no meio do arrasto da seta: o arrasto termina e o resto deste clique não faz nada.
+        e.projeto.sessao.encerrar_arrasto_alca_corte();
+        e.corte_3d.seta_cancelada = true;
+        redesenhar(app, e);
+        return;
+    }
     // Um arrasto novo da câmera: o deslocar põe a âncora no cursor de novo.
     e.projeto.sessao.comecar_arrasto_da_camera();
     e.pressionado_em = pos;
@@ -916,6 +933,14 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     }
 }
 
+/// Solta a câmera e a decoração quando nenhum botão ficou apertado (fim de um arrasto da seta ou de um clique cancelado).
+fn zerar_arrastos_sem_botao(e: &mut Estado) {
+    if !(e.botoes.esquerdo || e.botoes.meio || e.botoes.direito) {
+        e.camera_arrastada = false;
+        e.arrasto_decoracao_cancelado = false;
+    }
+}
+
 fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Modificadores) {
     // Soltar o botão com o Ctrl apertado também o desarma: o Ctrl segurado no fim de um arrasto não liga a cópia depois.
     passo_da_copia(e, teclado::EventoDoCtrl::Mouse);
@@ -925,8 +950,15 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         2 => e.botoes.direito = false,
         _ => return,
     }
+    if botao == 0 && e.corte_3d.seta_cancelada {
+        // A trava: o resto do clique da seta cancelada não seleciona nem arrasta.
+        e.corte_3d.seta_cancelada = false;
+        zerar_arrastos_sem_botao(e);
+        return;
+    }
     if botao == 0 && e.projeto.sessao.arrastando_alca_corte() {
         e.projeto.sessao.encerrar_arrasto_alca_corte();
+        zerar_arrastos_sem_botao(e);
         redesenhar(app, e);
         return;
     }
@@ -1049,6 +1081,13 @@ fn atalho_da_letra(texto: &str, shift: bool) -> Option<Atalho> {
 }
 
 fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool) {
+    // Esc com o arrasto da seta em curso: o corte volta à cota do começo, e o Esc não vai para o resto.
+    if texto == "\u{1b}" && e.projeto.sessao.arrastando_alca_corte() {
+        e.projeto.sessao.cancelar_arrasto_alca_corte();
+        e.corte_3d.seta_cancelada = true;
+        redesenhar(app, e);
+        return;
+    }
     let eh = |alvos: &[&str]| alvos.contains(&texto);
     // No modo de edição do modelo livre, setas, Enter, Delete e os dígitos são do modo (ver `edicao_livre_ui`).
     if !ctrl && edicao_livre_ui::tecla(&mut e.projeto.sessao, texto) {
@@ -2174,6 +2213,8 @@ fn main() {
             2 => ao_mover_o_ponteiro(&app, e, pos, mods),
             _ => {
                 e.botoes = Botoes::NENHUM;
+                e.corte_3d.seta_cancelada = false;
+                e.projeto.sessao.encerrar_arrasto_alca_corte();
                 e.camera_arrastada = false;
                 e.caixa_inicio = None;
                 e.decoracao_pressionada = None;
@@ -3854,6 +3895,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         niveis,
         relogio,
         avisos_impressos,
+        botoes,
+        cursor,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -3872,6 +3915,9 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     }
     sessao.definir_escala(f64::from(app.window().scale_factor()));
     sessao.definir_viewport(f64::from(largura), f64::from(altura));
+    // A seta segue a vista: a câmera pode ter girado desde o último quadro.
+    let sem_botao = !(botoes.esquerdo || botoes.meio || botoes.direito);
+    crate::seta_corte_ui::espelhar(app, sessao, *cursor, sem_botao);
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();
     // Só uma vista diferente da do quadro anterior (câmera, tamanho, cena) tira a câmera da parada:
@@ -4261,6 +4307,46 @@ mod testes",
         assert!(principal.contains("out property <bool> foco-na-vista: foco.has-focus;"));
         assert!(principal.contains("key-released(evento) => {"));
         assert!(principal.contains("changed has-focus => {"));
+    }
+
+    /// PR 4c: a trava da seta vem antes da seleção e da câmera, e o Esc cancela a seta antes da tecla do modo de edição.
+    /// Prova de fonte, como a de Q e S.
+    #[test]
+    fn trava_da_seta_vem_antes_da_selecao_e_da_camera() {
+        let codigo = include_str!("main.rs");
+        let fim_de_funcao = |assinatura: &str| -> &str {
+            let inicio = codigo
+                .find(assinatura)
+                .unwrap_or_else(|| panic!("{assinatura} não existe"));
+            let resto = &codigo[inicio..];
+            &resto[..resto.find("\n}\n").expect("o fim da função")]
+        };
+        let digitar = fim_de_funcao("fn ao_digitar(");
+        let esc = digitar
+            .find("cancelar_arrasto_alca_corte()")
+            .expect("o Esc cancela o arrasto da seta");
+        let tecla = digitar
+            .find("edicao_livre_ui::tecla(")
+            .expect("ao_digitar chama edicao_livre_ui::tecla");
+        assert!(esc < tecla, "o Esc da seta vem depois da tecla do modo");
+        let soltar = fim_de_funcao("fn ao_soltar(");
+        let trava = soltar
+            .find("seta_cancelada")
+            .expect("ao_soltar tem a trava da seta");
+        for alvo in ["selecionar_caixa(", "clicar_em("] {
+            let i = soltar
+                .find(alvo)
+                .unwrap_or_else(|| panic!("ao_soltar chama {alvo}"));
+            assert!(trava < i, "a trava vem depois de {alvo}");
+        }
+        let mover = fim_de_funcao("fn ao_mover_o_ponteiro(");
+        let trava = mover
+            .find("seta_cancelada")
+            .expect("ao_mover_o_ponteiro tem a trava da seta");
+        let camera = mover
+            .find("arrastar_camera_em(")
+            .expect("ao_mover_o_ponteiro arrasta a câmera");
+        assert!(trava < camera, "a trava vem depois da câmera");
     }
 
     /// 2E-6c (G): o `ao_digitar` chama `comando_de_grupo` com o Shift, e só sem Ctrl. Prova de fonte, como a de Q e S.

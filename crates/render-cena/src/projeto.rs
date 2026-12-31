@@ -19,10 +19,11 @@ use vista3d::montagem::posicao_do_canto_no_desenho;
 use vista3d::realista::texturas::TexturaCena;
 use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, V3};
 
-use crate::cena::{
-    Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
-};
+use vista3d::realista::opcoes::OpcoesRealista;
+
+use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
+use crate::luz::luz_da_cena;
 use crate::texturas::{ArquivosDaTextura, Escritor, LADO_DAS_GERADAS, gravar_texturas};
 
 /// Limite de triângulos da cena. Cada triângulo ocupa 60 bytes nas peças (3 vértices de posição,
@@ -39,17 +40,15 @@ const NOMES_RESERVADOS: [&str; 24] = [
 ];
 
 /// O que a foto precisa além da cena.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct OpcoesDaFoto {
     /// Nome dos arquivos: 1 a 64 caracteres de `[a-z0-9_-]`, sem nome reservado do Windows.
     pub nome: String,
     pub saida: Saida,
     /// Câmera em mm, com Z para cima (a conversão para glTF é feita aqui).
     pub camera: CameraVista,
-    pub exposicao_ev: f32,
-    /// Sol e céu já no espaço glTF (direção como o JSON grava).
-    pub sol: Sol,
-    pub ceu: Ceu,
+    /// Sol, céu e exposição, pelas mesmas opções do Realista da vista (luz em lux e cd/m²).
+    pub realista: OpcoesRealista,
 }
 
 /// O que foi gravado.
@@ -150,6 +149,10 @@ pub(crate) fn exportar_com_lado(
     let mut esc = Escritor::new(pasta);
     let usadas = aparencias_usadas(cena, origem);
     let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
+    let luz = luz_da_cena(&opcoes.realista);
+    for (nome, bytes) in &luz.arquivos {
+        std::fs::write(pasta.join(nome), bytes).map_err(ErroDaFoto::Disco)?;
+    }
     let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
@@ -158,14 +161,17 @@ pub(crate) fn exportar_com_lado(
         versao: VERSAO_DA_CENA,
         modelo: nome_glb,
         saida: opcoes.saida.clone(),
-        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.exposicao_ev),
-        sol: opcoes.sol.clone(),
-        ceu: opcoes.ceu.clone(),
+        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.realista.exposicao_ev),
+        sol: luz.sol,
+        ceu: luz.ceu,
     };
     let cena_json = pasta.join(format!("{}.json", opcoes.nome));
     std::fs::write(&cena_json, json.para_json()).map_err(ErroDaFoto::Disco)?;
 
     let mut avisos = esc.avisos;
+    if opcoes.realista.luzes.iter().any(|l| l.e_valida()) {
+        avisos.push("luzes artificiais ainda não entram na foto".into());
+    }
     if pulados > 0 {
         avisos.push(format!(
             "{pulados} triângulo(s) com coordenada não finita ficaram de fora"
@@ -201,11 +207,6 @@ fn no_intervalo(v: f32, a: f32, b: f32) -> bool {
     v.is_finite() && (a..=b).contains(&v)
 }
 
-/// Três números finitos e não negativos (uma cor).
-fn cor_valida(c: [f32; 3]) -> bool {
-    c.iter().all(|x| x.is_finite() && *x >= 0.0)
-}
-
 /// As faixas do adaptador (`render-cycles/adaptador/main.cpp`). Erro diz o campo.
 fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     let invalida =
@@ -229,34 +230,8 @@ fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     if s.semente > 4_000_000_000 {
         return invalida("saida.semente", "use de 0 a 4000000000");
     }
-    if !no_intervalo(o.exposicao_ev, -20.0, 20.0) {
-        return invalida("exposicao_ev", "use de -20 a 20");
-    }
-    let d = o.sol.direcao;
-    let comprimento = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if !d.iter().all(|x| x.is_finite()) || comprimento.is_nan() || comprimento <= 1e-6 {
-        return invalida(
-            "sol.direcao",
-            "precisa ser finita e ter comprimento maior que 1e-6",
-        );
-    }
-    if !no_intervalo(o.sol.intensidade, 0.0, 1e6) {
-        return invalida("sol.intensidade", "use de 0 a 1000000");
-    }
-    if !no_intervalo(o.sol.tamanho_graus, 0.0, 20.0) {
-        return invalida("sol.tamanho_graus", "use de 0 a 20 graus");
-    }
-    if !cor_valida(o.sol.cor) {
-        return invalida("sol.cor", "precisa ser finita e não negativa");
-    }
-    if o.ceu.tipo != "nishita" && o.ceu.tipo != "cor" {
-        return invalida("ceu.tipo", "use \"nishita\" ou \"cor\"");
-    }
-    if !no_intervalo(o.ceu.intensidade, 0.0, 1e6) {
-        return invalida("ceu.intensidade", "use de 0 a 1000000");
-    }
-    if !cor_valida(o.ceu.cor) {
-        return invalida("ceu.cor", "precisa ser finita e não negativa");
+    if !no_intervalo(o.realista.exposicao_ev, -10.0, 25.0) {
+        return invalida("exposicao_ev", "use de -10 a 25 (EV100)");
     }
     Ok(())
 }

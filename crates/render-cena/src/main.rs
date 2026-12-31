@@ -70,6 +70,9 @@ fn main() -> ExitCode {
                 let mut cena = c.cena;
                 cena.modelo = format!("{nome}.glb");
                 std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))?;
+                for (arquivo, bytes) in &c.arquivos {
+                    std::fs::write(pasta.join(arquivo), bytes)?;
+                }
                 std::fs::write(pasta.join(format!("{nome}.json")), cena.para_json())?;
             }
             Ok(())
@@ -99,6 +102,12 @@ fn main() -> ExitCode {
                 pasta.join(format!("{nome}.glb")),
                 escrever_glb(&cozinha.pecas),
             )
+        })
+        .and_then(|()| {
+            cozinha
+                .arquivos
+                .iter()
+                .try_for_each(|(arquivo, bytes)| std::fs::write(pasta.join(arquivo), bytes))
         })
         .and_then(|()| {
             std::fs::write(pasta.join(format!("{nome}.json")), cozinha.cena.para_json())

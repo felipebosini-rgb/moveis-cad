@@ -163,6 +163,34 @@ fn rgbe(c: [f32; 3]) -> [u8; 4] {
     [byte(c[0]), byte(c[1]), byte(c[2]), expoente as u8]
 }
 
+/// A luz da foto como a cena v3 a grava: o sol, o céu (que aponta para o `.hdr`) e os arquivos
+/// que a foto grava junto, antes do JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LuzDaCena {
+    pub sol: crate::cena::Sol,
+    pub ceu: crate::cena::Ceu,
+    /// Nome e bytes de cada arquivo de luz a gravar na pasta.
+    pub arquivos: Vec<(String, Vec<u8>)>,
+}
+
+/// A luz da foto para as opções do Realista dadas.
+pub fn luz_da_cena(opcoes: &OpcoesRealista) -> LuzDaCena {
+    let fontes = fontes_da_foto(opcoes);
+    let sol = sol_da_foto(&fontes);
+    let ceu = ceu_como_hdr(&fontes.ceu);
+    LuzDaCena {
+        sol: crate::cena::Sol {
+            direcao: sol.direcao,
+            lux: sol.lux,
+            tamanho_graus: sol.tamanho_graus,
+        },
+        ceu: crate::cena::Ceu::Imagem {
+            arquivo: ceu.nome.clone(),
+        },
+        arquivos: vec![(ceu.nome, ceu.bytes)],
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

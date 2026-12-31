@@ -614,6 +614,7 @@ fn erros_nao_criam_a_pasta() {
             "paralela",
             cena_ok.clone(),
             OpcoesDaFoto {
+                sem_sombra: Vec::new(),
                 camera: CameraVista {
                     projecao: Projecao::Ortogonal { altura: 1000.0 },
                     ..base.camera
@@ -672,6 +673,7 @@ fn erros_nao_criam_a_pasta() {
     for (i, nome) in nomes.iter().enumerate() {
         let pasta = pasta_de(&format!("nome_{i}"));
         let o = OpcoesDaFoto {
+            sem_sombra: Vec::new(),
             nome: (*nome).into(),
             ..base.clone()
         };
@@ -683,6 +685,7 @@ fn erros_nao_criam_a_pasta() {
 
 fn camera_com(base: &OpcoesDaFoto, olho: [f64; 3], alvo: [f64; 3], fov: f64) -> OpcoesDaFoto {
     OpcoesDaFoto {
+        sem_sombra: Vec::new(),
         camera: CameraVista {
             olho,
             alvo,

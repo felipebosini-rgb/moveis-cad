@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 
 use modelo::Projecao;
 use vista3d::montagem::posicao_do_canto_no_desenho;
+use vista3d::realista::materiais::{LIMIAR_ESPELHO, LIMIAR_VIDRO};
 use vista3d::realista::texturas::TexturaCena;
-use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, V3};
+use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, ReferenciaObjeto, V3};
 
 use vista3d::realista::opcoes::OpcoesRealista;
 
@@ -50,6 +51,9 @@ pub struct OpcoesDaFoto {
     pub camera: CameraVista,
     /// Sol, céu e exposição, pelas mesmas opções do Realista da vista (luz em lux e cd/m²).
     pub realista: OpcoesRealista,
+    /// Objetos que não bloqueiam luz (a lâmpada dentro do globo): sem sombra no Cycles, e
+    /// `extras.sem_sombra` no nó do `.glb`.
+    pub sem_sombra: Vec<ReferenciaObjeto>,
 }
 
 /// O que foi gravado.
@@ -155,7 +159,8 @@ pub(crate) fn exportar_com_lado(
         std::fs::write(pasta.join(nome), bytes).map_err(ErroDaFoto::Disco)?;
     }
     let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
-    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
+    let sem_sombra: HashSet<ReferenciaObjeto> = opcoes.sem_sombra.iter().copied().collect();
+    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
     gravar_arquivo_glb(&pecas, &pasta.join(&nome_glb))?;
@@ -465,11 +470,13 @@ fn montar_pecas(
     cena: &CenaVista,
     arquivos: &BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
+    sem_sombra: HashSet<ReferenciaObjeto>,
 ) -> (Vec<PecaRender>, usize) {
     let mut m = Montagem {
         cena,
         arquivos,
         origem,
+        sem_sombra,
         pecas: Vec::new(),
         triangulos: 0,
     };
@@ -483,6 +490,7 @@ struct Montagem<'a> {
     cena: &'a CenaVista,
     arquivos: &'a BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
+    sem_sombra: HashSet<ReferenciaObjeto>,
     pecas: Vec<PecaRender>,
     triangulos: usize,
 }
@@ -534,6 +542,7 @@ impl Montagem<'_> {
             material,
             triangulos: Vec::new(),
             uvs: Vec::new(),
+            sem_sombra: self.sem_sombra.contains(&o.referencia),
         }
     }
 
@@ -542,30 +551,48 @@ impl Montagem<'_> {
     fn material_da_aparencia(&self, id: u32) -> MaterialRender {
         let a = &self.cena.aparencias[id as usize - 1];
         let nome = format!("{} [{id}]", a.nome);
-        match self.arquivos_da_aparencia(id) {
-            Some((arq, _)) => {
-                let rugosidade = arq.rugosidade_para(a.rugosidade);
-                MaterialRender {
-                    nome,
-                    cor_linear: [1.0; 4],
-                    rugosidade: if rugosidade.is_some() {
-                        1.0
-                    } else {
-                        a.rugosidade
-                    },
-                    metalico: a.metalico,
-                    texturas: TexturasDoMaterial {
-                        cor: arq.cor.clone(),
-                        rugosidade,
-                        relevo: arq.relevo.clone(),
-                    },
+        // Espelho (como o Realista): metal, rugosidade 0, cor base e nenhum mapa.
+        let mut m = if a.reflexo > LIMIAR_ESPELHO {
+            let c = a.cor_base;
+            MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], 0.0, 1.0)
+        } else {
+            match self.arquivos_da_aparencia(id) {
+                Some((arq, _)) => {
+                    let rugosidade = arq.rugosidade_para(a.rugosidade);
+                    MaterialRender {
+                        nome,
+                        cor_linear: [1.0; 4],
+                        rugosidade: if rugosidade.is_some() {
+                            1.0
+                        } else {
+                            a.rugosidade
+                        },
+                        metalico: a.metalico,
+                        texturas: TexturasDoMaterial {
+                            cor: arq.cor.clone(),
+                            rugosidade,
+                            relevo: arq.relevo.clone(),
+                        },
+                        emissao: [0.0; 3],
+                        intensidade_emissao: 0.0,
+                        transmissao: 0.0,
+                    }
+                }
+                None => {
+                    let c = a.cor_base;
+                    MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], a.rugosidade, a.metalico)
                 }
             }
-            None => {
-                let c = a.cor_base;
-                MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], a.rugosidade, a.metalico)
-            }
-        }
+        };
+        m.emissao = a.emissao;
+        m.intensidade_emissao = a.intensidade_emissao;
+        // Vidro: a transparência do Realista passa acima do limiar (abaixo, é opaco).
+        m.transmissao = if a.transparencia > LIMIAR_VIDRO {
+            a.transparencia
+        } else {
+            0.0
+        };
+        m
     }
 
     /// Os arquivos da textura da aparência `id`, se ela tem cor que abriu.

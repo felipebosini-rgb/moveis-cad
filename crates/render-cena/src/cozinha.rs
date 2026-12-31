@@ -68,6 +68,7 @@ fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender
     cores
         .into_iter()
         .map(|cor| PecaRender {
+            sem_sombra: false,
             nome: nome.to_string(),
             material: MaterialRender::de_srgb(
                 format!("{nome} #{:02x}{:02x}{:02x}", cor[0], cor[1], cor[2]),
@@ -209,6 +210,7 @@ pub fn cena_do_projeto_de_exemplo(
     let mut cena = (*sessao.cena()).clone();
     acrescentar_piso(&mut cena);
     let opcoes = OpcoesDaFoto {
+        sem_sombra: Vec::new(),
         nome: "projeto".into(),
         saida: Saida {
             largura,

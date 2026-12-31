@@ -77,8 +77,12 @@ fn piso_fosco() -> PecaRender {
     let p = |i: usize| para_gltf(cantos[i]);
     let triangulos = vec![[p(0), p(1), p(2)], [p(0), p(2), p(3)]];
     PecaRender {
+        sem_sombra: false,
         nome: "Piso fosco".into(),
         material: MaterialRender {
+            emissao: [0.0; 3],
+            intensidade_emissao: 0.0,
+            transmissao: 0.0,
             nome: "piso_fosco".into(),
             cor_linear: [0.5, 0.5, 0.5, 1.0],
             rugosidade: 1.0,

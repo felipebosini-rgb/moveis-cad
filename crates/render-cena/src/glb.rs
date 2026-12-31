@@ -33,6 +33,12 @@ pub struct MaterialRender {
     pub rugosidade: f32,
     pub metalico: f32,
     pub texturas: TexturasDoMaterial,
+    /// Emissão: cor linear (0 a 1 por canal). Só vale com `intensidade_emissao` > 0.
+    pub emissao: [f32; 3],
+    /// Luminância da emissão em cd/m² (0 = não emite).
+    pub intensidade_emissao: f32,
+    /// Transmissão do vidro (0 = opaco). Vai para `KHR_materials_transmission`.
+    pub transmissao: f32,
 }
 
 impl MaterialRender {
@@ -57,6 +63,9 @@ impl MaterialRender {
             rugosidade,
             metalico,
             texturas: TexturasDoMaterial::default(),
+            emissao: [0.0; 3],
+            intensidade_emissao: 0.0,
+            transmissao: 0.0,
         }
     }
 }
@@ -71,6 +80,8 @@ pub struct PecaRender {
     /// Coordenadas de textura de cada canto de cada triângulo: vazio (sem textura), ou um por
     /// triângulo. Convenção do glTF: `v = 0` é a linha de cima da imagem.
     pub uvs: Vec<[[f32; 2]; 3]>,
+    /// Peça que não bloqueia luz (a lâmpada dentro do globo): `extras.sem_sombra` no nó.
+    pub sem_sombra: bool,
 }
 
 /// Quantos triângulos por bloco ao escrever o BIN (o bloco é o pedaço que sai de uma vez).
@@ -105,6 +116,17 @@ fn material_json(m: &MaterialRender, imagens: &mut Vec<String>) -> Value {
         "pbrMetallicRoughness": pbr,
         "doubleSided": true,
     });
+    // Emissão só quando emite (intensidade > 0): fator de cor e força em cd/m².
+    if m.intensidade_emissao > 0.0 {
+        material["emissiveFactor"] = json!(m.emissao);
+        material["extensions"]["KHR_materials_emissive_strength"] =
+            json!({ "emissiveStrength": m.intensidade_emissao });
+    }
+    // Vidro: transmissão (o Cycles faz o resto, ver o README).
+    if m.transmissao > 0.0 {
+        material["extensions"]["KHR_materials_transmission"] =
+            json!({ "transmissionFactor": m.transmissao });
+    }
     if let Some(nome) = &m.texturas.relevo {
         material["normalTexture"] = json!({ "index": indice_da_imagem(imagens, nome) });
     }
@@ -225,7 +247,11 @@ impl Plano {
                     "mode": 4,
                 }],
             }));
-            nos.push(json!({ "name": peca.nome, "mesh": malha }));
+            let mut no = json!({ "name": peca.nome, "mesh": malha });
+            if peca.sem_sombra {
+                no["extras"] = json!({ "sem_sombra": true });
+            }
+            nos.push(no);
         }
 
         let n_nos = nos.len();
@@ -240,6 +266,16 @@ impl Plano {
             "bufferViews": vistas,
             "buffers": [{ "byteLength": bin_len }],
         });
+        let mut usadas = Vec::new();
+        if pecas.iter().any(|p| p.material.intensidade_emissao > 0.0) {
+            usadas.push("KHR_materials_emissive_strength");
+        }
+        if pecas.iter().any(|p| p.material.transmissao > 0.0) {
+            usadas.push("KHR_materials_transmission");
+        }
+        if !usadas.is_empty() {
+            raiz["extensionsUsed"] = json!(usadas);
+        }
         // O glTF proíbe lista vazia: sem nenhuma textura, estas três chaves não existem.
         if !imagens.is_empty() {
             raiz["images"] = imagens.iter().map(|n| json!({ "uri": n })).collect();

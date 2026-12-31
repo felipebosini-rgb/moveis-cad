@@ -93,7 +93,7 @@ fn dentro(x: f32, minimo: f32, maximo: f32) -> bool {
 fn converter(l: &Luz, origem: V3) -> Conversao {
     let no_glb = |p: V3| para_gltf(subtrair(p, origem));
     let cor = l.cor().map(|c| c as f32);
-    if !cor.iter().all(|c| dentro(*c, f32::MIN, COR_MAXIMA)) {
+    if !cor.iter().all(|c| dentro(*c, 0.0, COR_MAXIMA)) {
         return Conversao::ForaDaFaixa;
     }
     let lumens = l.lumens() as f32;
@@ -384,9 +384,9 @@ mod testes {
     #[test]
     fn valores_de_cor_fora_da_faixa_ficam_de_fora() {
         // Cor acima de 100 não entra no leitor; cor de 100 entra.
-        assert!(dentro(100.0, f32::MIN, COR_MAXIMA));
-        assert!(!dentro(100.5, f32::MIN, COR_MAXIMA));
-        assert!(!dentro(f32::NAN, f32::MIN, COR_MAXIMA));
+        assert!(dentro(100.0, 0.0, COR_MAXIMA));
+        assert!(!dentro(100.5, 0.0, COR_MAXIMA));
+        assert!(!dentro(f32::NAN, 0.0, COR_MAXIMA));
         // Cone com abertura quase zero: a transição mínima de 1e-4 no cosseno mantém cos_corte < cos_interno
         // em f32, então o cone passa (o caso de empate não sai de uma luz válida).
         let cone = Luz::spot(

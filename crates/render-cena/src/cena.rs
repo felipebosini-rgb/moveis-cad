@@ -49,6 +49,9 @@ pub struct Saida {
     pub amostras: u32,
     /// Semente do sorteio: mesma cena e mesma semente dão a mesma imagem.
     pub semente: u32,
+    /// Limpa o ruído com o Open Image Denoise (CPU), com os passes de cor e de normal. Sem padrão:
+    /// o motor recusa a cena que não diz (campo ausente é erro).
+    pub limpar_ruido: bool,
 }
 
 /// Câmera em perspectiva.
@@ -121,5 +124,27 @@ impl CenaRender {
     /// Serializa em JSON legível.
     pub fn para_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a cena sempre serializa")
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::Saida;
+
+    #[test]
+    fn limpar_ruido_vai_no_json_e_e_obrigatorio() {
+        let saida = Saida {
+            largura: 640,
+            altura: 360,
+            amostras: 64,
+            semente: 1,
+            limpar_ruido: true,
+        };
+        let texto = serde_json::to_string(&saida).expect("a saída sempre serializa");
+        assert!(texto.contains("\"limpar_ruido\":true"), "{texto}");
+        let ida_e_volta: Saida = serde_json::from_str(&texto).expect("lê o que gravou");
+        assert_eq!(ida_e_volta, saida);
+        let sem_o_campo = r#"{"largura":640,"altura":360,"amostras":64,"semente":1}"#;
+        assert!(serde_json::from_str::<Saida>(sem_o_campo).is_err());
     }
 }

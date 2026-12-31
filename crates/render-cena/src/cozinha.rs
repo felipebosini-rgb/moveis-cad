@@ -167,6 +167,7 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
         versao: VERSAO_DA_CENA,
         modelo: "cozinha.glb".into(),
         saida: Saida {
+            limpar_ruido: false,
             largura,
             altura,
             amostras,
@@ -213,6 +214,7 @@ pub fn cena_do_projeto_de_exemplo(
         sem_sombra: Vec::new(),
         nome: "projeto".into(),
         saida: Saida {
+            limpar_ruido: true,
             largura,
             altura,
             amostras,

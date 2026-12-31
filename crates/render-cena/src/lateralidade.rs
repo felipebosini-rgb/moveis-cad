@@ -70,6 +70,7 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
         versao: VERSAO_DA_CENA,
         modelo: "lateralidade.glb".into(),
         saida: Saida {
+            limpar_ruido: false,
             largura,
             altura,
             amostras,
@@ -129,6 +130,7 @@ pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
         versao: VERSAO_DA_CENA,
         modelo: "ceu.glb".into(),
         saida: Saida {
+            limpar_ruido: false,
             largura: 48,
             altura: 48,
             amostras: 8,

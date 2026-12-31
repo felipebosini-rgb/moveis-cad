@@ -36,9 +36,10 @@ mod texturas;
 
 pub use cena::{Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
-pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb};
+pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb, gravar_glb};
 pub use lateralidade::{cena_de_ceu, cena_de_lateralidade};
 pub use projeto::{
-    ErroDaFoto, FotoExportada, LIMITE_DE_TRIANGULOS, OpcoesDaFoto, exportar_para_pasta,
+    ErroDaFoto, FotoExportada, LIMITE_DE_PECAS, LIMITE_DE_TRIANGULOS, OpcoesDaFoto,
+    exportar_para_pasta,
 };
 pub use prova_textura::cena_de_texturas;

@@ -1,17 +1,18 @@
-//! Provas da foto final do projeto aberto: a prova das texturas, o UV, as peças, os erros, a
-//! origem deslocada, o determinismo e a cena sem textura. Não precisa do Cycles nem de GPU.
+//! Provas da foto final do projeto aberto: a prova das texturas, o UV, as peças, as opções, os
+//! erros, a origem, o afastamento do desenho, a ligação material → textura → arquivo, o
+//! determinismo e a cena sem textura. Não precisa do Cycles nem de GPU.
 
 use std::path::{Path, PathBuf};
 
 use modelo::{Id, Projecao};
 use render_cena::{
-    CenaRender, ErroDaFoto, OpcoesDaFoto, cena_de_texturas, cena_do_projeto_de_exemplo,
-    exportar_para_pasta,
+    CenaRender, ErroDaFoto, LIMITE_DE_PECAS, MaterialRender, OpcoesDaFoto, cena_de_texturas,
+    cena_do_projeto_de_exemplo, exportar_para_pasta,
 };
 use serde_json::Value;
 use vista3d::exportacao::png::{FormatoPng, codificar_png};
 use vista3d::realista::texturas::imagem::{Codificacao, decodificar, decodificar_com};
-use vista3d::realista::texturas::{ImagemDoCatalogo, MapasFoto, TexturaCena};
+use vista3d::realista::texturas::{ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena};
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, ReferenciaObjeto, VeioAparencia};
 
 /// Pasta temporária própria do teste, apagada no fim (mesmo se o teste cair).
@@ -40,7 +41,8 @@ fn png_liso(cor: [u8; 3], lado: u32) -> Vec<u8> {
     codificar_png(lado, lado, &dados, FormatoPng::Rgb8Srgb, &[]).expect("PNG de teste")
 }
 
-/// Lê o `.glb` de `nome` na pasta: (JSON, BIN). Confere cabeçalho e tamanhos.
+/// Lê o `.glb` de `nome` na pasta: (JSON, BIN). Lê o cabeçalho e o JSON; o BIN é o resto do
+/// arquivo, sem conferir o tamanho declarado.
 fn abrir(pasta: &Path, nome: &str) -> (Value, Vec<u8>) {
     let glb = std::fs::read(pasta.join(format!("{nome}.glb"))).expect("o .glb existe");
     assert_eq!(&glb[0..4], b"glTF");
@@ -67,7 +69,7 @@ fn floats(json: &Value, bin: &[u8], acessor: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Pares (posição, UV) de todos os vértices de todas as primitivas do `.glb`.
+/// Pares (posição, UV) de todos os vértices de todas as primitivas que têm UV.
 fn vertices_com_uv(json: &Value, bin: &[u8]) -> Vec<([f32; 3], [f32; 2])> {
     let mut saida = Vec::new();
     for malha in json["meshes"].as_array().unwrap() {
@@ -81,6 +83,22 @@ fn vertices_com_uv(json: &Value, bin: &[u8]) -> Vec<([f32; 3], [f32; 2])> {
         for (p, t) in pos.chunks(3).zip(uv.chunks(2)) {
             saida.push(([p[0], p[1], p[2]], [t[0], t[1]]));
         }
+    }
+    saida
+}
+
+/// Todas as posições de todas as primitivas, com ou sem UV.
+fn posicoes_do_glb(json: &Value, bin: &[u8]) -> Vec<[f32; 3]> {
+    let mut saida = Vec::new();
+    for malha in json["meshes"].as_array().unwrap() {
+        let pos = floats(
+            json,
+            bin,
+            malha["primitives"][0]["attributes"]["POSITION"]
+                .as_u64()
+                .unwrap() as usize,
+        );
+        saida.extend(pos.chunks(3).map(|p| [p[0], p[1], p[2]]));
     }
     saida
 }
@@ -99,6 +117,14 @@ fn arquivos_com(pasta: &Path, prefixo: &str) -> Vec<PathBuf> {
         .collect();
     v.sort();
     v
+}
+
+/// Segue um índice de textura do material (`{"index": n}`): `textures[n]` → `images[source]` →
+/// o arquivo na pasta.
+fn arquivo_do_indice(json: &Value, pasta: &Path, indice: &Value) -> PathBuf {
+    let textura = &json["textures"][indice["index"].as_u64().unwrap() as usize];
+    let imagem = &json["images"][textura["source"].as_u64().unwrap() as usize];
+    pasta.join(imagem["uri"].as_str().unwrap())
 }
 
 /// Uma cena com triângulos. Cada triângulo `k` tem a aparência `por_triangulo[k]` e a cor
@@ -188,8 +214,8 @@ fn prova_das_texturas_orienta_uv_cor_e_relevo() {
     let relevo = arquivos_com(&pasta.0, "rel_");
     assert_eq!(relevo.len(), 1);
     let entrada = cena.texturas[1].mapas.relevo.as_ref().unwrap();
-    let antes = decodificar_com(&entrada.bytes, Codificacao::Normal).unwrap();
-    let depois = decodificar_com(&std::fs::read(&relevo[0]).unwrap(), Codificacao::Normal).unwrap();
+    let antes = decodificar_com(&entrada.bytes, Codificacao::Dados).unwrap();
+    let depois = decodificar_com(&std::fs::read(&relevo[0]).unwrap(), Codificacao::Dados).unwrap();
     assert_eq!(antes.dados, depois.dados);
 }
 
@@ -251,7 +277,7 @@ fn escala_do_veio_troca_so_o_u() {
     );
 }
 
-// 4. Materiais com a mesma foto: um arquivo; padrão com duas rugosidades: um de cor, dois de rugosidade.
+// 4. Materiais com a mesma foto: um arquivo só.
 #[test]
 fn mesma_foto_em_dois_materiais_e_um_arquivo_so() {
     let pasta = pasta_de("mesma_foto");
@@ -270,24 +296,47 @@ fn mesma_foto_em_dois_materiais_e_um_arquivo_so() {
     assert_eq!(json["images"].as_array().unwrap().len(), 1);
 }
 
-// 5. Foto ilegível: aviso, cor lisa, sem textura; mapa ilegível: só ele falta.
+// 5. Foto ilegível: aviso com o nome do material, cor base lisa, sem UV e sem textura.
 #[test]
-fn foto_ilegivel_avisa_e_fica_com_cor_lisa() {
-    let pasta = pasta_de("foto_ilegivel");
+fn foto_ilegivel_usa_cor_base_linear_sem_uv_e_avisa_o_material() {
+    let pasta = pasta_de("ilegivel");
     let tex = TexturaCena::foto(b"isto nao e uma imagem".to_vec(), [400.0, 400.0]);
-    let cena = cena_de_triangulos(
-        vec![aparencia_com_textura(0, 0.55)],
-        vec![tex],
-        &[1],
-        &[[255; 4]],
-        [1.0, 1.0],
-    );
+    let a = Aparencia {
+        textura_cor: Some(0),
+        ..Aparencia::opaca("Freijó", [200, 40, 90], 0.55, 0.0)
+    };
+    let cena = cena_de_triangulos(vec![a], vec![tex], &[1], &[[255; 4]], [1.0, 1.0]);
     let foto = exportar_para_pasta(&cena, &opcoes("ilegivel"), &pasta.0).expect("sai com sucesso");
     assert_eq!(foto.avisos.len(), 1);
+    assert!(
+        foto.avisos[0].starts_with("material \"Freijó\": foto ilegível ("),
+        "{:?}",
+        foto.avisos
+    );
     assert_eq!(foto.texturas, 0);
-    let (json, _) = abrir(&pasta.0, "ilegivel");
+
+    let (json, bin) = abrir(&pasta.0, "ilegivel");
     assert!(json["images"].is_null(), "sem textura, sem imagens");
-    assert!(json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"].is_null());
+    let material = &json["materials"][0];
+    let pbr = &material["pbrMetallicRoughness"];
+    let esperado = MaterialRender::de_srgb("x", [200, 40, 90, 255], 0.55, 0.0).cor_linear;
+    let fator: Vec<f64> = pbr["baseColorFactor"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    for k in 0..4 {
+        assert!(
+            (fator[k] - f64::from(esperado[k])).abs() < 1e-6,
+            "canal {k}"
+        );
+    }
+    assert!((pbr["roughnessFactor"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+    assert!(pbr["baseColorTexture"].is_null());
+    let atributos = &json["meshes"][0]["primitives"][0]["attributes"];
+    assert!(atributos.get("TEXCOORD_0").is_none(), "sem UV");
+    assert_eq!(posicoes_do_glb(&json, &bin).len(), 3);
 }
 
 #[test]
@@ -309,8 +358,63 @@ fn mapa_ilegivel_so_ele_fica_de_fora() {
     );
     let foto = exportar_para_pasta(&cena, &opcoes("mapa"), &pasta.0).expect("sai com sucesso");
     assert_eq!(foto.avisos.len(), 1);
+    assert!(foto.avisos[0].starts_with("material \"Teste\": mapa de relevo ilegível ("));
     assert_eq!(arquivos_com(&pasta.0, "cor_").len(), 1);
     assert!(arquivos_com(&pasta.0, "rel_").is_empty());
+}
+
+// Ligação: material → textures[index] → images[source].uri → arquivo com os pixels certos.
+#[test]
+fn ligacao_das_texturas_chega_aos_arquivos_certos() {
+    let pasta = pasta_de("ligacao");
+    let cor = png_liso([200, 40, 90], 64);
+    let rugosidade = png_liso([90, 0, 0], 64);
+    let relevo = png_liso([10, 200, 30], 64);
+    let tex = TexturaCena {
+        mapas: MapasFoto {
+            relevo: Some(ImagemDoCatalogo::nova(relevo)),
+            rugosidade: Some(MapaDeRugosidade {
+                imagem: ImagemDoCatalogo::nova(rugosidade),
+            }),
+        },
+        ..TexturaCena::foto(cor, [400.0, 400.0])
+    };
+    let cena = cena_de_triangulos(
+        vec![aparencia_com_textura(0, 0.55)],
+        vec![tex],
+        &[1],
+        &[[255; 4]],
+        [100.0, 100.0],
+    );
+    exportar_para_pasta(&cena, &opcoes("ligacao"), &pasta.0).expect("exporta");
+    let (json, _) = abrir(&pasta.0, "ligacao");
+    let material = &json["materials"][0];
+    let pbr = &material["pbrMetallicRoughness"];
+
+    assert_eq!(pbr["roughnessFactor"].as_f64(), Some(1.0));
+    let base = arquivo_do_indice(&json, &pasta.0, &pbr["baseColorTexture"]);
+    let mr = arquivo_do_indice(&json, &pasta.0, &pbr["metallicRoughnessTexture"]);
+    let normal = arquivo_do_indice(&json, &pasta.0, &material["normalTexture"]);
+    assert!(
+        base != mr && mr != normal && base != normal,
+        "três arquivos diferentes"
+    );
+
+    let cor_lida = decodificar(&std::fs::read(&base).unwrap()).unwrap();
+    assert_eq!(
+        &cor_lida.dados[0..3],
+        &[200, 40, 90],
+        "cor no baseColorTexture"
+    );
+    let rug_lida = decodificar_com(&std::fs::read(&mr).unwrap(), Codificacao::Dados).unwrap();
+    assert_eq!(
+        &rug_lida.dados[0..3],
+        &[255, 90, 255],
+        "rugosidade em G, 255 em R e B"
+    );
+    let normal_lida =
+        decodificar_com(&std::fs::read(&normal).unwrap(), Codificacao::Dados).unwrap();
+    assert_eq!(&normal_lida.dados[0..3], &[10, 200, 30], "relevo como está");
 }
 
 // 6. Aparência 0: uma peça por cor; aparência fora da tabela: como 0.
@@ -326,6 +430,34 @@ fn aparencia_zero_separa_peca_por_cor() {
     );
     let foto = exportar_para_pasta(&cena, &opcoes("zero"), &pasta.0).unwrap();
     assert_eq!(foto.pecas, 2);
+}
+
+#[test]
+fn aparencia_zero_dois_objetos_da_mesma_cor_um_material() {
+    let pasta = pasta_de("mesma_cor");
+    let mut cena = CenaVista::vazia();
+    for nome in ["Parede A", "Parede B"] {
+        let malha = MalhaMundo {
+            posicoes: vec![[0.0; 3], [1000.0, 0.0, 0.0], [0.0, 1000.0, 0.0]],
+            triangulos: vec![[0, 1, 2]],
+            cores: vec![[200, 40, 90, 255]],
+            ..Default::default()
+        };
+        cena.adicionar(
+            ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+            nome.into(),
+            malha,
+        );
+    }
+    let foto = exportar_para_pasta(&cena, &opcoes("paredes"), &pasta.0).unwrap();
+    assert_eq!(foto.pecas, 2, "uma peça por objeto");
+    let (json, _) = abrir(&pasta.0, "paredes");
+    assert_eq!(
+        json["materials"].as_array().unwrap().len(),
+        1,
+        "um material só"
+    );
+    assert_eq!(json["materials"][0]["name"], "cor #c8285a");
 }
 
 #[test]
@@ -359,8 +491,80 @@ fn aparencia_fora_da_tabela_vale_como_zero() {
     );
 }
 
+// Só as texturas que um triângulo usa geram arquivo e aviso.
+#[test]
+fn aparencia_com_foto_ilegivel_que_ninguem_usa_nao_gera_nada() {
+    let pasta = pasta_de("so_usada");
+    let boa = TexturaCena::foto(png_liso([200, 40, 90], 64), [400.0, 400.0]);
+    let ruim = TexturaCena::foto(b"nada".to_vec(), [400.0, 400.0]);
+    let cena = cena_de_triangulos(
+        vec![
+            aparencia_com_textura(0, 0.55),
+            aparencia_com_textura(1, 0.55),
+        ],
+        vec![boa, ruim],
+        &[1],
+        &[[255; 4]],
+        [1.0, 1.0],
+    );
+    let foto = exportar_para_pasta(&cena, &opcoes("so_usada"), &pasta.0).unwrap();
+    assert!(foto.avisos.is_empty(), "nenhum aviso: {:?}", foto.avisos);
+    assert_eq!(arquivos_com(&pasta.0, "cor_").len(), 1);
+}
+
+// Triângulo com NaN: pulado com um aviso; os outros saem.
+#[test]
+fn triangulo_com_nan_e_pulado_com_um_aviso() {
+    let pasta = pasta_de("nan");
+    let mut cena = cena_de_triangulos(
+        Vec::new(),
+        Vec::new(),
+        &[0, 0],
+        &[[255, 0, 0, 255], [0, 255, 0, 255]],
+        [0.0, 0.0],
+    );
+    cena.objetos[0].malha.posicoes[3][0] = f64::NAN;
+    let foto = exportar_para_pasta(&cena, &opcoes("nan"), &pasta.0).expect("sai com sucesso");
+    assert_eq!(foto.triangulos, 1);
+    assert_eq!(foto.avisos.len(), 1);
+    assert!(foto.avisos[0].contains("não finita"), "{:?}", foto.avisos);
+    let (json, bin) = abrir(&pasta.0, "nan");
+    assert_eq!(posicoes_do_glb(&json, &bin).len(), 3);
+}
+
+// Afastamento do desenho: 2 mm à frente na normal do triângulo.
+#[test]
+fn afastamento_do_desenho_empurra_2_mm_na_normal() {
+    let (a, b) = (pasta_de("afasta_a"), pasta_de("afasta_b"));
+    let cena = cena_de_triangulos(
+        Vec::new(),
+        Vec::new(),
+        &[0],
+        &[[255, 0, 0, 255]],
+        [0.0, 0.0],
+    );
+    let mut afastada = cena.clone();
+    afastada.objetos[0].afastamento_do_desenho_mm = 2.0;
+    let o = opcoes("afasta");
+    exportar_para_pasta(&cena, &o, &a.0).unwrap();
+    exportar_para_pasta(&afastada, &o, &b.0).unwrap();
+    let (ja, ba) = abrir(&a.0, "afasta");
+    let (jb, bb) = abrir(&b.0, "afasta");
+    let pa = posicoes_do_glb(&ja, &ba);
+    let pb = posicoes_do_glb(&jb, &bb);
+    assert_eq!(pa.len(), pb.len());
+    // A normal do triângulo é +Z em mm, que no glTF é +Y: 2 mm são 0,002 m em Y.
+    for (p, q) in pa.iter().zip(&pb) {
+        assert!((q[0] - p[0]).abs() < 1e-6, "x parado");
+        assert!(
+            (q[1] - p[1] - 0.002).abs() < 1e-6,
+            "2 mm para cima (+Y glTF)"
+        );
+        assert!((q[2] - p[2]).abs() < 1e-6, "z parado");
+    }
+}
+
 // 7. Erros: nada é criado.
-/// (nome do caso, cena, opções, o erro esperado).
 /// (nome do caso, cena, opções, o erro esperado).
 type Caso = (
     &'static str,
@@ -368,6 +572,7 @@ type Caso = (
     OpcoesDaFoto,
     fn(&ErroDaFoto) -> bool,
 );
+
 #[test]
 fn erros_nao_criam_a_pasta() {
     let (cena_ok, base) = cena_de_texturas();
@@ -414,15 +619,30 @@ fn erros_nao_criam_a_pasta() {
     ];
     for (nome, cena, o, esperado) in casos {
         let pasta = pasta_de(&format!("erro_{nome}"));
-        let r = exportar_para_pasta(&cena, &o, &pasta.0);
-        let erro = r.expect_err(nome);
+        let erro = exportar_para_pasta(&cena, &o, &pasta.0).expect_err(nome);
         assert!(esperado(&erro), "{nome}: {erro}");
         assert!(!pasta.0.exists(), "{nome}: a pasta não pode ser criada");
     }
-    for nome in ["a/b", "a..b", "Maiuscula", ""] {
-        let pasta = pasta_de(&format!("nome_{}", nome.len()));
+    // Nomes inválidos, e nomes reservados do Windows (que casam com a regra de caracteres).
+    let nomes = [
+        "a/b",
+        "a..b",
+        "Maiuscula",
+        "",
+        "con",
+        "nul",
+        "prn",
+        "aux",
+        "com0",
+        "com1",
+        "com9",
+        "lpt0",
+        "lpt9",
+    ];
+    for (i, nome) in nomes.iter().enumerate() {
+        let pasta = pasta_de(&format!("nome_{i}"));
         let o = OpcoesDaFoto {
-            nome: nome.into(),
+            nome: (*nome).into(),
             ..base.clone()
         };
         let erro = exportar_para_pasta(&cena_ok, &o, &pasta.0).expect_err(nome);
@@ -443,6 +663,104 @@ fn camera_com(base: &OpcoesDaFoto, olho: [f64; 3], alvo: [f64; 3], fov: f64) -> 
         },
         ..base.clone()
     }
+}
+
+// Opções: um caso inválido por campo. Erro confere o campo, e a pasta não é criada.
+#[test]
+fn opcao_invalida_diz_o_campo_e_nao_cria_a_pasta() {
+    type Mudanca = fn(&mut OpcoesDaFoto);
+    let casos: Vec<(&str, Mudanca)> = vec![
+        ("saida.largura", |o| o.saida.largura = 0),
+        ("saida.largura", |o| o.saida.largura = 16385),
+        ("saida.altura", |o| o.saida.altura = 0),
+        ("saida.largura x saida.altura", |o| {
+            o.saida.largura = 16384;
+            o.saida.altura = 16384;
+        }),
+        ("saida.amostras", |o| o.saida.amostras = 0),
+        ("saida.amostras", |o| o.saida.amostras = 1_000_001),
+        ("exposicao_ev", |o| o.exposicao_ev = f32::NAN),
+        ("exposicao_ev", |o| o.exposicao_ev = 21.0),
+        ("sol.direcao", |o| o.sol.direcao = [0.0; 3]),
+        ("sol.direcao", |o| o.sol.direcao = [f32::NAN, 0.0, 1.0]),
+        ("sol.intensidade", |o| o.sol.intensidade = -1.0),
+        ("sol.tamanho_graus", |o| o.sol.tamanho_graus = 20.5),
+        ("sol.cor", |o| o.sol.cor = [-0.1, 0.0, 0.0]),
+        ("ceu.tipo", |o| o.ceu.tipo = "outro".into()),
+        ("ceu.intensidade", |o| o.ceu.intensidade = 1.0e7),
+        ("ceu.cor", |o| o.ceu.cor = [f32::INFINITY, 0.0, 0.0]),
+        ("camera.alvo", |o| o.camera.alvo = [0.001, -2000.0, 0.0]),
+        ("camera.cima", |o| o.camera.cima = [1e-7, 0.0, 0.0]),
+    ];
+    let (cena, base) = cena_de_texturas();
+    for (i, (campo, mudar)) in casos.into_iter().enumerate() {
+        let pasta = pasta_de(&format!("opcao_{i}"));
+        let mut o = base.clone();
+        mudar(&mut o);
+        let erro = exportar_para_pasta(&cena, &o, &pasta.0).expect_err(campo);
+        let confere = match &erro {
+            ErroDaFoto::OpcaoInvalida(m) => m.starts_with(campo),
+            ErroDaFoto::CameraInvalida(_) => campo.starts_with("camera"),
+            _ => false,
+        };
+        assert!(confere, "{campo}: {erro}");
+        assert!(!pasta.0.exists(), "{campo}: a pasta não pode ser criada");
+    }
+}
+
+#[test]
+fn pecas_demais_nao_cria_a_pasta() {
+    let n = LIMITE_DE_PECAS + 1;
+    // Cor diferente em cada triângulo de aparência 0: uma peça por triângulo.
+    let cores: Vec<[u8; 4]> = (0..n)
+        .map(|i| {
+            [
+                (i & 255) as u8,
+                ((i >> 8) & 255) as u8,
+                ((i >> 16) & 255) as u8,
+                255,
+            ]
+        })
+        .collect();
+    let cena = cena_de_triangulos(Vec::new(), Vec::new(), &vec![0; n], &cores, [0.0, 0.0]);
+    let pasta = pasta_de("pecas_demais");
+    match exportar_para_pasta(&cena, &opcoes("muitas"), &pasta.0) {
+        Err(ErroDaFoto::PecasDemais { pecas }) => assert_eq!(pecas, n),
+        outro => panic!("esperava PecasDemais, veio {outro:?}"),
+    }
+    assert!(!pasta.0.exists(), "a pasta não pode ser criada");
+}
+
+// Falha de gravação e foto anterior: o .json antigo sai antes de qualquer gravação.
+#[test]
+fn exportar_de_novo_sobra_so_o_json_novo() {
+    let pasta = pasta_de("de_novo");
+    let (cena, o) = cena_de_texturas();
+    exportar_para_pasta(&cena, &o, &pasta.0).unwrap();
+    let mut nova = o.clone();
+    nova.saida.largura = 333;
+    exportar_para_pasta(&cena, &nova, &pasta.0).unwrap();
+    let jsons = arquivos_com(&pasta.0, "texturas.json");
+    assert_eq!(jsons.len(), 1);
+    let json: CenaRender = serde_json::from_slice(&std::fs::read(&jsons[0]).unwrap()).unwrap();
+    assert_eq!(json.saida.largura, 333, "o JSON é o da foto nova");
+}
+
+#[test]
+fn falha_de_gravacao_nao_deixa_o_json_antigo() {
+    let pasta = pasta_de("falha_gravacao");
+    let (cena, o) = cena_de_texturas();
+    exportar_para_pasta(&cena, &o, &pasta.0).unwrap();
+    assert!(pasta.0.join("texturas.json").exists());
+    // Uma pasta no lugar do .glb faz a gravação do .glb falhar.
+    std::fs::remove_file(pasta.0.join("texturas.glb")).unwrap();
+    std::fs::create_dir(pasta.0.join("texturas.glb")).unwrap();
+    let erro = exportar_para_pasta(&cena, &o, &pasta.0).expect_err("o .glb não pode ser gravado");
+    assert!(matches!(erro, ErroDaFoto::Disco(_)), "{erro}");
+    assert!(
+        !pasta.0.join("texturas.json").exists(),
+        "o JSON antigo saiu"
+    );
 }
 
 // 8. Cena deslocada em 500 km: o .glb e a câmera saem iguais aos da cena original.
@@ -489,6 +807,43 @@ fn cena_deslocada_em_500_km_sai_igual() {
     for k in 0..3 {
         assert!((cam_a.camera.olho[k] - cam_b.camera.olho[k]).abs() < 1e-6);
         assert!((cam_a.camera.alvo[k] - cam_b.camera.alvo[k]).abs() < 1e-6);
+    }
+}
+
+// Origem pela câmera: um triângulo a 500 km não muda os vértices perto da câmera.
+#[test]
+fn triangulo_a_500_km_nao_muda_os_vertices_perto_da_camera() {
+    let (cena, o) = cena_de_texturas();
+    let mut com_longe = cena.clone();
+    let longe = MalhaMundo {
+        posicoes: vec![
+            [5.0e8, 0.0, 0.0],
+            [5.0e8 + 1000.0, 0.0, 0.0],
+            [5.0e8, 1000.0, 0.0],
+        ],
+        triangulos: vec![[0, 1, 2]],
+        cores: vec![[255, 255, 255, 255]],
+        ..Default::default()
+    };
+    com_longe.adicionar(
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+        "Longe".into(),
+        longe,
+    );
+    let pa = pasta_de("longe_a");
+    let pb = pasta_de("longe_b");
+    exportar_para_pasta(&cena, &o, &pa.0).unwrap();
+    exportar_para_pasta(&com_longe, &o, &pb.0).unwrap();
+    let (ja, ba) = abrir(&pa.0, "texturas");
+    let (jb, bb) = abrir(&pb.0, "texturas");
+    let perto = posicoes_do_glb(&ja, &ba);
+    let com = posicoes_do_glb(&jb, &bb);
+    for p in &perto {
+        assert!(
+            com.iter()
+                .any(|q| (0..3).all(|k| (p[k] - q[k]).abs() < 1e-6)),
+            "o vértice {p:?} mudou com o triângulo longe"
+        );
     }
 }
 

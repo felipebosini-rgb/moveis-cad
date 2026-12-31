@@ -4,6 +4,11 @@
 //! um material PBR de metal/rugosidade por peça. Cada [`PecaRender`] vira um nó com uma malha de
 //! uma primitiva. As imagens (PNG) não entram no `.glb`: ele só cita o nome delas, e os arquivos
 //! ficam na mesma pasta.
+//!
+//! O JSON e os tamanhos são calculados primeiro; depois o BIN é escrito direto das peças, em
+//! blocos pequenos, sem montar o BIN inteiro na memória ([`gravar_glb`]).
+
+use std::io::{self, Write};
 
 use serde_json::{Value, json};
 
@@ -68,11 +73,8 @@ pub struct PecaRender {
     pub uvs: Vec<[[f32; 2]; 3]>,
 }
 
-fn alinhar4(v: &mut Vec<u8>, preenchimento: u8) {
-    while !v.len().is_multiple_of(4) {
-        v.push(preenchimento);
-    }
-}
+/// Quantos triângulos por bloco ao escrever o BIN (o bloco é o pedaço que sai de uma vez).
+const TRIANGULOS_POR_BLOCO: usize = 4096;
 
 /// Índice da imagem `nome` na lista de imagens do arquivo; entra na lista na primeira vez.
 fn indice_da_imagem(imagens: &mut Vec<String>, nome: &str) -> usize {
@@ -109,8 +111,221 @@ fn material_json(m: &MaterialRender, imagens: &mut Vec<String>) -> Value {
     material
 }
 
-/// Monta o `.glb`. Peças sem triângulo são ignoradas. Materiais iguais (mesmo nome e mesmos
-/// valores) são aproveitados uma vez só.
+/// O cabeçalho que o `.glb` precisa antes do BIN: o JSON (já com o alinhamento de 4 bytes) e o
+/// tamanho do BIN. Feito numa passada pelas peças; o BIN sai depois, direto delas.
+struct Plano {
+    json: Vec<u8>,
+    bin_len: usize,
+}
+
+fn u32_do(n: usize) -> io::Result<u32> {
+    u32::try_from(n).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "o .glb passa de 4 GiB, limite do formato",
+        )
+    })
+}
+
+impl Plano {
+    /// Confere a peça, monta o JSON e conta os bytes do BIN (posições, UVs e índices).
+    ///
+    /// # Panics
+    ///
+    /// Se uma peça tem `uvs` mas não um por triângulo.
+    fn de(pecas: &[PecaRender]) -> io::Result<Self> {
+        let mut bin_len = 0usize;
+        let mut vistas: Vec<Value> = Vec::new();
+        let mut acessores: Vec<Value> = Vec::new();
+        let mut materiais: Vec<Value> = Vec::new();
+        let mut malhas: Vec<Value> = Vec::new();
+        let mut nos: Vec<Value> = Vec::new();
+        let mut usados: Vec<(&MaterialRender, usize)> = Vec::new();
+        let mut imagens: Vec<String> = Vec::new();
+
+        for peca in pecas.iter().filter(|p| !p.triangulos.is_empty()) {
+            let indice_material = match usados.iter().find(|(m, _)| **m == peca.material) {
+                Some((_, i)) => *i,
+                None => {
+                    let i = materiais.len();
+                    materiais.push(material_json(&peca.material, &mut imagens));
+                    usados.push((&peca.material, i));
+                    i
+                }
+            };
+
+            // Vértices soltos (três por triângulo): o sombreado é por face.
+            let n_vertices = peca.triangulos.len() * 3;
+            let (mut minimo, mut maximo) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in peca.triangulos.iter().flatten() {
+                for (k, v) in p.iter().enumerate() {
+                    minimo[k] = minimo[k].min(*v);
+                    maximo[k] = maximo[k].max(*v);
+                }
+            }
+            let inicio_posicoes = bin_len;
+            bin_len += n_vertices * 12;
+            let vista_posicoes = vistas.len();
+            vistas.push(json!({
+                "buffer": 0, "byteOffset": inicio_posicoes,
+                "byteLength": n_vertices * 12, "target": 34962,
+            }));
+            let acessor_posicoes = acessores.len();
+            acessores.push(json!({
+                "bufferView": vista_posicoes, "componentType": 5126, "count": n_vertices,
+                "type": "VEC3", "min": minimo, "max": maximo,
+            }));
+
+            let acessor_uvs = if peca.uvs.is_empty() {
+                None
+            } else {
+                assert_eq!(
+                    peca.uvs.len(),
+                    peca.triangulos.len(),
+                    "uma coordenada de textura por triângulo"
+                );
+                let inicio_uvs = bin_len;
+                bin_len += n_vertices * 8;
+                let vista_uvs = vistas.len();
+                vistas.push(json!({
+                    "buffer": 0, "byteOffset": inicio_uvs,
+                    "byteLength": n_vertices * 8, "target": 34962,
+                }));
+                acessores.push(json!({
+                    "bufferView": vista_uvs, "componentType": 5126, "count": n_vertices,
+                    "type": "VEC2",
+                }));
+                Some(acessores.len() - 1)
+            };
+
+            let inicio_indices = bin_len;
+            bin_len += n_vertices * 4;
+            let vista_indices = vistas.len();
+            vistas.push(json!({
+                "buffer": 0, "byteOffset": inicio_indices,
+                "byteLength": n_vertices * 4, "target": 34963,
+            }));
+            let acessor_indices = acessores.len();
+            acessores.push(json!({
+                "bufferView": vista_indices, "componentType": 5125, "count": n_vertices,
+                "type": "SCALAR",
+            }));
+
+            let mut atributos = json!({ "POSITION": acessor_posicoes });
+            if let Some(uvs) = acessor_uvs {
+                atributos["TEXCOORD_0"] = json!(uvs);
+            }
+            let malha = malhas.len();
+            malhas.push(json!({
+                "name": peca.nome,
+                "primitives": [{
+                    "attributes": atributos,
+                    "indices": acessor_indices,
+                    "material": indice_material,
+                    "mode": 4,
+                }],
+            }));
+            nos.push(json!({ "name": peca.nome, "mesh": malha }));
+        }
+
+        let n_nos = nos.len();
+        let mut raiz = json!({
+            "asset": { "version": "2.0", "generator": "axiordos-arq render-cena" },
+            "scene": 0,
+            "scenes": [{ "nodes": (0..n_nos).collect::<Vec<_>>() }],
+            "nodes": nos,
+            "meshes": malhas,
+            "materials": materiais,
+            "accessors": acessores,
+            "bufferViews": vistas,
+            "buffers": [{ "byteLength": bin_len }],
+        });
+        // O glTF proíbe lista vazia: sem nenhuma textura, estas três chaves não existem.
+        if !imagens.is_empty() {
+            raiz["images"] = imagens.iter().map(|n| json!({ "uri": n })).collect();
+            raiz["textures"] = (0..imagens.len())
+                .map(|i| json!({ "source": i, "sampler": 0 }))
+                .collect();
+            raiz["samplers"] = json!([{
+                "wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987,
+            }]);
+        }
+        let mut json = serde_json::to_vec(&raiz).expect("o JSON do glTF sempre serializa");
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        Ok(Self { json, bin_len })
+    }
+
+    /// Tamanho total do arquivo: cabeçalho de 12 bytes, chunk JSON, chunk BIN.
+    fn total(&self) -> usize {
+        12 + 8 + self.json.len() + 8 + self.bin_len
+    }
+
+    /// Escreve o `.glb`: cabeçalho, JSON e o BIN, peça a peça, em blocos.
+    fn escrever(&self, pecas: &[PecaRender], destino: &mut impl Write) -> io::Result<()> {
+        destino.write_all(b"glTF")?;
+        destino.write_all(&2u32.to_le_bytes())?;
+        destino.write_all(&u32_do(self.total())?.to_le_bytes())?;
+        destino.write_all(&u32_do(self.json.len())?.to_le_bytes())?;
+        destino.write_all(b"JSON")?;
+        destino.write_all(&self.json)?;
+        destino.write_all(&u32_do(self.bin_len)?.to_le_bytes())?;
+        destino.write_all(b"BIN\0")?;
+
+        let mut bloco: Vec<u8> = Vec::new();
+        for peca in pecas.iter().filter(|p| !p.triangulos.is_empty()) {
+            for tris in peca.triangulos.chunks(TRIANGULOS_POR_BLOCO) {
+                bloco.clear();
+                for p in tris.iter().flatten() {
+                    for v in p {
+                        bloco.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                destino.write_all(&bloco)?;
+            }
+            if !peca.uvs.is_empty() {
+                for uvs in peca.uvs.chunks(TRIANGULOS_POR_BLOCO) {
+                    bloco.clear();
+                    for uv in uvs.iter().flatten() {
+                        bloco.extend_from_slice(&uv[0].to_le_bytes());
+                        bloco.extend_from_slice(&uv[1].to_le_bytes());
+                    }
+                    destino.write_all(&bloco)?;
+                }
+            }
+            let n_vertices = (peca.triangulos.len() * 3) as u32;
+            let passo = (TRIANGULOS_POR_BLOCO * 3) as u32;
+            let mut inicio = 0u32;
+            while inicio < n_vertices {
+                let fim = inicio.saturating_add(passo).min(n_vertices);
+                bloco.clear();
+                for i in inicio..fim {
+                    bloco.extend_from_slice(&i.to_le_bytes());
+                }
+                destino.write_all(&bloco)?;
+                inicio = fim;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Escreve o `.glb` no `destino`, sem montar o BIN inteiro na memória. Peças sem triângulo são
+/// ignoradas. Materiais iguais (mesmo nome e mesmos valores) são aproveitados uma vez só.
+///
+/// # Erros
+///
+/// Se o arquivo passar de 4 GiB (limite do formato glTF binário) ou se a gravação falhar.
+///
+/// # Panics
+///
+/// Se uma peça tem `uvs` mas não um por triângulo.
+pub fn gravar_glb(pecas: &[PecaRender], destino: &mut impl Write) -> io::Result<()> {
+    Plano::de(pecas)?.escrever(pecas, destino)
+}
+
+/// Monta o `.glb` na memória. Mesmos bytes de [`gravar_glb`].
 ///
 /// # Panics
 ///
@@ -118,147 +333,10 @@ fn material_json(m: &MaterialRender, imagens: &mut Vec<String>) -> Value {
 /// formato glTF binário, que guarda os tamanhos em 32 bits). Uma cena de obra fica ordens de
 /// grandeza abaixo disso.
 pub fn escrever_glb(pecas: &[PecaRender]) -> Vec<u8> {
-    let mut bin: Vec<u8> = Vec::new();
-    let mut vistas: Vec<Value> = Vec::new();
-    let mut acessores: Vec<Value> = Vec::new();
-    let mut materiais: Vec<Value> = Vec::new();
-    let mut malhas: Vec<Value> = Vec::new();
-    let mut nos: Vec<Value> = Vec::new();
-    let mut usados: Vec<(&MaterialRender, usize)> = Vec::new();
-    let mut imagens: Vec<String> = Vec::new();
-
-    for peca in pecas.iter().filter(|p| !p.triangulos.is_empty()) {
-        let indice_material = match usados.iter().find(|(m, _)| **m == peca.material) {
-            Some((_, i)) => *i,
-            None => {
-                let i = materiais.len();
-                materiais.push(material_json(&peca.material, &mut imagens));
-                usados.push((&peca.material, i));
-                i
-            }
-        };
-
-        // Vértices soltos (três por triângulo): o sombreado é por face.
-        let n_vertices = peca.triangulos.len() * 3;
-        let (mut minimo, mut maximo) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        let inicio_posicoes = bin.len();
-        for tri in &peca.triangulos {
-            for p in tri {
-                for k in 0..3 {
-                    minimo[k] = minimo[k].min(p[k]);
-                    maximo[k] = maximo[k].max(p[k]);
-                    bin.extend_from_slice(&p[k].to_le_bytes());
-                }
-            }
-        }
-        let vista_posicoes = vistas.len();
-        vistas.push(json!({
-            "buffer": 0, "byteOffset": inicio_posicoes,
-            "byteLength": bin.len() - inicio_posicoes, "target": 34962,
-        }));
-        let acessor_posicoes = acessores.len();
-        acessores.push(json!({
-            "bufferView": vista_posicoes, "componentType": 5126, "count": n_vertices,
-            "type": "VEC3", "min": minimo, "max": maximo,
-        }));
-
-        let acessor_uvs = if peca.uvs.is_empty() {
-            None
-        } else {
-            assert_eq!(
-                peca.uvs.len(),
-                peca.triangulos.len(),
-                "uma coordenada de textura por triângulo"
-            );
-            let inicio_uvs = bin.len();
-            for tri in &peca.uvs {
-                for uv in tri {
-                    bin.extend_from_slice(&uv[0].to_le_bytes());
-                    bin.extend_from_slice(&uv[1].to_le_bytes());
-                }
-            }
-            let vista_uvs = vistas.len();
-            vistas.push(json!({
-                "buffer": 0, "byteOffset": inicio_uvs,
-                "byteLength": bin.len() - inicio_uvs, "target": 34962,
-            }));
-            acessores.push(json!({
-                "bufferView": vista_uvs, "componentType": 5126, "count": n_vertices,
-                "type": "VEC2",
-            }));
-            Some(acessores.len() - 1)
-        };
-
-        alinhar4(&mut bin, 0);
-        let inicio_indices = bin.len();
-        for i in 0..n_vertices as u32 {
-            bin.extend_from_slice(&i.to_le_bytes());
-        }
-        let vista_indices = vistas.len();
-        vistas.push(json!({
-            "buffer": 0, "byteOffset": inicio_indices,
-            "byteLength": bin.len() - inicio_indices, "target": 34963,
-        }));
-        let acessor_indices = acessores.len();
-        acessores.push(json!({
-            "bufferView": vista_indices, "componentType": 5125, "count": n_vertices,
-            "type": "SCALAR",
-        }));
-
-        let mut atributos = json!({ "POSITION": acessor_posicoes });
-        if let Some(uvs) = acessor_uvs {
-            atributos["TEXCOORD_0"] = json!(uvs);
-        }
-        let malha = malhas.len();
-        malhas.push(json!({
-            "name": peca.nome,
-            "primitives": [{
-                "attributes": atributos,
-                "indices": acessor_indices,
-                "material": indice_material,
-                "mode": 4,
-            }],
-        }));
-        nos.push(json!({ "name": peca.nome, "mesh": malha }));
-    }
-
-    let n_nos = nos.len();
-    let mut raiz = json!({
-        "asset": { "version": "2.0", "generator": "axiordos-arq render-cena" },
-        "scene": 0,
-        "scenes": [{ "nodes": (0..n_nos).collect::<Vec<_>>() }],
-        "nodes": nos,
-        "meshes": malhas,
-        "materials": materiais,
-        "accessors": acessores,
-        "bufferViews": vistas,
-        "buffers": [{ "byteLength": bin.len() }],
-    });
-    // O glTF proíbe lista vazia: sem nenhuma textura, estas três chaves não existem.
-    if !imagens.is_empty() {
-        raiz["images"] = imagens.iter().map(|n| json!({ "uri": n })).collect();
-        raiz["textures"] = (0..imagens.len())
-            .map(|i| json!({ "source": i, "sampler": 0 }))
-            .collect();
-        raiz["samplers"] = json!([{
-            "wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987,
-        }]);
-    }
-    let mut json_bytes = serde_json::to_vec(&raiz).expect("o JSON do glTF sempre serializa");
-    alinhar4(&mut json_bytes, b' ');
-    alinhar4(&mut bin, 0);
-
-    let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let u32_do = |n: usize| u32::try_from(n).expect("o .glb passa de 4 GiB, limite do formato");
-    let mut glb = Vec::with_capacity(total);
-    glb.extend_from_slice(b"glTF");
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&u32_do(total).to_le_bytes());
-    glb.extend_from_slice(&u32_do(json_bytes.len()).to_le_bytes());
-    glb.extend_from_slice(b"JSON");
-    glb.extend_from_slice(&json_bytes);
-    glb.extend_from_slice(&u32_do(bin.len()).to_le_bytes());
-    glb.extend_from_slice(b"BIN\0");
-    glb.extend_from_slice(&bin);
+    let plano = Plano::de(pecas).expect("o .glb passa de 4 GiB, limite do formato");
+    let mut glb = Vec::with_capacity(plano.total());
+    plano
+        .escrever(pecas, &mut glb)
+        .expect("gravar num Vec não falha");
     glb
 }

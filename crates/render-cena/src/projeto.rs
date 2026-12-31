@@ -1,34 +1,47 @@
 //! Exporta a cena aberta no programa (um [`CenaVista`]) para a foto final: o `.glb`, o JSON da
 //! cena e as texturas (PNG) ao lado, tudo numa pasta.
 //!
-//! As conferências de nome, câmera e cena são feitas **antes** de criar a pasta. A ordem de
-//! gravação é: texturas, `.glb`, e por último o `.json`.
+//! Antes de criar a pasta, conferem-se nome, opções, câmera, triângulos e peças. Depois, a ordem é:
+//! apaga o `.json` antigo, grava as texturas, o `.glb` (em blocos, direto das peças) e, por último,
+//! o `.json`. Se uma gravação falha, o `.json` antigo já saiu, e o novo não chega a ser gravado.
 //!
-//! A origem do modelo é o centro da caixa das peças exportadas, arredondado para múltiplo de
-//! 1000 mm: obra com coordenada de topografia perde precisão em f32, e isso tira o deslocamento.
+//! A origem do modelo é o alvo da câmera arredondado para múltiplo de 1000 mm em cada eixo. Assim
+//! a precisão em f32 fica boa perto da câmera, e uma peça perdida longe não muda nada perto dela.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::fs::File;
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use modelo::Projecao;
-use vista3d::montagem::cena_do_desenho;
+use vista3d::montagem::posicao_do_canto_no_desenho;
 use vista3d::realista::texturas::TexturaCena;
-use vista3d::{Aparencia, Caixa3, CameraVista, CenaVista, ObjetoVista, V3};
+use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, V3};
 
 use crate::cena::{
     Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
 };
-use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb};
+use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
 use crate::texturas::{ArquivosDaTextura, Escritor, LADO_DAS_GERADAS, gravar_texturas};
 
-/// Limite de triângulos da cena (o do leitor do adaptador: garante menos de 4 GiB no `.glb`).
-pub const LIMITE_DE_TRIANGULOS: usize = 50_000_000;
+/// Limite de triângulos da cena. Cada triângulo ocupa 60 bytes nas peças (3 vértices de posição,
+/// 36 bytes, e 3 de UV, 24 bytes): 20 milhões dão 1,2 GB de RAM, o que cabe numa máquina de obra.
+pub const LIMITE_DE_TRIANGULOS: usize = 20_000_000;
+
+/// Limite de peças (o do leitor do adaptador).
+pub const LIMITE_DE_PECAS: usize = 200_000;
+
+/// Nomes que o Windows reserva para dispositivos: não servem de nome de arquivo.
+const NOMES_RESERVADOS: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
 
 /// O que a foto precisa além da cena.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpcoesDaFoto {
-    /// Nome dos arquivos: 1 a 64 caracteres de `[a-z0-9_-]`.
+    /// Nome dos arquivos: 1 a 64 caracteres de `[a-z0-9_-]`, sem nome reservado do Windows.
     pub nome: String,
     pub saida: Saida,
     /// Câmera em mm, com Z para cima (a conversão para glTF é feita aqui).
@@ -54,8 +67,15 @@ pub struct FotoExportada {
 #[derive(Debug)]
 pub enum ErroDaFoto {
     NomeInvalido(String),
+    /// Uma opção fora da faixa do adaptador; a mensagem diz o campo.
+    OpcaoInvalida(String),
     CenaVazia,
-    CenaGrandeDemais { triangulos: usize },
+    CenaGrandeDemais {
+        triangulos: usize,
+    },
+    PecasDemais {
+        pecas: usize,
+    },
     VistaParalela,
     CameraInvalida(String),
     Imagem(String),
@@ -67,13 +87,17 @@ impl fmt::Display for ErroDaFoto {
         match self {
             Self::NomeInvalido(n) => write!(
                 f,
-                "nome \"{n}\" inválido: use de 1 a 64 letras minúsculas, números, _ ou -"
+                "nome \"{n}\" inválido: use de 1 a 64 letras minúsculas, números, _ ou -, sem nome reservado do Windows"
             ),
+            Self::OpcaoInvalida(m) => write!(f, "opção inválida: {m}"),
             Self::CenaVazia => f.write_str("a cena não tem triângulo para fotografar"),
             Self::CenaGrandeDemais { triangulos } => write!(
                 f,
                 "a cena tem {triangulos} triângulos; o máximo é {LIMITE_DE_TRIANGULOS}"
             ),
+            Self::PecasDemais { pecas } => {
+                write!(f, "a cena tem {pecas} peças; o máximo é {LIMITE_DE_PECAS}")
+            }
             Self::VistaParalela => f.write_str("a vista é paralela; a foto usa só perspectiva"),
             Self::CameraInvalida(m) => write!(f, "câmera inválida: {m}"),
             Self::Imagem(m) => write!(f, "falha ao montar uma imagem: {m}"),
@@ -102,9 +126,8 @@ pub(crate) fn exportar_com_lado(
     lado: u32,
 ) -> Result<FotoExportada, ErroDaFoto> {
     conferir_nome(&opcoes.nome)?;
+    conferir_opcoes(opcoes)?;
     let fov = conferir_camera(&opcoes.camera)?;
-    let desenho = cena_do_desenho(cena);
-    let cena = desenho.as_ref().unwrap_or(cena);
     let (finitos, pulados) = contar_triangulos(cena);
     if finitos == 0 {
         return Err(ErroDaFoto::CenaVazia);
@@ -114,15 +137,23 @@ pub(crate) fn exportar_com_lado(
             triangulos: finitos,
         });
     }
-    let origem = origem_da_cena(cena);
+    let pecas_previstas = contar_pecas(cena);
+    if pecas_previstas > LIMITE_DE_PECAS {
+        return Err(ErroDaFoto::PecasDemais {
+            pecas: pecas_previstas,
+        });
+    }
+    let origem = origem_da_camera(&opcoes.camera);
 
+    apagar_json_antigo(pasta, &opcoes.nome)?;
     std::fs::create_dir_all(pasta).map_err(ErroDaFoto::Disco)?;
     let mut esc = Escritor::new(pasta);
-    let arquivos = gravar_texturas(cena, lado, &mut esc)?;
+    let usadas = aparencias_usadas(cena);
+    let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
     let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
-    std::fs::write(pasta.join(&nome_glb), escrever_glb(&pecas)).map_err(ErroDaFoto::Disco)?;
+    gravar_arquivo_glb(&pecas, &pasta.join(&nome_glb))?;
     let json = CenaRender {
         versao: VERSAO_DA_CENA,
         modelo: nome_glb,
@@ -149,13 +180,15 @@ pub(crate) fn exportar_com_lado(
     })
 }
 
-/// O nome vira nome de arquivo: 1 a 64 caracteres de `[a-z0-9_-]`.
+/// O nome vira nome de arquivo: 1 a 64 caracteres de `[a-z0-9_-]`, e não pode ser nome reservado
+/// do Windows (`con`, `nul`, `com1` …).
 fn conferir_nome(nome: &str) -> Result<(), ErroDaFoto> {
     let valido = !nome.is_empty()
         && nome.len() <= 64
         && nome
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && !NOMES_RESERVADOS.contains(&nome);
     if valido {
         Ok(())
     } else {
@@ -163,8 +196,70 @@ fn conferir_nome(nome: &str) -> Result<(), ErroDaFoto> {
     }
 }
 
-/// Devolve o ângulo vertical em graus (1 a 170). Paralela, número que não é finito, olho igual ao
-/// alvo e vetor de cima zero são recusados.
+/// Um número dentro da faixa, e finito (NaN e infinito são sempre inválidos).
+fn no_intervalo(v: f32, a: f32, b: f32) -> bool {
+    v.is_finite() && (a..=b).contains(&v)
+}
+
+/// Três números finitos e não negativos (uma cor).
+fn cor_valida(c: [f32; 3]) -> bool {
+    c.iter().all(|x| x.is_finite() && *x >= 0.0)
+}
+
+/// As faixas do adaptador (`render-cycles/adaptador/main.cpp`). Erro diz o campo.
+fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
+    let invalida =
+        |campo: &str, regra: &str| Err(ErroDaFoto::OpcaoInvalida(format!("{campo}: {regra}")));
+    let s = &o.saida;
+    if !(1..=16384).contains(&s.largura) {
+        return invalida("saida.largura", "use de 1 a 16384");
+    }
+    if !(1..=16384).contains(&s.altura) {
+        return invalida("saida.altura", "use de 1 a 16384");
+    }
+    if u64::from(s.largura) * u64::from(s.altura) > 64_000_000 {
+        return invalida(
+            "saida.largura x saida.altura",
+            "o produto passa de 64 milhões",
+        );
+    }
+    if !(1..=1_000_000).contains(&s.amostras) {
+        return invalida("saida.amostras", "use de 1 a 1000000");
+    }
+    if !no_intervalo(o.exposicao_ev, -20.0, 20.0) {
+        return invalida("exposicao_ev", "use de -20 a 20");
+    }
+    let d = o.sol.direcao;
+    let comprimento = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !d.iter().all(|x| x.is_finite()) || comprimento.is_nan() || comprimento <= 1e-6 {
+        return invalida(
+            "sol.direcao",
+            "precisa ser finita e ter comprimento maior que 1e-6",
+        );
+    }
+    if !no_intervalo(o.sol.intensidade, 0.0, 1e6) {
+        return invalida("sol.intensidade", "use de 0 a 1000000");
+    }
+    if !no_intervalo(o.sol.tamanho_graus, 0.0, 20.0) {
+        return invalida("sol.tamanho_graus", "use de 0 a 20 graus");
+    }
+    if !cor_valida(o.sol.cor) {
+        return invalida("sol.cor", "precisa ser finita e não negativa");
+    }
+    if o.ceu.tipo != "nishita" && o.ceu.tipo != "cor" {
+        return invalida("ceu.tipo", "use \"nishita\" ou \"cor\"");
+    }
+    if !no_intervalo(o.ceu.intensidade, 0.0, 1e6) {
+        return invalida("ceu.intensidade", "use de 0 a 1000000");
+    }
+    if !cor_valida(o.ceu.cor) {
+        return invalida("ceu.cor", "precisa ser finita e não negativa");
+    }
+    Ok(())
+}
+
+/// Devolve o ângulo vertical em graus (1 a 170). Paralela, número que não é finito, olho a menos de
+/// 0,01 mm do alvo e vetor de cima de comprimento até 1e-6 são recusados.
 fn conferir_camera(c: &CameraVista) -> Result<f64, ErroDaFoto> {
     let fov = match c.projecao {
         Projecao::Perspectiva { campo_de_visao } => campo_de_visao,
@@ -176,11 +271,20 @@ fn conferir_camera(c: &CameraVista) -> Result<f64, ErroDaFoto> {
             "há um valor que não é número".into(),
         ));
     }
-    if c.olho == c.alvo {
-        return Err(ErroDaFoto::CameraInvalida("o olho está no alvo".into()));
+    let distancia = (0..3)
+        .map(|k| (c.olho[k] - c.alvo[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    if distancia < 0.01 {
+        return Err(ErroDaFoto::CameraInvalida(
+            "o olho está a menos de 0,01 mm do alvo".into(),
+        ));
     }
-    if c.cima == [0.0; 3] {
-        return Err(ErroDaFoto::CameraInvalida("o vetor de cima é zero".into()));
+    let comprimento_cima = c.cima.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if comprimento_cima <= 1e-6 {
+        return Err(ErroDaFoto::CameraInvalida(
+            "o vetor de cima tem comprimento quase zero".into(),
+        ));
     }
     if !(fov.is_finite() && (1.0..=170.0).contains(&fov)) {
         return Err(ErroDaFoto::CameraInvalida(format!(
@@ -190,9 +294,32 @@ fn conferir_camera(c: &CameraVista) -> Result<f64, ErroDaFoto> {
     Ok(fov)
 }
 
+/// Apaga o `{nome}.json` de uma foto anterior, se existir, antes de gravar qualquer coisa.
+fn apagar_json_antigo(pasta: &Path, nome: &str) -> Result<(), ErroDaFoto> {
+    match std::fs::remove_file(pasta.join(format!("{nome}.json"))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ErroDaFoto::Disco(e)),
+    }
+}
+
+/// Grava o `.glb` em disco, com buffer, e confirma a gravação.
+fn gravar_arquivo_glb(pecas: &[PecaRender], caminho: &Path) -> Result<(), ErroDaFoto> {
+    let arquivo = File::create(caminho).map_err(ErroDaFoto::Disco)?;
+    let mut saida = BufWriter::new(arquivo);
+    gravar_glb(pecas, &mut saida).map_err(ErroDaFoto::Disco)?;
+    saida.flush().map_err(ErroDaFoto::Disco)
+}
+
+/// Os vértices de um triângulo na posição que o desenho mostra (com o afastamento da face
+/// "A demolir"). Sem afastamento, é a posição da malha. Não copia a cena.
+fn vertices(o: &ObjetoVista, i: usize) -> [V3; 3] {
+    o.malha.triangulos[i].map(|k| posicao_do_canto_no_desenho(o, i, k))
+}
+
 /// Os três vértices do triângulo `i`, se todos os números são finitos.
 fn triangulo_finito(o: &ObjetoVista, i: usize) -> Option<[V3; 3]> {
-    let v = o.malha.vertices_do_triangulo(i);
+    let v = vertices(o, i);
     v.iter()
         .all(|p| p.iter().all(|c| c.is_finite()))
         .then_some(v)
@@ -213,24 +340,43 @@ fn contar_triangulos(cena: &CenaVista) -> (usize, usize) {
     (finitos, pulados)
 }
 
-/// O centro da caixa dos triângulos exportados, arredondado para múltiplo de 1000 mm.
-fn origem_da_cena(cena: &CenaVista) -> V3 {
-    let mut caixa = Caixa3::VAZIA;
+/// Quantas peças a cena vai gerar, pelo mesmo critério de [`montar_pecas`]: por objeto, uma peça por
+/// (aparência, e a cor do triângulo quando a aparência é 0).
+fn contar_pecas(cena: &CenaVista) -> usize {
+    let mut total = 0;
+    for o in &cena.objetos {
+        let mut chaves: HashSet<(u32, Option<[u8; 4]>)> = HashSet::new();
+        for i in 0..o.malha.triangulos.len() {
+            if triangulo_finito(o, i).is_none() {
+                continue;
+            }
+            let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+            chaves.insert((id, (id == 0).then_some(o.malha.cores[i])));
+        }
+        total += chaves.len();
+    }
+    total
+}
+
+/// Os ids (a partir de 1) das aparências que algum triângulo exportado usa.
+fn aparencias_usadas(cena: &CenaVista) -> HashSet<u32> {
+    let mut usadas = HashSet::new();
     for o in &cena.objetos {
         for i in 0..o.malha.triangulos.len() {
-            if let Some(tri) = triangulo_finito(o, i) {
-                for p in tri {
-                    caixa.incluir(p);
+            if triangulo_finito(o, i).is_some() {
+                let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+                if id > 0 {
+                    usadas.insert(id);
                 }
             }
         }
     }
-    let mut origem = [0.0; 3];
-    for (k, o) in origem.iter_mut().enumerate() {
-        let centro = (caixa.min[k] + caixa.max[k]) / 2.0;
-        *o = (centro / 1000.0).round() * 1000.0;
-    }
-    origem
+    usadas
+}
+
+/// A origem do modelo: o alvo da câmera, arredondado para múltiplo de 1000 mm em cada eixo.
+fn origem_da_camera(c: &CameraVista) -> V3 {
+    c.alvo.map(|x| (x / 1000.0).round() * 1000.0)
 }
 
 fn subtrai(a: V3, b: V3) -> V3 {
@@ -244,6 +390,15 @@ fn camera_gltf(c: &CameraVista, origem: V3, fov: f64, exposicao_ev: f32) -> Came
         cima: para_gltf_direcao(c.cima),
         campo_de_visao_graus: fov as f32,
         exposicao_ev,
+    }
+}
+
+/// Aparência fora da tabela (ou 0) vira 0: "só a cor do triângulo".
+fn id_valido(cena: &CenaVista, id: u32) -> u32 {
+    if id >= 1 && (id as usize) <= cena.aparencias.len() {
+        id
+    } else {
+        0
     }
 }
 
@@ -323,7 +478,7 @@ impl Montagem<'_> {
             let Some(tri) = triangulo_finito(o, i) else {
                 continue;
             };
-            let id = self.id_valido(o.malha.aparencia_do_triangulo(i));
+            let id = id_valido(self.cena, o.malha.aparencia_do_triangulo(i));
             let cor = o.malha.cores[i];
             let chave = (id, (id == 0).then_some(cor));
             let k = match indice.get(&chave) {
@@ -336,8 +491,8 @@ impl Montagem<'_> {
                     k
                 }
             };
-            let uv = self.veio_da_textura(id);
-            let uvs = uv.map(|v| o.malha.uv_do_triangulo(i, o.caixa.min).map(|c| v.aplica(c)));
+            let veio = self.veio_da_textura(id);
+            let uvs = veio.map(|v| o.malha.uv_do_triangulo(i, o.caixa.min).map(|c| v.aplica(c)));
             let peca = &mut self.pecas[k];
             peca.triangulos
                 .push(tri.map(|p| para_gltf(subtrai(p, self.origem))));
@@ -348,18 +503,9 @@ impl Montagem<'_> {
         }
     }
 
-    /// Aparência fora da tabela (ou 0) vira 0: "só a cor do triângulo".
-    fn id_valido(&self, id: u32) -> u32 {
-        if id >= 1 && (id as usize) <= self.cena.aparencias.len() {
-            id
-        } else {
-            0
-        }
-    }
-
     fn peca_nova(&self, o: &ObjetoVista, id: u32, cor: [u8; 4]) -> PecaRender {
         let material = if id == 0 {
-            let nome = format!("{} #{:02x}{:02x}{:02x}", o.nome, cor[0], cor[1], cor[2]);
+            let nome = format!("cor #{:02x}{:02x}{:02x}", cor[0], cor[1], cor[2]);
             let mut m = MaterialRender::de_srgb(nome, cor, 0.6, 0.0);
             m.cor_linear[3] = 1.0;
             m

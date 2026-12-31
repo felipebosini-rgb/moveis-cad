@@ -5,10 +5,14 @@
 //!   Com mapa de rugosidade na foto, G é o canal R do mapa; no padrão gerado, G sai do alfa de
 //!   `gerar` vezes a rugosidade do material.
 //! - **relevo** (`rel_{chave}.png`, convenção OpenGL do glTF: vermelho para a direita, verde para
-//!   o topo). Na foto, os bytes do mapa como estão. No padrão gerado, G é `256 - g` do gerador
+//!   o topo). Na foto, os bytes do mapa como estão. No padrão gerado, G é `256 − g` do gerador
 //!   (que mede V para baixo).
 //!
-//! Uma textura de cada vez: o padrão gerado é feito uma vez e solto antes da próxima.
+//! Relevo e rugosidade das fotos sempre entram no arquivo, mesmo que o Realista os deixe desligados
+//! por padrão (por memória da placa): a foto final não depende dessa opção.
+//!
+//! Só entram as aparências que algum triângulo exportado usa, e cada textura é feita uma vez: o
+//! padrão gerado sai de uma chamada a `gerar`, e o resultado é solto antes da próxima textura.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -80,40 +84,58 @@ impl Escritor {
     }
 }
 
-/// Por índice de textura (só as usadas por alguma aparência), as rugosidades que as aparências
-/// pedem, na ordem em que aparecem.
-pub(crate) fn usos_das_texturas(cena: &CenaVista) -> BTreeMap<usize, Vec<f32>> {
-    let mut usos: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
-    for a in &cena.aparencias {
+/// O que as aparências usadas pedem de uma textura: o nome da primeira que a pede (para o aviso) e
+/// as rugosidades (para o padrão gerado).
+pub(crate) struct Uso {
+    pub(crate) nome: String,
+    pub(crate) rugosidades: Vec<f32>,
+}
+
+/// Por índice de textura, só as texturas que as aparências **usadas** pedem. `usadas` são os ids
+/// (a partir de 1) das aparências que algum triângulo exportado usa.
+pub(crate) fn usos_das_texturas(cena: &CenaVista, usadas: &HashSet<u32>) -> BTreeMap<usize, Uso> {
+    let mut usos: BTreeMap<usize, Uso> = BTreeMap::new();
+    for (indice, a) in cena.aparencias.iter().enumerate() {
+        if !usadas.contains(&((indice + 1) as u32)) {
+            continue;
+        }
         let Some(i) = a.textura_cor.map(|i| i as usize) else {
             continue;
         };
         if i >= cena.texturas.len() {
             continue;
         }
-        let lista = usos.entry(i).or_default();
-        if !lista.iter().any(|r| r.to_bits() == a.rugosidade.to_bits()) {
-            lista.push(a.rugosidade);
+        let uso = usos.entry(i).or_insert_with(|| Uso {
+            nome: a.nome.clone(),
+            rugosidades: Vec::new(),
+        });
+        if !uso
+            .rugosidades
+            .iter()
+            .any(|r| r.to_bits() == a.rugosidade.to_bits())
+        {
+            uso.rugosidades.push(a.rugosidade);
         }
     }
     usos
 }
 
-/// Grava os PNG de todas as texturas usadas e devolve, por índice de textura, os nomes dos
-/// arquivos. Uma textura que não abre fica sem arquivo (com aviso).
+/// Grava os PNG das texturas que as aparências usadas pedem e devolve, por índice de textura, os
+/// nomes dos arquivos. Uma textura que não abre fica sem arquivo (com aviso).
 pub(crate) fn gravar_texturas(
     cena: &CenaVista,
+    usadas: &HashSet<u32>,
     lado: u32,
     esc: &mut Escritor,
 ) -> Result<BTreeMap<usize, ArquivosDaTextura>, ErroDaFoto> {
     let mut mapa = BTreeMap::new();
-    for (i, rugosidades) in usos_das_texturas(cena) {
+    for (i, uso) in usos_das_texturas(cena, usadas) {
         let t = &cena.texturas[i];
         let arquivos = match &t.fonte {
             FonteTextura::Gerada(padrao) => {
-                gravar_gerada(padrao, t.fonte.chave(), &rugosidades, lado, esc)?
+                gravar_gerada(padrao, t.fonte.chave(), &uso.rugosidades, lado, esc)?
             }
-            FonteTextura::Imagem(_) => gravar_foto(t, esc)?,
+            FonteTextura::Imagem(_) => gravar_foto(t, &uso.nome, esc)?,
         };
         mapa.insert(i, arquivos);
     }
@@ -140,9 +162,7 @@ fn gravar_gerada(
         let mapas = gerar(padrao, lado);
         let lado = mapas.lado;
         if !esc.tem(&nome_cor) {
-            let png = png(lado, lado, &mapas.cor, FormatoPng::Rgb8Srgb, |p| {
-                [p[0], p[1], p[2]]
-            })?;
+            let png = png(lado, lado, &mapas.cor, FormatoPng::Rgb8Srgb, rgb)?;
             esc.gravar(&nome_cor, &png)?;
         }
         if !esc.tem(&nome_relevo) {
@@ -170,7 +190,11 @@ fn gravar_gerada(
 }
 
 /// A foto: a cor (se não abrir, a textura inteira fica de fora), e cada mapa por conta própria.
-fn gravar_foto(t: &TexturaCena, esc: &mut Escritor) -> Result<ArquivosDaTextura, ErroDaFoto> {
+fn gravar_foto(
+    t: &TexturaCena,
+    material: &str,
+    esc: &mut Escritor,
+) -> Result<ArquivosDaTextura, ErroDaFoto> {
     let FonteTextura::Imagem(imagem) = &t.fonte else {
         return Ok(ArquivosDaTextura::default());
     };
@@ -190,7 +214,7 @@ fn gravar_foto(t: &TexturaCena, esc: &mut Escritor) -> Result<ArquivosDaTextura,
             }
             Err(e) => {
                 esc.avisos.push(format!(
-                    "foto ilegível ({e}): a textura fica de fora e o material usa a cor lisa"
+                    "material \"{material}\": foto ilegível ({e}): a textura fica de fora e o material usa a cor lisa"
                 ));
                 return Ok(arquivos);
             }
@@ -199,8 +223,16 @@ fn gravar_foto(t: &TexturaCena, esc: &mut Escritor) -> Result<ArquivosDaTextura,
     arquivos.cor = Some(nome_cor);
     if let Some(mapa) = &t.mapas.relevo {
         let nome = nome_relevo(mapa.chave);
-        arquivos.relevo =
-            mapa_da_foto(esc, &nome, mapa, Codificacao::Normal, "mapa de relevo", rgb)?;
+        // Dados, e não Normal: o Normal renormaliza os vetores e mudaria os bytes do mapa. O
+        // relevo sai como está; só uma foto maior que 2048 passa pela redução.
+        arquivos.relevo = mapa_da_foto(
+            esc,
+            &nome,
+            mapa,
+            Codificacao::Dados,
+            (material, "mapa de relevo"),
+            rgb,
+        )?;
     }
     if let Some(mapa) = &t.mapas.rugosidade {
         let nome = nome_rugosidade_foto(mapa.imagem.chave);
@@ -209,7 +241,7 @@ fn gravar_foto(t: &TexturaCena, esc: &mut Escritor) -> Result<ArquivosDaTextura,
             &nome,
             &mapa.imagem,
             Codificacao::Dados,
-            "mapa de rugosidade",
+            (material, "mapa de rugosidade"),
             |p| [255, p[0], 255],
         )?;
     }
@@ -217,12 +249,13 @@ fn gravar_foto(t: &TexturaCena, esc: &mut Escritor) -> Result<ArquivosDaTextura,
 }
 
 /// Um mapa de foto: grava o PNG, ou avisa e devolve `None` se o mapa não abre (só ele fica de fora).
+/// `rotulo` é o material e o nome do mapa, para o aviso.
 fn mapa_da_foto(
     esc: &mut Escritor,
     nome: &str,
     mapa: &ImagemDoCatalogo,
     cod: Codificacao,
-    rotulo: &str,
+    (material, rotulo): (&str, &str),
     f: impl Fn(&[u8]) -> [u8; 3],
 ) -> Result<Option<String>, ErroDaFoto> {
     if esc.tem(nome) {
@@ -235,8 +268,9 @@ fn mapa_da_foto(
             Ok(Some(nome.to_string()))
         }
         Err(e) => {
-            esc.avisos
-                .push(format!("{rotulo} ilegível ({e}): só ele fica de fora"));
+            esc.avisos.push(format!(
+                "material \"{material}\": {rotulo} ilegível ({e}): só ele fica de fora"
+            ));
             Ok(None)
         }
     }
@@ -271,8 +305,12 @@ pub(crate) fn g_da_rugosidade(alfa: u8, rugosidade: f32) -> u8 {
     (255.0 * r).round() as u8
 }
 
-/// G do relevo gerado: o gerador mede V para baixo e o glTF mede para cima, então `256 − g`
-/// (no máximo 255).
+/// G do relevo gerado: `256 − g` (no máximo 255), porque o gerador mede V para baixo e o glTF mede
+/// para cima.
+///
+/// No Realista, o relevo dos padrões gerados aparece ao contrário: o shader usa T = −∇u e B = −∇v
+/// e não compensa a normal gerada. Aqui sai o fisicamente certo: o rejunte afunda. Corrigir no
+/// shader é outra decisão (mexe nos procedurais), e não se faz nesta exportação.
 pub(crate) fn g_do_relevo(g: u8) -> u8 {
     (256 - u16::from(g)).min(255) as u8
 }
@@ -301,46 +339,23 @@ fn nome_rugosidade_gerada(chave_da_fonte: u64, rugosidade: f32) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use modelo::PadraoMaterial;
     use vista3d::{Aparencia, CenaVista};
 
-    /// O mesmo padrão com rugosidades 0,3 e 0,6: um arquivo de cor, dois de rugosidade e um de
-    /// relevo. Em 64 texels (em debug, 2048 demora demais; a conta de arquivos é a mesma).
-    #[test]
-    fn padrao_com_duas_rugosidades_um_arquivo_de_cor_e_dois_de_rugosidade() {
-        let pasta =
-            std::env::temp_dir().join(format!("render-cena-unit-rug-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&pasta);
-        std::fs::create_dir_all(&pasta).unwrap();
-        let mut cena = CenaVista::vazia();
-        cena.aparencias = vec![
-            Aparencia {
-                textura_cor: Some(0),
-                ..Aparencia::opaca("Madeira 0,3", [255, 255, 255], 0.3, 0.0)
-            },
-            Aparencia {
-                textura_cor: Some(0),
-                ..Aparencia::opaca("Madeira 0,6", [255, 255, 255], 0.6, 0.0)
-            },
-        ];
-        cena.texturas = vec![TexturaCena::gerada(PadraoMaterial::Madeira {
+    fn madeira() -> PadraoMaterial {
+        PadraoMaterial::Madeira {
             cor_clara: [220, 190, 140],
             cor_escura: [120, 80, 40],
             espacamento_mm: 300.0,
             semente: 1,
-        })];
-        let mut esc = Escritor::new(&pasta);
-        let arquivos = gravar_texturas(&cena, 64, &mut esc).unwrap();
-        let da_textura = &arquivos[&0];
-        let nomes_rug: HashSet<&String> = da_textura
-            .rugosidade_gerada
-            .iter()
-            .map(|(_, n)| n)
-            .collect();
-        assert_eq!(nomes_rug.len(), 2);
-        assert!(da_textura.cor.is_some() && da_textura.relevo.is_some());
-        assert_eq!(esc.arquivos, 4, "uma cor, um relevo e duas rugosidades");
-        let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    fn pasta_unitaria(nome: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("render-cena-unit-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
     }
 
     #[test]
@@ -380,5 +395,85 @@ mod testes {
             nome_rugosidade_gerada(7, 0.3),
             nome_rugosidade_gerada(7, 0.6)
         );
+    }
+
+    /// O mesmo padrão com rugosidades 0,3 e 0,6: um arquivo de cor, dois de rugosidade e um de
+    /// relevo. Em 64 texels (em debug, 2048 demora demais; a conta de arquivos é a mesma).
+    #[test]
+    fn padrao_com_duas_rugosidades_um_arquivo_de_cor_e_dois_de_rugosidade() {
+        let pasta = pasta_unitaria("rug");
+        let mut cena = CenaVista::vazia();
+        cena.aparencias = vec![
+            Aparencia {
+                textura_cor: Some(0),
+                ..Aparencia::opaca("Madeira 0,3", [255, 255, 255], 0.3, 0.0)
+            },
+            Aparencia {
+                textura_cor: Some(0),
+                ..Aparencia::opaca("Madeira 0,6", [255, 255, 255], 0.6, 0.0)
+            },
+        ];
+        cena.texturas = vec![TexturaCena::gerada(madeira())];
+        let usadas: HashSet<u32> = [1, 2].into_iter().collect();
+        let mut esc = Escritor::new(&pasta);
+        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc).unwrap();
+        let da_textura = &arquivos[&0];
+        let nomes_rug: HashSet<&String> = da_textura
+            .rugosidade_gerada
+            .iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(nomes_rug.len(), 2);
+        assert!(da_textura.cor.is_some() && da_textura.relevo.is_some());
+        assert_eq!(esc.arquivos, 4, "uma cor, um relevo e duas rugosidades");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// O padrão gerado em 64 texels: os PNG gravados, decodificados, conferem com `gerar`: a cor
+    /// RGB, o G da rugosidade a partir do alfa e o G do relevo por `g_do_relevo`.
+    #[test]
+    fn padrao_gerado_em_64_confere_com_gerar() {
+        let pasta = pasta_unitaria("confere");
+        let mut cena = CenaVista::vazia();
+        cena.aparencias = vec![Aparencia {
+            textura_cor: Some(0),
+            ..Aparencia::opaca("Madeira", [255, 255, 255], 0.55, 0.0)
+        }];
+        cena.texturas = vec![TexturaCena::gerada(madeira())];
+        let usadas: HashSet<u32> = [1].into_iter().collect();
+        let mut esc = Escritor::new(&pasta);
+        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc).unwrap();
+        let a = &arquivos[&0];
+        let mapas = gerar(&madeira(), 64);
+
+        let ler = |nome: &String, cod: Codificacao| {
+            decodificar_com(&std::fs::read(pasta.join(nome)).unwrap(), cod).unwrap()
+        };
+        let cor = ler(a.cor.as_ref().unwrap(), Codificacao::Dados);
+        let rug = ler(&a.rugosidade_para(0.55).unwrap(), Codificacao::Dados);
+        let rel = ler(a.relevo.as_ref().unwrap(), Codificacao::Dados);
+        for i in 0..(64 * 64) {
+            let (c, m, n) = (
+                &cor.dados[i * 4..i * 4 + 4],
+                &mapas.cor[i * 4..i * 4 + 4],
+                &mapas.normal[i * 4..i * 4 + 4],
+            );
+            assert_eq!(&c[0..3], &m[0..3], "cor RGB no pixel {i}");
+            assert_eq!(rug.dados[i * 4], 255, "R da rugosidade no pixel {i}");
+            assert_eq!(
+                rug.dados[i * 4 + 1],
+                g_da_rugosidade(m[3], 0.55),
+                "G da rugosidade a partir do alfa no pixel {i}"
+            );
+            assert_eq!(rug.dados[i * 4 + 2], 255, "B da rugosidade no pixel {i}");
+            assert_eq!(rel.dados[i * 4], n[0], "R do relevo no pixel {i}");
+            assert_eq!(
+                rel.dados[i * 4 + 1],
+                g_do_relevo(n[1]),
+                "G do relevo por g_do_relevo no pixel {i}"
+            );
+            assert_eq!(rel.dados[i * 4 + 2], n[2], "B do relevo no pixel {i}");
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 }

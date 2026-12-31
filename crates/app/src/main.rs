@@ -1816,10 +1816,13 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     });
     ligar_imp!(
         on_mudar_dados_do_arquiteto,
-        |_app, e, de_quem, observacao| {
-            if let Some(t) = e.importacao.as_mut() {
-                t.mudar_dados_do_arquiteto(de_quem.to_string(), observacao.to_string());
-            }
+        |app, e, de_quem, observacao| {
+            importacao_ui::mudar_dados_do_arquiteto_na_janela(
+                &app,
+                e.importacao.as_mut(),
+                de_quem.as_str(),
+                observacao.as_str(),
+            );
         }
     );
     ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {

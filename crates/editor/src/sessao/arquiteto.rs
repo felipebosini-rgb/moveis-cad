@@ -254,3 +254,31 @@ pub(crate) fn ler_indice_ao_abrir(
 pub(crate) fn indice_citado(projeto: &VistaProjeto<'_>, recurso: Id<Recurso>) -> bool {
     projeto.remessas().iter().any(|(_, r)| r.indice == recurso)
 }
+
+impl DadosDaRemessa {
+    /// Os textos de quem mandou e da observação como o projeto os guarda: tabulação e retorno viram um espaço,
+    /// `\r\n` vira uma quebra só (a observação mantém a quebra; `de_quem` não), os outros controles somem, e o
+    /// corte é por caracteres, no limite de `modelo`. O terceiro valor diz se algum texto passou do limite.
+    pub fn limpar_textos(de_quem: &str, observacao: &str) -> (String, String, bool) {
+        let (de_quem, cortou_de_quem) =
+            texto_limpo(de_quem, modelo::MAX_CARACTERES_DA_PESSOA, false);
+        let (observacao, cortou_observacao) =
+            texto_limpo(observacao, modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE, true);
+        (de_quem, observacao, cortou_de_quem || cortou_observacao)
+    }
+}
+
+fn texto_limpo(texto: &str, limite: usize, manter_quebra: bool) -> (String, bool) {
+    let limpo: String = texto
+        .replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\n' if manter_quebra => Some('\n'),
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let cortou = limpo.chars().count() > limite;
+    (limpo.chars().take(limite).collect(), cortou)
+}

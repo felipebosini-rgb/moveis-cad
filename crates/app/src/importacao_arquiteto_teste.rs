@@ -11,6 +11,7 @@ use std::rc::Rc;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, VecModel};
 
+use crate::importacao_ui::MENSAGEM_DE_CORTE_DO_ARQUITETO;
 use crate::{ImportacaoUi, Janela, LinhaImpUi};
 
 const LARGURA_MINIMA: f32 = 1280.0;
@@ -217,4 +218,24 @@ fn troca_nunca_escolhe_o_projeto_do_arquiteto() {
         !escolhas.contains(&2),
         "na troca, \"Projeto do arquiteto\" não pode ser escolhido"
     );
+}
+
+/// Digitar mais que o limite no campo: o campo fica com 200 letras e a linha de erro diz o corte. Usa o mesmo
+/// caminho do programa (`mudar_dados_do_arquiteto_na_janela`) com o que a janela põe no campo.
+#[test]
+fn texto_acima_do_limite_no_campo_fica_cortado_e_avisa_na_linha_de_erro() {
+    let app = abrir(2, true, LARGURA_MINIMA, ALTURA_MINIMA);
+    let _a = registrar(&app);
+    let ui = app.global::<ImportacaoUi>();
+    ui.set_arquiteto_de_quem("b".repeat(250).into());
+    let de_quem = ui.get_arquiteto_de_quem().to_string();
+    let observacao = ui.get_arquiteto_observacao().to_string();
+    assert!(crate::importacao_ui::mudar_dados_do_arquiteto_na_janela(
+        &app,
+        None,
+        &de_quem,
+        &observacao
+    ));
+    assert_eq!(ui.get_arquiteto_de_quem().chars().count(), 200);
+    assert_eq!(ui.get_erro().as_str(), MENSAGEM_DE_CORTE_DO_ARQUITETO);
 }

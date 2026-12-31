@@ -18,6 +18,8 @@ use vista3d::limite_de_malha::triangulos_em_texto;
 use vista3d::{CameraVista, CenaVista, Linha3d};
 
 use crate::trabalho_de_bloco::{Calculo, MENSAGEM_FALHA};
+use crate::{ImportacaoUi, Janela};
+use slint::ComponentHandle;
 
 /// O que o detalhe diz de uma peça que não cabe na chapa inteira provisória (2750 × 1850 mm).
 const AVISO_MAIOR_QUE_A_CHAPA: &str = "Maior que a chapa provisória (2750 × 1850 mm): a verificação vai acusar. Pode marcar assim mesmo.";
@@ -613,11 +615,13 @@ impl TelaDeImportacao {
         (&self.de_quem, &self.observacao)
     }
 
-    /// Guarda o que a pessoa digitou nos campos do projeto do arquiteto. Não muda a importação.
-    pub fn mudar_dados_do_arquiteto(&mut self, de_quem: String, observacao: String) {
-        self.de_quem = texto_do_arquiteto(&de_quem, modelo::MAX_CARACTERES_DA_PESSOA, false);
-        self.observacao =
-            texto_do_arquiteto(&observacao, modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE, true);
+    /// Guarda o que a pessoa digitou nos campos do projeto do arquiteto, limpo e cortado (ver
+    /// [`DadosDaRemessa::limpar_textos`]). Devolve `true` só quando algum texto passou do limite de caracteres.
+    pub fn mudar_dados_do_arquiteto(&mut self, de_quem: String, observacao: String) -> bool {
+        let (de_quem, observacao, cortou) = DadosDaRemessa::limpar_textos(&de_quem, &observacao);
+        self.de_quem = de_quem;
+        self.observacao = observacao;
+        cortou
     }
 
     /// Seleciona uma linha da árvore (destaca a peça na prévia).
@@ -1459,14 +1463,31 @@ fn cartao_do_teto(previsao: &PrevisaoDoTeto) -> AchadoTela {
     }
 }
 
-/// O texto de quem mandou sem caracteres de controle (a quebra de linha fica se `manter_quebra`), cortado em
-/// `limite` caracteres (não bytes). Acento e espaço passam.
-fn texto_do_arquiteto(texto: &str, limite: usize, manter_quebra: bool) -> String {
-    texto
-        .chars()
-        .filter(|c| !c.is_control() || (manter_quebra && *c == '\n'))
-        .take(limite)
-        .collect()
+/// A linha de erro quando um texto do projeto do arquiteto foi cortado pelo limite.
+pub const MENSAGEM_DE_CORTE_DO_ARQUITETO: &str =
+    "Passou do limite: o texto foi cortado (200 letras em «De quem veio», 2.000 em «Observação»).";
+
+/// O que a janela faz quando a pessoa digita nos campos do arquiteto: guarda na tela (se há tela aberta) e, se
+/// algum texto passou do limite, põe os textos guardados nos campos e o aviso na linha de erro. Devolve se cortou.
+pub fn mudar_dados_do_arquiteto_na_janela(
+    app: &Janela,
+    tela: Option<&mut TelaDeImportacao>,
+    de_quem: &str,
+    observacao: &str,
+) -> bool {
+    let (de_quem, observacao, cortou) = DadosDaRemessa::limpar_textos(de_quem, observacao);
+    if let Some(t) = tela {
+        t.mudar_dados_do_arquiteto(de_quem.clone(), observacao.clone());
+    }
+    let ui = app.global::<ImportacaoUi>();
+    if cortou {
+        ui.set_arquiteto_de_quem(de_quem.as_str().into());
+        ui.set_arquiteto_observacao(observacao.as_str().into());
+        ui.set_erro(MENSAGEM_DE_CORTE_DO_ARQUITETO.into());
+    } else if ui.get_erro() == MENSAGEM_DE_CORTE_DO_ARQUITETO {
+        ui.set_erro("".into());
+    }
+    cortou
 }
 
 #[cfg(test)]
@@ -2285,21 +2306,21 @@ mod testes {
         assert_eq!(sessao.projeto().moveis().len(), n_antes + 1);
     }
 
-    /// O texto de quem mandou sai sem controle (a tabulação e o retorno somem; a quebra de linha fica só na
-    /// observação), cortado no limite de caracteres, não de bytes: o acento não se parte.
+    /// O índice de blocos some ao trocar a unidade (a cena muda), e volta a existir quando é calculado de novo.
     #[test]
-    fn texto_de_quem_mandou_sai_sem_controle_e_cortado_no_limite() {
+    fn indice_do_arquiteto_calculado_some_com_a_troca_de_unidade() {
         let (_sessao, mut tela) = tela(&painel_e_vidro());
-        let de_quem = format!("Ação\tMarcenaria\u{7}{}", "á".repeat(300));
-        let observacao = format!("linha 1\n\tlinha 2\r{}", "ç".repeat(2000));
-        tela.mudar_dados_do_arquiteto(de_quem, observacao);
-        let (q, o) = tela.dados_do_arquiteto();
-        assert_eq!(q.chars().count(), modelo::MAX_CARACTERES_DA_PESSOA);
-        assert!(q.starts_with("AçãoMarcenaria"), "{q}");
-        assert!(!q.chars().any(char::is_control));
-        assert_eq!(o.chars().count(), modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE);
-        assert!(o.starts_with("linha 1\nlinha 2"), "{o}");
-        assert!(!o.contains('\t') && !o.contains('\r'));
+        assert!(!tela.importacao().indice_do_arquiteto_calculado());
+        tela.importacao().aquecer_indice_do_arquiteto();
+        assert!(tela.importacao().indice_do_arquiteto_calculado());
+        let outra = (0..UNIDADES.len())
+            .find(|&i| Some(i) != tela.indice_da_unidade())
+            .expect("outra unidade");
+        tela.definir_unidade(outra).expect("trocar a unidade");
+        assert!(
+            !tela.importacao().indice_do_arquiteto_calculado(),
+            "trocar a unidade descarta o índice"
+        );
     }
 
     /// O projeto do arquiteto vira uma remessa (com quem veio e a data de hoje) e uma malha; voltar a

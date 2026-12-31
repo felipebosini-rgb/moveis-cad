@@ -356,6 +356,7 @@ fn importar_etapas(
         )
         .map_err(|e| categoria(&e))?;
     importacao.aquecer_impressao_de_geometria();
+    importacao.aquecer_indice_do_arquiteto();
     medidor.marcar("preparada");
 
     let mut previa = importacao.previa();

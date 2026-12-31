@@ -905,6 +905,11 @@ impl Importacao {
         let _ = self.indice_do_arquiteto();
     }
 
+    /// Se o índice de blocos já foi calculado (ver [`Importacao::aquecer_indice_do_arquiteto`]).
+    pub fn indice_do_arquiteto_calculado(&self) -> bool {
+        self.indice_do_arquiteto.get().is_some()
+    }
+
     /// Se a impressão de geometria já foi calculada (a thread que prepara a importação a calcula antes de entregá-la).
     pub fn impressao_calculada(&self) -> bool {
         self.impressao_da_cena.get().is_some()
@@ -1390,6 +1395,7 @@ impl Importacao {
             self.atualizar_com_saida(saida);
         } else {
             let antiga = std::mem::replace(&mut self.cena, Arc::new(cena_lida));
+            self.impressao_da_cena = std::sync::OnceLock::new();
             self.indice_do_arquiteto = std::sync::OnceLock::new();
             self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
             self.caixa = caixa_da_decoracao(&self.cena);

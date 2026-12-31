@@ -10,6 +10,7 @@ use importador::cena::{CenaBruta, Eixo, Formato, Malha, NoBruto, montar};
 use importador::escrita_glb::escrever_glb;
 use importador::recursos::SemRecursos;
 use importador::{Cena, Opcoes};
+use serde_json::json;
 
 #[path = "../../importador/tests/collada_comum/mod.rs"]
 mod collada_comum;
@@ -722,6 +723,17 @@ fn caixa_da_subarvore(cena: &Cena, raiz: usize, d: [f64; 3]) -> ([f64; 3], [f64;
     let mut pilha = vec![raiz];
     while let Some(i) = pilha.pop() {
         let no = &cena.nos[i];
+        // O nó oculto e os descendentes dele não entram na caixa (nem no índice).
+        let oculto = no
+            .extras
+            .as_ref()
+            .and_then(|e| e.get("skp"))
+            .and_then(|s| s.get("visivel"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
+        if oculto {
+            continue;
+        }
         if let Some(malha) = no.malha.and_then(|m| cena.malhas.get(m)) {
             for tri in &malha.triangulos {
                 for p in tri.posicoes {
@@ -930,4 +942,133 @@ fn collada_z_para_cima_o_ponto_do_projeto_e_x_y_z() {
         .expect("cena guardada")
         .clone();
     assert_eq!(conferir_blocos(&s, id, &cena), vec!["Caixa"]);
+}
+
+/// Um GLB montado à mão (sem `escrever_glb`, que descarta os ocultos). Grupo "Grupo" com os filhos "Oculto"
+/// (`extras.skp.visivel = false`, com malha e o filho "Filho do oculto"), "Gaveta", "Vazio" (sem malha) e
+/// "Porta", que tem o neto "Puxador". Medidas em metros (glTF): Gaveta 0,3, Porta 0,6, Puxador 0,1 e oculto 0,15.
+fn glb_com_oculto_montado_a_mao() -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut meshes = Vec::new();
+    for (i, lado) in [0.3_f64, 0.6, 0.1, 0.15].into_iter().enumerate() {
+        let pos = bin.len();
+        for v in VERTICES_DA_CAIXA {
+            for c in v {
+                bin.extend_from_slice(&((c * lado / 300.0) as f32).to_le_bytes());
+            }
+        }
+        let idx = bin.len();
+        for f in FACES_DA_CAIXA {
+            for k in f {
+                bin.extend_from_slice(&(k as u16).to_le_bytes());
+            }
+        }
+        let (v, a) = (2 * i, 2 * i + 1);
+        views.push(json!({"buffer": 0, "byteOffset": pos, "byteLength": 96, "target": 34962}));
+        views.push(json!({"buffer": 0, "byteOffset": idx, "byteLength": 72, "target": 34963}));
+        accessors.push(json!({
+            "bufferView": v, "componentType": 5126, "count": 8, "type": "VEC3",
+            "min": [0.0, 0.0, 0.0], "max": [lado, lado, lado]
+        }));
+        accessors
+            .push(json!({"bufferView": a, "componentType": 5123, "count": 36, "type": "SCALAR"}));
+        meshes.push(json!({"primitives": [{"attributes": {"POSITION": v}, "indices": a}]}));
+    }
+    let nodes = json!([
+        {"name": "Grupo", "children": [1, 2, 3, 4]},
+        {"name": "Oculto", "mesh": 3, "children": [5], "translation": [5.0, 0.0, 0.0],
+         "extras": {"skp": {"visivel": false}}},
+        {"name": "Gaveta", "mesh": 0, "translation": [1.0, 0.0, 0.0]},
+        {"name": "Vazio", "translation": [1.5, 0.0, 0.0]},
+        {"name": "Porta", "mesh": 1, "children": [6], "translation": [0.0, 2.0, 0.0]},
+        // `extras.skp.visivel` é a visibilidade efetiva, já herdada do pai: o filho de um oculto também
+        // vem com `visivel: false` (ver `crates/leitor_skp/src/conversao.rs`, seção "Visibilidade").
+        {"name": "Filho do oculto", "mesh": 3, "translation": [0.0, 0.0, 0.5],
+         "extras": {"skp": {"visivel": false}}},
+        {"name": "Puxador", "mesh": 2, "translation": [0.1, 0.1, 0.1]}
+    ]);
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": bin.len()}]
+    });
+    let mut js = serde_json::to_vec(&doc).expect("json");
+    while !js.len().is_multiple_of(4) {
+        js.push(b' ');
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + js.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&js);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+#[test]
+fn no_oculto_montado_a_mao_fica_fora_do_indice_e_o_resto_confere_antes_e_depois_de_reabrir() {
+    let mut s = Sessao::nova();
+    let glb = glb_com_oculto_montado_a_mao();
+    let id = importar_bytes(&mut s, &glb, "oculto.glb");
+    let cena = s
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("cena guardada")
+        .as_ref()
+        .clone();
+    let nomes = conferir_blocos(&s, id, &cena);
+    assert_eq!(
+        nomes,
+        vec!["Grupo", "Gaveta", "Porta", "Puxador"],
+        "o oculto e o filho dele ficam de fora do índice"
+    );
+    let projeto = s.projeto().clone();
+    let recursos = recursos_do_arquivo(&s);
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let cena2 = s2
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("a cena guardada volta ao reabrir")
+        .as_ref()
+        .clone();
+    assert_eq!(conferir_blocos(&s2, id, &cena2), nomes);
+}
+
+#[test]
+fn limpar_textos_troca_tabulacao_e_retorno_por_espaco_e_corta_por_caracteres() {
+    let de_quem = format!("Ação\tMarcenaria\u{7}{}", "á".repeat(300));
+    let observacao = format!("linha 1\r\n\tlinha 2\u{7}{}", "ç".repeat(2000));
+    let (q, o, cortou) = DadosDaRemessa::limpar_textos(&de_quem, &observacao);
+    assert_eq!(q.chars().count(), modelo::MAX_CARACTERES_DA_PESSOA);
+    assert!(q.starts_with("Ação Marcenaria"), "{q}");
+    assert!(!q.chars().any(char::is_control));
+    assert_eq!(o.chars().count(), modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE);
+    assert!(o.starts_with("linha 1\n linha 2"), "{o}");
+    assert!(cortou, "passou do limite");
+}
+
+#[test]
+fn limpar_textos_tabulacao_e_retorno_nao_contam_como_corte() {
+    let (q, o, cortou) = DadosDaRemessa::limpar_textos("Ana\tSilva\r\nJr", "a\r\nb\tc");
+    assert_eq!(q, "Ana Silva Jr");
+    assert_eq!(o, "a\nb c");
+    assert!(!cortou);
 }

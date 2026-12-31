@@ -109,9 +109,12 @@ jobs:
             saida/*.txt
 
   windows:
-    name: Windows (Server, MSVC)
+    name: Windows (Server 2022, MSVC)
     if: ${{ inputs.windows }}
-    runs-on: windows-latest
+    # windows-2022 e não windows-latest: no run 52982698428 o windows-latest trouxe o Visual Studio 2026
+    # (MSVC 14.52), e a compilação do Embree 4.5.0 (dentro do vcpkg install) ficou 56 minutos parada, sem
+    # saída. O Cycles 4.5 é da geração do VS 2022.
+    runs-on: windows-2022
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -136,11 +139,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: vcpkg-windows-v1-
+          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vcpkg-windows-2022-v1-
 
       - name: Compilar o axiordos-render
         shell: pwsh
+        # Se travar (como o Embree no run 52982698428), falha aqui com o log, em vez de gastar o job todo.
+        # O passo de salvar o cache roda mesmo assim, e o que já ficou pronto não se perde.
+        timeout-minutes: 75
         run: |
           # Ambiente do MSVC (x64) para o CMake/Ninja.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -154,7 +160,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Gerar as cenas e renderizar
         shell: bash

@@ -594,5 +594,48 @@ class ProjetoTest(unittest.TestCase):
         self.assertIn("tamanho 1280x719", r.stderr)
 
 
+# Modo `fotometria-luzes`: três métricas sintéticas com os valores das contas (cd/m², cor neutra).
+# Pontual: centro 3,1663 e 30° 2,0566; spot: centro 47,267 e 30° 15,350; fita: centro 12,165.
+class FotometriaLuzesTest(unittest.TestCase):
+    def _metricas(self, pasta, nome, valores):
+        caminho = os.path.join(pasta, nome + ".json")
+        pontos = [{"x": 320 + 95 * i, "y": 180, "cd_m2": [v, v, v]} for i, v in enumerate(valores)]
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"pontos": pontos}, f)
+        return caminho
+
+    def _rodar(self, pontual, spot, fita):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = [
+                self._metricas(pasta, "pontual", pontual),
+                self._metricas(pasta, "spot", spot),
+                self._metricas(pasta, "fita", fita),
+            ]
+            return subprocess.run(
+                [sys.executable, "-I", CONFERE, "fotometria-luzes", *caminhos],
+                capture_output=True, encoding="utf-8",
+            )
+
+    def test_valores_das_contas_passam(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350], [12.165])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: cada luz sai com a fotometria das contas", r.stdout)
+
+    def test_fator_dois_no_spot_reprova(self):
+        r = self._rodar([3.1663, 2.0566], [94.534, 30.700], [12.165])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FALHOU", r.stderr + r.stdout)
+
+    def test_spot_fora_do_eixo_a_11_por_cento_reprova_e_a_9_passa(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350 * 1.11], [12.165])
+        self.assertNotEqual(r.returncode, 0)
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350 * 1.09], [12.165])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fita_a_6_por_cento_reprova(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350], [12.165 * 1.06])
+        self.assertNotEqual(r.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

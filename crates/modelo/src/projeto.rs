@@ -18,6 +18,7 @@ use crate::livre::ObjetoLivre;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{IdQualquer, Objeto};
+use crate::ponte::{AprovacaoDaPonte, ItemDaPonte, JustificativaDaPonte, Remessa};
 use crate::prancha::Prancha;
 use crate::registro::Registro;
 use crate::tabela::Tabela;
@@ -59,7 +60,12 @@ use crate::vista::DefinicaoDeVista;
 /// dados e TV em folha própria. Um programa antigo ignoraria esses
 /// campos e os apagaria ao salvar, e não conhece o tipo `quadro`; a subida faz a recusa ser clara, pela
 /// versão.
-pub const VERSAO_FORMATO: u32 = 30;
+///
+/// A versão 31 traz as quatro tabelas da ponte com o arquiteto: as remessas (`Dados::remessas`, o arquivo 3D
+/// recebido com o encaixe na obra), os itens (`Dados::itens_da_ponte`, a ligação bloco-móvel), as justificativas
+/// (`Dados::justificativas_da_ponte`) e as aprovações (`Dados::aprovacoes_da_ponte`). Um programa antigo as
+/// apagaria ao salvar, e a conferência com o arquiteto se perderia; a subida faz a recusa ser clara, pela versão.
+pub const VERSAO_FORMATO: u32 = 31;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +191,18 @@ pub struct Dados {
     /// gravada.
     #[serde(default, skip_serializing_if = "Tabela::is_empty")]
     pub(crate) eletrodutos: Tabela<Eletroduto>,
+    /// Remessas do arquiteto (ver [`Remessa`]). Ausente no JSON vale vazia; vazia não é gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) remessas: Tabela<Remessa>,
+    /// Itens da conferência com a ponte (ver [`ItemDaPonte`]). Ausente vale vazia; vazia não é gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) itens_da_ponte: Tabela<ItemDaPonte>,
+    /// Justificativas da conferência (ver [`JustificativaDaPonte`]). Ausente vale vazia; vazia não é gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) justificativas_da_ponte: Tabela<JustificativaDaPonte>,
+    /// Aprovações do arquiteto (ver [`AprovacaoDaPonte`]). Ausente vale vazia; vazia não é gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) aprovacoes_da_ponte: Tabela<AprovacaoDaPonte>,
 }
 
 /// O projeto: uma obra inteira, com todas as tabelas de objetos.
@@ -246,6 +264,10 @@ impl Projeto {
                 pranchas: Tabela::default(),
                 modelos_livres: Tabela::default(),
                 eletrodutos: Tabela::default(),
+                remessas: Tabela::default(),
+                itens_da_ponte: Tabela::default(),
+                justificativas_da_ponte: Tabela::default(),
+                aprovacoes_da_ponte: Tabela::default(),
             },
         }
     }
@@ -412,6 +434,22 @@ impl Projeto {
     /// Os eletrodutos do projeto.
     pub fn eletrodutos(&self) -> &Tabela<Eletroduto> {
         &self.dados.eletrodutos
+    }
+    /// As remessas do arquiteto.
+    pub fn remessas(&self) -> &Tabela<Remessa> {
+        &self.dados.remessas
+    }
+    /// Os itens da conferência com a ponte.
+    pub fn itens_da_ponte(&self) -> &Tabela<ItemDaPonte> {
+        &self.dados.itens_da_ponte
+    }
+    /// As justificativas da conferência.
+    pub fn justificativas_da_ponte(&self) -> &Tabela<JustificativaDaPonte> {
+        &self.dados.justificativas_da_ponte
+    }
+    /// As aprovações do arquiteto.
+    pub fn aprovacoes_da_ponte(&self) -> &Tabela<AprovacaoDaPonte> {
+        &self.dados.aprovacoes_da_ponte
     }
 
     /// Cópia do projeto com a geometria dos modelos livres vazia. É o que o `projeto.json` leva: a
@@ -603,6 +641,10 @@ impl<'a> VistaProjeto<'a> {
             pranchas: _,
             modelos_livres,
             eletrodutos: _,
+            remessas: _,
+            itens_da_ponte: _,
+            justificativas_da_ponte: _,
+            aprovacoes_da_ponte: _,
         } = self.dados;
 
         let mut citados = BTreeSet::new();
@@ -713,6 +755,22 @@ impl<'a> VistaProjeto<'a> {
     /// Os eletrodutos do projeto.
     pub fn eletrodutos(self) -> &'a Tabela<Eletroduto> {
         &self.dados.eletrodutos
+    }
+    /// As remessas do arquiteto.
+    pub fn remessas(self) -> &'a Tabela<Remessa> {
+        &self.dados.remessas
+    }
+    /// Os itens da conferência com a ponte.
+    pub fn itens_da_ponte(self) -> &'a Tabela<ItemDaPonte> {
+        &self.dados.itens_da_ponte
+    }
+    /// As justificativas da conferência.
+    pub fn justificativas_da_ponte(self) -> &'a Tabela<JustificativaDaPonte> {
+        &self.dados.justificativas_da_ponte
+    }
+    /// As aprovações do arquiteto.
+    pub fn aprovacoes_da_ponte(self) -> &'a Tabela<AprovacaoDaPonte> {
+        &self.dados.aprovacoes_da_ponte
     }
 
     /// O desenho livre da vista (o de dono [`DonoDesenho::Vista`](crate::DonoDesenho::Vista)),

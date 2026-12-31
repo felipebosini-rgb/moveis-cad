@@ -499,6 +499,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 29, 30, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 30);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 30);
+    // A 30 → 31 (ponte com o arquiteto e índice de blocos): só sobe a versão.
+    converter_em_cadeia(&mut dados, 30, 31, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 31);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 31);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

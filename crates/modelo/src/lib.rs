@@ -71,6 +71,7 @@ mod erro;
 mod geometria;
 mod historico;
 mod id;
+mod indice_de_blocos;
 pub mod juncao;
 mod livre;
 mod malha;
@@ -79,6 +80,7 @@ mod movel;
 mod numeracao;
 mod objeto;
 mod padrao;
+mod ponte;
 mod prancha;
 mod projeto;
 mod receita;
@@ -151,6 +153,11 @@ pub use geometria::{
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
+pub use indice_de_blocos::{
+    BlocoDoArquiteto, ConflitoDeMarca, ErroDoIndice, IndiceDeBlocos, MAX_BLOCOS_DO_INDICE,
+    MAX_BYTES_DO_INDICE, MAX_CARACTERES_DO_BLOCO, MAX_PONTOS_DO_CONTORNO, MaterialDoBloco,
+    VERSAO_DO_INDICE,
+};
 pub use livre::{
     FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, MAX_BYTES_DO_MODELO_LIVRE,
     MAX_BYTES_DOS_MODELOS_LIVRES, MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
@@ -179,6 +186,11 @@ pub use padrao::{
     BordasComFita, BordasDePainel, ConstrucaoGaveta, FixacaoFundoGaveta, Folgas, FolgasPrateleira,
     Fundo, ItensPadrao, JuncaoCaixa, Limites, Montagem, PadraoConstrutivo, PadraoCorrer,
     PosicaoPuxador, PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
+};
+pub use ponte::{
+    AlvoDaJustificativa, AprovacaoDaPonte, EXTENSAO_DO_INDICE, ItemDaPonte, JustificativaDaPonte,
+    MAX_CARACTERES_DA_PESSOA, MAX_CARACTERES_DO_TEXTO_DA_PONTE, MAX_REMESSAS, MovelAprovado,
+    RefBloco, Remessa, RemessaAprovada, TipoDeDiferenca,
 };
 pub use prancha::{
     AREA_UTIL_MINIMA, CAMPO_ORIGEM_CADERNO_MOVEIS, CAMPOS_DO_CARIMBO_PADRAO, CampoAutomatico,

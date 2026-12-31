@@ -19,6 +19,7 @@ use crate::id::Id;
 use crate::livre::ObjetoLivre;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
+use crate::ponte::{AprovacaoDaPonte, ItemDaPonte, JustificativaDaPonte, Remessa};
 use crate::prancha::Prancha;
 use crate::projeto::{Dados, Meta};
 use crate::registro::Entrada;
@@ -319,4 +320,8 @@ tabelas! {
     Pranchas, pranchas, Prancha, "prancha";
     ModelosLivres, modelos_livres, ObjetoLivre, "modelo livre";
     Eletrodutos, eletrodutos, Eletroduto, "eletroduto";
+    Remessas, remessas, Remessa, "remessa do arquiteto";
+    ItensDaPonte, itens_da_ponte, ItemDaPonte, "item da conferência";
+    JustificativasDaPonte, justificativas_da_ponte, JustificativaDaPonte, "justificativa da conferência";
+    AprovacoesDaPonte, aprovacoes_da_ponte, AprovacaoDaPonte, "aprovação do arquiteto";
 }

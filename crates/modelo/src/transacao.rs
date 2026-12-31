@@ -81,6 +81,7 @@ impl Projeto {
         };
         let r = f(&mut tx)?;
         if numerar {
+            tx.acertar_ponte()?;
             tx.apagar_conferencias_vencidas();
             tx.numerar_tocados();
         }
@@ -98,6 +99,8 @@ impl Projeto {
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
 }
+
+mod ponte;
 
 /// Comprimento (em mm) até o qual uma parede conta como de comprimento zero na edição do usuário:
 /// só a erro de arredondamento de ponto flutuante.

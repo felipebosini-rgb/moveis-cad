@@ -152,6 +152,7 @@ ccl::float3 cor_da_luz(const json &l)
 {
   const ccl::float3 cor = vetor3(l, "cor");
   if (cor.x < 0.0f || cor.y < 0.0f || cor.z < 0.0f) falhar("luz: 'cor' não pode ser negativa");
+  if (cor.x > 100.0f || cor.y > 100.0f || cor.z > 100.0f) falhar("luz: 'cor' acima de 100");
   return cor;
 }
 
@@ -448,9 +449,9 @@ void conferir_ceu(const std::string &caminho)
   auto entrada = OIIO::ImageInput::open(caminho);
   if (!entrada) falhar("não consegui abrir o céu " + caminho);
   const OIIO::ImageSpec spec = entrada->spec();  // cópia: o close() invalida a referência
-  if (spec.width < 8 || spec.width > 8192 || spec.height < 4 || spec.height > 4096) {
+  if (spec.width < 8 || spec.width > 4096 || spec.height < 4 || spec.height > 2048) {
     falhar("céu " + caminho + ": tamanho " + std::to_string(spec.width) + "x" +
-           std::to_string(spec.height) + " fora de 8 a 8192 por 4 a 4096");
+           std::to_string(spec.height) + " fora de 8 a 4096 por 4 a 2048");
   }
   if (spec.nchannels != 3 || spec.format != OIIO::TypeDesc::FLOAT) {
     falhar("céu " + caminho + ": precisa de 3 canais em float");
@@ -460,7 +461,9 @@ void conferir_ceu(const std::string &caminho)
   entrada->close();
   if (!lido) falhar("céu " + caminho + ": arquivo cortado ou corrompido");
   for (const float v : pixels) {
-    if (!std::isfinite(v) || v < 0.0f) falhar("céu " + caminho + ": valor não finito ou negativo");
+    if (!std::isfinite(v) || v < 0.0f || v > 1.0e6f) {
+      falhar("céu " + caminho + ": valor não finito, negativo ou acima de 1e6");
+    }
   }
 }
 
@@ -471,6 +474,7 @@ bool nome_de_ceu_valido(const std::string &nome)
   const std::string extensao = ".hdr";
   if (nome.size() <= extensao.size() || nome.size() > 64) return false;
   if (nome.compare(nome.size() - extensao.size(), extensao.size(), extensao) != 0) return false;
+  if (nome.compare(0, 4, "ceu_") != 0) return false;
   return std::all_of(nome.begin(), nome.end() - static_cast<std::ptrdiff_t>(extensao.size()),
                      [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
@@ -895,6 +899,7 @@ int executar(int argc, char **argv)
     if (tipo == "cor") {
       const float3 nits = vetor3(c, "nits");
       if (nits.x < 0.0f || nits.y < 0.0f || nits.z < 0.0f) falhar("ceu: 'nits' não pode ser negativo");
+      if (nits.x > 1.0e6f || nits.y > 1.0e6f || nits.z > 1.0e6f) falhar("ceu: 'nits' fora de 0 a 1e6");
       fundo->set_color(nits);
     }
     else if (tipo == "imagem") {
@@ -920,16 +925,16 @@ int executar(int argc, char **argv)
     // Luz de fundo: o Cycles sorteia as partes claras do céu por ela (MIS, com o shader do mundo).
     // `--sem-luz-de-fundo` só existe para medir o ruído com e sem ela; o céu continua visível.
     if (!opt.sem_luz_de_fundo) {
-    Light *luz_do_fundo = scene->create_node<Light>();
-    luz_do_fundo->set_light_type(LIGHT_BACKGROUND);
-    luz_do_fundo->set_use_mis(true);
-    if (opt.mapa_do_fundo > 0) luz_do_fundo->set_map_resolution(opt.mapa_do_fundo);
-    array<Node *> usados_no_fundo;
-    usados_no_fundo.push_back_slow(mundo);
-    luz_do_fundo->set_used_shaders(usados_no_fundo);
-    Object *objeto_do_fundo = scene->create_node<Object>();
-    objeto_do_fundo->set_geometry(luz_do_fundo);
-    objeto_do_fundo->set_tfm(transform_identity());
+      Light *luz_do_fundo = scene->create_node<Light>();
+      luz_do_fundo->set_light_type(LIGHT_BACKGROUND);
+      luz_do_fundo->set_use_mis(true);
+      if (opt.mapa_do_fundo > 0) luz_do_fundo->set_map_resolution(opt.mapa_do_fundo);
+      array<Node *> usados_no_fundo;
+      usados_no_fundo.push_back_slow(mundo);
+      luz_do_fundo->set_used_shaders(usados_no_fundo);
+      Object *objeto_do_fundo = scene->create_node<Object>();
+      objeto_do_fundo->set_geometry(luz_do_fundo);
+      objeto_do_fundo->set_tfm(transform_identity());
     }
   }
   catch (const std::exception &e) {
@@ -962,6 +967,20 @@ int executar(int argc, char **argv)
   sessao.wait();
   const double s_render = segundos_desde(t_render);
   if (!memoria->recebeu) falhar("o Cycles não devolveu a imagem");
+
+  // Pixel não finito: até 0,1% dos pixels vira 0 com aviso; acima disso o render é recusado.
+  size_t nao_finitos = 0;
+  for (size_t i = 0; i < static_cast<size_t>(memoria->largura) * memoria->altura; i++) {
+    const float *p = &memoria->pixels[i * 4];
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) nao_finitos++;
+  }
+  const size_t total_de_pixels = static_cast<size_t>(memoria->largura) * memoria->altura;
+  if (nao_finitos * 1000 > total_de_pixels) {
+    falhar("o render tem " + std::to_string(nao_finitos) + " pixel(s) não finitos (mais de 0,1%)");
+  }
+  if (nao_finitos > 0) {
+    std::fprintf(stderr, "axiordos-render: aviso: %zu pixel(s) não finitos viraram 0\n", nao_finitos);
+  }
 
   // --- Saída: linear (EXR) e com curva de tons (PNG) ----------------------------------
   const int w = memoria->largura, h = memoria->altura;

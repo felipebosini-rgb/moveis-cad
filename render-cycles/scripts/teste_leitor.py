@@ -23,7 +23,8 @@ TEMPO_LIMITE = 60  # segundos por caso
 
 NOME_CEU = "ceu_0123456789abcdef.hdr"
 # .hdr plano de 8 x 4 (RGBE, sem compressão), com 1,0 em cada canal de cada pixel.
-HDR_VALIDO = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + b"\x80\x80\x80\x81" * 32
+HDR_VALIDO_CABECALHO = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n"
+HDR_VALIDO = HDR_VALIDO_CABECALHO + b"\x80\x80\x80\x81" * 32
 
 
 def png_rgb(largura, altura, pixel):
@@ -123,6 +124,8 @@ def estragar(nome, gltf, binario, png):
         g["images"][0]["uri"] = "data:image/png;base64,iVBORw0KGgo="
     elif nome == "arquivo_que_falta":
         g["images"][0]["uri"] = "nao_existe.png"
+    elif nome == "extensao_de_material_desconhecida":
+        g["materials"][0]["extensions"] = {"KHR_materials_inventado": {}}
     elif nome == "png_cortado":
         png = png[: len(png) // 3]
     elif nome == "texcoord_contagem":
@@ -161,6 +164,7 @@ ESTRAGOS = [
     ("wrap_diferente", "sampler com wrap diferente de repetir"),
     ("transmissao_1_5", "'transmissionFactor' fora de 0 a 1"),
     ("emissao_negativa", "'emissiveFactor' fora de 0 a 1"),
+    ("extensao_de_material_desconhecida", "extensão de material desconhecida"),
 ]
 
 
@@ -173,6 +177,11 @@ ESTRAGOS_CEU = [
     ("luz_tipo_desconhecido", "tipo de luz desconhecido"),
     ("spot_corte_maior", "'cos_corte' precisa ser menor que 'cos_interno'"),
     ("luzes_1025", "passa de 1024 luzes"),
+    ("nits_acima_de_1e6", "'nits' fora de 0 a 1e6"),
+    ("cor_da_luz_acima_de_100", "'cor' acima de 100"),
+    ("pixel_do_ceu_acima_de_1e6", "acima de 1e6"),
+    ("ceu_maior_que_4096", "fora de 8 a 4096 por 4 a 2048"),
+    ("ceu_sem_prefixo", "precisa ser ceu_xxx.hdr"),
 ]
 
 
@@ -193,6 +202,17 @@ def estragar_ceu(nome, cena):
     elif nome == "spot_corte_maior":
         c["luzes"] = [{"tipo": "spot", "posicao": [0.0, 1.0, 0.0], "direcao": [0.0, -1.0, 0.0],
                        "candelas": 10.0, "cos_interno": 0.5, "cos_corte": 0.8, "cor": [1.0, 1.0, 1.0]}]
+    elif nome == "nits_acima_de_1e6":
+        c["ceu"] = {"tipo": "cor", "nits": [1.0e6 + 1.0, 1.0, 1.0]}
+    elif nome == "cor_da_luz_acima_de_100":
+        c["luzes"] = [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0,
+                       "cor": [101.0, 1.0, 1.0]}]
+    elif nome == "pixel_do_ceu_acima_de_1e6":
+        h = HDR_VALIDO_CABECALHO + b"\x80\x80\x80\x96" * 32  # expoente 150: 2^22 vezes 0,5 em todo o céu
+    elif nome == "ceu_maior_que_4096":
+        h = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2050 +X 4100\n"
+    elif nome == "ceu_sem_prefixo":
+        c["ceu"]["arquivo"] = "fundo_" + NOME_CEU[len("ceu_"):]
     elif nome == "luzes_1025":
         c["luzes"] = [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0,
                        "cor": [1.0, 1.0, 1.0]}] * 1025

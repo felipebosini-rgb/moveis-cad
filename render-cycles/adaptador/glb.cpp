@@ -497,6 +497,11 @@ bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
             if (t < 0.0f || t > 1.0f) throw std::runtime_error("'transmissionFactor' fora de 0 a 1");
             mat.transmissao = t;
           }
+          for (const auto &item : ext.items()) {
+            if (item.key() != "KHR_materials_emissive_strength" && item.key() != "KHR_materials_transmission") {
+              throw std::runtime_error("extensão de material desconhecida: " + item.key());
+            }
+          }
         }
         saida.materiais.push_back(mat);
       }

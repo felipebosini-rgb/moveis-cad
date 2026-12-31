@@ -1,0 +1,647 @@
+//! Exporta a cena aberta no programa (um [`CenaVista`]) para a foto final: o `.glb`, o JSON da
+//! cena e as texturas (PNG) ao lado, tudo numa pasta.
+//!
+//! Antes de criar a pasta, conferem-se nome, opções, câmera, triângulos e peças. Depois, a ordem é:
+//! apaga o `.json` antigo, grava as texturas, o `.glb` (em blocos, direto das peças) e, por último,
+//! o `.json`. Se uma gravação falha, o `.json` antigo já saiu, e o novo não chega a ser gravado.
+//!
+//! A origem do modelo é o alvo da câmera arredondado para múltiplo de 1000 mm em cada eixo. Assim
+//! a precisão em f32 fica boa perto da câmera, e uma peça perdida longe não muda nada perto dela.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::fs::File;
+use std::io::{BufWriter, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use modelo::Projecao;
+use vista3d::montagem::posicao_do_canto_no_desenho;
+use vista3d::realista::texturas::TexturaCena;
+use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, V3};
+
+use crate::cena::{
+    Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
+};
+use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
+use crate::texturas::{ArquivosDaTextura, Escritor, LADO_DAS_GERADAS, gravar_texturas};
+
+/// Limite de triângulos da cena. Cada triângulo ocupa 60 bytes nas peças (3 vértices de posição,
+/// 36 bytes, e 3 de UV, 24 bytes): 20 milhões dão 1,2 GB de RAM, o que cabe numa máquina de obra.
+pub const LIMITE_DE_TRIANGULOS: usize = 20_000_000;
+
+/// Limite de peças (o do leitor do adaptador).
+pub const LIMITE_DE_PECAS: usize = 200_000;
+
+/// Nomes que o Windows reserva para dispositivos: não servem de nome de arquivo.
+const NOMES_RESERVADOS: [&str; 24] = [
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// O que a foto precisa além da cena.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpcoesDaFoto {
+    /// Nome dos arquivos: 1 a 64 caracteres de `[a-z0-9_-]`, sem nome reservado do Windows.
+    pub nome: String,
+    pub saida: Saida,
+    /// Câmera em mm, com Z para cima (a conversão para glTF é feita aqui).
+    pub camera: CameraVista,
+    pub exposicao_ev: f32,
+    /// Sol e céu já no espaço glTF (direção como o JSON grava).
+    pub sol: Sol,
+    pub ceu: Ceu,
+}
+
+/// O que foi gravado.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FotoExportada {
+    pub cena_json: PathBuf,
+    pub triangulos: usize,
+    pub pecas: usize,
+    /// Quantos PNG de textura foram gravados.
+    pub texturas: usize,
+    pub avisos: Vec<String>,
+}
+
+/// Por que a foto não sai.
+#[derive(Debug)]
+pub enum ErroDaFoto {
+    NomeInvalido(String),
+    /// Uma opção fora da faixa do adaptador; a mensagem diz o campo.
+    OpcaoInvalida(String),
+    CenaVazia,
+    CenaGrandeDemais {
+        triangulos: usize,
+    },
+    PecasDemais {
+        pecas: usize,
+    },
+    VistaParalela,
+    CameraInvalida(String),
+    Imagem(String),
+    Disco(std::io::Error),
+}
+
+impl fmt::Display for ErroDaFoto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NomeInvalido(n) => write!(
+                f,
+                "nome \"{n}\" inválido: use de 1 a 64 letras minúsculas, números, _ ou -, sem nome reservado do Windows"
+            ),
+            Self::OpcaoInvalida(m) => write!(f, "opção inválida: {m}"),
+            Self::CenaVazia => f.write_str("a cena não tem triângulo para fotografar"),
+            Self::CenaGrandeDemais { triangulos } => write!(
+                f,
+                "a cena tem {triangulos} triângulos; o máximo é {LIMITE_DE_TRIANGULOS}"
+            ),
+            Self::PecasDemais { pecas } => {
+                write!(f, "a cena tem {pecas} peças; o máximo é {LIMITE_DE_PECAS}")
+            }
+            Self::VistaParalela => f.write_str("a vista é paralela; a foto usa só perspectiva"),
+            Self::CameraInvalida(m) => write!(f, "câmera inválida: {m}"),
+            Self::Imagem(m) => write!(f, "falha ao montar uma imagem: {m}"),
+            Self::Disco(e) => write!(f, "falha ao gravar a foto: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroDaFoto {}
+
+/// Exporta `cena` para `pasta` (criada se não existir). Ver o módulo para a ordem.
+pub fn exportar_para_pasta(
+    cena: &CenaVista,
+    opcoes: &OpcoesDaFoto,
+    pasta: &Path,
+) -> Result<FotoExportada, ErroDaFoto> {
+    exportar_com_lado(cena, opcoes, pasta, LADO_DAS_GERADAS)
+}
+
+/// Como [`exportar_para_pasta`], com o lado das texturas geradas dado. Só os testes usam outro
+/// lado que não o de [`LADO_DAS_GERADAS`] (2048 é lento em debug).
+pub(crate) fn exportar_com_lado(
+    cena: &CenaVista,
+    opcoes: &OpcoesDaFoto,
+    pasta: &Path,
+    lado: u32,
+) -> Result<FotoExportada, ErroDaFoto> {
+    conferir_nome(&opcoes.nome)?;
+    conferir_opcoes(opcoes)?;
+    let fov = conferir_camera(&opcoes.camera)?;
+    let origem = origem_da_camera(&opcoes.camera);
+    conferir_camera_no_gltf(&opcoes.camera, origem)?;
+    let (finitos, pulados) = contar_triangulos(cena, origem);
+    if finitos == 0 {
+        return Err(ErroDaFoto::CenaVazia);
+    }
+    if finitos > LIMITE_DE_TRIANGULOS {
+        return Err(ErroDaFoto::CenaGrandeDemais {
+            triangulos: finitos,
+        });
+    }
+    let pecas_previstas = contar_pecas(cena, origem);
+    if pecas_previstas > LIMITE_DE_PECAS {
+        return Err(ErroDaFoto::PecasDemais {
+            pecas: pecas_previstas,
+        });
+    }
+    apagar_json_antigo(pasta, &opcoes.nome)?;
+    std::fs::create_dir_all(pasta).map_err(ErroDaFoto::Disco)?;
+    let mut esc = Escritor::new(pasta);
+    let usadas = aparencias_usadas(cena, origem);
+    let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
+    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
+
+    let nome_glb = format!("{}.glb", opcoes.nome);
+    gravar_arquivo_glb(&pecas, &pasta.join(&nome_glb))?;
+    let json = CenaRender {
+        versao: VERSAO_DA_CENA,
+        modelo: nome_glb,
+        saida: opcoes.saida.clone(),
+        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.exposicao_ev),
+        sol: opcoes.sol.clone(),
+        ceu: opcoes.ceu.clone(),
+    };
+    let cena_json = pasta.join(format!("{}.json", opcoes.nome));
+    std::fs::write(&cena_json, json.para_json()).map_err(ErroDaFoto::Disco)?;
+
+    let mut avisos = esc.avisos;
+    if pulados > 0 {
+        avisos.push(format!(
+            "{pulados} triângulo(s) com coordenada não finita ficaram de fora"
+        ));
+    }
+    Ok(FotoExportada {
+        cena_json,
+        triangulos,
+        pecas: pecas.len(),
+        texturas: esc.arquivos,
+        avisos,
+    })
+}
+
+/// O nome vira nome de arquivo: 1 a 64 caracteres de `[a-z0-9_-]`, e não pode ser nome reservado
+/// do Windows (`con`, `nul`, `com1` …).
+fn conferir_nome(nome: &str) -> Result<(), ErroDaFoto> {
+    let valido = !nome.is_empty()
+        && nome.len() <= 64
+        && nome
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && !NOMES_RESERVADOS.contains(&nome);
+    if valido {
+        Ok(())
+    } else {
+        Err(ErroDaFoto::NomeInvalido(nome.to_string()))
+    }
+}
+
+/// Um número dentro da faixa, e finito (NaN e infinito são sempre inválidos).
+fn no_intervalo(v: f32, a: f32, b: f32) -> bool {
+    v.is_finite() && (a..=b).contains(&v)
+}
+
+/// Três números finitos e não negativos (uma cor).
+fn cor_valida(c: [f32; 3]) -> bool {
+    c.iter().all(|x| x.is_finite() && *x >= 0.0)
+}
+
+/// As faixas do adaptador (`render-cycles/adaptador/main.cpp`). Erro diz o campo.
+fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
+    let invalida =
+        |campo: &str, regra: &str| Err(ErroDaFoto::OpcaoInvalida(format!("{campo}: {regra}")));
+    let s = &o.saida;
+    if !(1..=16384).contains(&s.largura) {
+        return invalida("saida.largura", "use de 1 a 16384");
+    }
+    if !(1..=16384).contains(&s.altura) {
+        return invalida("saida.altura", "use de 1 a 16384");
+    }
+    if u64::from(s.largura) * u64::from(s.altura) > 64_000_000 {
+        return invalida(
+            "saida.largura x saida.altura",
+            "o produto passa de 64 milhões",
+        );
+    }
+    if !(1..=1_000_000).contains(&s.amostras) {
+        return invalida("saida.amostras", "use de 1 a 1000000");
+    }
+    if s.semente > 4_000_000_000 {
+        return invalida("saida.semente", "use de 0 a 4000000000");
+    }
+    if !no_intervalo(o.exposicao_ev, -20.0, 20.0) {
+        return invalida("exposicao_ev", "use de -20 a 20");
+    }
+    let d = o.sol.direcao;
+    let comprimento = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !d.iter().all(|x| x.is_finite()) || comprimento.is_nan() || comprimento <= 1e-6 {
+        return invalida(
+            "sol.direcao",
+            "precisa ser finita e ter comprimento maior que 1e-6",
+        );
+    }
+    if !no_intervalo(o.sol.intensidade, 0.0, 1e6) {
+        return invalida("sol.intensidade", "use de 0 a 1000000");
+    }
+    if !no_intervalo(o.sol.tamanho_graus, 0.0, 20.0) {
+        return invalida("sol.tamanho_graus", "use de 0 a 20 graus");
+    }
+    if !cor_valida(o.sol.cor) {
+        return invalida("sol.cor", "precisa ser finita e não negativa");
+    }
+    if o.ceu.tipo != "nishita" && o.ceu.tipo != "cor" {
+        return invalida("ceu.tipo", "use \"nishita\" ou \"cor\"");
+    }
+    if !no_intervalo(o.ceu.intensidade, 0.0, 1e6) {
+        return invalida("ceu.intensidade", "use de 0 a 1000000");
+    }
+    if !cor_valida(o.ceu.cor) {
+        return invalida("ceu.cor", "precisa ser finita e não negativa");
+    }
+    Ok(())
+}
+
+/// Devolve o ângulo vertical em graus (1 a 170). Paralela, número que não é finito, olho a menos de
+/// 0,01 mm do alvo e vetor de cima de comprimento até 1e-6 são recusados.
+fn conferir_camera(c: &CameraVista) -> Result<f64, ErroDaFoto> {
+    let fov = match c.projecao {
+        Projecao::Perspectiva { campo_de_visao } => campo_de_visao,
+        Projecao::Ortogonal { .. } => return Err(ErroDaFoto::VistaParalela),
+    };
+    let finito = |v: V3| v.iter().all(|x| x.is_finite());
+    if !finito(c.olho) || !finito(c.alvo) || !finito(c.cima) {
+        return Err(ErroDaFoto::CameraInvalida(
+            "há um valor que não é número".into(),
+        ));
+    }
+    let distancia = (0..3)
+        .map(|k| (c.olho[k] - c.alvo[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    if distancia < 0.01 {
+        return Err(ErroDaFoto::CameraInvalida(
+            "o olho está a menos de 0,01 mm do alvo".into(),
+        ));
+    }
+    let comprimento_cima = c.cima.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if comprimento_cima <= 1e-6 {
+        return Err(ErroDaFoto::CameraInvalida(
+            "o vetor de cima tem comprimento quase zero".into(),
+        ));
+    }
+    if !(fov.is_finite() && (1.0..=170.0).contains(&fov)) {
+        return Err(ErroDaFoto::CameraInvalida(format!(
+            "ângulo de {fov} graus fora de 1 a 170"
+        )));
+    }
+    Ok(fov)
+}
+
+/// Apaga o `{nome}.json` de uma foto anterior, se existir, antes de gravar qualquer coisa.
+fn apagar_json_antigo(pasta: &Path, nome: &str) -> Result<(), ErroDaFoto> {
+    match std::fs::remove_file(pasta.join(format!("{nome}.json"))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ErroDaFoto::Disco(e)),
+    }
+}
+
+/// Grava o `.glb` em disco, com buffer, e confirma a gravação.
+fn gravar_arquivo_glb(pecas: &[PecaRender], caminho: &Path) -> Result<(), ErroDaFoto> {
+    let arquivo = File::create(caminho).map_err(ErroDaFoto::Disco)?;
+    let mut saida = BufWriter::new(arquivo);
+    gravar_glb(pecas, &mut saida).map_err(ErroDaFoto::Disco)?;
+    saida.flush().map_err(ErroDaFoto::Disco)
+}
+
+/// Os vértices de um triângulo na posição que o desenho mostra (com o afastamento da face
+/// "A demolir"). Sem afastamento, é a posição da malha. Não copia a cena.
+fn vertices(o: &ObjetoVista, i: usize) -> [V3; 3] {
+    o.malha.triangulos[i].map(|k| posicao_do_canto_no_desenho(o, i, k))
+}
+
+/// O triângulo `i` como sai no `.glb`: vértices com a origem subtraída, em glTF e em f32. `None` se
+/// algum vértice não é finito depois da conversão, ou se a aparência tem textura e o UV não é finito.
+/// Sem textura, o UV não sai no `.glb`, então não é conferido.
+fn triangulo_exportavel(
+    cena: &CenaVista,
+    o: &ObjetoVista,
+    i: usize,
+    origem: V3,
+) -> Option<[[f32; 3]; 3]> {
+    let posicoes = vertices(o, i).map(|p| para_gltf(subtrai(p, origem)));
+    let uv = o.malha.uv_do_triangulo(i, o.caixa.min);
+    let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+    let sai = posicoes.iter().flatten().all(|c| c.is_finite()) && uv_exportavel(cena, id, uv);
+    sai.then_some(posicoes)
+}
+
+/// Com textura (a aparência `id` aponta para uma textura da cena), o UV tem de ser finito, cru e depois
+/// do giro e da escala, que é o que o `.glb` leva. Sem textura, o UV não sai e a conta é verdadeira.
+fn uv_exportavel(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
+    let Some(a) = id
+        .checked_sub(1)
+        .and_then(|k| cena.aparencias.get(k as usize))
+    else {
+        return true;
+    };
+    let Some(t) = a.textura_cor.and_then(|k| cena.texturas.get(k as usize)) else {
+        return true;
+    };
+    let veio = Veio::de(a, t);
+    let finito = |p: &[f32; 2]| p.iter().all(|c| c.is_finite());
+    uv.iter()
+        .all(|p| finito(p) && veio.aplica(*p).iter().all(|c| c.is_finite()))
+}
+
+/// O olho e o alvo como saem no JSON (com a origem subtraída e em f32) têm de ser finitos: um número
+/// grande demais para f32 vira infinito e o leitor recusaria a cena depois de gravar a pasta.
+fn conferir_camera_no_gltf(c: &CameraVista, origem: V3) -> Result<(), ErroDaFoto> {
+    for (campo, p) in [("camera.olho", c.olho), ("camera.alvo", c.alvo)] {
+        if !para_gltf(subtrai(p, origem)).iter().all(|x| x.is_finite()) {
+            return Err(ErroDaFoto::OpcaoInvalida(format!(
+                "{campo}: fora da faixa de números que a cena aceita"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// (triângulos exportáveis, triângulos com número não finito).
+fn contar_triangulos(cena: &CenaVista, origem: V3) -> (usize, usize) {
+    let (mut finitos, mut pulados) = (0, 0);
+    for o in &cena.objetos {
+        for i in 0..o.malha.triangulos.len() {
+            if triangulo_exportavel(cena, o, i, origem).is_some() {
+                finitos += 1;
+            } else {
+                pulados += 1;
+            }
+        }
+    }
+    (finitos, pulados)
+}
+
+/// Quantas peças a cena vai gerar, pelo mesmo critério de [`montar_pecas`]: por objeto, uma peça por
+/// (aparência, e a cor do triângulo quando a aparência é 0).
+fn contar_pecas(cena: &CenaVista, origem: V3) -> usize {
+    let mut total = 0;
+    for o in &cena.objetos {
+        let mut chaves: HashSet<(u32, Option<[u8; 4]>)> = HashSet::new();
+        for i in 0..o.malha.triangulos.len() {
+            if triangulo_exportavel(cena, o, i, origem).is_none() {
+                continue;
+            }
+            let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+            chaves.insert((id, (id == 0).then_some(o.malha.cores[i])));
+        }
+        total += chaves.len();
+    }
+    total
+}
+
+/// Os ids (a partir de 1) das aparências que algum triângulo exportado usa.
+fn aparencias_usadas(cena: &CenaVista, origem: V3) -> HashSet<u32> {
+    let mut usadas = HashSet::new();
+    for o in &cena.objetos {
+        for i in 0..o.malha.triangulos.len() {
+            if triangulo_exportavel(cena, o, i, origem).is_some() {
+                let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+                if id > 0 {
+                    usadas.insert(id);
+                }
+            }
+        }
+    }
+    usadas
+}
+
+/// A origem do modelo: o alvo da câmera, arredondado para múltiplo de 1000 mm em cada eixo.
+fn origem_da_camera(c: &CameraVista) -> V3 {
+    c.alvo.map(|x| (x / 1000.0).round() * 1000.0)
+}
+
+fn subtrai(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn camera_gltf(c: &CameraVista, origem: V3, fov: f64, exposicao_ev: f32) -> Camera {
+    Camera {
+        olho: para_gltf(subtrai(c.olho, origem)),
+        alvo: para_gltf(subtrai(c.alvo, origem)),
+        cima: para_gltf_direcao(c.cima),
+        campo_de_visao_graus: fov as f32,
+        exposicao_ev,
+    }
+}
+
+/// Aparência fora da tabela (ou 0) vira 0: "só a cor do triângulo".
+fn id_valido(cena: &CenaVista, id: u32) -> u32 {
+    if id >= 1 && (id as usize) <= cena.aparencias.len() {
+        id
+    } else {
+        0
+    }
+}
+
+/// A transformação do UV de uma textura: gira pelo veio (graus) e divide pela escala em mm.
+#[derive(Clone, Copy, Debug)]
+struct Veio {
+    seno: f64,
+    cosseno: f64,
+    divisor: [f64; 2],
+}
+
+impl Veio {
+    fn de(a: &Aparencia, t: &TexturaCena) -> Self {
+        let (seno, cosseno) = match a.veio {
+            Some(v) => {
+                let r = f64::from(v.direcao_graus).to_radians();
+                (r.sin(), r.cos())
+            }
+            None => (0.0, 1.0),
+        };
+        let escala = a.veio.map_or(0.0, |v| v.escala_mm);
+        let du = if escala > 0.0 {
+            escala
+        } else {
+            t.tamanho_mm[0].max(1.0)
+        };
+        let dv = t.tamanho_mm[1].max(1.0);
+        Self {
+            seno,
+            cosseno,
+            divisor: [f64::from(du), f64::from(dv)],
+        }
+    }
+
+    /// Igual ao shader: `(c·u − s·v, s·u + c·v)`, depois divide por `divisor`.
+    fn aplica(&self, uv: [f32; 2]) -> [f32; 2] {
+        let (u, v) = (f64::from(uv[0]), f64::from(uv[1]));
+        let x = self.cosseno * u - self.seno * v;
+        let y = self.seno * u + self.cosseno * v;
+        [(x / self.divisor[0]) as f32, (y / self.divisor[1]) as f32]
+    }
+}
+
+/// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
+fn montar_pecas(
+    cena: &CenaVista,
+    arquivos: &BTreeMap<usize, ArquivosDaTextura>,
+    origem: V3,
+) -> (Vec<PecaRender>, usize) {
+    let mut m = Montagem {
+        cena,
+        arquivos,
+        origem,
+        pecas: Vec::new(),
+        triangulos: 0,
+    };
+    for o in &cena.objetos {
+        m.do_objeto(o);
+    }
+    (m.pecas, m.triangulos)
+}
+
+struct Montagem<'a> {
+    cena: &'a CenaVista,
+    arquivos: &'a BTreeMap<usize, ArquivosDaTextura>,
+    origem: V3,
+    pecas: Vec<PecaRender>,
+    triangulos: usize,
+}
+
+impl Montagem<'_> {
+    /// Uma peça por (aparência, e a cor do triângulo quando a aparência é 0), na ordem em que
+    /// os triângulos aparecem.
+    fn do_objeto(&mut self, o: &ObjetoVista) {
+        let mut indice: HashMap<(u32, Option<[u8; 4]>), usize> = HashMap::new();
+        for i in 0..o.malha.triangulos.len() {
+            let Some(tri) = triangulo_exportavel(self.cena, o, i, self.origem) else {
+                continue;
+            };
+            let id = id_valido(self.cena, o.malha.aparencia_do_triangulo(i));
+            let cor = o.malha.cores[i];
+            let chave = (id, (id == 0).then_some(cor));
+            let k = match indice.get(&chave) {
+                Some(k) => *k,
+                None => {
+                    let nova = self.peca_nova(o, id, cor);
+                    let k = self.pecas.len();
+                    self.pecas.push(nova);
+                    indice.insert(chave, k);
+                    k
+                }
+            };
+            let veio = self.veio_da_textura(id);
+            let uvs = veio.map(|v| o.malha.uv_do_triangulo(i, o.caixa.min).map(|c| v.aplica(c)));
+            let peca = &mut self.pecas[k];
+            peca.triangulos.push(tri);
+            if let Some(uvs) = uvs {
+                peca.uvs.push(uvs);
+            }
+            self.triangulos += 1;
+        }
+    }
+
+    fn peca_nova(&self, o: &ObjetoVista, id: u32, cor: [u8; 4]) -> PecaRender {
+        let material = if id == 0 {
+            let nome = format!("cor #{:02x}{:02x}{:02x}", cor[0], cor[1], cor[2]);
+            let mut m = MaterialRender::de_srgb(nome, cor, 0.6, 0.0);
+            m.cor_linear[3] = 1.0;
+            m
+        } else {
+            self.material_da_aparencia(id)
+        };
+        PecaRender {
+            nome: o.nome.clone(),
+            material,
+            triangulos: Vec::new(),
+            uvs: Vec::new(),
+        }
+    }
+
+    /// O material da aparência `id` (1 a n). Com textura que abriu, a cor vem dela (cor 1,0), e a
+    /// rugosidade é 1,0 se há arquivo de rugosidade; sem textura, a cor base lisa, com alfa 1,0.
+    fn material_da_aparencia(&self, id: u32) -> MaterialRender {
+        let a = &self.cena.aparencias[id as usize - 1];
+        let nome = format!("{} [{id}]", a.nome);
+        match self.arquivos_da_aparencia(id) {
+            Some((arq, _)) => {
+                let rugosidade = arq.rugosidade_para(a.rugosidade);
+                MaterialRender {
+                    nome,
+                    cor_linear: [1.0; 4],
+                    rugosidade: if rugosidade.is_some() {
+                        1.0
+                    } else {
+                        a.rugosidade
+                    },
+                    metalico: a.metalico,
+                    texturas: TexturasDoMaterial {
+                        cor: arq.cor.clone(),
+                        rugosidade,
+                        relevo: arq.relevo.clone(),
+                    },
+                }
+            }
+            None => {
+                let c = a.cor_base;
+                MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], a.rugosidade, a.metalico)
+            }
+        }
+    }
+
+    /// Os arquivos da textura da aparência `id`, se ela tem cor que abriu.
+    fn arquivos_da_aparencia(&self, id: u32) -> Option<(&ArquivosDaTextura, usize)> {
+        let a = self.cena.aparencias.get((id as usize).checked_sub(1)?)?;
+        let i = a.textura_cor? as usize;
+        let arq = self.arquivos.get(&i)?;
+        arq.cor.as_ref()?;
+        Some((arq, i))
+    }
+
+    /// O giro e a escala do UV, se a aparência `id` tem textura que abriu.
+    fn veio_da_textura(&self, id: u32) -> Option<Veio> {
+        let (_, i) = self.arquivos_da_aparencia(id)?;
+        let a = &self.cena.aparencias[id as usize - 1];
+        Some(Veio::de(a, &self.cena.texturas[i]))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn pasta_temporaria(nome: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("render-cena-unit-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    /// Exportar a cozinha de exemplo com obra duas vezes dá os mesmos bytes em todos os arquivos.
+    /// As texturas geradas saem em 64 (em debug, 2048 demora demais; a conta é a mesma).
+    #[test]
+    fn projeto_de_exemplo_com_obra_dá_os_mesmos_bytes() {
+        let (cena, opcoes) = crate::cozinha::cena_do_projeto_de_exemplo(640, 360, 8);
+        let (a, b) = (pasta_temporaria("det_a"), pasta_temporaria("det_b"));
+        exportar_com_lado(&cena, &opcoes, &a, 64).expect("primeira exportação");
+        exportar_com_lado(&cena, &opcoes, &b, 64).expect("segunda exportação");
+        let mut nomes: Vec<String> = std::fs::read_dir(&a)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        nomes.sort();
+        assert!(nomes.len() > 2, "tem texturas além do .glb e do .json");
+        for n in &nomes {
+            assert_eq!(
+                std::fs::read(a.join(n)).unwrap(),
+                std::fs::read(b.join(n)).unwrap(),
+                "{n}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+}

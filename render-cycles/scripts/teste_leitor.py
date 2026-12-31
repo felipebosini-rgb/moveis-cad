@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Testa o leitor do axiordos-render com arquivos estragados, só com a biblioteca padrão.
+
+Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de dez jeitos
+(uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
+diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
+Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem
+que o leitor dá para ele (o trecho fica em ESTRAGOS). Sem passar de 60 s. O caso certo tem de dar 0.
+
+Uso: teste_leitor.py CAMINHO_DO_BINARIO
+Sai com 1 se algum caso falhar.
+"""
+import copy
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+TEMPO_LIMITE = 60  # segundos por caso
+
+
+def png_rgb(largura, altura, pixel):
+    """PNG RGB de 8 bits, sem entrelaçamento; pixel(x, y) devolve (r, g, b)."""
+
+    def bloco(tipo, corpo):
+        return struct.pack(">I", len(corpo)) + tipo + corpo + struct.pack(">I", zlib.crc32(tipo + corpo) & 0xFFFFFFFF)
+
+    linhas = b"".join(
+        b"\x00" + bytes(c for x in range(largura) for c in pixel(x, y)) for y in range(altura)
+    )
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + bloco(b"IHDR", struct.pack(">IIBBBBB", largura, altura, 8, 2, 0, 0, 0))
+        + bloco(b"IDAT", zlib.compress(linhas))
+        + bloco(b"IEND", b"")
+    )
+
+
+def cena_minima():
+    """(JSON da cena, JSON do glTF, binário do glTF, PNG da textura)."""
+    posicoes = struct.pack("<9f", -0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 0.5, 0.0)
+    uvs = struct.pack("<6f", 0.0, 1.0, 1.0, 1.0, 0.5, 0.0)
+    indices = struct.pack("<3I", 0, 1, 2)
+    binario = posicoes + uvs + indices
+    gltf = {
+        "asset": {"version": "2.0", "generator": "teste_leitor"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+            "indices": 2,
+            "material": 0,
+            "mode": 4,
+        }]}],
+        "materials": [{
+            "doubleSided": True,
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "baseColorTexture": {"index": 0},
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.55,
+            },
+        }],
+        "textures": [{"source": 0, "sampler": 0}],
+        "images": [{"uri": "cor.png"}],
+        "samplers": [{"wrapS": 10497, "wrapT": 10497, "magFilter": 9729, "minFilter": 9987}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [-0.5, -0.5, 0.0], "max": [0.5, 0.5, 0.0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5125, "count": 3, "type": "SCALAR"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36, "byteOffset": 0, "target": 34962},
+            {"buffer": 0, "byteLength": 24, "byteOffset": 36, "target": 34962},
+            {"buffer": 0, "byteLength": 12, "byteOffset": 60, "target": 34963},
+        ],
+        "buffers": [{"byteLength": len(binario)}],
+    }
+    cena = {
+        "versao": 2,
+        "modelo": "cena.glb",
+        "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1},
+        "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
+                   "campo_de_visao_graus": 40.0, "exposicao_ev": 0.0},
+        "sol": {"direcao": [0.5, 0.5, 0.7], "intensidade": 1.0, "tamanho_graus": 0.8, "cor": [1.0, 1.0, 1.0]},
+        "ceu": {"tipo": "cor", "intensidade": 1.0, "cor": [0.3, 0.3, 0.3]},
+    }
+    png = png_rgb(8, 8, lambda x, y: (200, 30, 30) if x < 4 else (30, 200, 30))
+    return cena, gltf, binario, png
+
+
+def glb(gltf, binario):
+    """Empacota o JSON e o binário num .glb (cabeçalho, bloco JSON com espaços, bloco BIN com zeros)."""
+    jb = json.dumps(gltf, separators=(",", ":")).encode()
+    jb += b" " * ((4 - len(jb) % 4) % 4)
+    bb = bytes(binario) + b"\0" * ((4 - len(binario) % 4) % 4)
+    total = 12 + 8 + len(jb) + 8 + len(bb)
+    return (
+        b"glTF" + struct.pack("<II", 2, total)
+        + struct.pack("<II", len(jb), 0x4E4F534A) + jb
+        + struct.pack("<II", len(bb), 0x004E4942) + bb
+    )
+
+
+def estragar(nome, gltf, binario, png):
+    """Devolve (gltf, binário, png) estragados do jeito `nome`."""
+    g = copy.deepcopy(gltf)
+    b = bytearray(binario)
+    if nome == "uri_pai":
+        g["images"][0]["uri"] = "../x.png"
+    elif nome == "uri_absoluto":
+        g["images"][0]["uri"] = "/etc/x.png"
+    elif nome == "uri_data":
+        g["images"][0]["uri"] = "data:image/png;base64,iVBORw0KGgo="
+    elif nome == "arquivo_que_falta":
+        g["images"][0]["uri"] = "nao_existe.png"
+    elif nome == "png_cortado":
+        png = png[: len(png) // 3]
+    elif nome == "texcoord_contagem":
+        g["accessors"][1]["count"] = 2
+    elif nome == "texcoord_nan":
+        b[36:40] = struct.pack("<I", 0x7FC00000)
+    elif nome == "indice_textura_fora":
+        g["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"] = 99
+    elif nome == "source_fora":
+        g["textures"][0]["source"] = 99
+    elif nome == "wrap_diferente":
+        g["samplers"][0]["wrapS"] = 33071
+    else:
+        raise SystemExit("caso desconhecido: " + nome)
+    return g, b, png
+
+
+NOME_INVALIDO = "nome de imagem inválido"
+ESTRAGOS = [
+    ("uri_pai", NOME_INVALIDO),
+    ("uri_absoluto", NOME_INVALIDO),
+    ("uri_data", NOME_INVALIDO),
+    ("arquivo_que_falta", "não consegui abrir a textura"),
+    ("png_cortado", "não consegui abrir a textura"),
+    ("texcoord_contagem", "TEXCOORD_0 tem contagem diferente de POSITION"),
+    ("texcoord_nan", "TEXCOORD_0 com valor não finito"),
+    ("indice_textura_fora", "'index' aponta para fora da lista"),
+    ("source_fora", "'source' aponta para fora da lista"),
+    ("wrap_diferente", "sampler com wrap diferente de repetir"),
+]
+
+
+def rodar(binario_render, pasta, cena_json):
+    """Roda o programa com o tempo-limite. Devolve (código, stderr inteiro) ou None se travou."""
+    try:
+        r = subprocess.run(
+            [binario_render, cena_json, "--saida", os.path.join(pasta, "saida.png"), "--silencioso"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=TEMPO_LIMITE,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    return r.returncode, r.stderr
+
+
+def a_mensagem_certa(resultado, trecho):
+    """Código 1, a marca do programa no stderr e o trecho esperado para este estrago."""
+    codigo, stderr = resultado
+    return codigo == 1 and "axiordos-render: erro:" in stderr and trecho in stderr
+
+
+def ultima_linha(stderr):
+    linhas = stderr.strip().splitlines()
+    return linhas[-1] if linhas else "(sem stderr)"
+
+
+def gravar(pasta, cena, gltf, binario, png):
+    os.makedirs(pasta, exist_ok=True)
+    with open(os.path.join(pasta, "cena.json"), "w", encoding="utf-8") as f:
+        json.dump(cena, f)
+    with open(os.path.join(pasta, "cena.glb"), "wb") as f:
+        f.write(glb(gltf, binario))
+    with open(os.path.join(pasta, "cor.png"), "wb") as f:
+        f.write(png)
+    return os.path.join(pasta, "cena.json")
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    binario_render = sys.argv[1]
+    falhas = []
+    with tempfile.TemporaryDirectory(prefix="teste_leitor_") as raiz:
+        cena, gltf, binario, png = cena_minima()
+        caminho = gravar(os.path.join(raiz, "certo"), cena, gltf, binario, png)
+        resultado = rodar(binario_render, os.path.join(raiz, "certo"), caminho)
+        if resultado is None:
+            falhas.append("caso certo: travou")
+            print("caso certo: TRAVOU")
+        elif resultado[0] != 0:
+            falhas.append(f"caso certo: código {resultado[0]}: {ultima_linha(resultado[1])}")
+            print(f"caso certo: código {resultado[0]} ({ultima_linha(resultado[1])})")
+        else:
+            print("caso certo: código 0")
+        for nome, trecho in ESTRAGOS:
+            pasta = os.path.join(raiz, nome)
+            g, b, p = estragar(nome, gltf, binario, png)
+            caminho = gravar(pasta, cena, g, b, p)
+            resultado = rodar(binario_render, pasta, caminho)
+            if resultado is None:
+                falhas.append(f"{nome}: travou (mais de {TEMPO_LIMITE} s)")
+                print(f"{nome}: TRAVOU")
+            elif not a_mensagem_certa(resultado, trecho):
+                falhas.append(f"{nome}: esperado código 1 com {trecho!r}; veio código {resultado[0]}: {ultima_linha(resultado[1])}")
+                print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
+            else:
+                print(f"{nome}: código 1 | {trecho}")
+    if falhas:
+        print("FALHOU:")
+        for f in falhas:
+            print("  " + f)
+        sys.exit(1)
+    print("ok: o leitor recusa os dez estragos com código 1 e mensagem, e aceita o caso certo")
+
+
+if __name__ == "__main__":
+    main()

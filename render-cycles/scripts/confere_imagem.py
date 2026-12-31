@@ -6,6 +6,8 @@ Uso:
   confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
   confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
   confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
+  confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo, rugosidade e valores medidos
+  confere_imagem.py projeto imagem.png        # foto final do projeto (1280x720): portas e piso com textura visível
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
@@ -198,12 +200,201 @@ def comparar(caminho_a, caminho_b):
     print("ok: o Windows e o Linux renderizam igual, dentro da tolerância")
 
 
+# Modo `texturas`: a cena --texturas do exportador, 640x360. Mede a média de uma janela 21x21 no centro
+# de cada ponto (x, y). Placa 1: quatro cores puras. Placa 2 (cinza, relevo): a metade de cima e a de
+# baixo, com o lado esquerdo pelo menos 1,25 vez mais claro que o direito.
+TAMANHO_TEXTURAS = (640, 360)
+MEIA_JANELA_TEXTURAS = 10  # janela de 21x21: 10 pixels para cada lado do centro
+PONTOS_PLACA_1 = {
+    "cima-esquerda": (221, 155),
+    "cima-direita": (271, 155),
+    "baixo-esquerda": (221, 205),
+    "baixo-direita": (271, 205),
+}
+PONTOS_PLACA_2 = {
+    "cima-esquerda": (369, 155),
+    "cima-direita": (419, 155),
+    "baixo-esquerda": (369, 205),
+    "baixo-direita": (419, 205),
+}
+# Valores medidos em 31/12/2026 com a cena --texturas (exposição -3 EV, 64 amostras, adaptador desta
+# rodada). Tolerância ±8 por canal, em todos os pontos. Quem muda a cena, a câmera ou a exposição mede de
+# novo e atualiza estas constantes e a data.
+TOLERANCIA_TEXTURAS = 8
+MEDIDO_PLACA_1 = {
+    "cima-esquerda": (77, 1, 1),
+    "cima-direita": (1, 52, 1),
+    "baixo-esquerda": (1, 1, 77),
+    "baixo-direita": (77, 64, 1),
+}
+MEDIDO_PLACA_2_LUMA = {"cima-esquerda": 50, "cima-direita": 26, "baixo-esquerda": 50, "baixo-direita": 26}
+# Placa 3 (metal, 300 mm, inclinada), janela 11x11 (meia janela 5). Os centros são a projeção, pela câmera
+# da prova (olho (0, -2000, 0), alvo (0, 0, 0), Z para cima, 40 graus, 640x360), dos pontos u = 0,25 e
+# u = 0,75 da placa, em v = 0,5: (-71,85; -21,5; -450) mm -> pixel (302,04; 292,48) -> (302, 292), e
+# (71,85; 21,5; -450) mm -> pixel (337,58; 290,09) -> (338, 290).
+PONTOS_PLACA_3 = {"esquerda": (302, 292), "direita": (338, 290)}
+MEIA_JANELA_PLACA_3 = 5
+MEDIDO_PLACA_3 = {"esquerda": (245, 218, 80), "direita": (65, 18, 1)}
+
+
+def media_da_janela(linhas, cx, cy, meia=MEIA_JANELA_TEXTURAS):
+    """Média por canal (0 a 255) da janela de 2 * meia + 1 pixels de lado em volta de (cx, cy)."""
+    soma = [0, 0, 0]
+    n = 0
+    for y in range(cy - meia, cy + meia + 1):
+        linha = linhas[y]
+        for x in range(cx - meia, cx + meia + 1):
+            for k in range(3):
+                soma[k] += linha[x * 3 + k]
+            n += 1
+    return [s / n for s in soma]
+
+
+def luma_cinza(cor):
+    r, g, b = cor
+    return (r * 299 + g * 587 + b * 114) / 1000
+
+
+def texturas(caminho):
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != TAMANHO_TEXTURAS:
+        raise SystemExit(f"FALHOU: tamanho {w}x{h}; a cena de texturas sai em 640x360")
+    placa1 = {}
+    for nome, (x, y) in PONTOS_PLACA_1.items():
+        placa1[nome] = media_da_janela(linhas, x, y)
+        r, g, b = placa1[nome]
+        print(f"placa 1 {nome} ({x},{y}): R={r:.1f} G={g:.1f} B={b:.1f}")
+    placa2 = {}
+    for nome, (x, y) in PONTOS_PLACA_2.items():
+        placa2[nome] = luma_cinza(media_da_janela(linhas, x, y))
+        print(f"placa 2 {nome} ({x},{y}): luma={placa2[nome]:.1f}")
+    falhas = []
+    cores = [
+        ("placa 1 cima-esquerda deve ser vermelha", "cima-esquerda",
+         lambda r, g, b: r > 1.5 * g and r > 1.5 * b),
+        ("placa 1 cima-direita deve ser verde", "cima-direita",
+         lambda r, g, b: g > 1.5 * r and g > 1.5 * b),
+        ("placa 1 baixo-esquerda deve ser azul", "baixo-esquerda",
+         lambda r, g, b: b > 1.5 * r and b > 1.5 * g),
+        ("placa 1 baixo-direita deve ser amarela", "baixo-direita",
+         lambda r, g, b: r > 1.5 * b and g > 1.5 * b),
+    ]
+    for texto, nome, ok in cores:
+        r, g, b = placa1[nome]
+        if not ok(r, g, b):
+            falhas.append(f"{texto}: R={r:.1f} G={g:.1f} B={b:.1f}")
+    if not placa2["cima-esquerda"] >= 1.25 * placa2["cima-direita"]:
+        falhas.append(
+            "placa 2 em cima: o lado esquerdo tem de ser pelo menos 1,25 vez o direito "
+            f"(luma {placa2['cima-esquerda']:.1f} e {placa2['cima-direita']:.1f})"
+        )
+    if not placa2["baixo-esquerda"] >= 1.25 * placa2["baixo-direita"]:
+        falhas.append(
+            "placa 2 embaixo: o lado esquerdo tem de ser pelo menos 1,25 vez o direito "
+            f"(luma {placa2['baixo-esquerda']:.1f} e {placa2['baixo-direita']:.1f})"
+        )
+    for nome, esperado in MEDIDO_PLACA_1.items():
+        medido = placa1[nome]
+        if not all(abs(medido[k] - esperado[k]) <= TOLERANCIA_TEXTURAS for k in range(3)):
+            falhas.append(f"placa 1 {nome} fora de {esperado} ±{TOLERANCIA_TEXTURAS}: {tuple(round(v) for v in medido)}")
+    for nome, esperado in MEDIDO_PLACA_2_LUMA.items():
+        if abs(placa2[nome] - esperado) > TOLERANCIA_TEXTURAS:
+            falhas.append(f"placa 2 {nome} fora de luma {esperado} ±{TOLERANCIA_TEXTURAS}: {placa2[nome]:.1f}")
+    placa3 = {}
+    for nome, (x, y) in PONTOS_PLACA_3.items():
+        placa3[nome] = media_da_janela(linhas, x, y, MEIA_JANELA_PLACA_3)
+        r, g, b = placa3[nome]
+        print(f"placa 3 {nome} ({x},{y}): R={r:.1f} G={g:.1f} B={b:.1f} luma={luma_cinza(placa3[nome]):.1f}")
+        esperado = MEDIDO_PLACA_3[nome]
+        if not all(abs(placa3[nome][k] - esperado[k]) <= TOLERANCIA_TEXTURAS for k in range(3)):
+            falhas.append(f"placa 3 {nome} fora de {esperado} ±{TOLERANCIA_TEXTURAS}: {tuple(round(v, 1) for v in placa3[nome])}")
+    if not luma_cinza(placa3["esquerda"]) >= 1.25 * luma_cinza(placa3["direita"]):
+        falhas.append(
+            "placa 3: a metade esquerda (rugosidade 0,3) tem de ser pelo menos 1,25 vez mais clara que a direita "
+            f"(luma {luma_cinza(placa3['esquerda']):.1f} e {luma_cinza(placa3['direita']):.1f})"
+        )
+    if falhas:
+        raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
+    print("ok: as cores das placas, o relevo, a rugosidade e os valores medidos estão nos lugares certos")
+
+
+# Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, −2,0 EV). Duas portas e o piso, em pontos
+# fixos. Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
+# (o .glb sem texturas, cor média da madeira e da cerâmica). Porta: média por canal numa janela 21x21 (±10 do
+# valor medido) e desvio-padrão da luma mínimo, que é o ponto médio entre a textura e a cor lisa. Piso: janela
+# 41x41 e desvio-padrão dos blocos 4x4 (as juntas), também no ponto médio. Só a parte iluminada pelo sol.
+TAMANHO_PROJETO = (1280, 720)
+TOLERANCIA_PROJETO = 10  # por canal, na média das janelas
+PORTAS_PROJETO = {"porta do aéreo": (465, 120), "porta do balcão": (735, 480)}
+MEDIDO_PORTAS = {"porta do aéreo": (189.0, 156.0, 107.8), "porta do balcão": (169.1, 130.3, 80.4)}
+# Ponto médio: aéreo (9,23 com textura, 4,30 lisa) e balcão (9,04 e 6,75).
+DESVIO_MINIMO_PORTAS = {"porta do aéreo": 6.77, "porta do balcão": 7.90}
+PISO_PROJETO = (410, 660)
+MEIA_JANELA_PISO = 20  # janela 41x41
+MEDIDO_PISO = (131.3, 133.5, 138.3)
+# Ponto médio: textura 5,15 e lisa 2,37.
+DESVIO_BLOCOS_MINIMO_PISO = 3.76
+
+
+def desvio_luma(linhas, cx, cy, meia):
+    """Desvio-padrão da luma numa janela de 2 * meia + 1 pixels de lado."""
+    valores = [
+        luma_cinza(linhas[y][x * 3:x * 3 + 3])
+        for y in range(cy - meia, cy + meia + 1)
+        for x in range(cx - meia, cx + meia + 1)
+    ]
+    media = sum(valores) / len(valores)
+    return (sum((v - media) ** 2 for v in valores) / len(valores)) ** 0.5
+
+
+def desvio_dos_blocos(linhas, cx, cy, meia, bloco=4):
+    """Desvio-padrão da luma média de cada bloco bloco x bloco dentro da janela (as juntas aparecem aqui)."""
+    medias = []
+    for by in range(cy - meia, cy + meia + 1 - bloco + 1, bloco):
+        for bx in range(cx - meia, cx + meia + 1 - bloco + 1, bloco):
+            valores = [
+                luma_cinza(linhas[y][x * 3:x * 3 + 3])
+                for y in range(by, by + bloco)
+                for x in range(bx, bx + bloco)
+            ]
+            medias.append(sum(valores) / len(valores))
+    media = sum(medias) / len(medias)
+    return (sum((a - media) ** 2 for a in medias) / len(medias)) ** 0.5
+
+
+def projeto(caminho):
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != TAMANHO_PROJETO:
+        raise SystemExit(f"FALHOU: tamanho {w}x{h}; a foto final sai em 1280x720")
+    falhas = []
+    for nome, (x, y) in PORTAS_PROJETO.items():
+        media = media_da_janela(linhas, x, y)
+        desvio = desvio_luma(linhas, x, y, MEIA_JANELA_TEXTURAS)
+        print(f"{nome} ({x},{y}): R={media[0]:.1f} G={media[1]:.1f} B={media[2]:.1f} desvio_luma={desvio:.2f}")
+        esperado = MEDIDO_PORTAS[nome]
+        if not all(abs(media[k] - esperado[k]) <= TOLERANCIA_PROJETO for k in range(3)):
+            falhas.append(f"{nome}: média fora de {esperado} ±{TOLERANCIA_PROJETO}: {tuple(round(v, 1) for v in media)}")
+        if desvio < DESVIO_MINIMO_PORTAS[nome]:
+            falhas.append(f"{nome}: sem textura visível, desvio {desvio:.2f} < {DESVIO_MINIMO_PORTAS[nome]}")
+    x, y = PISO_PROJETO
+    media = media_da_janela(linhas, x, y, MEIA_JANELA_PISO)
+    desvio = desvio_dos_blocos(linhas, x, y, MEIA_JANELA_PISO)
+    print(f"piso ({x},{y}) 41x41: R={media[0]:.1f} G={media[1]:.1f} B={media[2]:.1f} desvio_blocos_4x4={desvio:.2f}")
+    if not all(abs(media[k] - MEDIDO_PISO[k]) <= TOLERANCIA_PROJETO for k in range(3)):
+        falhas.append(f"piso: média fora de {MEDIDO_PISO} ±{TOLERANCIA_PROJETO}: {tuple(round(v, 1) for v in media)}")
+    if desvio < DESVIO_BLOCOS_MINIMO_PISO:
+        falhas.append(f"piso: sem juntas visíveis, desvio dos blocos {desvio:.2f} < {DESVIO_BLOCOS_MINIMO_PISO}")
+    if falhas:
+        raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
+    print("ok: as portas e o piso têm a cor e a textura da foto final")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha"):
-        {"lateralidade": lateralidade, "cozinha": cozinha}[sys.argv[1]](sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas", "projeto"):
+        {"lateralidade": lateralidade, "cozinha": cozinha, "texturas": texturas, "projeto": projeto}[sys.argv[1]](sys.argv[2])
     else:
         raise SystemExit(__doc__)

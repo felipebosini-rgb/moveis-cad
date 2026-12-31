@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use vista3d::V3;
 
 /// Versão do formato do arquivo de cena. Sobe quando um campo muda de sentido ou some.
-pub const VERSAO_DA_CENA: u32 = 1;
+/// 2: o .glb pode ter UV e texturas (arquivos PNG ao lado).
+pub const VERSAO_DA_CENA: u32 = 2;
 
 /// Converte um ponto da cena do programa (mm, Z para cima) para o espaço glTF (m, Y para cima).
 pub fn para_gltf(p: V3) -> [f32; 3] {

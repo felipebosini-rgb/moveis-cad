@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Testes do modo `comparar` de confere_imagem.py e de licencas_vcpkg.py.
+"""Testes dos modos `comparar` e `texturas` de confere_imagem.py e de licencas_vcpkg.py.
 
 Só biblioteca padrão. Os scripts rodam com `python -I`, numa pasta temporária, como no CI.
 Uso: python3 render-cycles/scripts/teste_scripts.py
@@ -371,6 +371,227 @@ class LicencasTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(saida, encoding="utf-8") as f:
             self.assertIn("| mit |", f.read())
+
+
+# Modo `texturas`: imagens sintéticas 640x360 com as janelas 21x21 de confere_imagem.py nos mesmos pontos.
+# Valores medidos da cena --texturas (ver confere_imagem.py): a imagem "certa" tem que passar.
+PLACA_1_CERTA = [
+    ((221, 155), (77, 1, 1)),  # cima-esquerda: vermelha
+    ((271, 155), (1, 52, 1)),  # cima-direita: verde
+    ((221, 205), (1, 1, 77)),  # baixo-esquerda: azul
+    ((271, 205), (77, 64, 1)),  # baixo-direita: amarela
+]
+PLACA_2_CERTA = [
+    ((369, 155), (50, 50, 50)),  # cima-esquerda: mais clara (relevo para a direita)
+    ((419, 155), (26, 26, 26)),
+    ((369, 205), (50, 50, 50)),  # baixo-esquerda: mais clara
+    ((419, 205), (26, 26, 26)),
+]
+PLACA_3_CERTA = [
+    ((302, 292), (245, 218, 80)),  # metade esquerda: lisa (rugosidade 0,3), mais clara
+    ((338, 290), (65, 18, 1)),  # metade direita: fosca (rugosidade 0,9)
+]
+CENA_CERTA = PLACA_1_CERTA + PLACA_2_CERTA + PLACA_3_CERTA
+FUNDO_TEXTURAS = (128, 128, 128)
+
+
+def cenario(janelas):
+    """Pixel(x, y) de uma imagem com a janela 21x21 de cada (centro, cor); o resto é cinza médio."""
+    tabela = {}
+    for (cx, cy), cor in janelas:
+        for y in range(cy - 10, cy + 11):
+            for x in range(cx - 10, cx + 11):
+                tabela[(x, y)] = cor
+    return lambda x, y: tabela.get((x, y), FUNDO_TEXTURAS)
+
+
+def espelhado_na_horizontal(pixel):
+    return lambda x, y: pixel(639 - x, y)
+
+
+def de_cabeca_para_baixo(pixel):
+    return lambda x, y: pixel(x, 359 - y)
+
+
+class TexturasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def conferir(self, pixel, tamanho=(640, 360)):
+        caminho = os.path.join(self.dir, "texturas.png")
+        gravar_png(caminho, tamanho[0], tamanho[1], pixel)
+        return rodar(CONFERE, "texturas", caminho)
+
+    def test_certa_passa_e_imprime_as_medidas(self):
+        r = self.conferir(cenario(CENA_CERTA))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("placa 1 cima-esquerda (221,155): R=77.0 G=1.0 B=1.0", r.stdout)
+        self.assertIn("placa 2 baixo-direita (419,205): luma=26.0", r.stdout)
+        self.assertIn("placa 3 esquerda (302,292): R=245.0 G=218.0 B=80.0", r.stdout)
+
+    def test_espelhada_na_horizontal_reprova(self):
+        r = self.conferir(espelhado_na_horizontal(cenario(CENA_CERTA)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_de_cabeca_para_baixo_reprova(self):
+        r = self.conferir(de_cabeca_para_baixo(cenario(CENA_CERTA)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 1 cima-esquerda deve ser vermelha", r.stderr)
+
+    def test_relevo_trocado_reprova(self):
+        trocado = [
+            ((369, 155), (26, 26, 26)),
+            ((419, 155), (50, 50, 50)),
+            ((369, 205), (26, 26, 26)),
+            ((419, 205), (50, 50, 50)),
+        ]
+        r = self.conferir(cenario(PLACA_1_CERTA + trocado + PLACA_3_CERTA))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 2 em cima", r.stderr)
+        self.assertIn("placa 2 embaixo", r.stderr)
+
+    def test_cores_da_placa_1_trocadas_reprova(self):
+        trocadas = [
+            ((221, 155), (1, 52, 1)),  # verde no lugar do vermelho
+            ((271, 155), (77, 1, 1)),
+            ((221, 205), (1, 1, 77)),
+            ((271, 205), (77, 64, 1)),
+        ]
+        r = self.conferir(cenario(trocadas + PLACA_2_CERTA + PLACA_3_CERTA))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 1 cima-esquerda deve ser vermelha", r.stderr)
+
+    def test_tamanho_errado_reprova(self):
+        r = self.conferir(cenario(CENA_CERTA), tamanho=(640, 359))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tamanho 640x359", r.stderr)
+
+    def test_relevo_lido_como_srgb_reprova_pelos_valores_medidos(self):
+        # Relevo lido como sRGB sai mais escuro nesta exposição (−3 EV): 24 e 7 no lugar de 50 e 26.
+        lido = [
+            ((369, 155), (24, 24, 24)),
+            ((419, 155), (7, 7, 7)),
+            ((369, 205), (24, 24, 24)),
+            ((419, 205), (7, 7, 7)),
+        ]
+        r = self.conferir(cenario(PLACA_1_CERTA + lido + PLACA_3_CERTA))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 2 cima-esquerda fora de luma 50", r.stderr)
+
+    def test_placa_3_com_as_metades_iguais_reprova(self):
+        iguais = [
+            ((302, 292), (245, 218, 80)),
+            ((338, 290), (245, 218, 80)),
+        ]
+        r = self.conferir(cenario(CENA_CERTA[:8] + iguais))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("1,25", r.stderr)
+
+
+# Modo `projeto`: imagens sintéticas 1280x720. A certa tem variação dentro das janelas (ponto médio), com a
+# média medida; as erradas são piso preto, porta branca e porta lisa (sem textura).
+PROJETO_FUNDO = (120, 120, 120)
+
+
+def pixel_do_projeto(janelas):
+    """Pixel(x, y) com as janelas dadas: ((cx, cy), meia, função (x, y) -> cor); o resto é cinza médio."""
+
+    def pixel(x, y):
+        for (cx, cy), meia, cor in janelas:
+            if abs(x - cx) <= meia and abs(y - cy) <= meia:
+                return cor(x, y)
+        return PROJETO_FUNDO
+
+    return pixel
+
+
+def com_listras(media):
+    """Porta com variação de ±10 em cada coluna par ou ímpar: desvio de luma 10 (acima do ponto médio)."""
+    return lambda x, y: tuple(c + (10 if x % 2 == 0 else -10) for c in media)
+
+
+def cor_lisa(media):
+    return lambda x, y: media
+
+
+def com_juntas(media):
+    """Piso com blocos 4x4 alternados em ±5 (as juntas): desvio dos blocos 5, acima do ponto médio."""
+
+    def cor(x, y):
+        par = ((x - 390) // 4 + (y - 640) // 4) % 2 == 0
+        return tuple(c + (5 if par else -5) for c in media)
+
+    return cor
+
+
+PORTA_AEREO = ((465, 120), 10)
+PORTA_BALCAO = ((735, 480), 10)
+PISO = ((410, 660), 20)
+MEDIA_AEREO = (189, 156, 108)
+MEDIA_BALCAO = (169, 130, 80)
+MEDIA_PISO = (131, 134, 138)
+
+
+def cena_certa():
+    return [
+        (PORTA_AEREO[0], PORTA_AEREO[1], com_listras(MEDIA_AEREO)),
+        (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+        (PISO[0], PISO[1], com_juntas(MEDIA_PISO)),
+    ]
+
+
+class ProjetoTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def conferir(self, pixel, tamanho=(1280, 720)):
+        caminho = os.path.join(self.dir, "projeto.png")
+        gravar_png(caminho, tamanho[0], tamanho[1], pixel)
+        return rodar(CONFERE, "projeto", caminho)
+
+    def test_certa_passa_e_imprime_as_medidas(self):
+        r = self.conferir(pixel_do_projeto(cena_certa()))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("porta do aéreo (465,120): R=188.5 G=155.5 B=107.5", r.stdout)
+        self.assertIn("piso (410,660) 41x41", r.stdout)
+
+    def test_piso_preto_reprova(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], com_listras(MEDIA_AEREO)),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], cor_lisa((0, 0, 0)))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("piso: média fora", r.stderr)
+
+    def test_porta_branca_reprova(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], cor_lisa((255, 255, 255))),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], com_juntas(MEDIA_PISO))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta do aéreo: média fora", r.stderr)
+
+    def test_porta_lisa_reprova_sem_textura(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], cor_lisa(MEDIA_AEREO)),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], com_juntas(MEDIA_PISO))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta do aéreo: sem textura visível", r.stderr)
+
+    def test_tamanho_errado_reprova(self):
+        r = self.conferir(pixel_do_projeto(cena_certa()), tamanho=(1280, 719))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tamanho 1280x719", r.stderr)
 
 
 if __name__ == "__main__":

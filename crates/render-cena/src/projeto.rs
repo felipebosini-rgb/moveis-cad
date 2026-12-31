@@ -160,6 +160,10 @@ pub(crate) fn exportar_com_lado(
     }
     let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
     let sem_sombra: HashSet<ReferenciaObjeto> = opcoes.sem_sombra.iter().copied().collect();
+    let sem_sombra_sem_objeto = sem_sombra
+        .iter()
+        .filter(|r| !cena.objetos.iter().any(|o| o.referencia == **r))
+        .count();
     let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
@@ -178,6 +182,11 @@ pub(crate) fn exportar_com_lado(
 
     let mut avisos = esc.avisos;
     avisos.extend(lampadas.avisos);
+    if sem_sombra_sem_objeto > 0 {
+        avisos.push(format!(
+            "{sem_sombra_sem_objeto} referência(s) de sem_sombra não estão na cena e ficaram de fora"
+        ));
+    }
     if pulados > 0 {
         avisos.push(format!(
             "{pulados} triângulo(s) com coordenada não finita ficaram de fora"

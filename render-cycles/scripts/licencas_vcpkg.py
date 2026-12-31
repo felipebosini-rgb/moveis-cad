@@ -1,40 +1,100 @@
 #!/usr/bin/env python3
-"""Relatório de licenças das bibliotecas do vcpkg (Windows): lê share/<porta>/copyright.
+"""Relatório de licenças das bibliotecas do vcpkg (Windows): lê share/<porta>/copyright e vcpkg.spdx.json.
 
 Uso: licencas_vcpkg.py <pasta-instalada-do-vcpkg, com share/> [--saida relatorio.md]
 
-Cada porta do vcpkg traz o arquivo `copyright` com o texto da licença. Sai com código 1 se houver
-pendência, e então um humano abre o arquivo e decide:
-- GPL, AGPL ou LGPL (a LGPL também é pendência), salvo a porta de licença dupla de `DUPLAS` com a frase;
-- porta sem arquivo `copyright`;
-- licença dupla fora de `DUPLAS`, ou sem a frase esperada.
-Porta é a pasta com `vcpkg.spdx.json` ou com `copyright`; pasta sem nenhum dos dois é ignorada.
+Cada porta traz o `copyright` (o texto da licença) e o `vcpkg.spdx.json` (a licença declarada: o campo
+licenseConcluded do pacote SPDXRef-port, ou licenseDeclared se faltar ou for NOASSERTION). Sai com código 1
+se houver pendência, e então um humano abre o arquivo e decide:
+- GPL, AGPL ou LGPL no texto (a porta de licença dupla de DUPLAS, com a frase, é a exceção);
+- licença declarada fora de ACEITAS: cada parte separada por " AND " precisa de uma opção aceita entre
+  as separadas por " OR ". Parênteses, ou AND e OR juntos, não são interpretados e não passam;
+- licença não declarada (salvo porta de CONFERIDAS com a frase no texto);
+- porta sem arquivo `copyright`.
+Porta é a pasta com `copyright` ou com `vcpkg.spdx.json`; pasta sem nenhum dos dois é ignorada.
 Uma pasta `share` sem nenhuma porta é erro.
 """
+import json
 import os
 import re
 import sys
 
 
-# Portas de licença dupla que aceitamos pela licença BSD. A porta só passa se estiver aqui E o
-# `copyright` trouxer a frase (quebras de linha e espaços repetidos contam como um espaço só).
+# Portas de licença dupla aceitas pela BSD: passam só com a frase no copyright (espaços normalizados).
 DUPLAS = {"zstd": "ZSTD is dual licensed under BSD and GPLv2"}
 
-# GPL, AGPL e LGPL (a sigla, em qualquer caixa) e o nome por extenso da família GNU.
-RE_COPYLEFT = re.compile(r"(?<![A-Za-z])[LA]?GPL|General Public Licen[sc]e", re.IGNORECASE)
+# Porta sem licença declarada que conferimos pelo texto: passa se o copyright tiver a frase.
+CONFERIDAS = {"embree": "Apache License"}
+
+# Licenças aceitas (CLAUDE.md). Mais libpng-2.0, IJG e libtiff: permissivas das bibliotecas de imagem, já
+# presentes no pacote do Linux aprovado em 05/12/2026.
+ACEITAS = {
+    "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC", "Unlicense", "BSL-1.0",
+    "CC0-1.0", "Unicode-3.0", "libpng-2.0", "IJG", "libtiff",
+}
+
+# GPL, AGPL e LGPL (a sigla, em qualquer caixa) e o nome por extenso da família GNU, mesmo quebrado em
+# linhas ou com * // # de comentário.
+RE_COPYLEFT = re.compile(
+    r"(?<![A-Za-z])[LA]?GPL|General\s+(?:(?:\*|//|#)\s*)?Public\s+(?:(?:\*|//|#)\s*)?Licen[sc]e",
+    re.IGNORECASE,
+)
 
 
-def avaliar(porta, texto):
+def normalizar(texto):
+    """Espaços e quebras de linha contam como um espaço só."""
+    return " ".join(texto.split())
+
+
+def licenca_aceita(expressao):
+    """Cada parte separada por " AND " precisa de uma opção aceita entre as separadas por " OR "."""
+    if "(" in expressao or ")" in expressao:
+        return False
+    if " AND " in expressao and " OR " in expressao:
+        return False
+    return all(any(opcao in ACEITAS for opcao in parte.split(" OR ")) for parte in expressao.split(" AND "))
+
+
+def ler_expressao(pasta):
+    """Licença declarada no vcpkg.spdx.json da porta, ou None (arquivo ausente, ilegível ou sem licença)."""
+    caminho = os.path.join(pasta, "vcpkg.spdx.json")
+    if not os.path.isfile(caminho):
+        return None
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            dados = json.load(f)
+    except (OSError, ValueError):
+        return None
+    pacotes = dados.get("packages") if isinstance(dados, dict) else None
+    for pacote in pacotes if isinstance(pacotes, list) else []:
+        if isinstance(pacote, dict) and pacote.get("SPDXID") == "SPDXRef-port":
+            for campo in ("licenseConcluded", "licenseDeclared"):
+                valor = pacote.get(campo)
+                if isinstance(valor, str) and valor.strip() not in ("", "NOASSERTION"):
+                    return valor.strip()
+    return None
+
+
+def avaliar(porta, texto, expressao):
     """Devolve (observação do relatório, se a porta é pendência)."""
-    frase = DUPLAS.get(porta)
-    if frase and frase in " ".join(texto.split()):
-        return "licença dupla: usamos a BSD", False
-    if RE_COPYLEFT.search(texto):
+    frase_dupla = DUPLAS.get(porta)
+    dupla = bool(frase_dupla) and frase_dupla in normalizar(texto)
+    if not dupla and RE_COPYLEFT.search(texto):
         return "**menciona GPL/AGPL/LGPL: conferir**", True
+    if expressao is None:
+        frase_conferida = CONFERIDAS.get(porta)
+        if frase_conferida and frase_conferida in normalizar(texto):
+            return "conferida pelo texto", False
+        return "**licença não declarada**", True
+    if not licenca_aceita(expressao):
+        return f"**licença fora da lista: {expressao}**", True
+    if dupla:
+        return "licença dupla: usamos a BSD", False
     return "sem GPL", False
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
     saida = None
     if "--saida" in args:
@@ -52,33 +112,36 @@ def main():
     for nome in sorted(os.listdir(share)):
         pasta = os.path.join(share, nome)
         caminho = os.path.join(pasta, "copyright")
-        if not (os.path.isfile(caminho) or os.path.isfile(os.path.join(pasta, "vcpkg.spdx.json"))):
+        tem_copyright = os.path.isfile(caminho)
+        if not (tem_copyright or os.path.isfile(os.path.join(pasta, "vcpkg.spdx.json"))):
             continue  # não é porta do vcpkg
         portas += 1
-        if not os.path.isfile(caminho):
+        expressao = ler_expressao(pasta)
+        licenca_txt = expressao or "não declarada"
+        if not tem_copyright:
             problemas.append(nome)
-            linhas.append(f"| {nome} | **sem arquivo copyright (conferir)** |")
+            linhas.append(f"| {nome} | **sem arquivo copyright (conferir)**; licença: {licenca_txt} |")
             continue
         with open(caminho, encoding="utf-8", errors="replace") as f:
             texto = f.read()
-        obs, pendente = avaliar(nome, texto)
+        obs, pendente = avaliar(nome, texto, expressao)
         if pendente:
             problemas.append(nome)
         primeira = next((l.strip() for l in texto.splitlines() if l.strip()), "")[:80]
-        linhas.append(f"| {nome} | {obs} ({primeira}) |")
+        linhas.append(f"| {nome} | {obs}; licença: {licenca_txt} ({primeira}) |")
     if portas == 0:
         raise SystemExit(f"FALHOU: nenhuma porta do vcpkg em {share} (conferir)")
     linhas.append("\n## Resultado\n")
     linhas.append(
         ("**Pendências para revisão humana:** " + ", ".join(problemas))
         if problemas
-        else "Nenhuma menção a GPL, AGPL nem LGPL."
+        else "Nenhuma menção a GPL, AGPL nem LGPL, e nenhuma licença fora da lista."
     )
     texto = "\n".join(linhas) + "\n"
-    print(texto)
     if saida:
         with open(saida, "w", encoding="utf-8") as f:
             f.write(texto)
+    print(texto)
     sys.exit(1 if problemas else 0)
 
 

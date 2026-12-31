@@ -5,7 +5,7 @@ Uso:
   confere_imagem.py lateralidade imagem.png   # vermelho tem de ficar à direita do azul
   confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
   confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
-  confere_imagem.py comparar a.png b.png      # Linux x Windows: a diferença fica dentro dos limites
+  confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
@@ -18,6 +18,9 @@ import zlib
 LIMITE_DIFERENCA_MEDIA = 2.0  # média da diferença absoluta por canal, escala 0 a 255
 LIMIAR_PIXEL = 24  # um pixel conta como diferente se algum canal difere mais que isso
 LIMITE_FRACAO_PIXELS = 0.01  # fração máxima de pixels diferentes (1%)
+# Por bloco: o ruído se espalha e se cancela na média do bloco; uma peça que sumiu se concentra.
+LIMITE_BLOCO = 8.0  # diferença entre as médias de um bloco, por canal (vale o pior canal do pior bloco)
+TAMANHO_BLOCO = 16  # lado do bloco em pixels; os da borda direita e de baixo podem ser menores
 
 
 def ler_png(caminho):
@@ -133,6 +136,26 @@ def ceu(metricas_sol, metricas_oposto):
     print("ok: o céu acompanha a direção do sol")
 
 
+def medias_dos_blocos(linhas, w, h):
+    """Média por canal (0 a 255) de cada bloco TAMANHO_BLOCO x TAMANHO_BLOCO: lista de (x, y, [r, g, b]).
+
+    (x, y) é o canto do bloco em pixels. Soma fatias da linha com passo 3 (um canal por vez), o que é
+    rápido em Python puro.
+    """
+    blocos = []
+    for y0 in range(0, h, TAMANHO_BLOCO):
+        linhas_do_bloco = linhas[y0 : y0 + TAMANHO_BLOCO]
+        for x0 in range(0, w, TAMANHO_BLOCO):
+            fim = min(x0 + TAMANHO_BLOCO, w)
+            n = len(linhas_do_bloco) * (fim - x0)
+            medias = [
+                sum(sum(linha[x0 * 3 + k : fim * 3 : 3]) for linha in linhas_do_bloco) / n
+                for k in range(3)
+            ]
+            blocos.append((x0, y0, medias))
+    return blocos
+
+
 def comparar(caminho_a, caminho_b):
     wa, ha, linhas_a = ler_png(caminho_a)
     wb, hb, linhas_b = ler_png(caminho_b)
@@ -149,14 +172,27 @@ def comparar(caminho_a, caminho_b):
                 grandes += 1
     media = soma / (wa * ha * 3)
     fracao = grandes / (wa * ha)
+    pior_bloco, canto = 0.0, (0, 0)
+    blocos_b = medias_dos_blocos(linhas_b, wb, hb)
+    for (x0, y0, ma), (_, _, mb) in zip(medias_dos_blocos(linhas_a, wa, ha), blocos_b):
+        dif = max(abs(ma[k] - mb[k]) for k in range(3))
+        if dif > pior_bloco:
+            pior_bloco, canto = dif, (x0, y0)
     print(
         f"diferença média por canal={media:.3f} (limite {LIMITE_DIFERENCA_MEDIA}); "
-        f"pixels com diferença acima de {LIMIAR_PIXEL}={fracao:.4%} (limite {LIMITE_FRACAO_PIXELS:.0%})"
+        f"pixels com diferença acima de {LIMIAR_PIXEL}={fracao:.4%} (limite {LIMITE_FRACAO_PIXELS:.0%}); "
+        f"pior bloco {TAMANHO_BLOCO}x{TAMANHO_BLOCO}={pior_bloco:.3f} (limite {LIMITE_BLOCO}) "
+        f"no canto x={canto[0]}, y={canto[1]}"
     )
     if media > LIMITE_DIFERENCA_MEDIA:
         raise SystemExit("FALHOU: a diferença média entre o Linux e o Windows passou do limite")
     if fracao > LIMITE_FRACAO_PIXELS:
         raise SystemExit("FALHOU: pixels demais diferentes entre o Linux e o Windows")
+    if pior_bloco > LIMITE_BLOCO:
+        raise SystemExit(
+            f"FALHOU: o bloco {TAMANHO_BLOCO}x{TAMANHO_BLOCO} no canto x={canto[0]}, y={canto[1]} "
+            f"difere {pior_bloco:.3f} (limite {LIMITE_BLOCO})"
+        )
     print("ok: o Windows e o Linux renderizam igual, dentro da tolerância")
 
 

@@ -63,6 +63,9 @@ foreach ($p in Get-ChildItem (Join-Path $Raiz 'patches') -Filter *.patch | Sort-
 
 # 3. Build (só CPU; mesmas chaves do Linux).
 $VcpkgCmake = "$Vcpkg" -replace '\\','/'
+# Os cabeçalhos do OpenImageIO do vcpkg usam o fmt, que exige /utf-8. O configure_build.cmake do Cycles
+# regrava CMAKE_CXX_FLAGS, então a opção vai pela variável CL.
+$env:CL = '/utf-8'
 # O FindTBB do Cycles procura tbb.lib, mas a porta do vcpkg só deixa tbb12.lib.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   "-DCMAKE_TOOLCHAIN_FILE=$VcpkgCmake/scripts/buildsystems/vcpkg.cmake" `

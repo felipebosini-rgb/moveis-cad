@@ -11,9 +11,10 @@ render-cycles/
   adaptador/               C++: main.cpp (cena -> Cycles -> PNG/EXR) e glb.cpp (leitor de .glb)
   patches/                 2 patches sobre o Cycles v4.5.0 (ver abaixo)
   scripts/                 construir_linux.sh, construir_windows.ps1, empacotar_linux.sh,
-                           confere_imagem.py, licencas_linux.py, licencas_vcpkg.py
+                           confere_imagem.py, licencas_linux.py, licencas_vcpkg.py,
+                           teste_scripts.py (testes dos dois scripts de conferência e licença do Windows)
   windows/vcpkg.json       dependências no Windows, versões presas
-.github/workflows/cycles.yml   CI: Linux (completo) e Windows (experimental)
+.github/workflows/cycles.yml   CI: Linux (completo), Windows (com a opção `windows`) e comparação
 ```
 
 ## Uso
@@ -29,6 +30,12 @@ render-cycles/build/cycles/build/bin/axiordos-render saida/cozinha.json --saida 
 
 # 3. conferir (as provas de lateralidade e de céu também; ver .github/workflows/cycles.yml)
 python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
+
+# 4. Linux x Windows (o job `comparar` do CI faz isto): média, pixels e pior bloco 16x16 dentro dos limites
+python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/cozinha.png cycles-windows/cozinha.png
+
+# 5. testes dos scripts de conferência e de licença (só biblioteca padrão)
+python3 render-cycles/scripts/teste_scripts.py
 ```
 
 Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear), `--metricas` (JSON com
@@ -60,7 +67,9 @@ Todo número do arquivo (offsets, strides, contagens, índices) passa por limite
 
 `scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)
 e `scripts/licencas_vcpkg.py` (Windows) geram o relatório e falham se houver GPL/AGPL ou licença que não dê para
-reconhecer (é triagem, não parecer jurídico). **Achado importante:** o `libtiff` do Ubuntu carrega o `libjbig0`
+reconhecer (é triagem, não parecer jurídico). O `licencas_vcpkg.py` reprova também a LGPL, a licença declarada fora
+da lista de `ACEITAS` (no `vcpkg.spdx.json`, com ` AND ` e ` OR `), a licença não declarada e a porta sem `copyright`.
+Duas exceções, cada uma pela frase do texto: `zstd` (licença dupla: usamos a BSD) e `embree` (conferida pelo texto). **Achado importante:** o `libtiff` do Ubuntu carrega o `libjbig0`
 (JBIG-KIT, GPL-2+). Por isso o script de build compila o próprio libtiff (sem JBIG, LZMA, ZSTD, WebP,
 LERC) e uma OpenImageIO mínima (o pacote do Ubuntu puxa 262 bibliotecas, entre elas ffmpeg e GDAL).
 Nunca distribuir o binário feito com o `libopenimageio-dev` do Ubuntu.

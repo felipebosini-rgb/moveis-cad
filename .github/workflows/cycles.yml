@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: vcpkg-windows-v1-
 
       - name: Compilar o axiordos-render
@@ -154,7 +154,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}
+          key: vcpkg-windows-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Gerar as cenas e renderizar
         shell: bash
@@ -177,7 +177,7 @@ jobs:
         run: |
           python -I render-cycles/scripts/licencas_vcpkg.py \
             render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md
-          python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls)')" | tee saida/tamanho-windows.txt
+          python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls, sem o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
       - uses: actions/upload-artifact@v4
         if: always()

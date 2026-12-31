@@ -51,8 +51,8 @@ Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa
 espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
 para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` (caminho do `.glb`,
 relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
-`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `intensidade`
-em lux por canal num plano perpendicular (0 a 1000000), `tamanho_graus`), `ceu` (`{"tipo":"cor","nits":[r,g,b]}`
+`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `lux`
+por canal num plano perpendicular (0 a 1000000), `tamanho_graus`), `ceu` (`{"tipo":"cor","nits":[r,g,b]}`
 em cd/m², ou `{"tipo":"imagem","arquivo":"ceu_xxx.hdr"}`, o `.hdr` ao lado do JSON, em cd/m² por pixel: float,
 3 canais, de 8 a 8192 de largura e 4 a 4096 de altura, todo valor finito e não negativo).
 `camera.exposicao_ev` é o EV100 absoluto, de −10 a 25. Versão diferente de 3 é recusada (a 2 não abre mais).
@@ -130,7 +130,7 @@ não é a causa do custo. Sem céu (só o sol), o mesmo render leva 10,4 s: o c�
 
 Formato da cena v3: `luzes` é sempre gravado, e cada luz tem `tipo`. `pontual`: `posicao`, `lumens`, `cor`. `spot`: `posicao`, `direcao`, `candelas`, `cos_interno`, `cos_corte`, `cor`. `fita`: `inicio`, `fim`, `emissao` (perpendicular à fita), `lumens`, `cor`. Lista de até 1024 luzes; no excesso ficam as de maior `candelas`.
 
-Fator único: `fator = 1 / (1,2 · 2^EV)` (EV 9,70243 no padrão da cena), aplicado à força de cada luz e à emissão. Força no Cycles: pontual `lumens · cor · fator`; spot `4π · candelas · cor · fator` (a intensidade fica `candelas · cor · fator`); fita (LIGHT_AREA de comprimento × 0,010 m) `lumens · cor · fator`. Pontual e spot precisam de um shader de emissão unitário (sem ele a luz fica apagada: medido zero).
+Fator único: `fator = 1 / (1,2 · 2^EV)` (o EV da cena), aplicado à força de cada luz e à emissão. Força no Cycles: pontual `lumens · cor · fator`; spot `4π · candelas · cor · fator` (a intensidade fica `candelas · cor · fator`); fita (LIGHT_AREA de comprimento × 0,010 m) `lumens · cor · fator`. Pontual e spot precisam de um shader de emissão unitário (sem ele a luz fica apagada: medido zero).
 
 Conferência das luzes: `confere_imagem.py fotometria-luzes` com as cenas `--fotometria-luzes pontual|spot|fita` (640x360, 64 amostras, medição em (320,180) e (415,180)). Valores esperados: pontual 3,1663 e 2,0566 cd/m²; spot 47,267 e 15,350; fita 12,165. Tolerância ±5% no centro e ±10% fora do eixo.
 

@@ -637,5 +637,81 @@ class FotometriaLuzesTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+# Modo `noite`: métricas e PNG sintéticos com os pontos de `noite-pontos` (640x360).
+class NoiteTest(unittest.TestCase):
+    PONTOS = {
+        "parede_fita": [211, 146],
+        "espelho": [389, 156],
+        "parede_espelho": [389, 109],
+        "piso_globo": [330, 300],
+        "piso_atras_vidro": [384, 293],
+    }
+
+    def _metricas(self, pasta, nome, valores):
+        caminho = os.path.join(pasta, nome + ".json")
+        pontos = [{"x": x, "y": y, "cd_m2": [v, v, v]} for (x, y), v in zip(self.PONTOS.values(), valores)]
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"pontos": pontos}, f)
+        return caminho
+
+    def _rodar(self, base, sem_vidro, globo, espelho_liso=False):
+        with tempfile.TemporaryDirectory() as pasta:
+            pontos = os.path.join(pasta, "pontos.json")
+            with open(pontos, "w", encoding="utf-8") as f:
+                json.dump(self.PONTOS, f)
+            m_base = self._metricas(pasta, "base", base)
+            m_sv = self._metricas(pasta, "sem_vidro", sem_vidro)
+            m_gs = self._metricas(pasta, "globo", globo)
+            png = os.path.join(pasta, "base.png")
+            cor = (120, 120, 120) if espelho_liso else None
+
+            def pixel(x, y):
+                if cor is not None:
+                    return cor
+                return (200, 200, 200) if (x // 3 + y // 3) % 2 == 0 else (40, 40, 40)
+
+            gravar_png(png, 640, 360, pixel)
+            return subprocess.run(
+                [sys.executable, "-I", CONFERE, "noite", pontos, m_base, m_sv, m_gs, png],
+                capture_output=True, encoding="utf-8",
+            )
+
+    # Valores de uma cena de noite que confere: parede 102,9; piso 16,1; vidro 0,66; espelho 34,4
+    # contra parede 7,9; globo com 16,1 e sem sombra 13,9 (diferença 2,2, direta 1,92).
+    BOM = dict(base=[102.9, 34.4, 7.9, 16.1, 8.4], sem_vidro=[102.7, 86.2, 21.1, 15.4, 12.7],
+               globo=[97.5, 33.5, 6.5, 13.9, 7.0])
+
+    def test_cena_boa_passa(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: vidro, espelho e globo conferem", r.stdout)
+
+    def test_vidro_sem_perda_reprova(self):
+        base = list(self.BOM["base"])
+        base[4] = self.BOM["sem_vidro"][4] * 0.98
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("vidro", r.stderr)
+
+    def test_espelho_abaixo_de_5_por_cento_reprova(self):
+        base = list(self.BOM["base"])
+        base[1] = 0.04 * base[2]
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("espelho", r.stderr)
+
+    def test_espelho_liso_reprova(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"], espelho_liso=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("lisa", r.stderr)
+
+    def test_globo_com_o_dobro_da_direta_reprova(self):
+        globo = list(self.BOM["globo"])
+        globo[3] = 16.1 - 2 * 1.92
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("globo", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -128,7 +128,8 @@ pub(crate) fn exportar_com_lado(
     conferir_nome(&opcoes.nome)?;
     conferir_opcoes(opcoes)?;
     let fov = conferir_camera(&opcoes.camera)?;
-    let (finitos, pulados) = contar_triangulos(cena);
+    let origem = origem_da_camera(&opcoes.camera);
+    let (finitos, pulados) = contar_triangulos(cena, origem);
     if finitos == 0 {
         return Err(ErroDaFoto::CenaVazia);
     }
@@ -137,18 +138,16 @@ pub(crate) fn exportar_com_lado(
             triangulos: finitos,
         });
     }
-    let pecas_previstas = contar_pecas(cena);
+    let pecas_previstas = contar_pecas(cena, origem);
     if pecas_previstas > LIMITE_DE_PECAS {
         return Err(ErroDaFoto::PecasDemais {
             pecas: pecas_previstas,
         });
     }
-    let origem = origem_da_camera(&opcoes.camera);
-
     apagar_json_antigo(pasta, &opcoes.nome)?;
     std::fs::create_dir_all(pasta).map_err(ErroDaFoto::Disco)?;
     let mut esc = Escritor::new(pasta);
-    let usadas = aparencias_usadas(cena);
+    let usadas = aparencias_usadas(cena, origem);
     let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
     let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
 
@@ -225,6 +224,9 @@ fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     }
     if !(1..=1_000_000).contains(&s.amostras) {
         return invalida("saida.amostras", "use de 1 a 1000000");
+    }
+    if s.semente > 4_000_000_000 {
+        return invalida("saida.semente", "use de 0 a 4000000000");
     }
     if !no_intervalo(o.exposicao_ev, -20.0, 20.0) {
         return invalida("exposicao_ev", "use de -20 a 20");
@@ -317,20 +319,47 @@ fn vertices(o: &ObjetoVista, i: usize) -> [V3; 3] {
     o.malha.triangulos[i].map(|k| posicao_do_canto_no_desenho(o, i, k))
 }
 
-/// Os três vértices do triângulo `i`, se todos os números são finitos.
-fn triangulo_finito(o: &ObjetoVista, i: usize) -> Option<[V3; 3]> {
-    let v = vertices(o, i);
-    v.iter()
-        .all(|p| p.iter().all(|c| c.is_finite()))
-        .then_some(v)
+/// O triângulo `i` como sai no `.glb`: vértices com a origem subtraída, em glTF e em f32. `None` se
+/// algum número não é finito depois da conversão (posição ou UV). O UV também é conferido depois do
+/// giro e da escala da aparência, que é quando ele sai.
+fn triangulo_exportavel(
+    cena: &CenaVista,
+    o: &ObjetoVista,
+    i: usize,
+    origem: V3,
+) -> Option<[[f32; 3]; 3]> {
+    let posicoes = vertices(o, i).map(|p| para_gltf(subtrai(p, origem)));
+    let uv = o.malha.uv_do_triangulo(i, o.caixa.min);
+    let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
+    let sai = posicoes.iter().flatten().all(|c| c.is_finite())
+        && uv.iter().flatten().all(|c| c.is_finite())
+        && uv_cabe(cena, id, uv);
+    sai.then_some(posicoes)
+}
+
+/// O UV da aparência `id` depois do giro e da escala (o que o `.glb` leva) é finito. Sem aparência
+/// com textura, o UV sai como está e nada mais é conferido.
+fn uv_cabe(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
+    let Some(a) = id
+        .checked_sub(1)
+        .and_then(|k| cena.aparencias.get(k as usize))
+    else {
+        return true;
+    };
+    let Some(t) = a.textura_cor.and_then(|k| cena.texturas.get(k as usize)) else {
+        return true;
+    };
+    let veio = Veio::de(a, t);
+    uv.iter()
+        .all(|p| veio.aplica(*p).iter().all(|c| c.is_finite()))
 }
 
 /// (triângulos exportáveis, triângulos com número não finito).
-fn contar_triangulos(cena: &CenaVista) -> (usize, usize) {
+fn contar_triangulos(cena: &CenaVista, origem: V3) -> (usize, usize) {
     let (mut finitos, mut pulados) = (0, 0);
     for o in &cena.objetos {
         for i in 0..o.malha.triangulos.len() {
-            if triangulo_finito(o, i).is_some() {
+            if triangulo_exportavel(cena, o, i, origem).is_some() {
                 finitos += 1;
             } else {
                 pulados += 1;
@@ -342,12 +371,12 @@ fn contar_triangulos(cena: &CenaVista) -> (usize, usize) {
 
 /// Quantas peças a cena vai gerar, pelo mesmo critério de [`montar_pecas`]: por objeto, uma peça por
 /// (aparência, e a cor do triângulo quando a aparência é 0).
-fn contar_pecas(cena: &CenaVista) -> usize {
+fn contar_pecas(cena: &CenaVista, origem: V3) -> usize {
     let mut total = 0;
     for o in &cena.objetos {
         let mut chaves: HashSet<(u32, Option<[u8; 4]>)> = HashSet::new();
         for i in 0..o.malha.triangulos.len() {
-            if triangulo_finito(o, i).is_none() {
+            if triangulo_exportavel(cena, o, i, origem).is_none() {
                 continue;
             }
             let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
@@ -359,11 +388,11 @@ fn contar_pecas(cena: &CenaVista) -> usize {
 }
 
 /// Os ids (a partir de 1) das aparências que algum triângulo exportado usa.
-fn aparencias_usadas(cena: &CenaVista) -> HashSet<u32> {
+fn aparencias_usadas(cena: &CenaVista, origem: V3) -> HashSet<u32> {
     let mut usadas = HashSet::new();
     for o in &cena.objetos {
         for i in 0..o.malha.triangulos.len() {
-            if triangulo_finito(o, i).is_some() {
+            if triangulo_exportavel(cena, o, i, origem).is_some() {
                 let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
                 if id > 0 {
                     usadas.insert(id);
@@ -475,7 +504,7 @@ impl Montagem<'_> {
     fn do_objeto(&mut self, o: &ObjetoVista) {
         let mut indice: HashMap<(u32, Option<[u8; 4]>), usize> = HashMap::new();
         for i in 0..o.malha.triangulos.len() {
-            let Some(tri) = triangulo_finito(o, i) else {
+            let Some(tri) = triangulo_exportavel(self.cena, o, i, self.origem) else {
                 continue;
             };
             let id = id_valido(self.cena, o.malha.aparencia_do_triangulo(i));
@@ -494,8 +523,7 @@ impl Montagem<'_> {
             let veio = self.veio_da_textura(id);
             let uvs = veio.map(|v| o.malha.uv_do_triangulo(i, o.caixa.min).map(|c| v.aplica(c)));
             let peca = &mut self.pecas[k];
-            peca.triangulos
-                .push(tri.map(|p| para_gltf(subtrai(p, self.origem))));
+            peca.triangulos.push(tri);
             if let Some(uvs) = uvs {
                 peca.uvs.push(uvs);
             }

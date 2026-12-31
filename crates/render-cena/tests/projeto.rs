@@ -11,6 +11,7 @@ use render_cena::{
 };
 use serde_json::Value;
 use vista3d::exportacao::png::{FormatoPng, codificar_png};
+use vista3d::matematica::{cruz, dot, escalar, normalizar, somar, subtrair};
 use vista3d::realista::texturas::imagem::{Codificacao, decodificar, decodificar_com};
 use vista3d::realista::texturas::{ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena};
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, ReferenciaObjeto, VeioAparencia};
@@ -199,7 +200,11 @@ fn prova_das_texturas_orienta_uv_cor_e_relevo() {
 
     // A cor da placa 1 é a foto: o canto de cima à esquerda é vermelho.
     let cores = arquivos_com(&pasta.0, "cor_");
-    assert_eq!(cores.len(), 2, "uma foto colorida e uma cinza");
+    assert_eq!(
+        cores.len(),
+        3,
+        "uma foto por placa: vermelha, cinza e metálica"
+    );
     let vermelho = cores.iter().any(|c| {
         let img = decodificar(&std::fs::read(c).unwrap()).unwrap();
         let p = &img.dados[0..3];
@@ -217,6 +222,31 @@ fn prova_das_texturas_orienta_uv_cor_e_relevo() {
     let antes = decodificar_com(&entrada.bytes, Codificacao::Dados).unwrap();
     let depois = decodificar_com(&std::fs::read(&relevo[0]).unwrap(), Codificacao::Dados).unwrap();
     assert_eq!(antes.dados, depois.dados);
+
+    // A placa 3 tem mapa de rugosidade: o G do PNG é o R do mapa (77 à esquerda, 230 à direita).
+    // O decodificador devolve RGBA: 4 bytes por pixel.
+    let rugosidade = arquivos_com(&pasta.0, "rug_");
+    assert_eq!(rugosidade.len(), 1);
+    let rug = decodificar_com(&std::fs::read(&rugosidade[0]).unwrap(), Codificacao::Dados).unwrap();
+    assert_eq!(rug.dados[1], 77, "pixel da esquerda");
+    assert_eq!(rug.dados[63 * 4 + 1], 230, "pixel da direita");
+}
+
+// A placa 3 é inclinada para refletir o sol na câmera: a normal (sentido da frente, pelos cantos 0,
+// 1 e 2) é normalizar(s + v), com s o sol do programa e v a direção do centro da placa ao olho.
+#[test]
+fn placa_3_tem_a_normal_que_reflete_o_sol_na_camera() {
+    let (cena, _) = cena_de_texturas();
+    let malha = &cena.objetos[2].malha;
+    let [a, b, c] = malha.triangulos[0].map(|k| malha.posicoes[k as usize]);
+    let frente = normalizar(escalar(cruz(subtrair(b, a), subtrair(c, a)), -1.0));
+    let s = normalizar([0.5, -0.7, 0.5]);
+    let v = normalizar(subtrair([0.0, -2000.0, 0.0], [0.0, 0.0, -450.0]));
+    let esperada = normalizar(somar(s, v));
+    assert!(
+        dot(frente, esperada) > 0.999_999,
+        "normal {frente:?}, esperada {esperada:?}"
+    );
 }
 
 // 2. Os exemplos de UV da seção 4, e a escala que troca só o U.
@@ -909,4 +939,58 @@ fn projeto_de_exemplo_usa_camera_de_60_graus() {
         }
     );
     assert_eq!(o.nome, "projeto");
+}
+
+// F1: semente acima de 4 000 000 000 é opção inválida; 4 000 000 000 ainda passa.
+#[test]
+fn semente_acima_de_4_bilhoes_e_opcao_invalida() {
+    let pasta = pasta_de("semente");
+    let (cena, mut o) = cena_de_texturas();
+    o.nome = "semente".into();
+    o.saida.semente = 4_000_000_001;
+    match exportar_para_pasta(&cena, &o, &pasta.0) {
+        Err(ErroDaFoto::OpcaoInvalida(m)) => assert!(m.contains("saida.semente"), "{m}"),
+        outro => panic!("esperava OpcaoInvalida, veio {outro:?}"),
+    }
+    assert!(!pasta.0.exists(), "a pasta não pode ser criada");
+    o.saida.semente = 4_000_000_000;
+    exportar_para_pasta(&cena, &o, &pasta.0).expect("4 000 000 000 é o limite e passa");
+}
+
+// F2: UV não finito (NaN) depois de converter para f32: o triângulo sai de fora, com um aviso.
+#[test]
+fn triangulo_com_uv_nan_e_pulado_com_um_aviso() {
+    let pasta = pasta_de("uv_nan");
+    let mut cena = cena_de_triangulos(
+        Vec::new(),
+        Vec::new(),
+        &[0, 0],
+        &[[255, 0, 0, 255], [0, 255, 0, 255]],
+        [0.0, 0.0],
+    );
+    cena.objetos[0].malha.uvs[0][1][0] = f32::NAN;
+    let foto = exportar_para_pasta(&cena, &opcoes("uv_nan"), &pasta.0).expect("sai com sucesso");
+    assert_eq!(foto.triangulos, 1);
+    assert_eq!(foto.avisos.len(), 1);
+    assert!(foto.avisos[0].contains("não finita"), "{:?}", foto.avisos);
+    let (json, bin) = abrir(&pasta.0, "uv_nan");
+    assert_eq!(posicoes_do_glb(&json, &bin).len(), 3);
+}
+
+// F2: posição grande demais para f32 (1e300 mm) também sai como não finita depois da conversão.
+#[test]
+fn triangulo_grande_demais_para_f32_e_pulado_com_um_aviso() {
+    let pasta = pasta_de("f32_grande");
+    let mut cena = cena_de_triangulos(
+        Vec::new(),
+        Vec::new(),
+        &[0, 0],
+        &[[255, 0, 0, 255], [0, 255, 0, 255]],
+        [0.0, 0.0],
+    );
+    cena.objetos[0].malha.posicoes[3][0] = 1e300;
+    let foto =
+        exportar_para_pasta(&cena, &opcoes("f32_grande"), &pasta.0).expect("sai com sucesso");
+    assert_eq!(foto.triangulos, 1);
+    assert_eq!(foto.avisos.len(), 1);
 }

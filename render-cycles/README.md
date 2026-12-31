@@ -60,6 +60,7 @@ inteiro antes do render: 8 bits, 3 ou 4 canais, de 1 a 8192 de lado. O nome tem 
 números, `_` ou `-` mais `.png`, sem pasta; o sampler tem de repetir (wrap 10497) e `texCoord` é 0. Fora
 disso, o leitor recusa com erro explícito (`occlusionTexture`, `emissiveTexture`, imagem dentro do `.glb`,
 extensões obrigatórias, `sparse`, buffers externos, nós usados duas vezes...).
+Todo número do arquivo (offsets, strides, contagens, índices) passa por limites antes da conta.
 
 ## Cena de texturas
 
@@ -76,7 +77,6 @@ python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
 `confere_imagem.py texturas` mede uma janela de 21x21 no centro de cada ponto e reprova se a imagem não
 for 640x360, se as cores da placa 1 não estiverem nos quadrantes certos (espelhada ou de cabeça para baixo
 reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são impressos.
-Todo número do arquivo (offsets, strides, contagens, índices) passa por limites antes da conta.
 
 ## Patches sobre o Cycles v4.5.0
 

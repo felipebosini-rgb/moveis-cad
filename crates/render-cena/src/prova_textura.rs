@@ -2,12 +2,13 @@
 //! plano y = 0, de frente para −Y. Vista da câmera (em −Y olhando +Y, com Z para cima), a placa 1
 //! fica à esquerda e a placa 2, à direita. A textura da placa 1 tem quadrantes coloridos (a imagem
 //! não pode sair espelhada nem de cabeça para baixo); a da placa 2 tem um relevo, que mostra se a
-//! normal está para o lado certo.
+//! normal está para o lado certo. A placa 3 (inclinada para refletir o sol na câmera) mostra o
+//! mapa de rugosidade: metade esquerda lisa, metade direita fosca, metal.
 
 use modelo::Id;
 use vista3d::exportacao::png::{FormatoPng, codificar_png};
-use vista3d::matematica::normalizar;
-use vista3d::realista::texturas::{ImagemDoCatalogo, MapasFoto, TexturaCena};
+use vista3d::matematica::{cruz, escalar, normalizar, somar, subtrair};
+use vista3d::realista::texturas::{ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena};
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, ReferenciaObjeto, V3};
 
 use crate::cena::{Ceu, Saida, Sol, para_gltf_direcao};
@@ -28,6 +29,10 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
             textura_cor: Some(1),
             ..Aparencia::opaca("Placa com relevo", [150, 150, 150], 0.55, 0.0)
         },
+        Aparencia {
+            textura_cor: Some(2),
+            ..Aparencia::opaca("Placa metálica", [200, 120, 40], 1.0, 1.0)
+        },
     ];
     let tamanho = [TAMANHO_DA_PLACA_MM as f32, TAMANHO_DA_PLACA_MM as f32];
     let relevo = ImagemDoCatalogo::nova(png_relevo());
@@ -40,6 +45,15 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
             },
             ..TexturaCena::foto(png_liso([150, 150, 150]), tamanho)
         },
+        TexturaCena {
+            mapas: MapasFoto {
+                relevo: None,
+                rugosidade: Some(MapaDeRugosidade {
+                    imagem: ImagemDoCatalogo::nova(png_rugosidade()),
+                }),
+            },
+            ..TexturaCena::foto(png_liso([200, 120, 40]), [300.0, 300.0])
+        },
     ];
     for (nome, cx, aparencia) in [("Placa 1", -300.0, 1), ("Placa 2", 300.0, 2)] {
         cena.adicionar(
@@ -48,6 +62,11 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
             placa(cx, aparencia),
         );
     }
+    cena.adicionar(
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+        "Placa 3".into(),
+        placa_inclinada(3),
+    );
 
     let opcoes = OpcoesDaFoto {
         nome: "texturas".into(),
@@ -68,7 +87,7 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
             perto: 1.0,
             longe: 100_000.0,
         },
-        exposicao_ev: 0.0,
+        exposicao_ev: -3.0,
         sol: Sol {
             direcao: para_gltf_direcao(normalizar([0.5, -0.7, 0.5])),
             intensidade: 3.0,
@@ -104,6 +123,55 @@ fn placa(cx: f64, aparencia: u32) -> MalhaMundo {
         uvs: vec![[uv(a), uv(b), uv(c)], [uv(a), uv(c), uv(d)]],
         ..Default::default()
     }
+}
+
+/// Direção do sol do programa (para o sol), antes da conversão para glTF.
+const SOL_DO_PROGRAMA: V3 = [0.5, -0.7, 0.5];
+/// Centro da placa 3 e olho da câmera da prova, em mm.
+const CENTRO_DA_PLACA_3: V3 = [0.0, 0.0, -450.0];
+const OLHO_DA_PROVA: V3 = [0.0, -2000.0, 0.0];
+const TAMANHO_DA_PLACA_3_MM: f64 = 300.0;
+
+/// A placa 3: 300 mm, centrada em (0, 0, −450) e inclinada para refletir o sol na câmera. A normal é
+/// normalizar(s + v), com s a direção do sol e v a do centro da placa ao olho. u vai para +X
+/// (u = normalizar(normal × −Z)) e v desce (v = u × normal). Cantos: alto-esquerda, alto-direita,
+/// baixo-direita, baixo-esquerda. UV em mm: u = 0 à esquerda, v = 0 em cima.
+fn placa_inclinada(aparencia: u32) -> MalhaMundo {
+    let s = normalizar(SOL_DO_PROGRAMA);
+    let v = normalizar(subtrair(OLHO_DA_PROVA, CENTRO_DA_PLACA_3));
+    let normal = normalizar(somar(s, v));
+    let u = normalizar(cruz(normal, [0.0, 0.0, -1.0]));
+    let desce = cruz(u, normal);
+    let meio = TAMANHO_DA_PLACA_3_MM / 2.0;
+    let no_plano =
+        |su: f64, sv: f64| somar(CENTRO_DA_PLACA_3, somar(escalar(u, su), escalar(desce, sv)));
+    let cantos = [(-meio, -meio), (meio, -meio), (meio, meio), (-meio, meio)];
+    let posicoes: Vec<V3> = cantos.iter().map(|&(su, sv)| no_plano(su, sv)).collect();
+    let uv = |(su, sv): (f64, f64)| [(su + meio) as f32, (sv + meio) as f32];
+    MalhaMundo {
+        posicoes,
+        triangulos: vec![[0, 1, 2], [0, 2, 3]],
+        cores: vec![[255, 255, 255, 255]; 2],
+        aparencias: vec![aparencia; 2],
+        uvs: vec![
+            [uv(cantos[0]), uv(cantos[1]), uv(cantos[2])],
+            [uv(cantos[0]), uv(cantos[2]), uv(cantos[3])],
+        ],
+        ..Default::default()
+    }
+}
+
+/// Mapa de rugosidade 64x64 da placa 3: metade esquerda 77 e metade direita 230 no canal R, que é
+/// o que o exportador lê. G e B têm valores próprios, para que trocar o canal apareça.
+fn png_rugosidade() -> Vec<u8> {
+    let mut dados = Vec::with_capacity((LADO * LADO * 3) as usize);
+    for _y in 0..LADO {
+        for x in 0..LADO {
+            let r = if x < LADO / 2 { 77 } else { 230 };
+            dados.extend_from_slice(&[r, 40, 200]);
+        }
+    }
+    codificar(&dados, FormatoPng::Rgb8Dados)
 }
 
 /// Quadrantes: cima-esquerda vermelho, cima-direita verde, baixo-esquerda azul, baixo-direita

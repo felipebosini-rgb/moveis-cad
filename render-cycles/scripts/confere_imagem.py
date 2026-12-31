@@ -6,7 +6,8 @@ Uso:
   confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
   confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
   confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
-  confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo na placa cinza
+  confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo, rugosidade e valores medidos
+  confere_imagem.py projeto imagem.png        # cena --projeto-exemplo (1280x720): portas e piso com textura
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
@@ -216,15 +217,33 @@ PONTOS_PLACA_2 = {
     "baixo-esquerda": (369, 205),
     "baixo-direita": (419, 205),
 }
+# Valores medidos em 31/12/2026 com a cena --texturas (exposição -3 EV, 64 amostras, adaptador desta
+# rodada). Tolerância ±8 por canal, em todos os pontos. Quem muda a cena, a câmera ou a exposição mede de
+# novo e atualiza estas constantes e a data.
+TOLERANCIA_TEXTURAS = 8
+MEDIDO_PLACA_1 = {
+    "cima-esquerda": (77, 1, 1),
+    "cima-direita": (1, 52, 1),
+    "baixo-esquerda": (1, 1, 77),
+    "baixo-direita": (77, 64, 1),
+}
+MEDIDO_PLACA_2_LUMA = {"cima-esquerda": 50, "cima-direita": 26, "baixo-esquerda": 50, "baixo-direita": 26}
+# Placa 3 (metal, 300 mm, inclinada), janela 11x11 (meia janela 5). Os centros são a projeção, pela câmera
+# da prova (olho (0, -2000, 0), alvo (0, 0, 0), Z para cima, 40 graus, 640x360), dos pontos u = 0,25 e
+# u = 0,75 da placa, em v = 0,5: (-71,85; -21,5; -450) mm -> pixel (302,04; 292,48) -> (302, 292), e
+# (71,85; 21,5; -450) mm -> pixel (337,58; 290,09) -> (338, 290).
+PONTOS_PLACA_3 = {"esquerda": (302, 292), "direita": (338, 290)}
+MEIA_JANELA_PLACA_3 = 5
+MEDIDO_PLACA_3 = {"esquerda": (245, 218, 80), "direita": (65, 18, 1)}
 
 
-def media_da_janela(linhas, cx, cy):
-    """Média por canal (0 a 255) da janela de MEIA_JANELA_TEXTURAS em volta de (cx, cy)."""
+def media_da_janela(linhas, cx, cy, meia=MEIA_JANELA_TEXTURAS):
+    """Média por canal (0 a 255) da janela de 2 * meia + 1 pixels de lado em volta de (cx, cy)."""
     soma = [0, 0, 0]
     n = 0
-    for y in range(cy - MEIA_JANELA_TEXTURAS, cy + MEIA_JANELA_TEXTURAS + 1):
+    for y in range(cy - meia, cy + meia + 1):
         linha = linhas[y]
-        for x in range(cx - MEIA_JANELA_TEXTURAS, cx + MEIA_JANELA_TEXTURAS + 1):
+        for x in range(cx - meia, cx + meia + 1):
             for k in range(3):
                 soma[k] += linha[x * 3 + k]
             n += 1
@@ -274,9 +293,29 @@ def texturas(caminho):
             "placa 2 embaixo: o lado esquerdo tem de ser pelo menos 1,25 vez o direito "
             f"(luma {placa2['baixo-esquerda']:.1f} e {placa2['baixo-direita']:.1f})"
         )
+    for nome, esperado in MEDIDO_PLACA_1.items():
+        medido = placa1[nome]
+        if not all(abs(medido[k] - esperado[k]) <= TOLERANCIA_TEXTURAS for k in range(3)):
+            falhas.append(f"placa 1 {nome} fora de {esperado} ±{TOLERANCIA_TEXTURAS}: {tuple(round(v) for v in medido)}")
+    for nome, esperado in MEDIDO_PLACA_2_LUMA.items():
+        if abs(placa2[nome] - esperado) > TOLERANCIA_TEXTURAS:
+            falhas.append(f"placa 2 {nome} fora de luma {esperado} ±{TOLERANCIA_TEXTURAS}: {placa2[nome]:.1f}")
+    placa3 = {}
+    for nome, (x, y) in PONTOS_PLACA_3.items():
+        placa3[nome] = media_da_janela(linhas, x, y, MEIA_JANELA_PLACA_3)
+        r, g, b = placa3[nome]
+        print(f"placa 3 {nome} ({x},{y}): R={r:.1f} G={g:.1f} B={b:.1f} luma={luma_cinza(placa3[nome]):.1f}")
+        esperado = MEDIDO_PLACA_3[nome]
+        if not all(abs(placa3[nome][k] - esperado[k]) <= TOLERANCIA_TEXTURAS for k in range(3)):
+            falhas.append(f"placa 3 {nome} fora de {esperado} ±{TOLERANCIA_TEXTURAS}: {tuple(round(v, 1) for v in placa3[nome])}")
+    if not luma_cinza(placa3["esquerda"]) >= 1.25 * luma_cinza(placa3["direita"]):
+        falhas.append(
+            "placa 3: a metade esquerda (rugosidade 0,3) tem de ser pelo menos 1,25 vez mais clara que a direita "
+            f"(luma {luma_cinza(placa3['esquerda']):.1f} e {luma_cinza(placa3['direita']):.1f})"
+        )
     if falhas:
         raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
-    print("ok: as cores das placas e o relevo estão nos lugares certos")
+    print("ok: as cores das placas, o relevo, a rugosidade e os valores medidos estão nos lugares certos")
 
 
 if __name__ == "__main__":

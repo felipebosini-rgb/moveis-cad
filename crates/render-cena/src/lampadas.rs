@@ -140,7 +140,7 @@ fn converter(l: &Luz, origem: V3) -> Conversao {
             let fim = no_glb(fim);
             let eixo_bruto = [0, 1, 2].map(|i| f64::from(fim[i]) - f64::from(inicio[i]));
             let comprimento = eixo_bruto.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !(comprimento as f32 > FITA_MINIMA_M) {
+            if !comprimento.is_finite() || comprimento as f32 <= FITA_MINIMA_M {
                 return Conversao::ForaDaFaixa;
             }
             let eixo = eixo_bruto.map(|v| v / comprimento);

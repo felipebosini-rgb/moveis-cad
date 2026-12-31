@@ -458,11 +458,11 @@ NOITE_MEDIDO = {
     "parede_fita": [82.967, 78.676, 48.655],
     "piso_globo": 37.1,
 }
-# Razão do piso atrás da porta, com e sem o vidro (mesmo pixel), medida em 31/12/2026: 0,446.
+# Razão do piso atrás da porta, com e sem o vidro (mesmo pixel), medida em 31/12/2026 com a regra nova do vidro: 0,470.
 # A razão é medida, com tolerância de ±10%, e tem de ficar entre 0,3 e 0,95.
 VIDRO_MEDIDO_RAZAO = 0.470
-# Diferença do piso do globo, com e sem a sombra, medida em 31/12/2026: 4,858 cd/m² (direta
-# 1,849). Tolerância de ±15%.
+# Diferença do piso do globo, com e sem a sombra, medida em 31/12/2026 com a regra nova do vidro:
+# 5,050 cd/m² (direta 1,849). Tolerância de ±15%.
 GLOBO_MEDIDO_DIFERENCA = 5.050
 
 
@@ -801,6 +801,7 @@ def texturas(caminho):
 
 
 # Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, −2,0 EV). Duas portas e o piso, em pontos
+# (a cena do projeto não tem vidro: só a noite define `transparencia`, então a regra nova do vidro, de 31/12/2026, não muda estes valores; não foram remedidos).
 # fixos. Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
 # (o .glb sem texturas, cor média da madeira e da cerâmica). Porta: média por canal numa janela 21x21 (±10 do
 # valor medido) e desvio-padrão da luma mínimo, que é o ponto médio entre a textura e a cor lisa. Piso: janela

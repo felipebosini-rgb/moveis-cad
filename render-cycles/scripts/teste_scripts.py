@@ -747,6 +747,30 @@ class NoiteTest(unittest.TestCase):
         self.assertIn("±15% do valor medido", r.stderr)
 
 
+class FotometriaTest(unittest.TestCase):
+    # O centro do piso fosco: 6.891,6 cd/m² no sol e 500 cd/m² no céu, nos três canais.
+    def _rodar(self, sol, ceu):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = []
+            for nome, valor in (("sol", sol), ("ceu", ceu)):
+                caminho = os.path.join(pasta, nome + ".json")
+                with open(caminho, "w", encoding="utf-8") as f:
+                    json.dump({"pontos": [{"x": 320, "y": 180, "cd_m2": [valor] * 3}]}, f)
+                caminhos.append(caminho)
+            return subprocess.run([sys.executable, "-I", CONFERE, "fotometria", *caminhos],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_sol_e_ceu_com_as_contas_passam(self):
+        r = self._rodar(6891.6, 500.0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: o piso fosco sai com a luminância das contas, sol e céu", r.stdout)
+
+    def test_sol_9_por_cento_abaixo_reprova(self):
+        r = self._rodar(6891.6 * 0.91, 500.0)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sol, canal R", r.stderr)
+
+
 class FotometriaVidroTest(unittest.TestCase):
     # Valores das contas de Fresnel (IOR 1,5, sRGB 200, 120, 60, transmissão 0,8): livre 6.895 cd/m²;
     # mancha/livre 0,91868 nos três canais; pela placa/livre 0,19676, 0,02081 e 0,00120.

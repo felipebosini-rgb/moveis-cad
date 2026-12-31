@@ -68,6 +68,8 @@ Todo número do arquivo (offsets, strides, contagens, índices) passa por limite
 duas placas de 400 mm, câmera a 2 m, 40 graus, 640x360. A placa 1 tem quatro cores puras (vermelha,
 verde, azul, amarela); a placa 2 é cinza, com relevo de 35 graus e sol da direita e de cima.
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
+A foto final do projeto sai em −2,0 EV e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
+`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de dez jeitos e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
 
 ```bash
 render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png

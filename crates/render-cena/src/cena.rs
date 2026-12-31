@@ -36,6 +36,8 @@ pub struct CenaRender {
     pub camera: Camera,
     pub sol: Sol,
     pub ceu: Ceu,
+    /// Luzes artificiais, só as válidas (até 1024). Vazia quando não há nenhuma.
+    pub luzes: Vec<LuzCena>,
 }
 
 /// Tamanho da imagem e qualidade.
@@ -81,6 +83,38 @@ pub enum Ceu {
     Cor { nits: [f32; 3] },
     /// Imagem equirretangular `.hdr` na mesma pasta do JSON, em cd/m² por pixel.
     Imagem { arquivo: String },
+}
+
+/// Uma luz artificial, marcada pelo campo `tipo`. Espaço glTF (metros, Y para cima); a origem já
+/// é a da cena. `cor` é o RGB linear de luminância 1 (a temperatura já virou cor).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum LuzCena {
+    /// Ponto isotrópico; `lumens` é o fluxo total.
+    Pontual {
+        posicao: [f32; 3],
+        lumens: f32,
+        cor: [f32; 3],
+    },
+    /// Cone. `direcao` é unitária e aponta para onde a luz vai. `candelas` é a intensidade no
+    /// eixo. A intensidade é 1 até `cos_interno` e 0 a partir de `cos_corte` (suavizada entre os dois).
+    Spot {
+        posicao: [f32; 3],
+        direcao: [f32; 3],
+        candelas: f32,
+        cos_interno: f32,
+        cos_corte: f32,
+        cor: [f32; 3],
+    },
+    /// Fita de `inicio` a `fim`, que emite (Lambert) para `emissao`, unitária e perpendicular à
+    /// fita. `lumens` é o fluxo total da fita.
+    Fita {
+        inicio: [f32; 3],
+        fim: [f32; 3],
+        emissao: [f32; 3],
+        lumens: f32,
+        cor: [f32; 3],
+    },
 }
 
 impl CenaRender {

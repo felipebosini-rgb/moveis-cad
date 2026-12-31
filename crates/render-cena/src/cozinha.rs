@@ -174,6 +174,7 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
         camera,
         sol: luz.sol,
         ceu: luz.ceu,
+        luzes: Vec::new(),
     };
     Cozinha {
         cena,

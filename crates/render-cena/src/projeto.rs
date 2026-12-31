@@ -23,6 +23,7 @@ use vista3d::realista::opcoes::OpcoesRealista;
 
 use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
+use crate::lampadas::luzes_da_foto;
 use crate::luz::luz_da_cena;
 use crate::texturas::{ArquivosDaTextura, Escritor, LADO_DAS_GERADAS, gravar_texturas};
 
@@ -153,6 +154,7 @@ pub(crate) fn exportar_com_lado(
     for (nome, bytes) in &luz.arquivos {
         std::fs::write(pasta.join(nome), bytes).map_err(ErroDaFoto::Disco)?;
     }
+    let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
     let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
@@ -164,14 +166,13 @@ pub(crate) fn exportar_com_lado(
         camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.realista.exposicao_ev),
         sol: luz.sol,
         ceu: luz.ceu,
+        luzes: lampadas.luzes,
     };
     let cena_json = pasta.join(format!("{}.json", opcoes.nome));
     std::fs::write(&cena_json, json.para_json()).map_err(ErroDaFoto::Disco)?;
 
     let mut avisos = esc.avisos;
-    if opcoes.realista.luzes.iter().any(|l| l.e_valida()) {
-        avisos.push("luzes artificiais ainda não entram na foto".into());
-    }
+    avisos.extend(lampadas.avisos);
     if pulados > 0 {
         avisos.push(format!(
             "{pulados} triângulo(s) com coordenada não finita ficaram de fora"

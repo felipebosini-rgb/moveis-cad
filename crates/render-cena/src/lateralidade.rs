@@ -90,6 +90,7 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
         ceu: Ceu::Cor {
             nits: [350.0, 350.0, 350.0],
         },
+        luzes: Vec::new(),
     };
     Cozinha {
         cena,
@@ -144,6 +145,7 @@ pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
             tamanho_graus: 0.5,
         },
         ceu: luz.ceu,
+        luzes: Vec::new(),
     };
     Cozinha {
         arquivos: luz.arquivos,

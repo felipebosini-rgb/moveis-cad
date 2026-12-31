@@ -30,6 +30,7 @@ pub mod cena;
 pub mod cozinha;
 pub mod fotometria;
 pub mod glb;
+pub mod lampadas;
 pub mod lateralidade;
 pub mod luz;
 pub mod projeto;
@@ -38,7 +39,7 @@ mod texturas;
 
 pub use cena::{Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
-pub use fotometria::cena_de_fotometria;
+pub use fotometria::{LuzDeProva, cena_de_fotometria, cena_de_fotometria_luzes};
 pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb, gravar_glb};
 pub use lateralidade::{cena_de_ceu, cena_de_lateralidade};
 pub use projeto::{

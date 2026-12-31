@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use render_cena::{
-    ErroDaFoto, FotoExportada, cena_de_ceu, cena_de_fotometria, cena_de_lateralidade,
-    cena_de_texturas, cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb,
-    exportar_para_pasta,
+    ErroDaFoto, FotoExportada, LuzDeProva, cena_de_ceu, cena_de_fotometria,
+    cena_de_fotometria_luzes, cena_de_lateralidade, cena_de_texturas, cena_do_projeto_de_exemplo,
+    cozinha_de_teste, escrever_glb, exportar_para_pasta,
 };
 
 fn main() -> ExitCode {
@@ -25,6 +25,20 @@ fn main() -> ExitCode {
     let texturas = args.iter().any(|a| a == "--texturas");
     let fotometria = args.iter().any(|a| a == "--fotometria");
     let projeto_exemplo = args.iter().any(|a| a == "--projeto-exemplo");
+    // `--fotometria-luzes pontual|spot|fita`: uma luz de cada vez, para medir a fotometria.
+    let mut prova_de_luz = None;
+    if let Some(i) = args.iter().position(|a| a == "--fotometria-luzes") {
+        let nome = args.get(i + 1).cloned().unwrap_or_default();
+        let fim = (i + 2).min(args.len());
+        args.drain(i..fim);
+        match LuzDeProva::de_nome(&nome) {
+            Some(luz) => prova_de_luz = Some(luz),
+            None => {
+                eprintln!("--fotometria-luzes aceita pontual, spot ou fita");
+                return ExitCode::from(2);
+            }
+        }
+    }
     args.retain(|a| {
         a != "--lateralidade"
             && a != "--ceu"
@@ -67,6 +81,23 @@ fn main() -> ExitCode {
     if projeto_exemplo {
         let (cena, opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
+    }
+    if let Some(luz) = prova_de_luz {
+        let c = cena_de_fotometria_luzes(luz, largura, altura, amostras);
+        let nome_json = c.cena.modelo.replace(".glb", ".json");
+        let r = std::fs::create_dir_all(&pasta)
+            .and_then(|()| std::fs::write(pasta.join(&c.cena.modelo), escrever_glb(&c.pecas)))
+            .and_then(|()| std::fs::write(pasta.join(nome_json), c.cena.para_json()));
+        return match r {
+            Ok(()) => {
+                println!("gravado em {}", pasta.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("erro ao gravar: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if fotometria {
         // Duas cenas: só sol (fotometria_sol) e só céu (fotometria_ceu), com o piso fosco.

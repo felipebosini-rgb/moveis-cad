@@ -74,6 +74,8 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite --sem-vidro
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite --globo-com-sombra
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro liso
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro textura
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
 
       - name: Renderizar a lateralidade, o céu e a cozinha
@@ -85,6 +87,9 @@ jobs:
           $BIN saida/fotometria_ceu.json --saida saida/fotometria_ceu.png --metricas saida/fotometria_ceu.m.json --medir 320,180 --silencioso
           for luz in pontual spot fita; do
             $BIN saida/fotometria_luz_$luz.json --saida saida/fotometria_luz_$luz.png --metricas saida/fotometria_luz_$luz.m.json --medir 320,180 --medir 415,180 --silencioso
+          done
+          for variante in liso textura; do
+            $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
           done
           $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
@@ -104,6 +109,7 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
           python3 -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           python3 -I render-cycles/scripts/confere_imagem.py fotometria-luzes saida/fotometria_luz_pontual.m.json saida/fotometria_luz_spot.m.json saida/fotometria_luz_fita.m.json
+          python3 -I render-cycles/scripts/confere_imagem.py fotometria-vidro saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_textura.m.json
           python3 -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python3 -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
           python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
@@ -215,6 +221,8 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite --sem-vidro
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --noite --globo-com-sombra
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro liso
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro textura
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
           BIN=render-cycles/build/cycles/build/bin/axiordos-render.exe
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
@@ -224,6 +232,9 @@ jobs:
           for luz in pontual spot fita; do
             $BIN saida/fotometria_luz_$luz.json --saida saida/fotometria_luz_$luz.png --metricas saida/fotometria_luz_$luz.m.json --medir 320,180 --medir 415,180 --silencioso
           done
+          for variante in liso textura; do
+            $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
+          done
           $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
@@ -231,6 +242,7 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           python -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           python -I render-cycles/scripts/confere_imagem.py fotometria-luzes saida/fotometria_luz_pontual.m.json saida/fotometria_luz_spot.m.json saida/fotometria_luz_fita.m.json
+          python -I render-cycles/scripts/confere_imagem.py fotometria-vidro saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_textura.m.json
           python -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
           $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json
@@ -288,3 +300,5 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/lateralidade.png cycles-windows/lateralidade.png
           python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/texturas.png cycles-windows/texturas.png
           python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/projeto.png cycles-windows/projeto.png
+          python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/noite.png cycles-windows/noite.png
+          python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/fotometria_sol.png cycles-windows/fotometria_sol.png

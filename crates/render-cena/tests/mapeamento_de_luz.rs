@@ -104,3 +104,70 @@ fn emissao_so_vai_com_intensidade() {
         3000.0
     );
 }
+
+#[test]
+fn emissao_e_intensidade_ficam_nos_limites() {
+    // Canal 2,0 vira 1; intensidade acima de 1e7 vira 1e7; o que não é finito vira 0.
+    let alto = Aparencia {
+        emissao: [2.0, 0.5, -1.0],
+        intensidade_emissao: 2.0e7,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(alto, "emissao_alta");
+    assert_eq!(m["emissiveFactor"], serde_json::json!([1.0, 0.5, 0.0]));
+    assert_eq!(
+        m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        1.0e7
+    );
+    let no_limite = Aparencia {
+        emissao: [1.0, 0.0, 0.0],
+        intensidade_emissao: 1.0e7,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(no_limite, "emissao_no_limite");
+    assert_eq!(
+        m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        1.0e7
+    );
+    // Canal NaN vira 0; intensidade infinita vira 0, e então não há emissão nenhuma.
+    let canal_nan = Aparencia {
+        emissao: [f32::NAN, 0.5, 0.0],
+        intensidade_emissao: 5.0,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(canal_nan, "emissao_canal_nan");
+    assert_eq!(m["emissiveFactor"], serde_json::json!([0.0, 0.5, 0.0]));
+    assert_eq!(
+        m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        5.0
+    );
+    let intensidade_infinita = Aparencia {
+        emissao: [1.0, 1.0, 1.0],
+        intensidade_emissao: f32::INFINITY,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(intensidade_infinita, "emissao_infinita");
+    assert!(m.get("emissiveFactor").is_none());
+}
+
+#[test]
+fn transmissao_fica_entre_0_e_1() {
+    let alta = Aparencia {
+        transparencia: 1.5,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(alta, "vidro_alto");
+    assert_eq!(
+        m["extensions"]["KHR_materials_transmission"]["transmissionFactor"],
+        1.0
+    );
+    let no_limite = Aparencia {
+        transparencia: 1.0,
+        ..opaca(0.0, 0.0)
+    };
+    let m = material_de(no_limite, "vidro_no_limite");
+    assert_eq!(
+        m["extensions"]["KHR_materials_transmission"]["transmissionFactor"],
+        1.0
+    );
+}

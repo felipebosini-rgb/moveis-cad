@@ -593,11 +593,12 @@ impl Montagem<'_> {
                 }
             }
         };
-        m.emissao = a.emissao;
-        m.intensidade_emissao = a.intensidade_emissao;
+        // Emissão por canal em 0..1, intensidade em 0..1e7, transmissão em 0..1: o que não é finito vira 0.
+        m.emissao = a.emissao.map(|c| limitado(c, 1.0));
+        m.intensidade_emissao = limitado(a.intensidade_emissao, 1.0e7);
         // Vidro: a transparência do Realista passa acima do limiar (abaixo, é opaco).
         m.transmissao = if a.transparencia > LIMIAR_VIDRO {
-            a.transparencia
+            limitado(a.transparencia, 1.0)
         } else {
             0.0
         };
@@ -618,6 +619,15 @@ impl Montagem<'_> {
         let (_, i) = self.arquivos_da_aparencia(id)?;
         let a = &self.cena.aparencias[id as usize - 1];
         Some(Veio::de(a, &self.cena.texturas[i]))
+    }
+}
+
+/// `x` limitado a `0..=maximo`; o que não é finito vira 0.
+fn limitado(x: f32, maximo: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, maximo)
+    } else {
+        0.0
     }
 }
 

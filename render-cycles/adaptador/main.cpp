@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -53,7 +54,7 @@ using Relogio = std::chrono::steady_clock;
 
 namespace {
 
-constexpr unsigned VERSAO_DA_CENA = 1;
+constexpr unsigned VERSAO_DA_CENA = 2;
 
 double segundos_desde(Relogio::time_point t)
 {
@@ -214,6 +215,37 @@ bool gravar(const std::string &caminho, const std::vector<unsigned char> &u8,
   return ok;
 }
 
+// Abre cada PNG de textura (uma vez por caminho) com OpenImageIO e confere o que o Cycles precisa:
+// 8 bits, 3 ou 4 canais e largura e altura de 1 a 8192. Sem isso, uma textura quebrada sai rosa na
+// imagem, em silêncio.
+void conferir_texturas(const axiordos::CenaGlb &modelo)
+{
+  std::set<std::string> caminhos;
+  for (const axiordos::MaterialGlb &m : modelo.materiais) {
+    for (const std::string *c : {&m.textura_cor, &m.textura_metal_rugosidade, &m.textura_relevo}) {
+      if (!c->empty()) caminhos.insert(*c);
+    }
+  }
+  for (const std::string &caminho : caminhos) {
+    auto entrada = OIIO::ImageInput::open(caminho);
+    if (!entrada) falhar("não consegui abrir a textura " + caminho);
+    const OIIO::ImageSpec spec = entrada->spec();  // cópia: o close() invalida a referência
+    if (spec.width < 1 || spec.width > 8192 || spec.height < 1 || spec.height > 8192) {
+      falhar("textura " + caminho + ": tamanho " + std::to_string(spec.width) + "x" +
+             std::to_string(spec.height) + " fora de 1 a 8192");
+    }
+    if ((spec.nchannels != 3 && spec.nchannels != 4) || spec.format != OIIO::TypeDesc::UINT8) {
+      falhar("textura " + caminho + ": precisa de 3 ou 4 canais de 8 bits");
+    }
+    // O cabeçalho pode estar certo com o arquivo cortado: lê os pixels todos para pegar isso aqui, e
+    // não no meio do render.
+    std::vector<unsigned char> pixels(static_cast<size_t>(spec.width) * spec.height * spec.nchannels);
+    const bool lido = entrada->read_image(0, 0, 0, spec.nchannels, OIIO::TypeDesc::UINT8, pixels.data());
+    entrada->close();
+    if (!lido) falhar("textura " + caminho + ": PNG cortado ou corrompido, não deu para ler os pixels");
+  }
+}
+
 }  // namespace
 
 int executar(int argc, char **argv)
@@ -250,6 +282,7 @@ int executar(int argc, char **argv)
     std::string erro;
     if (!axiordos::ler_glb(caminho_glb, modelo, erro)) falhar(erro);
   }
+  conferir_texturas(modelo);
 
   int largura = 0, altura = 0, amostras = 0;
   unsigned semente = 0;
@@ -296,23 +329,82 @@ int executar(int argc, char **argv)
   sessao.set_output_driver(std::move(driver));
 
   // --- Materiais ----------------------------------------------------------------------
+  // Imagem de textura (PNG já conferido). Cor é sRGB; metal, rugosidade e relevo são dados, sem
+  // conversão de cor. Projeção plana e UV da malha (TEXCOORD_0), repetindo como o glTF pede.
+  auto imagem_de_textura = [](ShaderGraph *grafo, const std::string &caminho, bool srgb) {
+    ImageTextureNode *no = grafo->create_node<ImageTextureNode>();
+    no->set_filename(ustring(caminho));
+    no->set_colorspace(srgb ? u_colorspace_srgb : u_colorspace_raw);
+    no->set_extension(EXTENSION_REPEAT);
+    no->set_interpolation(INTERPOLATION_LINEAR);
+    no->set_alpha_type(IMAGE_ALPHA_IGNORE);
+    no->set_projection(NODE_IMAGE_PROJ_FLAT);
+    return no;
+  };
+  // Material sem textura: cor, metal e rugosidade constantes, como antes. Com textura, a imagem liga
+  // na entrada do Principled (o valor constante fica ali, sem efeito).
   std::vector<Shader *> shaders;
-  auto criar_shader = [&](const std::array<float, 4> &cor, float metalico, float rugosidade) {
+  auto criar_shader = [&](const axiordos::MaterialGlb &m) {
     Shader *shader = scene->create_node<Shader>();
     auto grafo = std::make_unique<ShaderGraph>();
     PrincipledBsdfNode *bsdf = grafo->create_node<PrincipledBsdfNode>();
-    bsdf->set_base_color(make_float3(cor[0], cor[1], cor[2]));
-    bsdf->set_metallic(metalico);
-    bsdf->set_roughness(rugosidade);
+    if (m.textura_cor.empty()) {
+      bsdf->set_base_color(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
+    }
+    else {
+      ShaderOutput *saida_cor = imagem_de_textura(grafo.get(), m.textura_cor, true)->output("Color");
+      if (m.cor_linear[0] != 1.0f || m.cor_linear[1] != 1.0f || m.cor_linear[2] != 1.0f) {
+        // Fator de cor do glTF: a imagem vezes o fator (mistura de multiplicação, fac 1).
+        MixNode *mistura = grafo->create_node<MixNode>();
+        mistura->set_mix_type(NODE_MIX_MUL);
+        mistura->set_fac(1.0f);
+        mistura->set_color2(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
+        grafo->connect(saida_cor, mistura->input("Color1"));
+        saida_cor = mistura->output("Color");
+      }
+      grafo->connect(saida_cor, bsdf->input("Base Color"));
+    }
+    bsdf->set_metallic(m.metalico);
+    bsdf->set_roughness(m.rugosidade);
+    if (!m.textura_metal_rugosidade.empty()) {
+      // glTF: verde = rugosidade, azul = metal; cada canal vezes o fator correspondente.
+      ImageTextureNode *mr = imagem_de_textura(grafo.get(), m.textura_metal_rugosidade, false);
+      SeparateColorNode *canais = grafo->create_node<SeparateColorNode>();
+      canais->set_color_type(NODE_COMBSEP_COLOR_RGB);
+      grafo->connect(mr->output("Color"), canais->input("Color"));
+      MathNode *no_rugosidade = grafo->create_node<MathNode>();
+      no_rugosidade->set_math_type(NODE_MATH_MULTIPLY);
+      no_rugosidade->set_value2(m.rugosidade);
+      grafo->connect(canais->output("Green"), no_rugosidade->input("Value1"));
+      grafo->connect(no_rugosidade->output("Value"), bsdf->input("Roughness"));
+      MathNode *no_metal = grafo->create_node<MathNode>();
+      no_metal->set_math_type(NODE_MATH_MULTIPLY);
+      no_metal->set_value2(m.metalico);
+      grafo->connect(canais->output("Blue"), no_metal->input("Value1"));
+      grafo->connect(no_metal->output("Value"), bsdf->input("Metallic"));
+    }
+    if (!m.textura_relevo.empty()) {
+      // Normal map no espaço tangente (o Cycles calcula as tangentes pelo UV), força 1.
+      ImageTextureNode *relevo = imagem_de_textura(grafo.get(), m.textura_relevo, false);
+      NormalMapNode *normal = grafo->create_node<NormalMapNode>();
+      normal->set_space(NODE_NORMAL_MAP_TANGENT);
+      normal->set_strength(1.0f);
+      grafo->connect(relevo->output("Color"), normal->input("Color"));
+      grafo->connect(normal->output("Normal"), bsdf->input("Normal"));
+    }
     grafo->connect(bsdf->output("BSDF"), grafo->output()->input("Surface"));
     shader->set_graph(std::move(grafo));
     shader->tag_update(scene);
     return shader;
   };
   for (const axiordos::MaterialGlb &m : modelo.materiais) {
-    shaders.push_back(criar_shader(m.cor_linear, m.metalico, m.rugosidade));
+    shaders.push_back(criar_shader(m));
   }
-  Shader *shader_padrao = criar_shader({0.8f, 0.8f, 0.8f, 1.0f}, 0.0f, 0.5f);
+  axiordos::MaterialGlb padrao;
+  padrao.cor_linear = {0.8f, 0.8f, 0.8f, 1.0f};
+  padrao.metalico = 0.0f;
+  padrao.rugosidade = 0.5f;
+  Shader *shader_padrao = criar_shader(padrao);
 
   // --- Geometria: uma malha por primitiva do .glb -------------------------------------
   size_t triangulos = 0;
@@ -337,6 +429,18 @@ int executar(int argc, char **argv)
                          static_cast<int>(m.indices[t * 3 + 2]),
                          0,
                          false);  // sombreado por face, como a vista 3D
+    }
+    // UV por canto de triângulo, criado depois dos triângulos (como o cycles_xml.cpp). A imagem tem a
+    // primeira linha em cima e o Cycles põe v = 0 embaixo: por isso 1 - v.
+    if (!m.uvs.empty()) {
+      Attribute *uv = mesh->attributes.add(ATTR_STD_UV);
+      float2 *d = uv->data_float2();
+      for (size_t t = 0; t < n_tri; t++) {
+        for (size_t k = 0; k < 3; k++) {
+          const std::array<float, 2> &c = m.uvs[m.indices[t * 3 + k]];
+          d[t * 3 + k] = make_float2(c[0], 1.0f - c[1]);
+        }
+      }
     }
     triangulos += n_tri;
 

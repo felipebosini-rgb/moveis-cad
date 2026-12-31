@@ -6,6 +6,7 @@ Uso:
   confere_imagem.py cozinha imagem.png        # a cozinha não pode sair vazia, chapada ou preta
   confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
   confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
+  confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo na placa cinza
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
@@ -198,12 +199,92 @@ def comparar(caminho_a, caminho_b):
     print("ok: o Windows e o Linux renderizam igual, dentro da tolerância")
 
 
+# Modo `texturas`: a cena --texturas do exportador, 640x360. Mede a média de uma janela 21x21 no centro
+# de cada ponto (x, y). Placa 1: quatro cores puras. Placa 2 (cinza, relevo): a metade de cima e a de
+# baixo, com o lado esquerdo pelo menos 1,25 vez mais claro que o direito.
+TAMANHO_TEXTURAS = (640, 360)
+MEIA_JANELA_TEXTURAS = 10  # janela de 21x21: 10 pixels para cada lado do centro
+PONTOS_PLACA_1 = {
+    "cima-esquerda": (221, 155),
+    "cima-direita": (271, 155),
+    "baixo-esquerda": (221, 205),
+    "baixo-direita": (271, 205),
+}
+PONTOS_PLACA_2 = {
+    "cima-esquerda": (369, 155),
+    "cima-direita": (419, 155),
+    "baixo-esquerda": (369, 205),
+    "baixo-direita": (419, 205),
+}
+
+
+def media_da_janela(linhas, cx, cy):
+    """Média por canal (0 a 255) da janela de MEIA_JANELA_TEXTURAS em volta de (cx, cy)."""
+    soma = [0, 0, 0]
+    n = 0
+    for y in range(cy - MEIA_JANELA_TEXTURAS, cy + MEIA_JANELA_TEXTURAS + 1):
+        linha = linhas[y]
+        for x in range(cx - MEIA_JANELA_TEXTURAS, cx + MEIA_JANELA_TEXTURAS + 1):
+            for k in range(3):
+                soma[k] += linha[x * 3 + k]
+            n += 1
+    return [s / n for s in soma]
+
+
+def luma_cinza(cor):
+    r, g, b = cor
+    return (r * 299 + g * 587 + b * 114) / 1000
+
+
+def texturas(caminho):
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != TAMANHO_TEXTURAS:
+        raise SystemExit(f"FALHOU: tamanho {w}x{h}; a cena de texturas sai em 640x360")
+    placa1 = {}
+    for nome, (x, y) in PONTOS_PLACA_1.items():
+        placa1[nome] = media_da_janela(linhas, x, y)
+        r, g, b = placa1[nome]
+        print(f"placa 1 {nome} ({x},{y}): R={r:.1f} G={g:.1f} B={b:.1f}")
+    placa2 = {}
+    for nome, (x, y) in PONTOS_PLACA_2.items():
+        placa2[nome] = luma_cinza(media_da_janela(linhas, x, y))
+        print(f"placa 2 {nome} ({x},{y}): luma={placa2[nome]:.1f}")
+    falhas = []
+    cores = [
+        ("placa 1 cima-esquerda deve ser vermelha", "cima-esquerda",
+         lambda r, g, b: r > 1.5 * g and r > 1.5 * b),
+        ("placa 1 cima-direita deve ser verde", "cima-direita",
+         lambda r, g, b: g > 1.5 * r and g > 1.5 * b),
+        ("placa 1 baixo-esquerda deve ser azul", "baixo-esquerda",
+         lambda r, g, b: b > 1.5 * r and b > 1.5 * g),
+        ("placa 1 baixo-direita deve ser amarela", "baixo-direita",
+         lambda r, g, b: r > 1.5 * b and g > 1.5 * b),
+    ]
+    for texto, nome, ok in cores:
+        r, g, b = placa1[nome]
+        if not ok(r, g, b):
+            falhas.append(f"{texto}: R={r:.1f} G={g:.1f} B={b:.1f}")
+    if not placa2["cima-esquerda"] >= 1.25 * placa2["cima-direita"]:
+        falhas.append(
+            "placa 2 em cima: o lado esquerdo tem de ser pelo menos 1,25 vez o direito "
+            f"(luma {placa2['cima-esquerda']:.1f} e {placa2['cima-direita']:.1f})"
+        )
+    if not placa2["baixo-esquerda"] >= 1.25 * placa2["baixo-direita"]:
+        falhas.append(
+            "placa 2 embaixo: o lado esquerdo tem de ser pelo menos 1,25 vez o direito "
+            f"(luma {placa2['baixo-esquerda']:.1f} e {placa2['baixo-direita']:.1f})"
+        )
+    if falhas:
+        raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
+    print("ok: as cores das placas e o relevo estão nos lugares certos")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha"):
-        {"lateralidade": lateralidade, "cozinha": cozinha}[sys.argv[1]](sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas"):
+        {"lateralidade": lateralidade, "cozinha": cozinha, "texturas": texturas}[sys.argv[1]](sys.argv[2])
     else:
         raise SystemExit(__doc__)

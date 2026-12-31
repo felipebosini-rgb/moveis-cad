@@ -1,9 +1,12 @@
 // Leitor mínimo de .glb (glTF 2.0 binário) para o adaptador do Cycles.
 //
 // Lê só o que o Axiordos Arq escreve (crate Rust `render-cena`): malhas de triângulos com
-// POSITION em float, índices de 8/16/32 bits, material PBR (cor base, metal, rugosidade) e a
-// hierarquia de nós (matriz ou translação/rotação/escala). Texturas, animações, câmeras e
-// luzes do glTF são ignoradas. Qualquer coisa fora disso é erro explícito, nunca silêncio.
+// POSITION em float e, quando o material tem textura, TEXCOORD_0 em float; índices de 8/16/32
+// bits; material PBR (cor base, metal, rugosidade) e texturas PNG de cor, de metal e rugosidade
+// (canal verde e azul) e de relevo (normal, OpenGL); e a hierarquia de nós (matriz ou
+// translação/rotação/escala). As imagens são PNG na pasta do .glb (nunca dentro do arquivo).
+// Animações, câmeras e luzes do glTF são ignoradas. Occlusion e emissão são erro explícito, assim
+// como o resto: qualquer coisa fora disso é erro explícito, nunca silêncio.
 #pragma once
 
 #include <array>
@@ -15,17 +18,23 @@ namespace axiordos {
 struct MaterialGlb {
   std::string nome;
   // Padrões do glTF quando falta pbrMetallicRoughness: cor branca, metal 1, rugosidade 1.
+  // Com textura, o fator multiplica o canal da imagem.
   std::array<float, 4> cor_linear{1.0f, 1.0f, 1.0f, 1.0f};
   float metalico = 1.0f;
   float rugosidade = 1.0f;
+  // Caminhos completos dos PNG (pasta do .glb + nome). Vazio = sem essa textura.
+  std::string textura_cor;
+  std::string textura_metal_rugosidade;  // verde = rugosidade, azul = metal
+  std::string textura_relevo;            // normal map, espaço tangente, OpenGL
 };
 
 // Uma primitiva já no espaço do mundo glTF (metros, Y para cima), com o nó aplicado.
 struct MalhaGlb {
   std::string nome;
   std::vector<std::array<float, 3>> posicoes;
-  std::vector<unsigned> indices;  // três por triângulo
-  int material = -1;              // índice em CenaGlb::materiais, ou -1 (material padrão)
+  std::vector<std::array<float, 2>> uvs;  // vazio, ou um por vértice (TEXCOORD_0)
+  std::vector<unsigned> indices;          // três por triângulo
+  int material = -1;                      // índice em CenaGlb::materiais, ou -1 (material padrão)
 };
 
 struct CenaGlb {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Testes do modo `comparar` de confere_imagem.py e de licencas_vcpkg.py.
+"""Testes dos modos `comparar` e `texturas` de confere_imagem.py e de licencas_vcpkg.py.
 
 Só biblioteca padrão. Os scripts rodam com `python -I`, numa pasta temporária, como no CI.
 Uso: python3 render-cycles/scripts/teste_scripts.py
@@ -371,6 +371,98 @@ class LicencasTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(saida, encoding="utf-8") as f:
             self.assertIn("| mit |", f.read())
+
+
+# Modo `texturas`: imagens sintéticas 640x360 com as janelas 21x21 de confere_imagem.py nos mesmos pontos.
+PLACA_1_CERTA = [
+    ((221, 155), (200, 30, 30)),  # cima-esquerda: vermelha
+    ((271, 155), (30, 200, 30)),  # cima-direita: verde
+    ((221, 205), (30, 30, 200)),  # baixo-esquerda: azul
+    ((271, 205), (200, 200, 30)),  # baixo-direita: amarela
+]
+PLACA_2_CERTA = [
+    ((369, 155), (200, 200, 200)),  # cima-esquerda: mais clara (relevo para a direita)
+    ((419, 155), (100, 100, 100)),
+    ((369, 205), (200, 200, 200)),  # baixo-esquerda: mais clara
+    ((419, 205), (100, 100, 100)),
+]
+FUNDO_TEXTURAS = (128, 128, 128)
+
+
+def cenario(janelas):
+    """Pixel(x, y) de uma imagem com a janela 21x21 de cada (centro, cor); o resto é cinza médio."""
+    tabela = {}
+    for (cx, cy), cor in janelas:
+        for y in range(cy - 10, cy + 11):
+            for x in range(cx - 10, cx + 11):
+                tabela[(x, y)] = cor
+    return lambda x, y: tabela.get((x, y), FUNDO_TEXTURAS)
+
+
+def espelhado_na_horizontal(pixel):
+    return lambda x, y: pixel(639 - x, y)
+
+
+def de_cabeca_para_baixo(pixel):
+    return lambda x, y: pixel(x, 359 - y)
+
+
+class TexturasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def conferir(self, pixel, tamanho=(640, 360)):
+        caminho = os.path.join(self.dir, "texturas.png")
+        gravar_png(caminho, tamanho[0], tamanho[1], pixel)
+        return rodar(CONFERE, "texturas", caminho)
+
+    def test_certa_passa_e_imprime_as_medidas(self):
+        r = self.conferir(cenario(PLACA_1_CERTA + PLACA_2_CERTA))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("placa 1 cima-esquerda (221,155): R=200.0 G=30.0 B=30.0", r.stdout)
+        self.assertIn("placa 2 baixo-direita (419,205): luma=100.0", r.stdout)
+
+    def test_espelhada_na_horizontal_reprova(self):
+        r = self.conferir(espelhado_na_horizontal(cenario(PLACA_1_CERTA + PLACA_2_CERTA)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_de_cabeca_para_baixo_reprova(self):
+        r = self.conferir(de_cabeca_para_baixo(cenario(PLACA_1_CERTA + PLACA_2_CERTA)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 1 cima-esquerda deve ser vermelha", r.stderr)
+
+    def test_relevo_trocado_reprova(self):
+        trocado = [
+            ((369, 155), (100, 100, 100)),
+            ((419, 155), (200, 200, 200)),
+            ((369, 205), (100, 100, 100)),
+            ((419, 205), (200, 200, 200)),
+        ]
+        r = self.conferir(cenario(PLACA_1_CERTA + trocado))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 2 em cima", r.stderr)
+        self.assertIn("placa 2 embaixo", r.stderr)
+
+    def test_cores_da_placa_1_trocadas_reprova(self):
+        trocadas = [
+            ((221, 155), (30, 200, 30)),  # verde no lugar do vermelho
+            ((271, 155), (200, 30, 30)),
+            ((221, 205), (30, 30, 200)),
+            ((271, 205), (200, 200, 30)),
+        ]
+        r = self.conferir(cenario(trocadas + PLACA_2_CERTA))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("placa 1 cima-esquerda deve ser vermelha", r.stderr)
+
+    def test_tamanho_errado_reprova(self):
+        r = self.conferir(cenario(PLACA_1_CERTA + PLACA_2_CERTA), tamanho=(640, 359))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tamanho 640x359", r.stderr)
 
 
 if __name__ == "__main__":

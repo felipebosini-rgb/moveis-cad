@@ -42,7 +42,7 @@ python3 render-cycles/scripts/teste_scripts.py
 Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear), `--metricas` (JSON com
 tempos e luminância), `--threads`, `--amostras`, `--exposicao` (EV, sobrepõe a da câmera), `--silencioso`.
 
-## Formato da cena (versão 1)
+## Formato da cena (versão 2)
 
 Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
 espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
@@ -50,10 +50,32 @@ para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` 
 relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
 `cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `intensidade`
 em W/m², `tamanho_graus`, `cor`), `ceu` (`tipo` `"nishita"` ou `"cor"`, `intensidade`, `cor`).
-Versão desconhecida é recusada.
+Versão diferente de 2 é recusada: a versão 1 de antes não abre mais.
 
-O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Fora disso, o leitor
-recusa com erro explícito (extensões obrigatórias, `sparse`, buffers externos, texturas, nós usados duas vezes...).
+O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Com textura, leva também
+`TEXCOORD_0` (VEC2 de float, um por vértice) e os PNG na pasta do `.glb`: cor (`baseColorTexture`, sRGB,
+vezes o fator), metal e rugosidade (`metallicRoughnessTexture`: verde = rugosidade, azul = metal, cada um
+vezes o fator) e relevo (`normalTexture`, OpenGL, espaço tangente, escala 1). Cada PNG é aberto e lido
+inteiro antes do render: 8 bits, 3 ou 4 canais, de 1 a 8192 de lado. O nome tem de ser de 1 a 128 letras,
+números, `_` ou `-` mais `.png`, sem pasta; o sampler tem de repetir (wrap 10497) e `texCoord` é 0. Fora
+disso, o leitor recusa com erro explícito (`occlusionTexture`, `emissiveTexture`, imagem dentro do `.glb`,
+extensões obrigatórias, `sparse`, buffers externos, nós usados duas vezes...).
+
+## Cena de texturas
+
+`axiordos-cena saida --texturas` grava `texturas.json` e `texturas.glb` (com as PNG `cor_*` e `rel_*`):
+duas placas de 400 mm, câmera a 2 m, 40 graus, 640x360. A placa 1 tem quatro cores puras (vermelha,
+verde, azul, amarela); a placa 2 é cinza, com relevo de 35 graus e sol da direita e de cima.
+`axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
+
+```bash
+render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png
+python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
+```
+
+`confere_imagem.py texturas` mede uma janela de 21x21 no centro de cada ponto e reprova se a imagem não
+for 640x360, se as cores da placa 1 não estiverem nos quadrantes certos (espelhada ou de cabeça para baixo
+reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são impressos.
 Todo número do arquivo (offsets, strides, contagens, índices) passa por limites antes da conta.
 
 ## Patches sobre o Cycles v4.5.0

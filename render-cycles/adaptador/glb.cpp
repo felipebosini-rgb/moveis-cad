@@ -123,6 +123,65 @@ Mat4 matriz_do_no(const json &no)
   return r;
 }
 
+// Nome de imagem aceito: 1 a 128 letras, números, `_` ou `-`, mais `.png` no fim, sem pasta. Isso barra
+// `..`, caminho absoluto, `data:` e endereço de rede.
+bool nome_de_png_valido(const std::string &nome)
+{
+  const std::string fim = ".png";
+  if (nome.size() <= fim.size() || nome.size() > 128 + fim.size()) return false;
+  if (nome.compare(nome.size() - fim.size(), fim.size(), fim) != 0) return false;
+  for (std::size_t i = 0; i + fim.size() < nome.size(); i++) {
+    const char c = nome[i];
+    const bool letra_ou_digito = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    if (!letra_ou_digito && c != '_' && c != '-') return false;
+  }
+  return true;
+}
+
+// Caminho do PNG de uma textura do material (textureInfo). `pasta` é a pasta do .glb com a barra no
+// fim. Confere o índice, a fonte (só `uri`), o sampler (repetir) e, se for normal, a escala 1.
+std::string caminho_da_textura(const json &raiz, const json &info, const std::string &pasta, bool normal)
+{
+  static const json vazio = json::array();
+  if (info.contains("texCoord") && inteiro(info, "texCoord", 0x7fffffff) != 0) {
+    throw std::runtime_error("textura com 'texCoord' diferente de 0 não é suportada");
+  }
+  if (normal && info.contains("scale") && numero(info, "scale") != 1.0f) {
+    throw std::runtime_error("normalTexture com 'scale' diferente de 1 não é suportado");
+  }
+  const json &texturas = raiz.contains("textures") ? raiz["textures"] : vazio;
+  const json &textura = texturas.at(indice(info, "index", texturas.size()));
+
+  const json &imagens = raiz.contains("images") ? raiz["images"] : vazio;
+  const json &imagem = imagens.at(indice(textura, "source", imagens.size()));
+  if (textura.contains("sampler")) {
+    const json &amostradores = raiz.contains("samplers") ? raiz["samplers"] : vazio;
+    const json &amostrador = amostradores.at(indice(textura, "sampler", amostradores.size()));
+    for (const char *eixo : {"wrapS", "wrapT"}) {
+      if (amostrador.contains(eixo) && inteiro(amostrador, eixo, 0x7fffffff) != 10497) {
+        throw std::runtime_error("sampler com wrap diferente de repetir (10497) não é suportado");
+      }
+    }
+  }
+
+  if (imagem.contains("bufferView")) {
+    throw std::runtime_error("imagem dentro do .glb (bufferView) não é suportada: use um PNG na pasta do .glb");
+  }
+  if (!imagem.contains("uri") || !imagem["uri"].is_string()) {
+    throw std::runtime_error("imagem sem 'uri' de texto");
+  }
+  const std::string nome = imagem["uri"].get<std::string>();
+  if (!nome_de_png_valido(nome)) {
+    throw std::runtime_error("nome de imagem inválido: use 1 a 128 letras, números, _ ou - e .png, sem pasta");
+  }
+  return pasta + nome;
+}
+
+bool tem_textura(const MaterialGlb &m)
+{
+  return !m.textura_cor.empty() || !m.textura_metal_rugosidade.empty() || !m.textura_relevo.empty();
+}
+
 struct Leitor {
   json raiz;
   const std::uint8_t *bin = nullptr;
@@ -149,7 +208,8 @@ struct Leitor {
       throw std::runtime_error("só o buffer 0 (o trecho BIN do .glb) é suportado");
     }
     std::uint64_t elemento = 4;
-    if (std::strcmp(tipo, "VEC3") == 0) elemento = 12;
+    if (std::strcmp(tipo, "VEC2") == 0) elemento = 8;
+    else if (std::strcmp(tipo, "VEC3") == 0) elemento = 12;
     else if (componente == 5121) elemento = 1;
     else if (componente == 5123) elemento = 2;
     const std::uint64_t stride = inteiro_ou(v, "byteStride", 0, 252);
@@ -197,6 +257,32 @@ struct Leitor {
       for (float c : malha.posicoes[i]) {
         if (!std::isfinite(c)) throw std::runtime_error("vértice com coordenada não finita");
       }
+    }
+
+    // TEXCOORD_0 (UV): VEC2 de float, um por vértice, na mesma contagem de POSITION.
+    const json &atributos = prim.at("attributes");
+    if (atributos.contains("TEXCOORD_0")) {
+      const std::size_t iuv = indice(atributos, "TEXCOORD_0", n_acessores);
+      const json &acessor_uv = raiz.at("accessors").at(iuv);
+      if (acessor_uv.value("type", std::string()) != "VEC2" || acessor_uv.value("componentType", 0) != 5126) {
+        throw std::runtime_error("TEXCOORD_0 precisa ser VEC2 de float (componentType 5126)");
+      }
+      std::size_t nuv = 0, puv = 0;
+      const std::uint8_t *q = dados_do_acessor(iuv, "VEC2", 5126, nuv, puv);
+      if (nuv != n) throw std::runtime_error("TEXCOORD_0 tem contagem diferente de POSITION");
+      malha.uvs.resize(n);
+      for (std::size_t i = 0; i < n; i++) {
+        float uv[2];
+        std::memcpy(uv, q + i * puv, sizeof(uv));
+        if (!std::isfinite(uv[0]) || !std::isfinite(uv[1])) {
+          throw std::runtime_error("TEXCOORD_0 com valor não finito");
+        }
+        malha.uvs[i] = {uv[0], uv[1]};
+      }
+    }
+    if (malha.material >= 0 && malha.uvs.empty() &&
+        tem_textura(saida->materiais[static_cast<std::size_t>(malha.material)])) {
+      throw std::runtime_error("primitiva com material de textura, mas sem TEXCOORD_0");
     }
 
     if (prim.contains("indices")) {
@@ -350,21 +436,29 @@ bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
         }
       }
     }
+    // Pasta do .glb, com a barra no fim: as texturas são `pasta + nome.png`. Sem pasta, "./".
+    const std::size_t barra = caminho.find_last_of("/\\");
+    const std::string pasta = barra == std::string::npos ? std::string("./") : caminho.substr(0, barra + 1);
     if (l.raiz.contains("materials")) {
       for (const json &m : l.raiz["materials"]) {
         MaterialGlb mat;
         mat.nome = m.value("name", std::string("material"));
-        for (const char *textura : {"normalTexture", "occlusionTexture", "emissiveTexture"}) {
+        for (const char *textura : {"occlusionTexture", "emissiveTexture"}) {
           if (m.contains(textura)) {
             erro = std::string("material com '") + textura + "': texturas ainda não são suportadas";
             return false;
           }
         }
+        if (m.contains("normalTexture")) {
+          mat.textura_relevo = caminho_da_textura(l.raiz, m["normalTexture"], pasta, true);
+        }
         if (m.contains("pbrMetallicRoughness")) {
           const json &p = m["pbrMetallicRoughness"];
-          if (p.contains("baseColorTexture") || p.contains("metallicRoughnessTexture")) {
-            erro = "material com textura: texturas ainda não são suportadas";
-            return false;
+          if (p.contains("baseColorTexture")) {
+            mat.textura_cor = caminho_da_textura(l.raiz, p["baseColorTexture"], pasta, false);
+          }
+          if (p.contains("metallicRoughnessTexture")) {
+            mat.textura_metal_rugosidade = caminho_da_textura(l.raiz, p["metallicRoughnessTexture"], pasta, false);
           }
           if (p.contains("baseColorFactor")) mat.cor_linear = numeros<4>(p, "baseColorFactor");
           if (p.contains("metallicFactor")) mat.metalico = numero(p, "metallicFactor");

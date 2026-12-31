@@ -5,8 +5,10 @@
 // bits; material PBR (cor base, metal, rugosidade) e texturas PNG de cor, de metal e rugosidade
 // (canal verde e azul) e de relevo (normal, OpenGL); e a hierarquia de nós (matriz ou
 // translação/rotação/escala). As imagens são PNG na pasta do .glb (nunca dentro do arquivo).
-// Animações, câmeras e luzes do glTF são ignoradas. Occlusion e emissão são erro explícito, assim
-// como o resto: qualquer coisa fora disso é erro explícito, nunca silêncio.
+// Emissão e vidro entram só pelas extensões KHR_materials_emissive_strength e
+// KHR_materials_transmission; o nó com extras.sem_sombra não projeta sombra. Animações, câmeras e
+// luzes do glTF são ignoradas. Occlusion e qualquer outra extensão são erro explícito, como o resto:
+// nunca silêncio.
 #pragma once
 
 #include <array>
@@ -26,6 +28,11 @@ struct MaterialGlb {
   std::string textura_cor;
   std::string textura_metal_rugosidade;  // verde = rugosidade, azul = metal
   std::string textura_relevo;            // normal map, espaço tangente, OpenGL
+  // Emissão: cor linear (0 a 1) e luminância em cd/m². Só emite com intensidade > 0.
+  std::array<float, 3> emissao{0.0f, 0.0f, 0.0f};
+  float intensidade_emissao = 0.0f;
+  // Vidro: transmissão de 0 a 1 (0 = opaco).
+  float transmissao = 0.0f;
 };
 
 // Uma primitiva já no espaço do mundo glTF (metros, Y para cima), com o nó aplicado.
@@ -35,6 +42,7 @@ struct MalhaGlb {
   std::vector<std::array<float, 2>> uvs;  // vazio, ou um por vértice (TEXCOORD_0)
   std::vector<unsigned> indices;          // três por triângulo
   int material = -1;                      // índice em CenaGlb::materiais, ou -1 (material padrão)
+  bool sem_sombra = false;                // nó com extras.sem_sombra: não projeta sombra
 };
 
 struct CenaGlb {

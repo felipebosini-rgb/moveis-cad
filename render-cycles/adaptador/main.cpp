@@ -578,6 +578,40 @@ int executar(int argc, char **argv)
   };
   // Material sem textura: cor, metal e rugosidade constantes, como antes. Com textura, a imagem liga
   // na entrada do Principled (o valor constante fica ali, sem efeito).
+  // Vidro fino sem refração (como o Realista): mistura, pelo Fresnel, de um transparente tingido
+  // pela cor base e de um brilho branco com a rugosidade do material. O Fresnel usa IOR 1,5 de
+  // frente; no verso, o nó inverte o IOR (1,5 + verso·(1/1,5 − 1,5)), senão daria reflexão total.
+  auto vidro_fino = [](ShaderGraph *grafo, const axiordos::MaterialGlb &m) -> ShaderOutput * {
+    GeometryNode *geometria = grafo->create_node<GeometryNode>();
+    MathNode *no_verso = grafo->create_node<MathNode>();
+    no_verso->set_math_type(NODE_MATH_MULTIPLY);
+    no_verso->set_value2(1.0f / 1.5f - 1.5f);
+    grafo->connect(geometria->output("Backfacing"), no_verso->input("Value1"));
+    MathNode *no_ior = grafo->create_node<MathNode>();
+    no_ior->set_math_type(NODE_MATH_ADD);
+    no_ior->set_value2(1.5f);
+    grafo->connect(no_verso->output("Value"), no_ior->input("Value1"));
+    FresnelNode *fresnel = grafo->create_node<FresnelNode>();
+    grafo->connect(no_ior->output("Value"), fresnel->input("IOR"));
+    TransparentBsdfNode *transparente = grafo->create_node<TransparentBsdfNode>();
+    transparente->set_color(make_float3(m.cor_linear[0] * m.transmissao, m.cor_linear[1] * m.transmissao,
+                                        m.cor_linear[2] * m.transmissao));
+    GlossyBsdfNode *brilho = grafo->create_node<GlossyBsdfNode>();
+    brilho->set_color(one_float3());
+    brilho->set_roughness(m.rugosidade);
+    MixClosureNode *mistura = grafo->create_node<MixClosureNode>();
+    grafo->connect(fresnel->output("Fac"), mistura->input("Fac"));
+    grafo->connect(transparente->output("BSDF"), mistura->input("Closure1"));
+    grafo->connect(brilho->output("BSDF"), mistura->input("Closure2"));
+    return mistura->output("Closure");
+  };
+  // Emissão: a força (nits · fator) só se conhece depois da câmera; guardam-se as luzes para ajustar.
+  struct EmissaoPendente {
+    Shader *sombra;
+    EmissionNode *no;
+    float intensidade;
+  };
+  std::vector<EmissaoPendente> emissoes_pendentes;
   std::vector<Shader *> shaders;
   auto criar_shader = [&](const axiordos::MaterialGlb &m) {
     Shader *shader = scene->create_node<Shader>();
@@ -627,7 +661,21 @@ int executar(int argc, char **argv)
       grafo->connect(relevo->output("Color"), normal->input("Color"));
       grafo->connect(normal->output("Normal"), bsdf->input("Normal"));
     }
-    grafo->connect(bsdf->output("BSDF"), grafo->output()->input("Surface"));
+    ShaderOutput *superficie = bsdf->output("BSDF");
+    if (m.transmissao > 0.0f) {
+      superficie = vidro_fino(grafo.get(), m);
+    }
+    if (m.intensidade_emissao > 0.0f) {
+      EmissionNode *emite = grafo->create_node<EmissionNode>();
+      emite->set_color(make_float3(m.emissao[0], m.emissao[1], m.emissao[2]));
+      emite->set_strength(m.intensidade_emissao);
+      AddClosureNode *soma = grafo->create_node<AddClosureNode>();
+      grafo->connect(superficie, soma->input("Closure1"));
+      grafo->connect(emite->output("Emission"), soma->input("Closure2"));
+      superficie = soma->output("Closure");
+      emissoes_pendentes.push_back({shader, emite, m.intensidade_emissao});
+    }
+    grafo->connect(superficie, grafo->output()->input("Surface"));
     shader->set_graph(std::move(grafo));
     shader->tag_update(scene);
     return shader;
@@ -684,6 +732,8 @@ int executar(int argc, char **argv)
     Object *objeto = scene->create_node<Object>();
     objeto->set_geometry(mesh);
     objeto->set_tfm(transform_identity());
+    // Nó com extras.sem_sombra: a geometria não bloqueia luz (a lâmpada dentro do globo).
+    if (m.sem_sombra) objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_SHADOW);
   }
   // As malhas já estão no Cycles: libera a cópia lida do .glb antes do render.
   modelo.malhas.clear();
@@ -733,6 +783,10 @@ int executar(int argc, char **argv)
   // indiretos acima de 10, então as fontes não podem vir em cd/m² crus (ver o README).
   const float ev = opt.tem_exposicao ? opt.exposicao_ev : exposicao_ev;
   const float fator = 1.0f / (1.2f * std::pow(2.0f, ev));
+  for (const EmissaoPendente &e : emissoes_pendentes) {
+    e.no->set_strength(e.intensidade * fator);
+    e.sombra->tag_update(scene);
+  }
   float3 para_o_sol = make_float3(0.0f, 0.0f, 1.0f);
   try {
     const json &s = cena.at("sol");

@@ -5,13 +5,22 @@
 //! [`LIMITE_DE_LUZES`], ficam as de maior intensidade em candelas.
 
 use vista3d::V3;
-use vista3d::matematica::{comprimento, dot, normalizar, subtrair};
+use vista3d::matematica::{normalizar, subtrair};
 use vista3d::realista::{Luz, TipoLuz};
 
 use crate::cena::{LuzCena, para_gltf, para_gltf_direcao};
 
 /// Quantas luzes a foto aceita (o leitor do adaptador confere o mesmo limite).
 pub const LIMITE_DE_LUZES: usize = 1024;
+
+/// Comprimento mínimo da fita, em metros glTF (0,2 mm), depois da conversão para f32.
+const FITA_MINIMA_M: f32 = 0.0002;
+
+/// Teto de lumens e candelas que o leitor aceita (1e9).
+const LUMENS_MAXIMO: f32 = 1.0e9;
+
+/// Teto de cada componente da cor da luz que o leitor aceita.
+const COR_MAXIMA: f32 = 100.0;
 
 /// Abaixo disso, a parte perpendicular da emissão da fita (com a emissão unitária) é zero: a
 /// fita emite só de lado, e fica de fora.
@@ -34,15 +43,22 @@ pub fn luzes_da_foto(luzes: &[Luz], origem: V3) -> LuzesDaFoto {
     }
     let mut convertidas: Vec<(f64, LuzCena)> = Vec::new();
     let mut paralelas = 0usize;
+    let mut fora_da_faixa = 0usize;
     for l in luzes.iter().filter(|l| l.e_valida()) {
         match converter(l, origem) {
-            Some(c) => convertidas.push((l.intensidade_cd(), c)),
-            None => paralelas += 1,
+            Conversao::Entra(c) => convertidas.push((l.intensidade_cd(), c)),
+            Conversao::Paralela => paralelas += 1,
+            Conversao::ForaDaFaixa => fora_da_faixa += 1,
         }
     }
     if paralelas > 0 {
         avisos.push(format!(
             "{paralelas} fita(s) com emissão paralela à fita ficaram de fora"
+        ));
+    }
+    if fora_da_faixa > 0 {
+        avisos.push(format!(
+            "{fora_da_faixa} luz(es) com valor fora da faixa ficaram de fora"
         ));
     }
     if convertidas.len() > LIMITE_DE_LUZES {
@@ -59,25 +75,56 @@ pub fn luzes_da_foto(luzes: &[Luz], origem: V3) -> LuzesDaFoto {
     }
 }
 
-/// Uma luz válida no espaço glTF; `None` para a fita de emissão paralela.
-fn converter(l: &Luz, origem: V3) -> Option<LuzCena> {
+/// O resultado de converter uma luz válida do Realista.
+enum Conversao {
+    Entra(LuzCena),
+    /// Fita cuja emissão é paralela a ela: não emite para lugar nenhum.
+    Paralela,
+    /// Valor que o leitor do adaptador recusaria, depois da conversão para f32.
+    ForaDaFaixa,
+}
+
+/// Dentro de `minimo` e `maximo`, e finito (f32).
+fn dentro(x: f32, minimo: f32, maximo: f32) -> bool {
+    x.is_finite() && x >= minimo && x <= maximo
+}
+
+/// Uma luz válida no espaço glTF (os mesmos limites que o leitor do adaptador confere).
+fn converter(l: &Luz, origem: V3) -> Conversao {
     let no_glb = |p: V3| para_gltf(subtrair(p, origem));
     let cor = l.cor().map(|c| c as f32);
+    if !cor.iter().all(|c| dentro(*c, f32::MIN, COR_MAXIMA)) {
+        return Conversao::ForaDaFaixa;
+    }
     let lumens = l.lumens() as f32;
+    let candelas = l.intensidade_cd() as f32;
     match l.tipo {
-        TipoLuz::Pontual => Some(LuzCena::Pontual {
-            posicao: no_glb(l.posicao),
-            lumens,
-            cor,
-        }),
+        TipoLuz::Pontual => {
+            if !dentro(lumens, 0.0, LUMENS_MAXIMO) {
+                return Conversao::ForaDaFaixa;
+            }
+            Conversao::Entra(LuzCena::Pontual {
+                posicao: no_glb(l.posicao),
+                lumens,
+                cor,
+            })
+        }
         TipoLuz::Spot { direcao, .. } => {
             let (cos_interno, cos_corte) = l.cossenos_do_cone();
-            Some(LuzCena::Spot {
+            let (cos_interno, cos_corte) = (cos_interno as f32, cos_corte as f32);
+            if !dentro(candelas, 0.0, LUMENS_MAXIMO)
+                || !dentro(cos_interno, -1.0, 1.0)
+                || !dentro(cos_corte, -1.0, 1.0)
+                || cos_corte >= cos_interno
+            {
+                return Conversao::ForaDaFaixa;
+            }
+            Conversao::Entra(LuzCena::Spot {
                 posicao: no_glb(l.posicao),
                 direcao: para_gltf_direcao(normalizar(direcao)),
-                candelas: l.intensidade_cd() as f32,
-                cos_interno: cos_interno as f32,
-                cos_corte: cos_corte as f32,
+                candelas,
+                cos_interno,
+                cos_corte,
                 cor,
             })
         }
@@ -85,21 +132,29 @@ fn converter(l: &Luz, origem: V3) -> Option<LuzCena> {
             fim,
             direcao_emissao,
         } => {
-            let eixo = normalizar(subtrair(fim, l.posicao));
-            let emissao = normalizar(direcao_emissao);
-            let no_eixo = dot(emissao, eixo);
-            let perpendicular = [
-                emissao[0] - no_eixo * eixo[0],
-                emissao[1] - no_eixo * eixo[1],
-                emissao[2] - no_eixo * eixo[2],
-            ];
-            if comprimento(perpendicular) < PERPENDICULAR_MINIMA {
-                return None;
+            if !dentro(lumens, 0.0, LUMENS_MAXIMO) {
+                return Conversao::ForaDaFaixa;
             }
-            Some(LuzCena::Fita {
-                inicio: no_glb(l.posicao),
-                fim: no_glb(fim),
-                emissao: para_gltf_direcao(normalizar(perpendicular)),
+            // Pontas já em f32: o comprimento e a emissão perpendicular saem do que o leitor vê.
+            let inicio = no_glb(l.posicao);
+            let fim = no_glb(fim);
+            let eixo_bruto = [0, 1, 2].map(|i| f64::from(fim[i]) - f64::from(inicio[i]));
+            let comprimento = eixo_bruto.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !(comprimento as f32 > FITA_MINIMA_M) {
+                return Conversao::ForaDaFaixa;
+            }
+            let eixo = eixo_bruto.map(|v| v / comprimento);
+            let e = para_gltf_direcao(normalizar(direcao_emissao)).map(f64::from);
+            let no_eixo = e[0] * eixo[0] + e[1] * eixo[1] + e[2] * eixo[2];
+            let perpendicular = [0, 1, 2].map(|i| e[i] - no_eixo * eixo[i]);
+            let tamanho = perpendicular.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if tamanho < PERPENDICULAR_MINIMA {
+                return Conversao::Paralela;
+            }
+            Conversao::Entra(LuzCena::Fita {
+                inicio,
+                fim,
+                emissao: perpendicular.map(|v| (v / tamanho) as f32),
                 lumens,
                 cor,
             })
@@ -271,5 +326,77 @@ mod testes {
         ] {
             assert!(json.contains(tipo), "falta {tipo} em {json}");
         }
+    }
+
+    #[test]
+    fn lumens_no_limite_passam_e_acima_ficam_de_fora() {
+        let no_limite = luzes_da_foto(&[Luz::pontual([0.0; 3], 1.0e9, 4000.0)], [0.0; 3]);
+        assert_eq!(no_limite.luzes.len(), 1);
+        assert!(no_limite.avisos.is_empty());
+        let acima = luzes_da_foto(&[Luz::pontual([0.0; 3], 1.0001e9, 4000.0)], [0.0; 3]);
+        assert!(acima.luzes.is_empty());
+        assert_eq!(
+            acima.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
+    }
+
+    #[test]
+    fn fita_de_0_2_mm_fica_de_fora_e_a_de_0_3_mm_passa() {
+        let curta = Luz::fita([0.0; 3], [0.2, 0.0, 0.0], [0.0, 1.0, 0.0], 1000.0, 4000.0);
+        let r = luzes_da_foto(&[curta], [0.0; 3]);
+        assert!(r.luzes.is_empty());
+        assert_eq!(
+            r.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
+        let passa = Luz::fita([0.0; 3], [0.3, 0.0, 0.0], [0.0, 1.0, 0.0], 1000.0, 4000.0);
+        assert_eq!(luzes_da_foto(&[passa], [0.0; 3]).luzes.len(), 1);
+    }
+
+    #[test]
+    fn fita_curta_longe_da_origem_passa_com_emissao_perpendicular() {
+        // 0,5 mm a 5 m da origem: as pontas em f32 ainda dão um eixo bom, e a emissão sai perpendicular.
+        let longe = Luz::fita(
+            [5000.0, 5000.0, 2000.0],
+            [5000.5, 5000.0, 2000.0],
+            [0.0, 1.0, 0.0],
+            1000.0,
+            4000.0,
+        );
+        let r = luzes_da_foto(&[longe], [0.0; 3]);
+        assert_eq!(r.luzes.len(), 1, "avisos: {:?}", r.avisos);
+        let LuzCena::Fita {
+            inicio,
+            fim,
+            emissao,
+            ..
+        } = r.luzes[0]
+        else {
+            panic!("tem de ser uma fita");
+        };
+        let eixo = [0, 1, 2].map(|i| f64::from(fim[i]) - f64::from(inicio[i]));
+        let n = eixo.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let produto: f64 = (0..3).map(|i| f64::from(emissao[i]) * eixo[i] / n).sum();
+        assert!(produto.abs() < 1e-6, "emissão não perpendicular: {produto}");
+    }
+
+    #[test]
+    fn valores_de_cor_fora_da_faixa_ficam_de_fora() {
+        // Cor acima de 100 não entra no leitor; cor de 100 entra.
+        assert!(dentro(100.0, f32::MIN, COR_MAXIMA));
+        assert!(!dentro(100.5, f32::MIN, COR_MAXIMA));
+        assert!(!dentro(f32::NAN, f32::MIN, COR_MAXIMA));
+        // Cone com abertura quase zero: a transição mínima de 1e-4 no cosseno mantém cos_corte < cos_interno
+        // em f32, então o cone passa (o caso de empate não sai de uma luz válida).
+        let cone = Luz::spot(
+            [0.0, 0.0, 2000.0],
+            [0.0, 0.0, -1.0],
+            1.0e-6,
+            0.4,
+            1000.0,
+            4000.0,
+        );
+        assert_eq!(luzes_da_foto(&[cone], [0.0; 3]).luzes.len(), 1);
     }
 }

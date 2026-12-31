@@ -67,6 +67,7 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
           cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
           cargo run --release -p render-cena --bin axiordos-cena -- saida --texturas
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
 
       - name: Renderizar a lateralidade, o céu e a cozinha
@@ -74,6 +75,8 @@ jobs:
           BIN=render-cycles/build/cycles/build/bin/axiordos-render
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
           $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/fotometria_sol.json --saida saida/fotometria_sol.png --metricas saida/fotometria_sol.m.json --medir 320,180 --silencioso
+          $BIN saida/fotometria_ceu.json --saida saida/fotometria_ceu.png --metricas saida/fotometria_ceu.m.json --medir 320,180 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
           /usr/bin/time -v $BIN saida/cozinha.json --saida saida/cozinha.png --exr saida/cozinha.exr \
             --metricas saida/metricas-cozinha.json 2> saida/tempo.txt
@@ -87,6 +90,7 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
           python3 -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
+          python3 -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
           python3 -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png
           python3 -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render
@@ -189,12 +193,16 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 32 --lateralidade
           cargo run --release -p render-cena --bin axiordos-cena -- saida --ceu
           cargo run --release -p render-cena --bin axiordos-cena -- saida --texturas
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
           BIN=render-cycles/build/cycles/build/bin/axiordos-render.exe
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
           $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
+          $BIN saida/fotometria_sol.json --saida saida/fotometria_sol.png --metricas saida/fotometria_sol.m.json --medir 320,180 --silencioso
+          $BIN saida/fotometria_ceu.json --saida saida/fotometria_ceu.png --metricas saida/fotometria_ceu.m.json --medir 320,180 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
           python -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
+          python -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json
           cat saida/metricas-cozinha.json
           $BIN saida/texturas.json --saida saida/texturas.png --metricas saida/metricas-texturas.json --silencioso

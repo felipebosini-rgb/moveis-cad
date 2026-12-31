@@ -13,8 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use render_cena::{
-    ErroDaFoto, FotoExportada, cena_de_ceu, cena_de_lateralidade, cena_de_texturas,
-    cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb, exportar_para_pasta,
+    ErroDaFoto, FotoExportada, cena_de_ceu, cena_de_fotometria, cena_de_lateralidade,
+    cena_de_texturas, cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb,
+    exportar_para_pasta,
 };
 
 fn main() -> ExitCode {
@@ -22,9 +23,14 @@ fn main() -> ExitCode {
     let lateralidade = args.iter().any(|a| a == "--lateralidade");
     let ceu = args.iter().any(|a| a == "--ceu");
     let texturas = args.iter().any(|a| a == "--texturas");
+    let fotometria = args.iter().any(|a| a == "--fotometria");
     let projeto_exemplo = args.iter().any(|a| a == "--projeto-exemplo");
     args.retain(|a| {
-        a != "--lateralidade" && a != "--ceu" && a != "--texturas" && a != "--projeto-exemplo"
+        a != "--lateralidade"
+            && a != "--ceu"
+            && a != "--texturas"
+            && a != "--projeto-exemplo"
+            && a != "--fotometria"
     });
     let Some(pasta) = args.first() else {
         eprintln!(
@@ -61,6 +67,28 @@ fn main() -> ExitCode {
     if projeto_exemplo {
         let (cena, opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
+    }
+    if fotometria {
+        // Duas cenas: só sol (fotometria_sol) e só céu (fotometria_ceu), com o piso fosco.
+        let r = std::fs::create_dir_all(&pasta).and_then(|()| {
+            for (nome, com_sol) in [("fotometria_sol", true), ("fotometria_ceu", false)] {
+                let mut c = cena_de_fotometria(com_sol, largura, altura, amostras);
+                c.cena.modelo = format!("{nome}.glb");
+                std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))?;
+                std::fs::write(pasta.join(format!("{nome}.json")), c.cena.para_json())?;
+            }
+            Ok(())
+        });
+        return match r {
+            Ok(()) => {
+                println!("gravado em {}", pasta.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("erro ao gravar: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if ceu {
         // Duas cenas: câmera para o sol e câmera para o lado oposto.

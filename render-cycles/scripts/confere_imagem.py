@@ -140,6 +140,29 @@ def ceu(metricas_sol, metricas_oposto):
     print("ok: o céu acompanha a direção do sol")
 
 
+def fotometria(metricas_sol, metricas_ceu):
+    """O centro do piso fosco (cor linear 0,5) tem de sair nas contas do Realista, ±8%.
+
+    Só sol (50.000 lux a 60 graus): 50.000 · sen 60° · 0,5 / π = 6.891,6 cd/m². Só céu de 1000 cd/m²
+    (o céu cobre o hemisfério): 1000 · 0,5 = 500 cd/m². O valor medido é o do ponto --medir do centro.
+    """
+    import json
+    import math
+
+    esperado_sol = 50_000 * math.sin(math.radians(60)) * 0.5 / math.pi
+    esperado_ceu = 1000 * 0.5
+    for nome, caminho, esperado in (
+        ("sol", metricas_sol, esperado_sol),
+        ("céu", metricas_ceu, esperado_ceu),
+    ):
+        medido = json.load(open(caminho))["pontos"][0]["cd_m2"][1]
+        erro = (medido - esperado) / esperado
+        print(f"{nome}: centro do piso={medido:.1f} cd/m², esperado={esperado:.1f}, erro={erro * 100:+.2f}%")
+        if abs(erro) > 0.08:
+            raise SystemExit(f"FALHOU: {nome} fora de ±8% do valor das contas")
+    print("ok: o piso fosco sai com a luminância das contas, sol e céu")
+
+
 def medias_dos_blocos(linhas, w, h):
     """Média por canal (0 a 255) de cada bloco TAMANHO_BLOCO x TAMANHO_BLOCO: lista de (x, y, [r, g, b]).
 
@@ -392,6 +415,8 @@ def projeto(caminho):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "fotometria":
+        fotometria(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas", "projeto"):

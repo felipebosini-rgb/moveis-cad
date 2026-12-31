@@ -1465,7 +1465,7 @@ fn cartao_do_teto(previsao: &PrevisaoDoTeto) -> AchadoTela {
 
 /// A linha de erro quando um texto do projeto do arquiteto foi cortado pelo limite.
 pub const MENSAGEM_DE_CORTE_DO_ARQUITETO: &str =
-    "Passou do limite: o texto foi cortado (200 letras em «De quem veio», 2.000 em «Observação»).";
+    "Texto cortado: até 200 letras em «De quem veio» e 2.000 em «Observação».";
 
 /// O que a janela faz quando a pessoa digita nos campos do arquiteto: guarda na tela (se há tela aberta) e, se
 /// algum texto passou do limite, põe os textos guardados nos campos e o aviso na linha de erro. Devolve se cortou.
@@ -2588,6 +2588,10 @@ mod testes {
         assert_eq!(esperar_trabalho(&mut de_fundo), Ok(()));
         assert!(!de_fundo.trabalhando());
         assert_eq!(de_fundo.indice_da_unidade(), Some(1));
+        assert!(
+            de_fundo.importacao().indice_do_arquiteto_calculado(),
+            "a troca em segundo plano devia deixar o índice do arquiteto calculado"
+        );
         assert_eq!(
             de_fundo.importacao().tamanho_total_texto(),
             sincrona.importacao().tamanho_total_texto()

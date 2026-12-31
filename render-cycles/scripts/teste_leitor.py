@@ -4,7 +4,8 @@
 Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de dez jeitos
 (uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
 diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
-Cada estrago tem de dar código 1 e mensagem no stderr, sem passar de 60 s. O caso certo tem de dar 0.
+Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem
+que o leitor dá para ele (o trecho fica em ESTRAGOS). Sem passar de 60 s. O caso certo tem de dar 0.
 
 Uso: teste_leitor.py CAMINHO_DO_BINARIO
 Sai com 1 se algum caso falhar.
@@ -135,23 +136,42 @@ def estragar(nome, gltf, binario, png):
     return g, b, png
 
 
+NOME_INVALIDO = "nome de imagem inválido"
 ESTRAGOS = [
-    "uri_pai", "uri_absoluto", "uri_data", "arquivo_que_falta", "png_cortado",
-    "texcoord_contagem", "texcoord_nan", "indice_textura_fora", "source_fora", "wrap_diferente",
+    ("uri_pai", NOME_INVALIDO),
+    ("uri_absoluto", NOME_INVALIDO),
+    ("uri_data", NOME_INVALIDO),
+    ("arquivo_que_falta", "não consegui abrir a textura"),
+    ("png_cortado", "não consegui abrir a textura"),
+    ("texcoord_contagem", "TEXCOORD_0 tem contagem diferente de POSITION"),
+    ("texcoord_nan", "TEXCOORD_0 com valor não finito"),
+    ("indice_textura_fora", "'index' aponta para fora da lista"),
+    ("source_fora", "'source' aponta para fora da lista"),
+    ("wrap_diferente", "sampler com wrap diferente de repetir"),
 ]
 
 
 def rodar(binario_render, pasta, cena_json):
-    """Roda o programa com o tempo-limite. Devolve (código, última linha do stderr) ou None se travou."""
+    """Roda o programa com o tempo-limite. Devolve (código, stderr inteiro) ou None se travou."""
     try:
         r = subprocess.run(
             [binario_render, cena_json, "--saida", os.path.join(pasta, "saida.png"), "--silencioso"],
-            capture_output=True, text=True, timeout=TEMPO_LIMITE,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=TEMPO_LIMITE,
         )
     except subprocess.TimeoutExpired:
         return None
-    linhas = r.stderr.strip().splitlines()
-    return r.returncode, (linhas[-1] if linhas else "")
+    return r.returncode, r.stderr
+
+
+def a_mensagem_certa(resultado, trecho):
+    """Código 1, a marca do programa no stderr e o trecho esperado para este estrago."""
+    codigo, stderr = resultado
+    return codigo == 1 and "axiordos-render: erro:" in stderr and trecho in stderr
+
+
+def ultima_linha(stderr):
+    linhas = stderr.strip().splitlines()
+    return linhas[-1] if linhas else "(sem stderr)"
 
 
 def gravar(pasta, cena, gltf, binario, png):
@@ -178,11 +198,11 @@ def main():
             falhas.append("caso certo: travou")
             print("caso certo: TRAVOU")
         elif resultado[0] != 0:
-            falhas.append(f"caso certo: código {resultado[0]}: {resultado[1]}")
-            print(f"caso certo: código {resultado[0]} ({resultado[1]})")
+            falhas.append(f"caso certo: código {resultado[0]}: {ultima_linha(resultado[1])}")
+            print(f"caso certo: código {resultado[0]} ({ultima_linha(resultado[1])})")
         else:
             print("caso certo: código 0")
-        for nome in ESTRAGOS:
+        for nome, trecho in ESTRAGOS:
             pasta = os.path.join(raiz, nome)
             g, b, p = estragar(nome, gltf, binario, png)
             caminho = gravar(pasta, cena, g, b, p)
@@ -190,11 +210,11 @@ def main():
             if resultado is None:
                 falhas.append(f"{nome}: travou (mais de {TEMPO_LIMITE} s)")
                 print(f"{nome}: TRAVOU")
-            elif resultado[0] != 1 or not resultado[1]:
-                falhas.append(f"{nome}: código {resultado[0]}, stderr {resultado[1]!r}")
-                print(f"{nome}: FALHOU (código {resultado[0]})")
+            elif not a_mensagem_certa(resultado, trecho):
+                falhas.append(f"{nome}: esperado código 1 com {trecho!r}; veio código {resultado[0]}: {ultima_linha(resultado[1])}")
+                print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
             else:
-                print(f"{nome}: código 1 | {resultado[1]}")
+                print(f"{nome}: código 1 | {trecho}")
     if falhas:
         print("FALHOU:")
         for f in falhas:

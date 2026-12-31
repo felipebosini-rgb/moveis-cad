@@ -65,8 +65,10 @@ Todo número do arquivo (offsets, strides, contagens, índices) passa por limite
 ## Cena de texturas
 
 `axiordos-cena saida --texturas` grava `texturas.json` e `texturas.glb` (com as PNG `cor_*` e `rel_*`):
-duas placas de 400 mm, câmera a 2 m, 40 graus, 640x360. A placa 1 tem quatro cores puras (vermelha,
-verde, azul, amarela); a placa 2 é cinza, com relevo de 35 graus e sol da direita e de cima.
+três placas, câmera a 2 m, 40 graus, 640x360, exposição −3 EV. As placas 1 e 2 são de 400 mm: a 1 tem
+quatro cores puras (vermelha, verde, azul, amarela); a 2 é cinza, com relevo de 35 graus e sol da direita e de
+cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosidade 0,3 na metade esquerda e 0,9
+na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
 A foto final do projeto sai em −2,0 EV e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
 `teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de dez jeitos e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.

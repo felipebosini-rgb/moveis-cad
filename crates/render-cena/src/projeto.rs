@@ -129,6 +129,7 @@ pub(crate) fn exportar_com_lado(
     conferir_opcoes(opcoes)?;
     let fov = conferir_camera(&opcoes.camera)?;
     let origem = origem_da_camera(&opcoes.camera);
+    conferir_camera_no_gltf(&opcoes.camera, origem)?;
     let (finitos, pulados) = contar_triangulos(cena, origem);
     if finitos == 0 {
         return Err(ErroDaFoto::CenaVazia);
@@ -320,8 +321,8 @@ fn vertices(o: &ObjetoVista, i: usize) -> [V3; 3] {
 }
 
 /// O triângulo `i` como sai no `.glb`: vértices com a origem subtraída, em glTF e em f32. `None` se
-/// algum número não é finito depois da conversão (posição ou UV). O UV também é conferido depois do
-/// giro e da escala da aparência, que é quando ele sai.
+/// algum vértice não é finito depois da conversão, ou se a aparência tem textura e o UV não é finito.
+/// Sem textura, o UV não sai no `.glb`, então não é conferido.
 fn triangulo_exportavel(
     cena: &CenaVista,
     o: &ObjetoVista,
@@ -331,15 +332,13 @@ fn triangulo_exportavel(
     let posicoes = vertices(o, i).map(|p| para_gltf(subtrai(p, origem)));
     let uv = o.malha.uv_do_triangulo(i, o.caixa.min);
     let id = id_valido(cena, o.malha.aparencia_do_triangulo(i));
-    let sai = posicoes.iter().flatten().all(|c| c.is_finite())
-        && uv.iter().flatten().all(|c| c.is_finite())
-        && uv_cabe(cena, id, uv);
+    let sai = posicoes.iter().flatten().all(|c| c.is_finite()) && uv_exportavel(cena, id, uv);
     sai.then_some(posicoes)
 }
 
-/// O UV da aparência `id` depois do giro e da escala (o que o `.glb` leva) é finito. Sem aparência
-/// com textura, o UV sai como está e nada mais é conferido.
-fn uv_cabe(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
+/// Com textura (a aparência `id` aponta para uma textura da cena), o UV tem de ser finito, cru e depois
+/// do giro e da escala, que é o que o `.glb` leva. Sem textura, o UV não sai e a conta é verdadeira.
+fn uv_exportavel(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
     let Some(a) = id
         .checked_sub(1)
         .and_then(|k| cena.aparencias.get(k as usize))
@@ -350,8 +349,22 @@ fn uv_cabe(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
         return true;
     };
     let veio = Veio::de(a, t);
+    let finito = |p: &[f32; 2]| p.iter().all(|c| c.is_finite());
     uv.iter()
-        .all(|p| veio.aplica(*p).iter().all(|c| c.is_finite()))
+        .all(|p| finito(p) && veio.aplica(*p).iter().all(|c| c.is_finite()))
+}
+
+/// O olho e o alvo como saem no JSON (com a origem subtraída e em f32) têm de ser finitos: um número
+/// grande demais para f32 vira infinito e o leitor recusaria a cena depois de gravar a pasta.
+fn conferir_camera_no_gltf(c: &CameraVista, origem: V3) -> Result<(), ErroDaFoto> {
+    for (campo, p) in [("camera.olho", c.olho), ("camera.alvo", c.alvo)] {
+        if !para_gltf(subtrai(p, origem)).iter().all(|x| x.is_finite()) {
+            return Err(ErroDaFoto::OpcaoInvalida(format!(
+                "{campo}: fora da faixa de números que a cena aceita"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// (triângulos exportáveis, triângulos com número não finito).

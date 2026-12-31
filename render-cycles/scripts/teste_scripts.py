@@ -472,12 +472,12 @@ class TexturasTest(unittest.TestCase):
         self.assertIn("tamanho 640x359", r.stderr)
 
     def test_relevo_lido_como_srgb_reprova_pelos_valores_medidos(self):
-        # Relevo lido como sRGB sai mais claro: 137 e 93 no lugar de 50 e 26.
+        # Relevo lido como sRGB sai mais escuro nesta exposição (−3 EV): 24 e 7 no lugar de 50 e 26.
         lido = [
-            ((369, 155), (137, 137, 137)),
-            ((419, 155), (93, 93, 93)),
-            ((369, 205), (137, 137, 137)),
-            ((419, 205), (93, 93, 93)),
+            ((369, 155), (24, 24, 24)),
+            ((419, 155), (7, 7, 7)),
+            ((369, 205), (24, 24, 24)),
+            ((419, 205), (7, 7, 7)),
         ]
         r = self.conferir(cenario(PLACA_1_CERTA + lido + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)

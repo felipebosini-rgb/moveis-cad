@@ -928,7 +928,7 @@ fn cena_sem_textura_nao_tem_images_textures_nem_samplers() {
     }
 }
 
-/// Fora de teste, a câmera do projeto de exemplo é a da prova (perspectiva, 60 graus).
+/// A câmera do projeto de exemplo é a da foto final (perspectiva, 55 graus).
 #[test]
 fn projeto_de_exemplo_usa_camera_de_55_graus() {
     let (_, o) = cena_do_projeto_de_exemplo(320, 180, 4);
@@ -977,10 +977,32 @@ fn semente_acima_de_4_bilhoes_e_opcao_invalida() {
     exportar_para_pasta(&cena, &o, &pasta.0).expect("4 000 000 000 é o limite e passa");
 }
 
-// F2: UV não finito (NaN) depois de converter para f32: o triângulo sai de fora, com um aviso.
+// UV não finito numa aparência com textura: o triângulo sai de fora, com um aviso.
 #[test]
-fn triangulo_com_uv_nan_e_pulado_com_um_aviso() {
-    let pasta = pasta_de("uv_nan");
+fn uv_nan_com_textura_e_pulado_com_um_aviso() {
+    let pasta = pasta_de("uv_nan_textura");
+    let mut cena = cena_de_triangulos(
+        vec![aparencia_com_textura(0, 0.5)],
+        vec![TexturaCena::foto(
+            png_liso([200, 30, 30], 4),
+            [1000.0, 1000.0],
+        )],
+        &[1, 1],
+        &[[255, 0, 0, 255], [0, 255, 0, 255]],
+        [0.0, 0.0],
+    );
+    cena.objetos[0].malha.uvs[0][1][0] = f32::NAN;
+    let foto =
+        exportar_para_pasta(&cena, &opcoes("uv_nan_textura"), &pasta.0).expect("sai com sucesso");
+    assert_eq!(foto.triangulos, 1);
+    assert_eq!(foto.avisos.len(), 1);
+    assert!(foto.avisos[0].contains("não finita"), "{:?}", foto.avisos);
+}
+
+// UV não finito sem textura: o UV não sai no .glb, então o triângulo entra normalmente.
+#[test]
+fn uv_nan_sem_textura_entra_normalmente() {
+    let pasta = pasta_de("uv_nan_sem");
     let mut cena = cena_de_triangulos(
         Vec::new(),
         Vec::new(),
@@ -989,12 +1011,26 @@ fn triangulo_com_uv_nan_e_pulado_com_um_aviso() {
         [0.0, 0.0],
     );
     cena.objetos[0].malha.uvs[0][1][0] = f32::NAN;
-    let foto = exportar_para_pasta(&cena, &opcoes("uv_nan"), &pasta.0).expect("sai com sucesso");
-    assert_eq!(foto.triangulos, 1);
-    assert_eq!(foto.avisos.len(), 1);
-    assert!(foto.avisos[0].contains("não finita"), "{:?}", foto.avisos);
-    let (json, bin) = abrir(&pasta.0, "uv_nan");
-    assert_eq!(posicoes_do_glb(&json, &bin).len(), 3);
+    let foto =
+        exportar_para_pasta(&cena, &opcoes("uv_nan_sem"), &pasta.0).expect("sai com sucesso");
+    assert_eq!(foto.triangulos, 2);
+    assert!(foto.avisos.is_empty(), "{:?}", foto.avisos);
+    let (json, bin) = abrir(&pasta.0, "uv_nan_sem");
+    assert_eq!(posicoes_do_glb(&json, &bin).len(), 6);
+}
+
+// Olho grande demais para f32 depois de converter (1e300 mm): opção inválida, e a pasta não é criada.
+#[test]
+fn olho_grande_demais_para_f32_e_opcao_invalida() {
+    let pasta = pasta_de("olho_f32");
+    let (cena, mut o) = cena_de_texturas();
+    o.nome = "olho_f32".into();
+    o.camera.olho = [1e300, -2000.0, 0.0];
+    match exportar_para_pasta(&cena, &o, &pasta.0) {
+        Err(ErroDaFoto::OpcaoInvalida(m)) => assert!(m.contains("camera.olho"), "{m}"),
+        outro => panic!("esperava OpcaoInvalida, veio {outro:?}"),
+    }
+    assert!(!pasta.0.exists(), "a pasta não pode ser criada");
 }
 
 // F2: posição grande demais para f32 (1e300 mm) também sai como não finita depois da conversão.

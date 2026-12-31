@@ -1,5 +1,5 @@
 {
-  "$comment": "Dependências do axiordos-render no Windows. As versões ficam presas pelo builtin-baseline (commit do vcpkg). O openimageio e o tiff entram SEM os recursos opcionais (ffmpeg, opencv, libraw, jbig, lzma, webp, zstd...): só PNG, JPEG, TIFF e EXR.",
+  "$comment": "Dependências do axiordos-render no Windows. As versões ficam presas pelo builtin-baseline (commit do vcpkg). O openimageio e o tiff entram SEM os recursos opcionais (ffmpeg, opencv, libraw, jbig, lzma, webp, zstd...): só PNG, JPEG, TIFF e EXR. O zstd entra à parte porque o CMake do Cycles o pede (licença dupla: usamos a BSD); openjpeg, zlib, libpng e libjpeg-turbo entram pelo mesmo motivo. O embree entra com o recurso ray-mask: sem ele, o Cycles ignora em silêncio a visibilidade por objeto. Boost não entra: o Cycles 4.5 só o usa com WITH_LEGACY_LIBRARIES, que não usamos. O minizip-ng entra com as features padrão desligadas e só zlib: o vcpkg só desliga recurso padrão no manifesto de cima, e o pedido do OpenColorIO não bastava; sem isso, o minizip-ng trazia bzip2 e liblzma, que não usamos.",
   "name": "axiordos-render-deps",
   "version": "0.1.0",
   "builtin-baseline": "82a12286b87933ba253617ab98a0494671317cc3",
@@ -9,13 +9,15 @@
     "opencolorio",
     "openexr",
     "imath",
-    "embree",
+    { "name": "embree", "features": ["ray-mask"] },
     "tbb",
     "pugixml",
     "nlohmann-json",
-    "boost-filesystem",
-    "boost-thread",
-    "boost-system",
-    "boost-regex"
+    "openjpeg",
+    "zstd",
+    "zlib",
+    "libpng",
+    "libjpeg-turbo",
+    { "name": "minizip-ng", "default-features": false, "features": ["zlib"] }
   ]
 }

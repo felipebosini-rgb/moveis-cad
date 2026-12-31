@@ -4,7 +4,7 @@
 # Pré-requisitos (apt): build-essential cmake ninja-build git python3 pkg-config libembree-dev
 #   libtbb-dev libopenexr-dev libimath-dev libopencolorio-dev libpugixml-dev libboost-dev
 #   libboost-filesystem-dev libboost-thread-dev libboost-system-dev libboost-regex-dev
-#   libjpeg-dev libpng-dev zlib1g-dev nlohmann-json3-dev
+#   libjpeg-dev libpng-dev zlib1g-dev libopenjp2-7-dev libzstd-dev nlohmann-json3-dev
 # (o libtiff-dev e o libopenimageio-dev do Ubuntu NÃO entram: ver "Licenças" no README)
 #
 # Resultado: $TRABALHO/cycles/build/bin/axiordos-render e $TRABALHO/deps (libtiff e OpenImageIO).

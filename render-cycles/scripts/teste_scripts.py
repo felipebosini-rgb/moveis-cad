@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Testes do modo `comparar` de confere_imagem.py e de licencas_vcpkg.py.
+
+Só biblioteca padrão. Os scripts rodam com `python -I`, numa pasta temporária, como no CI.
+Uso: python3 render-cycles/scripts/teste_scripts.py
+"""
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+PASTA = os.path.dirname(os.path.abspath(__file__))
+CONFERE = os.path.join(PASTA, "confere_imagem.py")
+LICENCAS = os.path.join(PASTA, "licencas_vcpkg.py")
+
+
+def rodar(script, *args):
+    return subprocess.run(
+        [sys.executable, "-I", script, *args], capture_output=True, text=True, encoding="utf-8"
+    )
+
+
+def gravar_png(caminho, largura, altura, pixel):
+    """PNG RGB de 8 bits, sem entrelaçamento e com filtro 0. `pixel(x, y)` devolve (r, g, b)."""
+    bruto = bytearray()
+    for y in range(altura):
+        bruto.append(0)
+        for x in range(largura):
+            bruto.extend(pixel(x, y))
+
+    def bloco(tipo, corpo):
+        return struct.pack(">I", len(corpo)) + tipo + corpo + struct.pack(">I", zlib.crc32(tipo + corpo))
+
+    ihdr = struct.pack(">IIBBBBB", largura, altura, 8, 2, 0, 0, 0)
+    dados = (
+        b"\x89PNG\r\n\x1a\n"
+        + bloco(b"IHDR", ihdr)
+        + bloco(b"IDAT", zlib.compress(bytes(bruto)))
+        + bloco(b"IEND", b"")
+    )
+    with open(caminho, "wb") as f:
+        f.write(dados)
+
+
+def cor(valor):
+    return lambda x, y: (valor, valor, valor)
+
+
+def com_pixels_diferentes(n):
+    """Imagem 100x100 cinza 100, com vermelho 130 nos `n` primeiros pixels (em ordem de linha)."""
+
+    def pixel(x, y):
+        if y * 100 + x < n:
+            return (130, 100, 100)
+        return (100, 100, 100)
+
+    return pixel
+
+
+def espalhados(n, diferenca):
+    """Imagem 100x100 cinza 100, com vermelho +`diferenca` em `n` pixels espalhados (passo fixo 97)."""
+    marcados = {(i * 97) % 10000 for i in range(n)}
+
+    def pixel(x, y):
+        if y * 100 + x in marcados:
+            return (100 + diferenca, 100, 100)
+        return (100, 100, 100)
+
+    return pixel
+
+
+def com_bloco(x0, y0, delta, tam=16):
+    """Cinza 100; o bloco tam x tam no canto (x0, y0) recebe +delta em todo canal."""
+
+    def pixel(x, y):
+        v = 100 + delta if x0 <= x < x0 + tam and y0 <= y < y0 + tam else 100
+        return (v, v, v)
+
+    return pixel
+
+
+def xadrez(x0, y0, delta, tam=16):
+    """Cinza 100; dentro do bloco, o quadriculado alterna +delta e -delta (a média do bloco não muda)."""
+
+    def pixel(x, y):
+        if x0 <= x < x0 + tam and y0 <= y < y0 + tam:
+            v = 100 + (delta if (x + y) % 2 == 0 else -delta)
+        else:
+            v = 100
+        return (v, v, v)
+
+    return pixel
+
+
+def meio_grau(passo_extra=False):
+    """Cinza 100, com +1 em todo canal nos pixels do xadrez: média de 0,5. Com `passo_extra`, mais um canal +1."""
+
+    def pixel(x, y):
+        if passo_extra and (x, y) == (0, 1):
+            return (101, 100, 100)
+        v = 101 if (x + y) % 2 == 0 else 100
+        return (v, v, v)
+
+    return pixel
+
+
+class CompararTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def comparar(self, pixel_a, pixel_b, tamanho=(100, 100), tamanho_b=None):
+        a = os.path.join(self.dir, "a.png")
+        b = os.path.join(self.dir, "b.png")
+        gravar_png(a, tamanho[0], tamanho[1], pixel_a)
+        gravar_png(b, *(tamanho_b or tamanho), pixel_b)
+        return rodar(CONFERE, "comparar", a, b)
+
+    def test_iguais_passa(self):
+        r = self.comparar(cor(100), cor(100))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_media_de_meio_grau_passa_no_limite(self):
+        r = self.comparar(cor(100), meio_grau())
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_media_um_passo_acima_do_limite_reprova(self):
+        r = self.comparar(cor(100), meio_grau(passo_extra=True))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("diferença média", r.stderr)
+
+    def test_mais_tres_em_todo_canal_reprova(self):
+        r = self.comparar(cor(100), cor(103))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_um_por_mil_de_pixels_diferentes_passa_no_limite(self):
+        r = self.comparar(cor(100), com_pixels_diferentes(10))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_um_por_mil_mais_um_pixel_reprova(self):
+        r = self.comparar(cor(100), com_pixels_diferentes(11))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pixels demais", r.stderr)
+        self.assertIn("(limite 0.1%)", r.stdout)
+
+    def test_tamanhos_diferentes_reprova(self):
+        r = self.comparar(cor(100), cor(100), tamanho_b=(100, 101))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tamanhos diferentes", r.stderr)
+
+    def test_bloco_16x16_com_mais_3_reprova_com_media_e_fracao_ok(self):
+        r = self.comparar(cor(100), com_bloco(0, 0, 3), tamanho=(320, 320))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bloco 16x16", r.stderr)
+        self.assertIn("x=0, y=0", r.stderr)
+
+    def test_bloco_com_mais_2_passa_no_limite(self):
+        r = self.comparar(cor(100), com_bloco(16, 32, 2), tamanho=(320, 320))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_bloco_com_mais_3_reprova(self):
+        r = self.comparar(cor(100), com_bloco(16, 32, 3), tamanho=(320, 320))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bloco 16x16", r.stderr)
+
+    def test_xadrez_que_cancela_na_media_do_bloco_passa(self):
+        r = self.comparar(cor(100), xadrez(0, 0, 20), tamanho=(320, 320))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_limiar_por_pixel_24_espalhados_passa(self):
+        r = self.comparar(cor(100), espalhados(101, 24))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_limiar_por_pixel_25_no_limite_de_0_1_por_cento_passa(self):
+        r = self.comparar(cor(100), espalhados(10, 25))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_limiar_por_pixel_25_um_pixel_acima_do_limite_reprova_pela_fracao(self):
+        r = self.comparar(cor(100), espalhados(11, 25))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pixels demais", r.stderr)
+
+
+MIT = "Permission is hereby granted, free of charge, to any person obtaining a copy of this software.\n"
+GPL = "This program is free software; you can redistribute it under the GNU General Public License.\n"
+LGPL = "Licença: LGPL-2.1-or-later\n"
+FRASE_ZSTD = "ZSTD is dual licensed under BSD and GPLv2\n"
+
+
+class LicencasTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = self.tmp.name
+        os.makedirs(os.path.join(self.raiz, "share"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def porta(self, nome, copyright=None, spdx=True, licenca="MIT", declarada=None):
+        """`licenca` vai em licenseConcluded (None grava NOASSERTION); `declarada` vai em licenseDeclared."""
+        pasta = os.path.join(self.raiz, "share", nome)
+        os.makedirs(pasta, exist_ok=True)
+        if copyright is not None:
+            with open(os.path.join(pasta, "copyright"), "w", encoding="utf-8") as f:
+                f.write(copyright)
+        if spdx:
+            pacote = {
+                "SPDXID": "SPDXRef-port",
+                "licenseConcluded": licenca if licenca is not None else "NOASSERTION",
+            }
+            if declarada is not None:
+                pacote["licenseDeclared"] = declarada
+            with open(os.path.join(pasta, "vcpkg.spdx.json"), "w", encoding="utf-8") as f:
+                json.dump({"spdxVersion": "SPDX-2.3", "packages": [pacote]}, f)
+
+    def licencas(self, *extra):
+        return rodar(LICENCAS, self.raiz, *extra)
+
+    def test_mit_declarada_passa(self):
+        self.porta("mit", MIT, licenca="MIT")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_mpl_fora_da_lista_reprova(self):
+        self.porta("mpl", MIT, licenca="MPL-2.0")
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("licença fora da lista: MPL-2.0", r.stdout)
+
+    def test_gpl_reprova(self):
+        self.porta("gpl", GPL, licenca="GPL-2.0-only")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_lgpl_no_texto_reprova_mesmo_com_licenca_declarada_aceita(self):
+        # Declarada MIT de propósito: só o texto (a regex) pode reprovar esta porta.
+        self.porta("lgpl", LGPL, licenca="MIT")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_lgpl_declarada_reprova_pela_lista(self):
+        self.porta("lgpl-decl", MIT, licenca="LGPL-2.1-or-later")
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("licença fora da lista: LGPL-2.1-or-later", r.stdout)
+
+    def test_lgpl_por_extenso_quebrada_em_linha_reprova(self):
+        self.porta("quebra", "GNU Lesser General Public\nLicense\n", licenca="MIT")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_general_public_com_asterisco_na_linha_seguinte_reprova(self):
+        self.porta("asterisco", "General Public\n * License\n", licenca="MIT")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_zstd_com_a_frase_e_or_com_bsd_passa_como_licenca_dupla(self):
+        self.porta("zstd", FRASE_ZSTD, licenca="BSD-3-Clause OR GPL-2.0-only")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("licença dupla: usamos a BSD", r.stdout)
+
+    def test_zstd_com_gpl_sem_a_frase_reprova(self):
+        self.porta("zstd", GPL, licenca="BSD-3-Clause OR GPL-2.0-only")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_outra_porta_com_a_frase_do_zstd_reprova(self):
+        self.porta("outra", FRASE_ZSTD, licenca="BSD-3-Clause OR GPL-2.0-only")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_and_com_licenca_fora_da_lista_reprova(self):
+        self.porta("misto", MIT, licenca="MIT AND MPL-2.0")
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("licença fora da lista: MIT AND MPL-2.0", r.stdout)
+
+    def test_expressao_com_parenteses_reprova(self):
+        self.porta("paren", MIT, licenca="MIT OR (Apache-2.0 AND ISC)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_and_e_or_misturados_reprova(self):
+        self.porta("mistura", MIT, licenca="MIT AND Apache-2.0 OR ISC")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_embree_sem_licenca_com_a_frase_passa_pelo_texto(self):
+        self.porta("embree", "Licensed under the Apache License, Version 2.0\n", licenca=None)
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("conferida pelo texto", r.stdout)
+
+    def test_embree_sem_licenca_sem_a_frase_reprova(self):
+        self.porta("embree", "Copyright Embree authors\n", licenca=None)
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("licença não declarada", r.stdout)
+
+    def test_outra_porta_sem_licenca_reprova(self):
+        self.porta("outra-sem-licenca", MIT, licenca=None)
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_licenca_declarada_vale_se_concluded_for_noassertion(self):
+        self.porta("declarada", MIT, licenca=None, declarada="MIT")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_spdx_sem_copyright_reprova(self):
+        self.porta("sem-copia", None, licenca="MIT")
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sem arquivo copyright (conferir)", r.stdout)
+
+    def test_copyright_sem_spdx_tambem_e_conferido(self):
+        self.porta("so-copia", GPL, spdx=False)
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_share_sem_porta_reprova(self):
+        r = self.licencas()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nenhuma porta", r.stderr)
+
+    def test_pasta_sem_os_dois_arquivos_ao_lado_de_porta_mit_e_ignorada(self):
+        os.makedirs(os.path.join(self.raiz, "share", "vazia"))
+        self.porta("mit", MIT, licenca="MIT")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_licenca_nula_do_vcpkg_com_a_frase_do_embree_passa(self):
+        self.porta("embree", "Licensed under the Apache License, Version 2.0\n", licenca="LicenseRef-vcpkg-null")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("conferida pelo texto", r.stdout)
+
+    def test_licenca_nula_do_vcpkg_sem_a_frase_do_embree_reprova(self):
+        self.porta("embree", "Copyright Embree authors\n", licenca="LicenseRef-vcpkg-null")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_outra_porta_com_licenca_nula_do_vcpkg_reprova(self):
+        self.porta("outra-nula", MIT, licenca="LicenseRef-vcpkg-null")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_zstd_com_expressao_entre_parenteses_e_a_frase_passa(self):
+        self.porta("zstd", FRASE_ZSTD, licenca="(BSD-3-Clause OR GPL-2.0-only)")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("licença dupla: usamos a BSD", r.stdout)
+
+    def test_parenteses_de_uma_licenca_so_reprovam(self):
+        self.porta("so-gpl", MIT, licenca="(GPL-2.0-only)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_dois_pares_de_parenteses_em_and_reprovam(self):
+        self.porta("and-mpl", MIT, licenca="(MIT) AND (MPL-2.0)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_dois_pares_de_parenteses_em_and_com_mit_reprovam(self):
+        self.porta("and-mit", MIT, licenca="(MIT) AND (MIT)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_parenteses_duplos_em_volta_da_expressao_reprovam(self):
+        self.porta("duplo", MIT, licenca="((MIT))")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_saida_e_gravada_com_o_relatorio(self):
+        self.porta("mit", MIT, licenca="MIT")
+        saida = os.path.join(self.raiz, "relatorio.md")
+        r = self.licencas("--saida", saida)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(saida, encoding="utf-8") as f:
+            self.assertIn("| mit |", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

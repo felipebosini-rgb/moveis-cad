@@ -5,7 +5,7 @@ render) sai do Cycles standalone (Apache-2.0) como **programa separado**, com um
 (exceção à regra do Rust); as fases A e B seguem em Rust. Esta etapa é só a prova de conceito.
 
 **Critério para seguir (do coordenador): imagem correta e nenhuma GPL.**
-Resultado no Linux: **atendido**. No Windows: **ainda não verificado** (ver "O que não foi provado").
+Resultado no Linux: **atendido**. No Windows: **atendido em 31/12/2026** (ver [Resultados medidos (Windows, 31/12/2026)](#resultados-medidos-windows-31122026)).
 
 ## O que foi feito
 
@@ -17,7 +17,7 @@ Resultado no Linux: **atendido**. No Windows: **ainda não verificado** (ver "O 
    cor), renderiza na CPU e grava PNG (com curva de tons provisória) e, se pedido, EXR linear.
 3. Build do Cycles v4.5.0 (Blender 4.5 LTS) do zero por script, com 2 patches pequenos sobre o Cycles.
 4. Conferências automáticas (`confere_imagem.py`) e auditoria de licenças (`licencas_linux.py`).
-5. Workflow `.github/workflows/cycles.yml`: Linux completo; Windows experimental.
+5. Workflow `.github/workflows/cycles.yml`: Linux completo; Windows e a comparação com o Linux rodam com a opção `windows`.
 
 ## Resultados medidos (Linux, container de 4 vCPU Intel Xeon 2,1 GHz com AVX2, sem GPU)
 
@@ -38,6 +38,29 @@ nas sombras e nas paredes). Com OIDN (próxima etapa) dá para baixar as amostra
 Imagens e relatórios: `/mnt/project-files/render-cycles/` (cozinha 720p e 1080p, lateralidade, métricas,
 licenças).
 
+## Resultados medidos (Windows, 31/12/2026)
+
+Run 53018310925 (commit e818654, 31/12/2026): job `windows` do `.github/workflows/cycles.yml` com Windows, Linux e comparação verdes.
+
+| Item | Valor |
+|---|---|
+| Cozinha 1280x720, 64 amostras, runner `windows-2022` do GitHub, sem placa de vídeo: tempo de render | 30,5 s |
+| Mesma cena no run anterior 53004758146: Windows | 58,5 s |
+| Mesma cena no run anterior 53004758146: Linux | 42,9 s |
+| Linux x Windows: diferença média (0 a 255) | 0,000 |
+| Linux x Windows: pixels acima do limiar 24 | nenhum |
+| Linux x Windows: pior bloco 16x16, cozinha | 0,012 |
+| Linux x Windows: pior bloco 16x16, lateralidade | 0,004 |
+| Pacote do Windows (.exe e .dll, sem o runtime do Visual C++) | 47,4 MB |
+| Pacote do Linux | 72 MB |
+| Compilação no Windows, primeira vez (Embree: 55 min no MSVC) | cerca de 1 h 30 |
+| Compilação no Windows, com cache do vcpkg (job todo) | 17 min |
+
+Leitura: o tempo do runner varia de um run para outro (no run anterior, a mesma cena levou 58,5 s no Windows
+e 42,9 s no Linux), então não serve para comparar sistemas. A comparação de imagem é que vale: sem pixel
+acima do limiar. Licenças: nenhuma biblioteca usada sob GPL, LGPL ou AGPL; a zstd é dupla (BSD ou GPL), e
+usamos a BSD.
+
 ## Licenças
 
 - Código do Cycles (varredura SPDX de `src/` e `third_party/`): Apache-2.0 (683 arquivos), BSD-3-Clause (62),
@@ -48,7 +71,7 @@ licenças).
 - **Achado:** com o `libtiff` do Ubuntu o binário carrega o `libjbig0`, que é **GPL-2+** (JBIG-KIT, dono Markus
   Kuhn). O `libopenimageio-dev` do Ubuntu puxa 262 bibliotecas (ffmpeg, GDAL, LibRaw, OpenCV...). Por isso o
   build usa **libtiff 4.7.1 e OpenImageIO 2.5.9 próprios, mínimos** (só PNG, JPEG, TIFF, EXR). No Windows, o
-  vcpkg com `default-features: false` dá o mesmo resultado (a conferir quando rodar).
+  vcpkg com `default-features: false` dá o mesmo resultado (conferido em 31/12/2026, run 53018310925).
 - Limite da auditoria automática: ela lê o arquivo `copyright` dos pacotes Debian e descarta estrofes de GPL que
   só cobrem empacotamento, testes, docs e scripts de build, ou licença dupla com uma permissiva. É uma triagem,
   não parecer jurídico, e de propósito acusa mais do que cala: copyright fora do formato Debian, sem licença
@@ -98,9 +121,7 @@ tag. Fuzz do leitor com ASan/UBSan: 4500 arquivos corrompidos, nenhum achado.
 
 ## O que não foi provado e limitações
 
-- **Windows:** o script (`construir_windows.ps1`, vcpkg) e o job do CI estão escritos mas **nunca rodaram** (a revisão apontou ainda `VCPKG_INSTALLED_DIR`, códigos de saída e caminhos UTF-8; tudo já tratado no código, sem prova):
-  o GitHub Actions está bloqueado por cobrança e não há Windows aqui. O job está como experimental. As versões de
-  OpenImageIO/OpenColorIO do vcpkg (3.2 e 2.6) são mais novas que as do Linux; pode haver ajuste no Cycles 4.5.
+- **Windows:** o script (`construir_windows.ps1`, vcpkg) e o job `windows` do CI rodaram só no Windows Server 2022 do GitHub (`windows-2022`, run 53018310925, em 31/12/2026, com Visual Studio 2022). Falta: rodar num Windows 10/11 e no notebook do Felipe. O pacote não inclui o runtime do Visual C++, então ainda não foi provado numa máquina sem ele. As versões de OpenImageIO/OpenColorIO do vcpkg (3.2 e 2.6) são mais novas que as do Linux; pode haver ajuste no Cycles 4.5.
 - **Só CPU.** Sem CUDA/OptiX/HIP/Metal/oneAPI, sem OIDN (denoiser). Sem GPU não há medida de tempo de placa.
 - **Sem texturas** (cor base constante por material), sem vidro, espelho, emissão, luzes de ponto/área nem
   instâncias. O `.glb` lido é um subconjunto (triângulos, PBR constante); o resto vira erro explícito.
@@ -111,7 +132,7 @@ tag. Fuzz do leitor com ASan/UBSan: 4500 arquivos corrompidos, nenhum achado.
 
 ## Próximos passos sugeridos (etapa 2 da fase C)
 
-1. Rodar o CI no Windows (liberar o Actions) e tirar o `continue-on-error`.
+1. [feito em 31/12/2026, run 53018310925] Rodar o CI no Windows (liberar o Actions) e tirar o `continue-on-error`.
 2. OIDN (Apache-2.0) para baixar amostras; medir tempo com e sem.
 3. Texturas PBR (baseColor, rugosidade) e materiais de vidro/espelho; luzes de ponto/área para o LED.
 4. Transformação de vista AgX via OCIO; medir contra o render rápido da fase A.

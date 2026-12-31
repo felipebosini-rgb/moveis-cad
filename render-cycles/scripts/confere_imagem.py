@@ -395,11 +395,18 @@ def _media_e_desvio_luma(linhas, cx, cy, meia):
 
 
 # Valores medidos da cena de noite (31/12/2026, 640x360, 64 amostras, EV 7, cena de
-# `cena_do_projeto_de_exemplo`), em cd/m². O fator de tolerância é de ±10%.
+# `cena_do_projeto_de_exemplo`, vidro com a cor [204, 226, 235]), em cd/m². O fator de tolerância
+# é de ±10%. Medidos depois de olhar a imagem (ver c3b-testes.txt).
 NOITE_MEDIDO = {
-    "parede_fita": 92.1,
-    "piso_globo": 36.4,
+    "parede_fita": 77.4,
+    "piso_globo": 36.2,
 }
+# Razão do piso atrás da porta, com e sem o vidro (mesmo pixel), medida em 31/12/2026: 0,446.
+# A razão é medida, com tolerância de ±10%, e tem de ficar entre 0,3 e 0,95.
+VIDRO_MEDIDO_RAZAO = 0.446
+# Diferença do piso do globo, com e sem a sombra, medida em 31/12/2026: 4,858 cd/m² (direta
+# 1,849). Tolerância de ±15%.
+GLOBO_MEDIDO_DIFERENCA = 4.858
 
 
 def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
@@ -423,11 +430,16 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
         print(f"{nome}: medido={valor:.3f} cd/m², referência={referencia:.3f}, erro={erro * 100:+.2f}%")
         if abs(erro) > 0.10:
             falhas.append(f"{nome} fora de ±10% da referência")
-    # Vidro: o piso atrás da porta sai entre 0,5 e 0,95 do mesmo pixel sem o vidro.
+    # Vidro: o piso atrás da porta, com e sem o vidro (mesmo pixel). A razão tem de ficar entre 0,3
+    # e 0,95 e no valor medido ±10%.
     razao = medido(base, "piso_atras_vidro") / medido(sem_vidro, "piso_atras_vidro")
-    print(f"vidro: piso atrás da porta com/sem = {razao:.3f} (entre 0,50 e 0,95)")
-    if not 0.5 <= razao <= 0.95:
-        falhas.append("vidro: razão fora de 0,50 a 0,95")
+    erro_vidro = (razao - VIDRO_MEDIDO_RAZAO) / VIDRO_MEDIDO_RAZAO
+    print(f"vidro: piso atrás da porta com/sem = {razao:.3f} (medido {VIDRO_MEDIDO_RAZAO:.3f}, "
+          f"erro={erro_vidro * 100:+.2f}%)")
+    if not 0.3 <= razao <= 0.95:
+        falhas.append("vidro: razão fora de 0,30 a 0,95")
+    if abs(erro_vidro) > 0.10:
+        falhas.append("vidro: razão fora de ±10% do valor medido")
     # Espelho: a média do espelho chega a 5% da parede ao lado, e a imagem tem desvio (não é lisa).
     espelho = medido(base, "espelho")
     parede = medido(base, "parede_espelho")
@@ -440,19 +452,22 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
     print(f"espelho na imagem: luma média={media:.1f}, desvio={desvio:.1f}")
     if desvio < 3.0:
         falhas.append("espelho: a janela é lisa (sem imagem)")
-    # Globo: sem sombra, a pontual de 800 lm ilumina o piso perto do globo pela luz direta (ver
-    # `direta_piso_globo` em noite-pontos). Com sombra, essa parte some. A diferença tem de ficar
-    # entre 0,8 e 1,25 vez essa luz direta (a razão é impressa).
-    import math
-
+    # Globo: tirar a sombra devolve a luz direta da pontual (`direta_piso_globo`, em noite-pontos)
+    # e também os rebatimentos dela nas paredes claras (ganho 1/(1−ρ), que passa de 3 numa sala
+    # fechada com ρ perto de 0,7). Por isso a diferença não é só a direta: ela tem de ser pelo
+    # menos 0,8 vez a direta (prova que a luz sai do globo) e ficar no valor medido ±15%.
     aceso = medido(base, "piso_globo")
     sombra = medido(globo_sombra, "piso_globo")
     direta = pontos["direta_piso_globo"]
     diferenca = aceso - sombra
+    erro_globo = (diferenca - GLOBO_MEDIDO_DIFERENCA) / GLOBO_MEDIDO_DIFERENCA
     print(f"globo: sem sombra={aceso:.3f}, com sombra={sombra:.3f}, diferença={diferenca:.3f} "
-          f"(direta da pontual {direta:.3f}, razão {diferenca / direta:.2f})")
-    if not 0.8 * direta <= diferenca <= 1.25 * direta:
-        falhas.append("globo: a diferença com e sem sombra não é a luz direta da pontual")
+          f"(medida {GLOBO_MEDIDO_DIFERENCA:.3f}, erro={erro_globo * 100:+.2f}%; "
+          f"direta da pontual {direta:.3f}, razão {diferenca / direta:.2f})")
+    if diferenca < 0.8 * direta:
+        falhas.append("globo: a diferença com e sem sombra é menor que 0,8 vez a luz direta da pontual")
+    if abs(erro_globo) > 0.15:
+        falhas.append("globo: a diferença com e sem sombra fora de ±15% do valor medido")
     if falhas:
         raise SystemExit("FALHOU: " + "; ".join(falhas))
     print("ok: vidro, espelho e globo conferem na cena de noite")

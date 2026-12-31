@@ -77,12 +77,13 @@ pub fn cena_de_noite(
         Vec::new()
     };
 
-    // Porta de vidro de pé: transparência 0,9, cor [215, 235, 225], rugosidade 0,02, 8 mm.
+    // Porta de vidro de pé: transparência 0,9, cor [204, 226, 235] (a cor do vidro das janelas
+    // do programa, `geometria_da_obra.rs`), rugosidade 0,02, 8 mm.
     if com_vidro {
         let vidro = Aparencia {
             transparencia: TRANSPARENCIA_DO_VIDRO,
-            cor_base: [215, 235, 225, 255],
-            ..Aparencia::opaca("Porta de vidro", [215, 235, 225], 0.02, 0.0)
+            cor_base: [204, 226, 235, 255],
+            ..Aparencia::opaca("Porta de vidro", [204, 226, 235], 0.02, 0.0)
         };
         caixa(
             &mut cena,

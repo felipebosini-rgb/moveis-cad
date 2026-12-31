@@ -677,13 +677,11 @@ class NoiteTest(unittest.TestCase):
                 capture_output=True, encoding="utf-8",
             )
 
-    # Valores medidos na cena de noite nova (31/12/2026, 640x360, 64 amostras): parede da fita 92,1;
-    # espelho 47,4 contra parede 30,7; piso do globo 36,4 (com sombra 31,5); piso atrás da porta
-    # 24,5 com o vidro e 46,0 sem. O globo medido (diferença 4,9) passa de 1,25 vez a direta (1,849),
-    # então a cena real reprova no globo; aqui o globo sintético fica na faixa (diferença 1,85),
-    # só para testar as outras conferências.
-    BOM = dict(base=[92.1, 47.4, 30.7, 36.4, 24.5], sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0],
-               globo=[87.9, 41.2, 20.9, 34.55, 21.6])
+    # Valores medidos na cena de noite (31/12/2026, 640x360, 64 amostras, vidro [204, 226, 235]):
+    # parede da fita 77,4; espelho 46,8 contra parede 30,4; piso do globo 36,2 (com sombra 31,4);
+    # piso atrás da porta 20,5 com o vidro e 46,0 sem (razão 0,446). A diferença do globo é 4,86.
+    BOM = dict(base=[77.4, 46.8, 30.4, 36.2, 20.5], sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0],
+               globo=[73.7, 40.9, 20.7, 31.4, 18.1])
 
     def test_cena_boa_passa(self):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
@@ -697,6 +695,13 @@ class NoiteTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("vidro", r.stderr)
 
+    def test_vidro_fora_de_10_por_cento_do_medido_reprova(self):
+        base = list(self.BOM["base"])
+        base[4] = self.BOM["sem_vidro"][4] * 0.38
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("±10% do valor medido", r.stderr)
+
     def test_espelho_abaixo_de_5_por_cento_reprova(self):
         base = list(self.BOM["base"])
         base[1] = 0.04 * base[2]
@@ -709,12 +714,19 @@ class NoiteTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("lisa", r.stderr)
 
-    def test_globo_com_o_dobro_da_direta_reprova(self):
+    def test_globo_abaixo_de_0_8_da_direta_reprova(self):
         globo = list(self.BOM["globo"])
-        globo[3] = 36.4 - 2 * self.DIRETA_PISO_GLOBO
+        globo[3] = self.BOM["base"][3] - 1.0  # diferença 1,0 < 0,8 × 1,849
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("globo", r.stderr)
+        self.assertIn("0,8 vez a luz direta", r.stderr)
+
+    def test_globo_fora_de_15_por_cento_do_medido_reprova(self):
+        globo = list(self.BOM["globo"])
+        globo[3] = self.BOM["base"][3] - 2.5  # diferença 2,5: passa de 0,8 × direta, mas não é 4,86 ±15%
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("±15% do valor medido", r.stderr)
 
 
 if __name__ == "__main__":

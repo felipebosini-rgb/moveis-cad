@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use render_cena::{
-    ErroDaFoto, FotoExportada, LuzDeProva, VarianteDoVidro, cena_de_ceu, cena_de_fotometria,
-    cena_de_fotometria_luzes, cena_de_fotometria_vidro, cena_de_lateralidade, cena_de_noite,
-    cena_de_texturas, cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb,
-    exportar_para_pasta,
+    ErroDaFoto, FotoExportada, LuzDeProva, VarianteDoVidro, cena_de_noite, cena_de_texturas,
+    cena_do_projeto_de_exemplo, exportar_para_pasta,
 };
+
+mod provas;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -121,126 +121,18 @@ fn main() -> ExitCode {
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }
     if let Some(variante) = prova_do_vidro {
-        let c = cena_de_fotometria_vidro(variante, largura, altura, amostras);
-        let nome_json = c.cena.modelo.replace(".glb", ".json");
-        let r = std::fs::create_dir_all(&pasta)
-            .and_then(|()| std::fs::write(pasta.join(&c.cena.modelo), escrever_glb(&c.pecas)))
-            .and_then(|()| std::fs::write(pasta.join(nome_json), c.cena.para_json()))
-            .and_then(|()| {
-                c.arquivos
-                    .iter()
-                    .try_for_each(|(nome, bytes)| std::fs::write(pasta.join(nome), bytes))
-            });
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return provas::vidro(&pasta, variante, largura, altura, amostras);
     }
     if let Some(luz) = prova_de_luz {
-        let c = cena_de_fotometria_luzes(luz, largura, altura, amostras);
-        let nome_json = c.cena.modelo.replace(".glb", ".json");
-        let r = std::fs::create_dir_all(&pasta)
-            .and_then(|()| std::fs::write(pasta.join(&c.cena.modelo), escrever_glb(&c.pecas)))
-            .and_then(|()| std::fs::write(pasta.join(nome_json), c.cena.para_json()));
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return provas::luz(&pasta, luz, largura, altura, amostras);
     }
     if fotometria {
-        // Duas cenas: só sol (fotometria_sol) e só céu (fotometria_ceu), com o piso fosco.
-        let r = std::fs::create_dir_all(&pasta).and_then(|()| {
-            for (nome, com_sol) in [("fotometria_sol", true), ("fotometria_ceu", false)] {
-                let mut c = cena_de_fotometria(com_sol, largura, altura, amostras);
-                c.cena.modelo = format!("{nome}.glb");
-                std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))?;
-                std::fs::write(pasta.join(format!("{nome}.json")), c.cena.para_json())?;
-            }
-            Ok(())
-        });
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return provas::fotometria(&pasta, largura, altura, amostras);
     }
     if ceu {
-        // Duas cenas: câmera para o sol e câmera para o lado oposto.
-        let r = std::fs::create_dir_all(&pasta).and_then(|()| {
-            for (nome, para_o_sol) in [("ceu_para_o_sol", true), ("ceu_oposto", false)] {
-                let c = cena_de_ceu(para_o_sol);
-                let mut cena = c.cena;
-                cena.modelo = format!("{nome}.glb");
-                std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))?;
-                for (arquivo, bytes) in &c.arquivos {
-                    std::fs::write(pasta.join(arquivo), bytes)?;
-                }
-                std::fs::write(pasta.join(format!("{nome}.json")), cena.para_json())?;
-            }
-            Ok(())
-        });
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return provas::ceu(&pasta);
     }
-    let (nome, cozinha) = if lateralidade {
-        (
-            "lateralidade",
-            cena_de_lateralidade(largura, altura, amostras),
-        )
-    } else {
-        ("cozinha", cozinha_de_teste(largura, altura, amostras))
-    };
-    let resultado = std::fs::create_dir_all(&pasta)
-        .and_then(|()| {
-            std::fs::write(
-                pasta.join(format!("{nome}.glb")),
-                escrever_glb(&cozinha.pecas),
-            )
-        })
-        .and_then(|()| {
-            cozinha
-                .arquivos
-                .iter()
-                .try_for_each(|(arquivo, bytes)| std::fs::write(pasta.join(arquivo), bytes))
-        })
-        .and_then(|()| {
-            std::fs::write(pasta.join(format!("{nome}.json")), cozinha.cena.para_json())
-        });
-    match resultado {
-        Ok(()) => {
-            println!("gravado em {}", pasta.display());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("erro ao gravar: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    provas::cozinha(&pasta, lateralidade, largura, altura, amostras)
 }
 
 /// Imprime o resumo da foto (triângulos, peças, texturas e avisos) e devolve o código de saída.

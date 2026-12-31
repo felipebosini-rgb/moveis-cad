@@ -1,23 +1,35 @@
 //! `axiordos-cena`: grava a cena de teste do render (JSON + .glb) numa pasta.
 //!
-//! Uso: `axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu]` (padrão 1280 720 64).
+//! Uso: `axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo]`
+//! (padrão 1280 720 64).
 //!
-//! Sem `--lateralidade` grava `cozinha.json` e `cozinha.glb`; com ela, a cena de prova de
+//! Sem opção, grava `cozinha.json` e `cozinha.glb`; com `--lateralidade`, a cena de prova de
 //! lateralidade (`lateralidade.json` e `lateralidade.glb`); com `--ceu`, as duas cenas de prova do
-//! céu (`ceu_para_o_sol.*` e `ceu_oposto.*`).
+//! céu (`ceu_para_o_sol.*` e `ceu_oposto.*`). Com `--texturas`, a prova da orientação das texturas
+//! (`texturas.json`, `texturas.glb` e os PNG ao lado). Com `--projeto-exemplo`, a foto final da
+//! cozinha do editor com obra (`projeto.*` e os PNG ao lado), com o tamanho e as amostras dados.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use render_cena::{cena_de_ceu, cena_de_lateralidade, cozinha_de_teste, escrever_glb};
+use render_cena::{
+    ErroDaFoto, FotoExportada, cena_de_ceu, cena_de_lateralidade, cena_de_texturas,
+    cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb, exportar_para_pasta,
+};
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let lateralidade = args.iter().any(|a| a == "--lateralidade");
     let ceu = args.iter().any(|a| a == "--ceu");
-    args.retain(|a| a != "--lateralidade" && a != "--ceu");
+    let texturas = args.iter().any(|a| a == "--texturas");
+    let projeto_exemplo = args.iter().any(|a| a == "--projeto-exemplo");
+    args.retain(|a| {
+        a != "--lateralidade" && a != "--ceu" && a != "--texturas" && a != "--projeto-exemplo"
+    });
     let Some(pasta) = args.first() else {
-        eprintln!("uso: axiordos-cena <pasta> [largura altura amostras]");
+        eprintln!(
+            "uso: axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo]"
+        );
         return ExitCode::from(2);
     };
     let numero = |i: usize, padrao: u32| -> Result<u32, String> {
@@ -42,6 +54,14 @@ fn main() -> ExitCode {
         }
     };
     let pasta = PathBuf::from(pasta);
+    if texturas {
+        let (cena, opcoes) = cena_de_texturas();
+        return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
+    }
+    if projeto_exemplo {
+        let (cena, opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
+        return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
+    }
     if ceu {
         // Duas cenas: câmera para o sol e câmera para o lado oposto.
         let r = std::fs::create_dir_all(&pasta).and_then(|()| {
@@ -90,6 +110,29 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             eprintln!("erro ao gravar: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Imprime o resumo da foto (triângulos, peças, texturas e avisos) e devolve o código de saída.
+fn resumir(r: Result<FotoExportada, ErroDaFoto>) -> ExitCode {
+    match r {
+        Ok(f) => {
+            println!(
+                "gravado em {}: {} triângulos, {} peças, {} texturas",
+                f.cena_json.display(),
+                f.triangulos,
+                f.pecas,
+                f.texturas
+            );
+            for aviso in &f.avisos {
+                println!("aviso: {aviso}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("erro: {e}");
             ExitCode::FAILURE
         }
     }

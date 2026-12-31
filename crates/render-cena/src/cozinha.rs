@@ -3,13 +3,17 @@
 
 use std::collections::BTreeMap;
 
-use editor::exemplo::projeto_de_exemplo;
-use vista3d::{CenaVista, MalhaMundo, V3};
+use std::sync::Arc;
+
+use editor::Sessao;
+use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
+use vista3d::{CameraVista, CenaVista, MalhaMundo, Projecao, V3};
 
 use crate::cena::{
     Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
 };
 use crate::glb::{MaterialRender, PecaRender};
+use crate::projeto::OpcoesDaFoto;
 
 /// O que a cozinha de teste produz: o arquivo de cena e as peças do `.glb`.
 pub struct Cozinha {
@@ -66,6 +70,7 @@ fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender
                 0.0,
             ),
             triangulos: triangulos_gltf(m, cor),
+            uvs: Vec::new(),
         })
         .collect()
 }
@@ -73,6 +78,26 @@ fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender
 fn normalizar(v: V3) -> V3 {
     let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     [v[0] / n, v[1] / n, v[2] / n]
+}
+
+/// Sol da cozinha de teste: de fim de manhã, vindo da frente e da direita (alto), entrando pelo
+/// lado aberto. Direção já no espaço glTF.
+pub(crate) fn sol_de_teste() -> Sol {
+    Sol {
+        direcao: para_gltf_direcao(normalizar([0.45, 0.65, 0.62])),
+        intensidade: 4.0,
+        tamanho_graus: 0.8,
+        cor: [1.0, 0.95, 0.86],
+    }
+}
+
+/// Céu da cozinha de teste (céu físico do Cycles, com a intensidade padrão).
+pub(crate) fn ceu_de_teste() -> Ceu {
+    Ceu {
+        tipo: "nishita".into(),
+        intensidade: 1.0,
+        cor: [0.5, 0.6, 0.8],
+    }
 }
 
 /// A cozinha de teste, no tamanho de imagem pedido e com `amostras` por pixel.
@@ -128,18 +153,8 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
         campo_de_visao_graus: 50.0,
         exposicao_ev: -2.5,
     };
-    // Sol de fim de manhã, vindo da frente e da direita (alto), entrando pelo lado aberto.
-    let sol = Sol {
-        direcao: para_gltf_direcao(normalizar([0.45, 0.65, 0.62])),
-        intensidade: 4.0,
-        tamanho_graus: 0.8,
-        cor: [1.0, 0.95, 0.86],
-    };
-    let ceu = Ceu {
-        tipo: "nishita".into(),
-        intensidade: 1.0,
-        cor: [0.5, 0.6, 0.8],
-    };
+    let sol = sol_de_teste();
+    let ceu = ceu_de_teste();
     let cena = CenaRender {
         versao: VERSAO_DA_CENA,
         modelo: "cozinha.glb".into(),
@@ -154,4 +169,40 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
         ceu,
     };
     Cozinha { cena, pecas }
+}
+
+/// O projeto de exemplo do editor com obra (a cozinha aberta no programa), como a foto final a
+/// vê: câmera de 60 graus, exposição −1 EV, o mesmo sol e céu da cozinha de teste. Devolve a cena
+/// e as opções; o nome dos arquivos é `projeto`.
+pub fn cena_do_projeto_de_exemplo(
+    largura: u32,
+    altura: u32,
+    amostras: u32,
+) -> (Arc<CenaVista>, OpcoesDaFoto) {
+    let mut sessao = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    let cena = sessao.cena();
+    let opcoes = OpcoesDaFoto {
+        nome: "projeto".into(),
+        saida: Saida {
+            largura,
+            altura,
+            amostras,
+            semente: 1,
+        },
+        camera: CameraVista {
+            olho: [3100.0, 2700.0, 1550.0],
+            alvo: [900.0, 200.0, 1050.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            // Plano próximo e distante: a exportação não os usa.
+            perto: 1.0,
+            longe: 100_000.0,
+        },
+        exposicao_ev: -1.0,
+        sol: sol_de_teste(),
+        ceu: ceu_de_teste(),
+    };
+    (cena, opcoes)
 }

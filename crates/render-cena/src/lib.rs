@@ -21,14 +21,24 @@
 //!   não sai espelhada) e céu vazio olhando para o sol ou para o lado oposto (o céu gira junto com o sol).
 //! - [`cozinha`]: a cozinha de teste do render (a cozinha de exemplo do editor, com piso e
 //!   duas paredes), usada na prova de conceito e nos testes.
+//! - [`projeto`]: a foto final do projeto aberto (um `CenaVista`): `.glb`, JSON e texturas.
+//! - [`prova_textura`]: a cena de prova da orientação das texturas.
+//! - `texturas` (interno): os PNG de cor, rugosidade e relevo de cada textura.
 #![forbid(unsafe_code)]
 
 pub mod cena;
 pub mod cozinha;
 pub mod glb;
 pub mod lateralidade;
+pub mod projeto;
+pub mod prova_textura;
+mod texturas;
 
 pub use cena::{Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
-pub use cozinha::{Cozinha, cozinha_de_teste};
-pub use glb::{MaterialRender, PecaRender, escrever_glb};
+pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
+pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb};
 pub use lateralidade::{cena_de_ceu, cena_de_lateralidade};
+pub use projeto::{
+    ErroDaFoto, FotoExportada, LIMITE_DE_TRIANGULOS, OpcoesDaFoto, exportar_para_pasta,
+};
+pub use prova_textura::cena_de_texturas;

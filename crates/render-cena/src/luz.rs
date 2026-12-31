@@ -260,6 +260,18 @@ mod testes {
     }
 
     #[test]
+    fn o_zenite_fica_nas_primeiras_linhas_do_arquivo() {
+        // Luz só perto do zênite (+Z do programa): no arquivo, de cima para baixo, ela tem de estar
+        // nas primeiras linhas. Um céu de cabeça para baixo passa no teste do equador e cai aqui.
+        let tabela = TabelaDoCeu::assar(16, 8, &|d: [f64; 3]| {
+            if d[2] > 0.9 { [100.0; 3] } else { [1.0; 3] }
+        });
+        let lido = ler_hdr(&ceu_como_hdr(&tabela).bytes).expect("o .hdr do céu lê");
+        assert!(lido.pixel(0, 0)[0] > 10.0, "zênite claro na primeira linha");
+        assert!(lido.pixel(0, 7)[0] < 10.0, "nadir escuro na última linha");
+    }
+
+    #[test]
     fn nome_do_ceu_e_o_hash_dos_bytes() {
         // Largura 8 (múltipla de 4, como as da foto); `uniforme` tem largura 2 e não serve aqui.
         let tabela = TabelaDoCeu::assar(8, 4, &|_| [2.0, 2.0, 2.0]);

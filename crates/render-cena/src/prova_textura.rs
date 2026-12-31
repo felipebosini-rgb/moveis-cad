@@ -100,8 +100,9 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
 }
 
 /// Luz da prova: sol manual na direção de antes e céu de 300 cd/m² (0,3 · 1000 de antes), como um
-/// HDR 8 x 4 com 300 / 5000 em cada pixel. O EV `12,70243` (9,70243 − (−3) de antes) é PROVISÓRIO:
-/// o certo sai da medição com o adaptador (critério do C2c), e ainda não foi medido.
+/// HDR 8 x 4 com 300 / 5000 em cada pixel. EV 17,0, medido em 31/12/2026 pelo critério do C2c:
+/// nenhum ponto medido (janela da placa) com canal acima de 245. Na grade de 0,25 EV, o maior canal
+/// é 247,9 em 16,5 e 242,4 em 17,0 (o ponto mais claro é a placa metálica, à esquerda).
 fn texturas_realista() -> OpcoesRealista {
     let mut opcoes = OpcoesRealista::default();
     opcoes.sol.origem = sol_manual_de(normalizar([0.5, -0.7, 0.5]));
@@ -110,7 +111,7 @@ fn texturas_realista() -> OpcoesRealista {
         altura: 4,
         pixels: vec![[0.06; 3]; 32],
     }));
-    opcoes.exposicao_ev = 12.702_43;
+    opcoes.exposicao_ev = 17.0;
     opcoes
 }
 

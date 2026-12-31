@@ -2,7 +2,7 @@
 // unidade e o rodapé "Entrar como". Toda a lógica mora no pacote `editor` (e em
 // `importacao_ui.rs`); aqui só se desenha o que o Rust manda e se devolvem os cliques.
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Paleta, Botao, Selo, Dialogo, Secao, RotuloGrupo } from "estilo.slint";
 
 export struct LinhaImpUi {
@@ -70,8 +70,13 @@ export global ImportacaoUi {
     in property <string> det-motivo;
     // Aviso da peça (maior que a chapa inteira provisória); vazio = nenhum.
     in property <string> det-aviso;
-    // 0 = decoração, 1 = chapas livres.
+    // 0 = decoração, 1 = chapas livres, 2 = projeto do arquiteto (entra como referência).
     in property <int> entrar-como: 0;
+    // Falsa numa tela de troca: o "Projeto do arquiteto" não substitui um bloco.
+    in property <bool> pode-ser-do-arquiteto: true;
+    // De quem veio o arquivo e a observação (só com "Projeto do arquiteto").
+    in-out property <string> arquiteto-de-quem;
+    in-out property <string> arquiteto-observacao;
     in property <int> marcadas: 0;
     // "3 de 20 marcadas" (vazio quando não há sugestão).
     in property <string> contagem-marcadas;
@@ -115,6 +120,7 @@ export global ImportacaoUi {
     callback marcar-do-grupo(bool);
     callback escolher-unidade(int);
     callback escolher-como(int);
+    callback mudar-dados-do-arquiteto(string, string);
     callback cancelar();
     callback confirmar();
     // Ponteiro na prévia: botão (0 esquerdo), tipo (0 apertou, 1 soltou, 2 moveu), x e y em px físicos.
@@ -127,7 +133,7 @@ export global ImportacaoUi {
 component Caixinha inherits Rectangle {
     in property <bool> marcada;
     in property <bool> travada;
-    // Em "Decoração" nada vira chapa: a caixa fica esmaecida e não responde.
+    // Em "Decoração" e no "Projeto do arquiteto" nada vira chapa: a caixa fica esmaecida e não responde.
     in property <bool> esmaecida;
     callback alternar();
     width: 18px;
@@ -194,7 +200,7 @@ component ItemDaArvore inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 marcada: root.linha.marcada;
                 travada: root.linha.travada;
-                esmaecida: ImportacaoUi.entrar-como == 0;
+                esmaecida: ImportacaoUi.entrar-como != 1;
                 alternar => { ImportacaoUi.marcar(root.indice, !root.linha.marcada); }
             }
         }
@@ -988,6 +994,49 @@ export component TelaImportacao inherits Dialogo {
                 }
             }
 
+            // ---- projeto do arquiteto: de quem veio e a observação (só com "Projeto do arquiteto")
+            if ImportacaoUi.entrar-como == 2: HorizontalLayout {
+                spacing: 10px;
+                height: 56px;
+                Text {
+                    text: "Entra como referência para conferir os móveis. Não vai para o corte nem para o orçamento.";
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "De quem veio";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                LineEdit {
+                    width: 290px;
+                    placeholder-text: "Nome do arquiteto ou do escritório";
+                    accessible-label: "De quem veio";
+                    text <=> ImportacaoUi.arquiteto-de-quem;
+                    edited => { ImportacaoUi.mudar-dados-do-arquiteto(self.text, ImportacaoUi.arquiteto-observacao); }
+                }
+                Text {
+                    text: "Observação";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                LineEdit {
+                    width: 150px;
+                    placeholder-text: "Opcional";
+                    accessible-label: "Observação";
+                    text <=> ImportacaoUi.arquiteto-observacao;
+                    edited => { ImportacaoUi.mudar-dados-do-arquiteto(ImportacaoUi.arquiteto-de-quem, self.text); }
+                }
+            }
+
             // ---- rodapé
             HorizontalLayout {
                 spacing: 10px;
@@ -1008,6 +1057,11 @@ export component TelaImportacao inherits Dialogo {
                     texto: (ImportacaoUi.marcadas == 1 ? "Chapas livres (1 marcada)" : "Chapas livres (\{ImportacaoUi.marcadas} marcadas)");
                     ativo: ImportacaoUi.entrar-como == 1;
                     clicado => { ImportacaoUi.escolher-como(1); }
+                }
+                if ImportacaoUi.pode-ser-do-arquiteto: Botao {
+                    texto: "Projeto do arquiteto";
+                    ativo: ImportacaoUi.entrar-como == 2;
+                    clicado => { ImportacaoUi.escolher-como(2); }
                 }
                 Text {
                     // Sem recusa a mostrar, diz por que "Importar" está desligado.

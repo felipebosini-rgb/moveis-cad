@@ -56,6 +56,8 @@ pub mod faxina;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
+/// O índice de blocos do arquivo do arquiteto (a conta, sem tela e sem gravação).
+pub mod indice_do_arquiteto;
 pub mod inferencia;
 pub mod leitura_de_modelo;
 pub use chapas::limites;
@@ -77,6 +79,7 @@ pub mod recurso_arquivo;
 pub mod referencia_planta;
 pub mod selecao;
 pub mod sessao;
+pub use sessao::arquiteto::DadosDaRemessa;
 pub use sessao::{ArcoDoCorte, SetaDoCorte, SituacaoDaSeta};
 pub use sessao::{Balde, MaterialParaPintar};
 pub mod simplificacao_bloco;

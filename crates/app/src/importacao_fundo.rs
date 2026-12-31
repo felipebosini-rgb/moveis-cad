@@ -511,6 +511,7 @@ fn ler_em_fundo_com_memoria(
         .map(|importacao| {
             // A impressão da cena nova sai aqui, na thread de leitura, e não na tela na hora de confirmar.
             importacao.aquecer_impressao_de_geometria();
+            importacao.aquecer_indice_do_arquiteto();
             Preparado::Importacao(Box::new(importacao))
         })
         .map_err(|erro| match erro {
@@ -1136,7 +1137,13 @@ mod testes {
         let resultado = ler_em_fundo(pedido(), &caminho, "tri.obj", &acomp);
         let _ = std::fs::remove_file(&caminho);
         match resultado.expect("o OBJ se lê") {
-            Preparado::Importacao(importacao) => assert_eq!(importacao.nome(), "tri"),
+            Preparado::Importacao(importacao) => {
+                assert_eq!(importacao.nome(), "tri");
+                assert!(
+                    importacao.indice_do_arquiteto_calculado(),
+                    "a leitura em fundo devia deixar o índice do arquiteto calculado"
+                );
+            }
             Preparado::ObjetoDoAcervo(_) | Preparado::Receita(_) => {
                 panic!("esperava importação comum")
             }

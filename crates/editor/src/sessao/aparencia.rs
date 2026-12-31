@@ -171,7 +171,10 @@ fn remover_recursos_sem_uso(
             .collect()
     };
     for recurso in candidatos {
-        if !citados.contains(recurso) && tx.projeto().recursos().contem(*recurso) {
+        if !citados.contains(recurso)
+            && !super::arquiteto::indice_citado(&tx.projeto(), *recurso)
+            && tx.projeto().recursos().contem(*recurso)
+        {
             tx.remover(*recurso)?;
         }
     }

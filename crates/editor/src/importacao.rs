@@ -28,6 +28,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::indice_do_arquiteto::{IndicePronto, indice_pronto};
+
 use importador::candidatas::Candidata;
 use importador::cena::No;
 use importador::recursos::RecursosEmMemoria;
@@ -263,6 +265,8 @@ pub struct ResultadoDaImportacao {
     pub movel: Option<Id<modelo::Movel>>,
     /// As chapas criadas, na ordem das sugestões.
     pub chapas: Vec<Id<modelo::Chapa>>,
+    /// A remessa do arquiteto criada, quando a importação foi a de um projeto do arquiteto.
+    pub remessa: Option<Id<modelo::Remessa>>,
 }
 
 /// Aviso exibido quando o exame automático falha por erro interno e o bloco entra isolado (`B00`).
@@ -699,6 +703,9 @@ pub struct Importacao {
     /// A impressão canônica de geometria da cena, calculada no máximo uma vez por cena (ver
     /// [`Importacao::impressao_de_geometria`]). Trocar a cena (decisão, unidade) a descarta.
     impressao_da_cena: std::sync::OnceLock<String>,
+    /// O índice de blocos do arquivo do arquiteto (ver [`Importacao::indice_do_arquiteto`]). Trocar a cena ou as
+    /// correções o descarta, junto com a impressão.
+    indice_do_arquiteto: std::sync::OnceLock<Result<Arc<IndicePronto>, String>>,
     /// Crédito do objeto do acervo (CC-BY 4.0), copiado para o objeto na inserção. `None` para qualquer
     /// outra importação.
     credito: Option<modelo::CreditoDoObjeto>,
@@ -754,6 +761,7 @@ impl Importacao {
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
             impressao_da_cena: std::sync::OnceLock::new(),
+            indice_do_arquiteto: std::sync::OnceLock::new(),
             credito: None,
         }
     }
@@ -802,6 +810,7 @@ impl Importacao {
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
             impressao_da_cena: std::sync::OnceLock::new(),
+            indice_do_arquiteto: std::sync::OnceLock::new(),
             credito: None,
         }
     }
@@ -881,6 +890,24 @@ impl Importacao {
     /// thread que prepara a importação, antes de entregá-la à tela.
     pub fn aquecer_impressao_de_geometria(&self) {
         let _ = self.impressao_de_geometria();
+    }
+
+    /// O índice de blocos do arquivo (o que a remessa do arquiteto grava), calculado na primeira vez e guardado até
+    /// a cena ou as correções mudarem. `Err` com a mensagem do erro (ver `indice_pronto`).
+    pub fn indice_do_arquiteto(&self) -> Result<Arc<IndicePronto>, String> {
+        self.indice_do_arquiteto
+            .get_or_init(|| indice_pronto(&self.cena, &self.correcoes).map(Arc::new))
+            .clone()
+    }
+
+    /// Calcula já o índice de blocos (ver [`Importacao::indice_do_arquiteto`]). Para a thread que prepara a importação.
+    pub fn aquecer_indice_do_arquiteto(&self) {
+        let _ = self.indice_do_arquiteto();
+    }
+
+    /// Se o índice de blocos já foi calculado (ver [`Importacao::aquecer_indice_do_arquiteto`]).
+    pub fn indice_do_arquiteto_calculado(&self) -> bool {
+        self.indice_do_arquiteto.get().is_some()
     }
 
     /// Se a impressão de geometria já foi calculada (a thread que prepara a importação a calcula antes de entregá-la).
@@ -1151,6 +1178,7 @@ impl Importacao {
         self.reaproveitado = false;
         let antiga = std::mem::replace(&mut self.cena, saida.cena_limpa);
         self.impressao_da_cena = std::sync::OnceLock::new();
+        self.indice_do_arquiteto = std::sync::OnceLock::new();
         self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
         self.caixa = caixa_da_decoracao(&self.cena);
         self.sugestoes = criar_sugestoes(&self.cena, self.limites);
@@ -1367,6 +1395,8 @@ impl Importacao {
             self.atualizar_com_saida(saida);
         } else {
             let antiga = std::mem::replace(&mut self.cena, Arc::new(cena_lida));
+            self.impressao_da_cena = std::sync::OnceLock::new();
+            self.indice_do_arquiteto = std::sync::OnceLock::new();
             self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
             self.caixa = caixa_da_decoracao(&self.cena);
             self.sugestoes = criar_sugestoes(&self.cena, self.limites);

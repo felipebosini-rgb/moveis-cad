@@ -27,10 +27,10 @@ pub struct Cozinha {
     pub arquivos: Vec<(String, Vec<u8>)>,
 }
 
-const COR_PISO: [u8; 4] = [150, 118, 86, 255];
+pub(crate) const COR_PISO: [u8; 4] = [150, 118, 86, 255];
 const COR_PAREDE: [u8; 4] = [226, 222, 214, 255];
 
-fn caixa_axial(min: V3, max: V3, cor: [u8; 4]) -> MalhaMundo {
+pub(crate) fn caixa_axial(min: V3, max: V3, cor: [u8; 4]) -> MalhaMundo {
     use modelo::Transformacao;
     MalhaMundo::caixa_orientada(
         &Transformacao::translacao(min[0], min[1], min[2]),
@@ -58,7 +58,7 @@ fn triangulos_gltf(m: &MalhaMundo, cor: [u8; 4]) -> Vec<[[f32; 3]; 3]> {
 }
 
 /// Peças de uma malha: uma por cor distinta (o `.glb` tem um material por peça).
-fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender> {
+pub(crate) fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender> {
     let mut cores: Vec<[u8; 4]> = Vec::new();
     for c in &m.cores {
         if !cores.contains(c) {

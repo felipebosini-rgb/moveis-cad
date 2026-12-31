@@ -33,6 +33,7 @@ pub mod glb;
 pub mod lampadas;
 pub mod lateralidade;
 pub mod luz;
+pub mod noite;
 pub mod projeto;
 pub mod prova_textura;
 mod texturas;
@@ -42,6 +43,7 @@ pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
 pub use fotometria::{LuzDeProva, cena_de_fotometria, cena_de_fotometria_luzes};
 pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb, gravar_glb};
 pub use lateralidade::{cena_de_ceu, cena_de_lateralidade};
+pub use noite::cena_de_noite;
 pub use projeto::{
     ErroDaFoto, FotoExportada, LIMITE_DE_PECAS, LIMITE_DE_TRIANGULOS, OpcoesDaFoto,
     exportar_para_pasta,

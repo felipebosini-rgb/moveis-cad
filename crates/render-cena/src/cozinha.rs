@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use editor::Sessao;
 use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
-use vista3d::{CameraVista, CenaVista, MalhaMundo, Projecao, V3};
+use modelo::{Id, Movel, PadraoMaterial, Projeto, Transformacao};
+use vista3d::realista::texturas::TexturaCena;
+use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, ReferenciaObjeto, V3};
 
 use crate::cena::{
     Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
@@ -171,16 +173,31 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
     Cozinha { cena, pecas }
 }
 
-/// O projeto de exemplo do editor com obra (a cozinha aberta no programa), como a foto final a
-/// vê: câmera de 60 graus, exposição −1 EV, o mesmo sol e céu da cozinha de teste. Devolve a cena
-/// e as opções; o nome dos arquivos é `projeto`.
+/// O projeto de exemplo do editor com obra, como a foto final o vê: os móveis viram para a sala (as
+/// costas encostadas na parede do fundo, em y = 0, e as portas para +Y), com piso de cerâmica
+/// (textura gerada) e câmera de 55 graus. Devolve a cena e as opções; o nome dos arquivos é `projeto`.
 pub fn cena_do_projeto_de_exemplo(
     largura: u32,
     altura: u32,
     amostras: u32,
 ) -> (Arc<CenaVista>, OpcoesDaFoto) {
     let mut sessao = Sessao::com_projeto(projeto_de_exemplo_com_obra());
-    let cena = sessao.cena();
+    let antes = sessao.cena();
+    let movimentos = movimentos_dos_moveis(&antes, sessao.projeto());
+    sessao
+        .aplicar_no_projeto(|projeto| {
+            projeto.transacao("Virar os móveis do exemplo para a sala", |tx| {
+                for m in &movimentos {
+                    let nova = Transformacao::translacao(m.x0 + m.largura, m.profundidade, m.z)
+                        .compor(&Transformacao::rotacao_z(180.0));
+                    tx.alterar(m.movel, |movel| movel.posicao = nova)?;
+                }
+                Ok(())
+            })
+        })
+        .expect("virar os móveis do exemplo");
+    let mut cena = (*sessao.cena()).clone();
+    acrescentar_piso(&mut cena);
     let opcoes = OpcoesDaFoto {
         nome: "projeto".into(),
         saida: Saida {
@@ -190,11 +207,11 @@ pub fn cena_do_projeto_de_exemplo(
             semente: 1,
         },
         camera: CameraVista {
-            olho: [3100.0, 2700.0, 1550.0],
-            alvo: [900.0, 200.0, 1050.0],
+            olho: [1500.0, 2850.0, 1500.0],
+            alvo: [900.0, 300.0, 1050.0],
             cima: [0.0, 0.0, 1.0],
             projecao: Projecao::Perspectiva {
-                campo_de_visao: 60.0,
+                campo_de_visao: 55.0,
             },
             // Plano próximo e distante: a exportação não os usa.
             perto: 1.0,
@@ -204,5 +221,74 @@ pub fn cena_do_projeto_de_exemplo(
         sol: sol_de_teste(),
         ceu: ceu_de_teste(),
     };
-    (cena, opcoes)
+    (Arc::new(cena), opcoes)
+}
+
+/// Um móvel do exemplo, com a posição atual (x0, z) e a largura e a profundidade da caixa das
+/// chapas dele, em mm.
+struct Movimento {
+    movel: Id<Movel>,
+    x0: f64,
+    z: f64,
+    largura: f64,
+    profundidade: f64,
+}
+
+/// Os móveis que têm chapa na cena, com as medidas da caixa das chapas e a posição atual.
+fn movimentos_dos_moveis(cena: &CenaVista, projeto: &Projeto) -> Vec<Movimento> {
+    let mut caixas: Vec<(Id<Movel>, V3, V3)> = Vec::new();
+    for o in &cena.objetos {
+        let ReferenciaObjeto::Chapa { movel, .. } = &o.referencia else {
+            continue;
+        };
+        let movel = *movel;
+        match caixas.iter_mut().find(|c| c.0 == movel) {
+            Some(c) => {
+                for k in 0..3 {
+                    c.1[k] = c.1[k].min(o.caixa.min[k]);
+                    c.2[k] = c.2[k].max(o.caixa.max[k]);
+                }
+            }
+            None => caixas.push((movel, o.caixa.min, o.caixa.max)),
+        }
+    }
+    caixas
+        .into_iter()
+        .filter_map(|(movel, min, max)| {
+            let posicao = projeto.moveis().obter(movel)?.posicao.aplicar([0.0; 3]);
+            Some(Movimento {
+                movel,
+                x0: posicao[0],
+                z: posicao[2],
+                largura: max[0] - min[0],
+                profundidade: max[1] - min[1],
+            })
+        })
+        .collect()
+}
+
+/// Acrescenta o piso (de (0, 0, −20) a (3600, 3000, 0) mm) com a cerâmica gerada, rugosidade 0,35.
+fn acrescentar_piso(cena: &mut CenaVista) {
+    let textura = cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Piso {
+        cor: [176, 170, 160],
+        cor_junta: [110, 105, 98],
+        peca_mm: [600.0, 600.0],
+        junta_mm: 3.0,
+        semente: 7,
+    }));
+    let aparencia = cena.adicionar_aparencia(Aparencia {
+        textura_cor: Some(textura),
+        ..Aparencia::opaca("Piso", [176, 170, 160], 0.35, 0.0)
+    });
+    let mut malha = caixa_axial(
+        [0.0, 0.0, -20.0],
+        [3600.0, 3000.0, 0.0],
+        [255, 255, 255, 255],
+    );
+    malha.aparencias = vec![aparencia; malha.triangulos.len()];
+    cena.adicionar(
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+        "Piso".into(),
+        malha,
+    );
 }

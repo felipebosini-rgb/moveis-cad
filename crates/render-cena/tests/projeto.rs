@@ -930,15 +930,35 @@ fn cena_sem_textura_nao_tem_images_textures_nem_samplers() {
 
 /// Fora de teste, a câmera do projeto de exemplo é a da prova (perspectiva, 60 graus).
 #[test]
-fn projeto_de_exemplo_usa_camera_de_60_graus() {
+fn projeto_de_exemplo_usa_camera_de_55_graus() {
     let (_, o) = cena_do_projeto_de_exemplo(320, 180, 4);
     assert_eq!(
         o.camera.projecao,
         Projecao::Perspectiva {
-            campo_de_visao: 60.0
+            campo_de_visao: 55.0
         }
     );
     assert_eq!(o.nome, "projeto");
+}
+
+// Os móveis do exemplo viram para a sala: as costas encostam em y = 0 e nenhuma chapa tem y negativo.
+#[test]
+fn moveis_do_exemplo_ficam_com_as_costas_em_y_zero() {
+    let (cena, _) = cena_do_projeto_de_exemplo(320, 180, 4);
+    let chapas: Vec<_> = cena
+        .objetos
+        .iter()
+        .filter(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { .. }))
+        .collect();
+    assert!(!chapas.is_empty(), "o exemplo tem chapas de móvel");
+    for o in chapas {
+        assert!(
+            o.caixa.min[1] >= -1e-6,
+            "{}: y mínimo {}",
+            o.nome,
+            o.caixa.min[1]
+        );
+    }
 }
 
 // F1: semente acima de 4 000 000 000 é opção inválida; 4 000 000 000 ainda passa.

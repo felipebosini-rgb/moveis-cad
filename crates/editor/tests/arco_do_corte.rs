@@ -634,6 +634,244 @@ fn cancelar_pelo_arco_solta_a_barra() {
     );
 }
 
+/// A projeção na tela (px físicos) de um ponto 3D, na vista dos testes.
+fn na_tela(s: &mut Sessao, p: [f64; 3]) -> (f64, f64) {
+    let (x, y, _) = s
+        .camera_vista()
+        .projetar(p, LARGURA, ALTURA)
+        .expect("projeta");
+    (x, y)
+}
+
+fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// O produto escalar de dois vetores 3D.
+fn produto(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A distância (px) de `p` à polilinha `pontos`.
+fn distancia_a_polilinha(p: (f64, f64), pontos: &[(f64, f64)]) -> f64 {
+    pontos
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = vx * vx + vy * vy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / len2).clamp(0.0, 1.0)
+            };
+            (p.0 - (a.0 + t * vx)).hypot(p.1 - (a.1 + t * vy))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Um ponto sobre a reta de `meio` no sentido `u` cuja distância à polilinha é `alvo` px (bisseção).
+fn ponto_a_distancia(
+    pontos: &[(f64, f64)],
+    meio: (f64, f64),
+    u: (f64, f64),
+    alvo: f64,
+) -> (f64, f64) {
+    let (mut lo, mut hi) = (0.0_f64, 1000.0_f64);
+    for _ in 0..200 {
+        let m = (lo + hi) / 2.0;
+        let p = (meio.0 + u.0 * m, meio.1 + u.1 * m);
+        if distancia_a_polilinha(p, pontos) < alvo {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    (meio.0 + u.0 * lo, meio.1 + u.1 * lo)
+}
+
+/// De frente, pega no +15° (o meio está na seta) e gira 45° em dois arrastos: o primeiro vai a +50° (giro 30) e o
+/// segundo sai do arco já girado, a +30° dele (acumulado 15, giro 45). Não solta.
+fn girar_45_sem_soltar(s: &mut Sessao) {
+    let fim1 = arco(s).pontos[20];
+    let ini = arco(s).pontos[13];
+    assert!(s.pegar_alca_do_corte(ini), "o arco devia pegar");
+    assert!(
+        s.arrastar_alca_do_corte(fim1, false),
+        "o primeiro arrasto devia mudar o giro"
+    );
+    let fim2 = arco(s).pontos[16];
+    assert!(
+        s.arrastar_alca_do_corte(fim2, false),
+        "o segundo arrasto devia mudar o giro"
+    );
+    assert!(
+        (s.corte_ajustavel().giro() - 45.0).abs() < 1e-6,
+        "giro {}",
+        s.corte_ajustavel().giro()
+    );
+}
+
+/// De frente, longe do centro da cena (posição + 1000 mm), com o arco girado 45° e solto. A seta segue a âncora.
+fn longe_e_girado_45() -> Sessao {
+    let mut s = preparar(DirecaoDoCorte::DeFrente, None);
+    let posicao = s.painel_do_corte().posicao;
+    s.definir_posicao_do_corte(posicao + 1000.0);
+    s.enquadrar_tudo();
+    assert!(s.seta_do_corte().is_some(), "a seta devia aparecer");
+    girar_45_sem_soltar(&mut s);
+    s.soltar_alca_do_corte();
+    s
+}
+
+/// Item 5a: a seta fica na projeção da âncora (o centro do começo), durante o arrasto e depois de soltar.
+#[test]
+fn girar_longe_do_centro_deixa_a_seta_na_ancora() {
+    let mut s = preparar(DirecaoDoCorte::DeFrente, None);
+    let posicao = s.painel_do_corte().posicao;
+    s.definir_posicao_do_corte(posicao + 1000.0);
+    s.enquadrar_tudo();
+    girar_45_sem_soltar(&mut s);
+    let c = centro(&s);
+    let base = s.seta_do_corte().expect("há seta").base;
+    assert!(dist(base, na_tela(&mut s, c)) < 1e-6, "durante o arrasto");
+    s.soltar_alca_do_corte();
+    let base = s.seta_do_corte().expect("há seta").base;
+    assert!(dist(base, na_tela(&mut s, c)) < 1e-6, "depois de soltar");
+}
+
+/// Item 5b: arrastar a seta leva o centro do arco junto (a base segue), e soltar não muda a base; a cota é `e·âncora`.
+#[test]
+fn arrastar_a_seta_com_a_ancora_longe_move_o_centro_e_soltar_nao_muda_a_base() {
+    let mut s = longe_e_girado_45();
+    let c0 = centro(&s);
+    let seta = s.seta_do_corte().expect("há seta");
+    let (ux, uy) = sentido_mais(&seta);
+    let esc = s.escala();
+    assert!(s.pegar_alca_do_corte(seta.base), "a seta devia pegar");
+    let mais = (seta.base.0 + ux * 40.0 * esc, seta.base.1 + uy * 40.0 * esc);
+    assert!(s.arrastar_alca_do_corte(mais, false), "a cota devia mudar");
+    let c1 = centro(&s);
+    assert!(c1 != c0, "o centro devia acompanhar a seta");
+    let base = s.seta_do_corte().expect("há seta").base;
+    assert!(
+        dist(base, na_tela(&mut s, c1)) < 1e-6,
+        "a base segue o centro"
+    );
+    s.soltar_alca_do_corte();
+    let depois = s.seta_do_corte().expect("há seta").base;
+    assert!(dist(base, depois) < 1e-6, "soltar não muda a base");
+    let e = s.corte_ajustavel().eixo();
+    let cota = s.corte_ajustavel().cota();
+    assert!(
+        (produto(e, c1) - cota).abs() < 1e-6,
+        "cota {cota} ≠ e·âncora"
+    );
+}
+
+/// Item 5c: o arco some abaixo de 5° de inclinação e com a vista de frente (câmera na horizontal).
+#[test]
+fn arco_some_abaixo_de_5_graus_e_na_vista_de_frente() {
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((4.0, 0.0)));
+    assert!(s.arco_do_corte().is_none(), "4° não tem arco");
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((6.0, 0.0)));
+    assert!(s.arco_do_corte().is_some(), "6° tem arco");
+    s.definir_vista(VistaPronta::Frente);
+    assert!(
+        s.arco_do_corte().is_none(),
+        "na vista de frente não há arco"
+    );
+}
+
+/// Item 5d: de frente na cota X, girar 45° e voltar para De frente mantém a cota X.
+#[test]
+fn voltar_para_de_frente_mantem_a_cota() {
+    let mut s = preparar(DirecaoDoCorte::DeFrente, None);
+    let x = s.corte_ajustavel().cota();
+    girar_45_sem_soltar(&mut s);
+    s.soltar_alca_do_corte();
+    s.escolher_direcao_do_corte(DirecaoDoCorte::DeFrente);
+    assert!(
+        (s.corte_ajustavel().cota() - x).abs() < 1e-6,
+        "a cota mudou"
+    );
+}
+
+/// Item 5e: De lado, girar +15° vira Inclinado com giro 105, inclinação 90 e centro no plano.
+#[test]
+fn de_lado_girar_15_vira_inclinado_com_giro_105() {
+    let mut s = preparar(DirecaoDoCorte::DeLado, None);
+    let alvo = arco(&mut s).pontos[16];
+    let meio = arco(&mut s).pontos[13];
+    assert!(s.pegar_alca_do_corte(meio));
+    assert!(s.arrastar_alca_do_corte(alvo, false));
+    s.soltar_alca_do_corte();
+    let c = s.corte_ajustavel();
+    assert_eq!(c.direcao(), DirecaoDoCorte::Inclinado);
+    assert_eq!(c.inclinacao(), 90.0);
+    assert!(dif(c.giro(), 105.0).abs() < 1e-6, "giro {}", c.giro());
+    let centro = c.ancora_do_giro().expect("há âncora");
+    let plano = s.corte_3d().expect("corte ligado");
+    assert!(plano.distancia(centro).abs() < 1e-6);
+}
+
+/// Item 5f: o raio do arco em px dobra da escala 1 para a 2, e a pega segue 9 × escala (pega) e 11 × escala (não).
+///
+/// A razão mede-se só na projeção paralela: em perspectiva, dobrar o raio em mm aproxima da câmera o ponto da frente do
+/// círculo, e ele aparece a mais que o dobro. Só na paralela a distância na tela é proporcional à escala. A pega é
+/// conferida nas duas projeções.
+#[test]
+fn escala_dobra_o_arco_e_a_pega_segue_a_escala() {
+    let mut razoes = Vec::new();
+    for projecao in [TipoProjecao::Perspectiva, TipoProjecao::Paralela] {
+        // Uma só sessão e uma só câmera por projeção: a escala é a única coisa que muda entre as duas medidas.
+        let mut s = preparar_com(projecao, DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+        let mut raios = Vec::new();
+        for esc in [1.0, 2.0] {
+            s.definir_escala(esc);
+            let base = s.seta_do_corte().expect("há seta").base;
+            let pontos = arco(&mut s).pontos;
+            let meio = pontos[13];
+            raios.push(dist(base, meio));
+            let u = {
+                let (dx, dy) = (meio.0 - base.0, meio.1 - base.1);
+                let n = dx.hypot(dy);
+                (dx / n, dy / n)
+            };
+            let perto = ponto_a_distancia(&pontos, meio, u, 9.0 * esc);
+            let longe = ponto_a_distancia(&pontos, meio, u, 11.0 * esc);
+            assert!(
+                s.sobre_o_arco_do_corte(perto),
+                "{projecao:?} escala {esc}: a 9× não pegou"
+            );
+            assert!(
+                !s.sobre_o_arco_do_corte(longe),
+                "{projecao:?} escala {esc}: a 11× pegou"
+            );
+        }
+        razoes.push(raios[1] / raios[0]);
+    }
+    let razao = razoes[1];
+    assert!(
+        (razao - 2.0).abs() <= 2.0e-6,
+        "na paralela a razão devia ser 2 (1e-6 relativo), deu {razao}"
+    );
+}
+
+/// Item 5g: na vista de topo, +30° no mundo dá giro 30.
+#[test]
+fn de_topo_mais_30_da_giro_30() {
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    s.definir_vista(VistaPronta::Topo);
+    s.enquadrar_tudo();
+    let alvo = arco(&mut s).pontos[19];
+    let meio = arco(&mut s).pontos[13];
+    assert!(s.pegar_alca_do_corte(meio));
+    assert!(s.arrastar_alca_do_corte(alvo, false));
+    assert!(dif(s.corte_ajustavel().giro(), 30.0).abs() < 1e-6);
+    s.soltar_alca_do_corte();
+}
+
 /// Cena de `n` blocos iguais no mesmo lugar, cada um de `triangulos` triângulos (como em `contorno_do_corte.rs`).
 fn sessao_com_blocos(n: usize, triangulos: usize) -> Sessao {
     let mut projeto = projeto_de_exemplo();

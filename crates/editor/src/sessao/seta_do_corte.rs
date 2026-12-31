@@ -9,6 +9,7 @@
 use vista3d::matematica::{Caixa3, V3, comprimento, dot, escalar, normalizar, somar, subtrair};
 use vista3d::{CameraVista, ModoVista, PlanoDeCorte, Projecao};
 
+use super::arco_do_corte::na_tela;
 use super::{Ferramenta, Sessao};
 use crate::corte_ajustavel::CorteAjustavel;
 
@@ -293,7 +294,19 @@ impl Sessao {
         if nova == self.corte.cota() {
             return false;
         }
-        self.corte.definir_cota(nova)
+        // `definir_cota` apaga a âncora do giro. Se havia uma, ela segue a seta: a nova âncora está na nova cota.
+        let tinha_ancora = arrasto.corte.ancora_do_giro().is_some();
+        if !self.corte.definir_cota(nova) {
+            return false;
+        }
+        if tinha_ancora {
+            let ancora = somar(
+                arrasto.ponto,
+                escalar(arrasto.e, nova - arrasto.cota_inicial),
+            );
+            self.corte.guardar_ancora_do_giro(ancora);
+        }
+        true
     }
 
     /// O Esc: com arrasto em curso, volta o corte inteiro ao do começo (cota, giro, âncora) e encerra o arrasto: `true`. Sem
@@ -353,10 +366,21 @@ impl Sessao {
                 let deslocamento = self.corte.cota() - arr.cota_inicial;
                 (arr.e, somar(arr.ponto, escalar(arr.e, deslocamento)))
             }
-            None => (
-                self.corte.eixo(),
-                ponto_parado(&cam, &caixa, &plano, largura, altura)?,
-            ),
+            None => {
+                // Com arrasto do arco, o centro dele. Parado, a âncora do giro se ela cai na tela; senão, o ponto parado.
+                let centro = match self.arrasto_do_arco() {
+                    Some(arco) => Some(arco.centro),
+                    None => self
+                        .corte
+                        .ancora_do_giro()
+                        .filter(|c| na_tela(&cam, *c, largura, altura)),
+                };
+                let ponto = match centro {
+                    Some(c) => c,
+                    None => ponto_parado(&cam, &caixa, &plano, largura, altura)?,
+                };
+                (self.corte.eixo(), ponto)
+            }
         };
         let (bx, by, _) = cam.projetar(ponto, largura, altura)?;
         let base = (bx, by);

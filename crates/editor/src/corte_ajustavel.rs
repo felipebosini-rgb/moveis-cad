@@ -310,6 +310,14 @@ impl CorteAjustavel {
         self.ancora_do_giro = None;
     }
 
+    /// Guarda a âncora do giro de novo, depois de uma troca de cota que a apagou (a seta arrastada). Só grava se ela for
+    /// finita e a direção for o Inclinado; senão não muda nada.
+    pub(crate) fn guardar_ancora_do_giro(&mut self, a: V3) {
+        if self.direcao == DirecaoDoCorte::Inclinado && a.iter().all(|v| v.is_finite()) {
+            self.ancora_do_giro = Some(a);
+        }
+    }
+
     /// O menor `e · canto` dos oito cantos da caixa: onde a posição 0 encosta. No Deitado é 0; caixa vazia, 0.
     pub fn inicio(&self, caixa: &Caixa3) -> f64 {
         if self.direcao == DirecaoDoCorte::Deitado || caixa.e_vazia() {

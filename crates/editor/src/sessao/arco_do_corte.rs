@@ -81,7 +81,7 @@ pub(super) fn diferenca_de_angulo(atual: f64, anterior: f64) -> f64 {
 /// O giro (graus, em [0, 360)) do arrasto: `g0 + acumulado` no múltiplo de `passo` mais perto. Enquanto o acumulado não
 /// passou de metade do passo, é `g0` sem arredondar. Não é em passos a partir de `g0`: o giro encaixa nos múltiplos.
 pub(super) fn giro_do_arrasto(g0: f64, acumulado: f64, passo: f64) -> f64 {
-    let bruto = if acumulado.abs() <= passo / 2.0 {
+    let bruto = if diferenca_de_angulo(acumulado, 0.0).abs() <= passo / 2.0 {
         g0
     } else {
         ((g0 + acumulado) / passo).round() * passo
@@ -90,7 +90,7 @@ pub(super) fn giro_do_arrasto(g0: f64, acumulado: f64, passo: f64) -> f64 {
 }
 
 /// Se o ponto cai na tela (`0..largura`, `0..altura`).
-fn na_tela(cam: &CameraVista, p: V3, largura: f64, altura: f64) -> bool {
+pub(super) fn na_tela(cam: &CameraVista, p: V3, largura: f64, altura: f64) -> bool {
     cam.projetar(p, largura, altura)
         .is_some_and(|(x, y, _)| (0.0..=largura).contains(&x) && (0.0..=altura).contains(&y))
 }
@@ -224,7 +224,7 @@ impl Sessao {
     }
 
     /// O arrasto do arco, se é ele que está em curso.
-    fn arrasto_do_arco(&self) -> Option<ArrastoArcoCorte> {
+    pub(super) fn arrasto_do_arco(&self) -> Option<ArrastoArcoCorte> {
         match self.arrasto_do_corte.as_deref() {
             Some(ArrastoDoCorte::Arco(a)) => Some(*a),
             _ => None,
@@ -299,12 +299,8 @@ impl Sessao {
         let (largura, altura) = self.viewport;
         let escala = self.escala;
         let cam = self.camera_vista();
-        // Com o arrasto em curso, o arco é o do centro do arrasto, mesmo fora da tela: é o que o giro usa.
-        let centro = match (self.arrasto_do_arco(), corte.ancora_do_giro()) {
-            (Some(arrasto), _) => arrasto.centro,
-            (None, Some(c)) if na_tela(&cam, c, largura, altura) => c,
-            (None, _) => base_a,
-        };
+        // O centro é o `A` da seta (`seta_com_a`): o arco e a seta ficam no mesmo ponto, com ou sem arrasto.
+        let centro = base_a;
         let (cx, cy, _) = cam.projetar(centro, largura, altura)?;
         let raio_do_centro = cam.raio_do_pixel(cx, cy, largura, altura)?;
         if normalizar(raio_do_centro.direcao)[2].abs() < LIMITE_DO_RAIO_NA_HORIZONTAL {
@@ -359,6 +355,13 @@ mod testes {
         assert_eq!(giro_do_arrasto(22.5, 10.0, PASSO_DO_GIRO), 30.0);
         // Para trás: −15 vira 345 (o giro fica em [0, 360)).
         assert_eq!(giro_do_arrasto(0.0, -15.0, PASSO_DO_GIRO), 345.0);
+    }
+
+    #[test]
+    fn volta_inteira_parada_nao_pula_de_passo() {
+        // Uma volta inteira de 22,5 volta a 22,5 (zona parada), e uma volta mais 10° dá 30.
+        assert_eq!(giro_do_arrasto(22.5, 360.0, PASSO_DO_GIRO), 22.5);
+        assert_eq!(giro_do_arrasto(22.5, 370.0, PASSO_DO_GIRO), 30.0);
     }
 
     #[test]

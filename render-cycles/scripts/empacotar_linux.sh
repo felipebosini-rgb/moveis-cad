@@ -20,9 +20,11 @@ ldd "$BIN" | awk '/=>/ && $3 ~ /^\// {print $3}' | while read -r lib; do
   esac
 done
 if [ -n "${OIDN_DIR:-}" ]; then
+  [ -f "$OIDN_DIR/lib/libOpenImageDenoise_device_cpu.so.2.3.3" ] || { echo "falta o device_cpu do OIDN em $OIDN_DIR/lib" >&2; exit 1; }
+  [ -f "$OIDN_DIR/doc/LICENSE.txt" ] || { echo "faltam as licenças do OIDN em $OIDN_DIR/doc" >&2; exit 1; }
   cp -L "$OIDN_DIR/lib/libOpenImageDenoise_device_cpu.so.2.3.3" "$SAIDA/lib/"
-  mkdir -p "$SAIDA/licencas/OpenImageDenoise"
-  cp "$OIDN_DIR/doc/LICENSE.txt" "$OIDN_DIR"/doc/third-party-programs*.txt "$SAIDA/licencas/OpenImageDenoise/"
+  mkdir -p "$SAIDA/licencas/oidn"
+  cp "$OIDN_DIR/doc/LICENSE.txt" "$OIDN_DIR"/doc/third-party-programs*.txt "$SAIDA/licencas/oidn/"
 fi
 echo "bibliotecas copiadas: $(ls "$SAIDA/lib" | wc -l)"
 du -sh "$SAIDA" | awk '{print "tamanho da pasta distribuível: " $1}'

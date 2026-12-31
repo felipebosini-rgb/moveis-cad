@@ -83,7 +83,7 @@ cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosid
 na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
 A foto final do projeto sai com EV 13 e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
-`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
+`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 26 jeitos (13 no .glb e no PNG, 13 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
 
 ```bash
 render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png

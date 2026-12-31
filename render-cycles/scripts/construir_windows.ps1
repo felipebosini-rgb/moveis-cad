@@ -66,6 +66,8 @@ if (-not (Test-Path (Join-Path $Oidn 'lib/OpenImageDenoise.lib'))) {
   $Extraido = Join-Path $OidnDown 'extraido'
   Expand-Archive -Path $Zip -DestinationPath $Extraido
   $Pacote = Join-Path $Extraido "oidn-$OidnVersao.x64.windows"
+  $necessarios = @("$Pacote/include/OpenImageDenoise/oidn.h", "$Pacote/lib/OpenImageDenoise.lib", "$Pacote/lib/OpenImageDenoise_core.lib", "$Pacote/bin/OpenImageDenoise.dll", "$Pacote/bin/OpenImageDenoise_core.dll", "$Pacote/bin/OpenImageDenoise_device_cpu.dll", "$Pacote/doc/LICENSE.txt")
+  foreach ($f in $necessarios) { if (-not (Test-Path $f)) { throw "o zip do OIDN não tem $f" } }
   New-Item -ItemType Directory -Force -Path "$Oidn/bin", "$Oidn/lib", "$Oidn/doc" | Out-Null
   Copy-Item -Recurse "$Pacote/include" "$Oidn/include"
   Copy-Item "$Pacote/lib/OpenImageDenoise.lib", "$Pacote/lib/OpenImageDenoise_core.lib" "$Oidn/lib"
@@ -119,4 +121,6 @@ $Bin = Join-Path $Cycles 'build/bin'
 Get-ChildItem (Join-Path $Prefixo 'bin') -Filter *.dll |
   Copy-Item -Destination $Bin -Force
 Copy-Item (Join-Path $Oidn 'bin/*.dll') -Destination $Bin -Force
+New-Item -ItemType Directory -Force -Path "$Bin/licencas/oidn" | Out-Null
+Copy-Item (Join-Path $Oidn 'doc/*') -Destination "$Bin/licencas/oidn" -Force
 Write-Host "pronto: $Bin\axiordos-render.exe"

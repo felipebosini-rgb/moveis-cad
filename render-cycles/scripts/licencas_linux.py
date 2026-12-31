@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Relatório de licenças do axiordos-render no Linux (Debian/Ubuntu).
 
-Uso: licencas_linux.py <binario> <pasta-do-cycles> --dir-proprio DIR [--dir-proprio DIR ...]
+Uso: licencas_linux.py <binario> <pasta-do-cycles> --dir-proprio DIR [--dir-proprio DIR ...] [--pacote PASTA]
+       (com --pacote, cada .so de PASTA/lib tem de ser o do ldd do binário ou o OIDN desta versão)
                        [--propria NOME=LICENCA ...] [--revisado BIBLIOTECA=MOTIVO ...] [--saida relatorio.md]
 
 1. Lista as bibliotecas dinâmicas que o binário carrega (`ldd`) e, para cada uma que vem de um
@@ -49,6 +50,16 @@ def licenca_oidn(nome):
     if os.path.basename(nome) in OIDN_ARQUIVOS:
         return f"{OIDN_LICENCA} (OpenImageDenoise {OIDN_VERSAO})"
     return None
+
+
+def conferir_pacote(pasta_lib, auditados):
+    """Cada .so da pasta do pacote tem de ter sido auditado pelo ldd do binário ou ser o OIDN desta versão.
+    O dispositivo de CPU do OIDN é carregado em tempo de execução, e o ldd não o vê. Devolve os nomes que sobram."""
+    return [
+        nome
+        for nome in sorted(os.listdir(pasta_lib))
+        if ".so" in nome and nome not in auditados and licenca_oidn(nome) is None
+    ]
 
 
 PERMISSIVAS = re.compile(
@@ -115,6 +126,7 @@ def analisar_pacote(pacote):
 def main():
     args = sys.argv[1:]
     saida, proprias, dirs, revisados, posicionais = None, {}, [], {}, []
+    pasta_pacote = None
     i = 0
     while i < len(args):
         a = args[i]
@@ -127,6 +139,9 @@ def main():
             i += 2
         elif a == "--dir-proprio":
             dirs.append(os.path.realpath(args[i + 1]))
+            i += 2
+        elif a == "--pacote":
+            pasta_pacote = args[i + 1]
             i += 2
         elif a == "--revisado":
             nome, motivo = args[i + 1].split("=", 1)
@@ -153,11 +168,13 @@ def main():
     linhas.append("## Bibliotecas dinâmicas (ldd)\n")
     linhas.append("| Biblioteca | Origem | Licenças declaradas |\n|---|---|---|")
     saida_ldd = subprocess.run(["ldd", binario], capture_output=True, text=True, check=True).stdout
+    auditados = set()
     for linha in sorted(saida_ldd.splitlines()):
         partes = linha.split()
         if not partes:
             continue
         nome = partes[0]
+        auditados.add(nome)
         caminho = partes[2] if len(partes) >= 3 and partes[1] == "=>" else nome
         if SISTEMA.match(os.path.basename(nome)):
             continue
@@ -192,6 +209,10 @@ def main():
             pendencia(nome, f"{pacote}: {p}")
         linhas.append(f"| {nome} | pacote {pacote} | {', '.join(ids or [])}{marca} |")
 
+    if pasta_pacote:
+        linhas.append("\n## Bibliotecas do pacote (lib/)\n")
+        for nome in conferir_pacote(os.path.join(pasta_pacote, "lib"), auditados):
+            pendencia(nome, "no pacote e fora da auditoria (biblioteca desconhecida)")
     linhas.append("\n## Código do Cycles (SPDX em src/ e third_party/)\n")
     contagem = {}
     for raiz in ("src", "third_party"):

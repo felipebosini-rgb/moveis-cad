@@ -131,6 +131,15 @@ jobs:
           OIDN_DIR=render-cycles/build/oidn render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
             saida/pacote saida/cozinha.json | tee saida/tamanho.txt
 
+      - name: Auditar o pacote (todas as bibliotecas dele)
+        run: |
+          python3 -I render-cycles/scripts/licencas_linux.py \
+            render-cycles/build/cycles/build/bin/axiordos-render render-cycles/build/cycles \
+            --dir-proprio render-cycles/build/deps \
+            --propria libOpenImageIO=BSD-3-Clause \
+            --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
+            --pacote saida/pacote --saida saida/licencas-pacote.md
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -261,7 +270,9 @@ jobs:
         shell: bash
         run: |
           python -I render-cycles/scripts/licencas_vcpkg.py \
-            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md
+            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
+            --dlls render-cycles/build/cycles/build/bin
+          cp -r render-cycles/build/cycles/build/bin/licencas saida/
           python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls, sem o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
       - uses: actions/upload-artifact@v4
@@ -269,6 +280,7 @@ jobs:
         with:
           name: cycles-windows
           path: |
+            saida/licencas/**
             saida/*.png
             !saida/cor_*.png
             !saida/rug_*.png

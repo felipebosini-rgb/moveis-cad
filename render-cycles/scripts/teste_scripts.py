@@ -7,6 +7,7 @@ Uso: python3 render-cycles/scripts/teste_scripts.py
 import importlib.util
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -947,6 +948,101 @@ class OidnLicencaLinuxTest(unittest.TestCase):
     def test_bibliotecas_desconhecidas_continuam_sem_licenca(self):
         for nome in ["libOpenImageDenoise_device_cuda.so.2.3.3", "libsycl.so.8", "libtbb.so.12", "libfoo.so.1"]:
             self.assertIsNone(self.lic.licenca_oidn(nome), nome)
+
+
+
+# Versões e sha256 do OIDN: os arquivos que os citam têm de dizer o mesmo. Esquecer um deles reprova.
+REPO = os.path.dirname(os.path.dirname(PASTA))
+VERSAO_OIDN = "2.3.3"
+SHA256_OIDN_LINUX = "3c385230d9e6f63527ba72f2229594dbac5051674219d72e0044b5d0b841796f"
+SHA256_OIDN_WINDOWS = "30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0"
+OIDN_TRES_DLLS = ["OpenImageDenoise.dll", "OpenImageDenoise_core.dll", "OpenImageDenoise_device_cpu.dll"]
+
+
+def ler_do_repo(caminho):
+    with open(os.path.join(REPO, caminho), encoding="utf-8") as f:
+        return f.read()
+
+
+class VersoesOidnTest(unittest.TestCase):
+    def test_versao_do_oidn_igual_em_todos_os_arquivos(self):
+        achados = {
+            "construir_linux.sh": re.search(r"^OIDN_VERSAO=(\S+)$", ler_do_repo("render-cycles/scripts/construir_linux.sh"), re.M),
+            "construir_windows.ps1": re.search(r"\$OidnVersao = '([^']+)'", ler_do_repo("render-cycles/scripts/construir_windows.ps1")),
+            "licencas_linux.py": re.search(r'OIDN_VERSAO = "([^"]+)"', ler_do_repo("render-cycles/scripts/licencas_linux.py")),
+            "licencas_vcpkg.py": re.search(r'OIDN_VERSAO = "([^"]+)"', ler_do_repo("render-cycles/scripts/licencas_vcpkg.py")),
+        }
+        versoes = {nome: (m.group(1) if m else None) for nome, m in achados.items()}
+        self.assertEqual(set(versoes.values()), {VERSAO_OIDN}, versoes)
+
+    def test_sha256_do_oidn_igual_nos_arquivos_que_o_citam(self):
+        linux = re.search(r"^OIDN_SHA256=([0-9a-f]{64})$", ler_do_repo("render-cycles/scripts/construir_linux.sh"), re.M)
+        windows = re.search(r"\$OidnSha256 = '([0-9a-f]{64})'", ler_do_repo("render-cycles/scripts/construir_windows.ps1"))
+        cache = re.search(r"cycles-linux-v2-oidn-([0-9a-f]{8})-", ler_do_repo(".github/workflows/cycles.yml"))
+        self.assertIsNotNone(linux, "sha256 do Linux no construir_linux.sh")
+        self.assertIsNotNone(windows, "sha256 do Windows no construir_windows.ps1")
+        self.assertIsNotNone(cache, "chave de cache do OIDN no cycles.yml")
+        self.assertEqual(linux.group(1), SHA256_OIDN_LINUX)
+        self.assertEqual(windows.group(1), SHA256_OIDN_WINDOWS)
+        self.assertEqual(cache.group(1), SHA256_OIDN_LINUX[:8])
+
+
+class DllsOidnTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = self.tmp.name
+        pasta = os.path.join(self.raiz, "share", "mit")
+        os.makedirs(pasta)
+        with open(os.path.join(pasta, "copyright"), "w", encoding="utf-8") as f:
+            f.write(MIT)
+        with open(os.path.join(pasta, "vcpkg.spdx.json"), "w", encoding="utf-8") as f:
+            json.dump({"spdxVersion": "SPDX-2.3", "packages": [{"SPDXID": "SPDXRef-port", "licenseConcluded": "MIT"}]}, f)
+        self.bin = os.path.join(self.raiz, "bin")
+        self.pacote = os.path.join(self.raiz, "pacote")
+        os.makedirs(self.bin)
+        os.makedirs(self.pacote)
+        self.tocar(self.bin, ["tbb12.dll"])
+        self.tocar(self.pacote, ["tbb12.dll"] + OIDN_TRES_DLLS)
+
+    def tocar(self, pasta, nomes):
+        for nome in nomes:
+            open(os.path.join(pasta, nome), "w").close()
+
+    def dlls(self):
+        return rodar(LICENCAS, self.raiz, "--dlls", self.pacote)
+
+    def test_dlls_do_vcpkg_e_as_tres_do_oidn_passam(self):
+        r = self.dlls()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OpenImageDenoise 2.3.3, Apache-2.0, zip oficial, sha256 conferido", r.stdout)
+
+    def test_dll_desconhecida_reprova(self):
+        self.tocar(self.pacote, ["estranha.dll"])
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("estranha.dll", r.stdout)
+
+    def test_falta_uma_do_oidn_reprova(self):
+        os.remove(os.path.join(self.pacote, "OpenImageDenoise_device_cpu.dll"))
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("falta a DLL do OIDN: OpenImageDenoise_device_cpu.dll", r.stdout)
+
+    def test_dll_do_vcpkg_que_nao_esta_no_bin_reprova(self):
+        os.remove(os.path.join(self.bin, "tbb12.dll"))
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("DLL desconhecida: tbb12.dll", r.stdout)
+
+
+class PacoteLinuxTest(unittest.TestCase):
+    def test_biblioteca_fora_da_auditoria_reprova_e_o_oidn_passa(self):
+        lic = carregar_licencas_linux()
+        with tempfile.TemporaryDirectory() as lib:
+            for nome in ["libtbb.so.12", "libOpenImageDenoise_device_cpu.so.2.3.3", "libfoo.so.1"]:
+                open(os.path.join(lib, nome), "w").close()
+            self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12"}), ["libfoo.so.1"])
+            self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12", "libfoo.so.1"}), [])
 
 
 if __name__ == "__main__":

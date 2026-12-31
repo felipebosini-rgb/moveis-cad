@@ -11,6 +11,20 @@
 // Espaço: o JSON e o .glb estão em metros com Y para cima (glTF). Aqui tudo é convertido para
 // o espaço do Cycles (Z para cima) por `para_cycles`, a única conversão do programa.
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "psapi.lib")
+#endif
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -492,17 +506,24 @@ bool nome_de_ceu_valido(const std::string &nome)
                      [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
-}  // namespace
-
-// Pico de memória residente do processo, em KB (só no Linux; nos outros sistemas sai -1).
+// Pico de memória do processo, em KB: no Windows o pico do conjunto de trabalho; no Linux o máximo
+// residente. Nos outros sistemas sai -1.
 long long memoria_pico_kb()
 {
-#if defined(__linux__)
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS contadores{};
+  contadores.cb = sizeof(contadores);
+  if (GetProcessMemoryInfo(GetCurrentProcess(), &contadores, sizeof(contadores))) {
+    return static_cast<long long>(contadores.PeakWorkingSetSize / 1024);
+  }
+#elif defined(__linux__)
   rusage uso{};
   if (getrusage(RUSAGE_SELF, &uso) == 0) return static_cast<long long>(uso.ru_maxrss);
 #endif
   return -1;
 }
+
+}  // namespace
 
 int executar(int argc, char **argv)
 {

@@ -88,6 +88,10 @@ if [ ! -f "$OIDN/.sha256" ] || [ "$(cat "$OIDN/.sha256")" != "$OIDN_SHA256" ]; t
     "$P/lib/libOpenImageDenoise_core.so.2.3.3" "$P/lib/libOpenImageDenoise_device_cpu.so.2.3.3" \
     "$P/doc/LICENSE.txt" "$P/doc/third-party-programs.txt" "$P/doc/third-party-programs-DPCPP.txt" \
     "$P/doc/third-party-programs-oneDNN.txt" "$P/doc/third-party-programs-oneTBB.txt"
+  for f in include/OpenImageDenoise/oidn.h lib/libOpenImageDenoise.so.2.3.3 lib/libOpenImageDenoise_core.so.2.3.3 \
+      lib/libOpenImageDenoise_device_cpu.so.2.3.3 doc/LICENSE.txt; do
+    [ -e "$OIDN/$f" ] || { echo "o tarball do OIDN não tem $f: nada foi usado" >&2; exit 1; }
+  done
   rm -rf "$DL"
   echo "$OIDN_SHA256" > "$OIDN/.sha256"
 fi

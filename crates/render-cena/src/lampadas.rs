@@ -100,11 +100,12 @@ fn converter(l: &Luz, origem: V3) -> Conversao {
     let candelas = l.intensidade_cd() as f32;
     match l.tipo {
         TipoLuz::Pontual => {
-            if !dentro(lumens, 0.0, LUMENS_MAXIMO) {
+            let posicao = no_glb(l.posicao);
+            if !dentro(lumens, 0.0, LUMENS_MAXIMO) || !posicao.iter().all(|v| v.is_finite()) {
                 return Conversao::ForaDaFaixa;
             }
             Conversao::Entra(LuzCena::Pontual {
-                posicao: no_glb(l.posicao),
+                posicao,
                 lumens,
                 cor,
             })
@@ -112,7 +113,9 @@ fn converter(l: &Luz, origem: V3) -> Conversao {
         TipoLuz::Spot { direcao, .. } => {
             let (cos_interno, cos_corte) = l.cossenos_do_cone();
             let (cos_interno, cos_corte) = (cos_interno as f32, cos_corte as f32);
-            if !dentro(candelas, 0.0, LUMENS_MAXIMO)
+            let posicao = no_glb(l.posicao);
+            if !posicao.iter().all(|v| v.is_finite())
+                || !dentro(candelas, 0.0, LUMENS_MAXIMO)
                 || !dentro(cos_interno, -1.0, 1.0)
                 || !dentro(cos_corte, -1.0, 1.0)
                 || cos_corte >= cos_interno
@@ -120,7 +123,7 @@ fn converter(l: &Luz, origem: V3) -> Conversao {
                 return Conversao::ForaDaFaixa;
             }
             Conversao::Entra(LuzCena::Spot {
-                posicao: no_glb(l.posicao),
+                posicao,
                 direcao: para_gltf_direcao(normalizar(direcao)),
                 candelas,
                 cos_interno,
@@ -138,6 +141,9 @@ fn converter(l: &Luz, origem: V3) -> Conversao {
             // Pontas já em f32: o comprimento e a emissão perpendicular saem do que o leitor vê.
             let inicio = no_glb(l.posicao);
             let fim = no_glb(fim);
+            if !inicio.iter().chain(fim.iter()).all(|v| v.is_finite()) {
+                return Conversao::ForaDaFaixa;
+            }
             let eixo_bruto = [0, 1, 2].map(|i| f64::from(fim[i]) - f64::from(inicio[i]));
             let comprimento = eixo_bruto.iter().map(|v| v * v).sum::<f64>().sqrt();
             if !comprimento.is_finite() || comprimento as f32 <= FITA_MINIMA_M {
@@ -398,5 +404,40 @@ mod testes {
             4000.0,
         );
         assert_eq!(luzes_da_foto(&[cone], [0.0; 3]).luzes.len(), 1);
+    }
+
+    #[test]
+    fn posicao_que_nao_e_finita_em_f32_fica_de_fora() {
+        // 1e40 mm é finito em f64, mas vira infinito em f32 depois da conversão para metros.
+        let pontual = Luz::pontual([1.0e42, 0.0, 0.0], 100.0, 4000.0);
+        let r = luzes_da_foto(&[pontual], [0.0; 3]);
+        assert!(r.luzes.is_empty());
+        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
+        let spot = Luz::spot([1.0e42, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1000.0, 4000.0);
+        assert!(luzes_da_foto(&[spot], [0.0; 3]).luzes.is_empty());
+        let fita = Luz::fita([1.0e42, 0.0, 0.0], [1.0e42 + 1000.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1000.0, 4000.0);
+        assert!(luzes_da_foto(&[fita], [0.0; 3]).luzes.is_empty());
+    }
+
+    #[test]
+    fn teto_de_candelas_do_spot() {
+        // Lúmens enormes dão candelas acima de 1e9: a luz fica de fora; a luz normal passa.
+        let grande = Luz::spot([0.0, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1.0e10, 4000.0);
+        let r = luzes_da_foto(&[grande], [0.0; 3]);
+        assert!(r.luzes.is_empty());
+        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
+        let normal = Luz::spot([0.0, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1000.0, 4000.0);
+        assert_eq!(luzes_da_foto(&[normal], [0.0; 3]).luzes.len(), 1);
+    }
+
+    #[test]
+    fn teto_de_lumens_da_fita() {
+        // Um metro de fita com 1e9 lúmens por metro (total 1e9, no limite) passa; 1,1e9 fica de fora.
+        let no_limite = Luz::fita([0.0; 3], [1000.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0e9, 4000.0);
+        assert_eq!(luzes_da_foto(&[no_limite], [0.0; 3]).luzes.len(), 1);
+        let acima = Luz::fita([0.0; 3], [1000.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.1e9, 4000.0);
+        let r = luzes_da_foto(&[acima], [0.0; 3]);
+        assert!(r.luzes.is_empty());
+        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
     }
 }

@@ -91,7 +91,7 @@ jobs:
           for variante in liso textura; do
             $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
           done
-          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
@@ -236,7 +236,7 @@ jobs:
           for variante in liso textura; do
             $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
           done
-          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso

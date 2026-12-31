@@ -771,6 +771,34 @@ class FotometriaTest(unittest.TestCase):
         self.assertIn("sol, canal R", r.stderr)
 
 
+class PortaNoEspelhoTest(unittest.TestCase):
+    def _rodar(self, porta):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("confere_imagem", CONFERE)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        with tempfile.TemporaryDirectory() as pasta:
+            pontos = os.path.join(pasta, "pontos.json")
+            with open(pontos, "w", encoding="utf-8") as f:
+                json.dump({"porta_no_espelho": [485, 130], "reflexo_parede": [455, 150]}, f)
+            base = os.path.join(pasta, "base.json")
+            with open(base, "w", encoding="utf-8") as f:
+                json.dump({"pontos": [
+                    {"x": 485, "y": 130, "cd_m2": porta},
+                    {"x": 455, "y": 150, "cd_m2": [77.38, 54.46, 37.56]},
+                ]}, f)
+            return modulo.porta_no_espelho(pontos, base)
+
+    def test_faixa_azul_da_porta_passa(self):
+        # Razão 1,946, dentro de ±10% de 1,909.
+        self.assertEqual(self._rodar([27.6, 29.72, 26.06]), [])
+
+    def test_porta_sem_tinta_azul_reprova(self):
+        # Razão 1,045: a porta refletida sem a cor do vidro (o caso sem "Is Singular Ray").
+        self.assertNotEqual(self._rodar([27.6, 29.72, 14.0]), [])
+
+
 class FotometriaVidroTest(unittest.TestCase):
     # Valores das contas de Fresnel (IOR 1,5, sRGB 200, 120, 60, transmissão 0,8): livre 6.895 cd/m²;
     # mancha/livre 0,91868 nos três canais; pela placa/livre 0,19676, 0,02081 e 0,00120.

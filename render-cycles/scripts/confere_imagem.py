@@ -430,6 +430,7 @@ def noite_pontos(caminho_cena):
     escala = largura / 640
     pontos["reflexo_parede"] = [round(455 * escala), round(150 * escala)]
     pontos["reflexo_janela"] = [round(505 * escala), round(150 * escala)]
+    pontos["porta_no_espelho"] = [round(485 * escala), round(130 * escala)]
     return pontos
 
 
@@ -464,6 +465,35 @@ VIDRO_MEDIDO_RAZAO = 0.470
 # Diferença do piso do globo, com e sem a sombra, medida em 31/12/2026 com a regra nova do vidro:
 # 5,050 cd/m² (direta 1,849). Tolerância de ±15%.
 GLOBO_MEDIDO_DIFERENCA = 5.050
+
+
+# Porta de vidro refletida no espelho (pixel 485,130 em 640x360, janela 11x11): a faixa azulada. Medida
+# em 31/12/2026 com a regra nova do vidro, semente 0 (1,946) e semente 7 (1,872): média 1,909. A razão é
+# (azul/vermelho da porta refletida) ÷ (azul/vermelho da parede refletida, em 455,150). Tolerância ±10%.
+PORTA_NO_ESPELHO_MEDIDO = 1.909
+
+
+def porta_no_espelho(caminho_pontos, base):
+    import json
+
+    pontos = json.load(open(caminho_pontos))
+
+    def canais(nome):
+        x, y = pontos[nome]
+        for p in json.load(open(base))["pontos"]:
+            if p["x"] == x and p["y"] == y:
+                return p["cd_m2"]
+        raise SystemExit(f"FALHOU: {nome} não está em {base}")
+
+    porta = canais("porta_no_espelho")
+    parede = canais("reflexo_parede")
+    razao = (porta[2] / porta[0]) / (parede[2] / parede[0])
+    erro = (razao - PORTA_NO_ESPELHO_MEDIDO) / PORTA_NO_ESPELHO_MEDIDO
+    print(f"espelho, porta refletida: azul/vermelho ÷ parede refletida = {razao:.3f} "
+          f"(medido {PORTA_NO_ESPELHO_MEDIDO:.3f}, erro={erro * 100:+.2f}%)")
+    if abs(erro) > 0.10:
+        return ["espelho: a porta refletida fora de ±10% do valor medido (a faixa azul sumiu?)"]
+    return []
 
 
 def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
@@ -528,6 +558,10 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
           f"({refletida_parede / refletida_janela:.2f} vez)")
     if refletida_parede < 3 * refletida_janela:
         falhas.append("espelho: o reflexo da parede não é 3 vezes o da janela (rugosidade?)")
+    # Prova de "Is Singular Ray": o vidro tem de estar tingido no reflexo perfeito. Sem o ponto no
+    # arquivo de pontos (cena antiga), a checagem não roda.
+    if "porta_no_espelho" in pontos:
+        falhas += porta_no_espelho(caminho_pontos, base)
     # Globo: tirar a sombra devolve a luz direta da pontual (`direta_piso_globo`, em noite-pontos)
     # e também os rebatimentos dela nas paredes claras (ganho 1/(1−ρ), que passa de 3 numa sala
     # fechada com ρ perto de 0,7). Por isso a diferença não é só a direta: ela tem de ser pelo
@@ -801,7 +835,8 @@ def texturas(caminho):
 
 
 # Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, −2,0 EV). Duas portas e o piso, em pontos
-# (a cena do projeto não tem vidro: só a noite define `transparencia`, então a regra nova do vidro, de 31/12/2026, não muda estes valores; não foram remedidos).
+# (as janelas têm transparência 0,85, crates/vista3d/src/cena/geometria_da_obra.rs:63; estes valores foram conferidos
+# em 31/12/2026 com o vidro novo, no job Linux completo: passaram sem mudar, c3c-testes.txt).
 # fixos. Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
 # (o .glb sem texturas, cor média da madeira e da cerâmica). Porta: média por canal numa janela 21x21 (±10 do
 # valor medido) e desvio-padrão da luma mínimo, que é o ponto médio entre a textura e a cor lisa. Piso: janela

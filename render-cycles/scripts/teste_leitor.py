@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Testa o leitor do axiordos-render com arquivos estragados, só com a biblioteca padrão.
 
-Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de dez jeitos
+Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu)
 (uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
 diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
 Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem

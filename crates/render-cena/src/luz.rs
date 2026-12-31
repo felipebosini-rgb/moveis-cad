@@ -146,21 +146,30 @@ fn rgbe(c: [f32; 3]) -> [u8; 4] {
     if !maior.is_finite() || maior < 1e-32 {
         return [0; 4];
     }
-    // maior está em [2^(e-1), 2^e): o canal maior vai para [128, 256).
-    let e = maior.log2().floor() as i32 + 1;
+    // maior está em [2^(e-1), 2^e): o canal maior vai para [128, 256). Os canais são arredondados (não
+    // truncados); se algum chega a 256, sobe o expoente e a escala cai pela metade.
+    let mut e = maior.log2().floor() as i32 + 1;
+    let mantissas = |e: i32| {
+        let escala = 256.0 / 2f32.powi(e);
+        let byte = |v: f32| {
+            if v.is_finite() && v > 0.0 {
+                (v * escala).round().min(256.0) as u32
+            } else {
+                0
+            }
+        };
+        [byte(c[0]), byte(c[1]), byte(c[2])]
+    };
+    let mut m = mantissas(e);
+    if m.iter().any(|&b| b >= 256) {
+        e += 1;
+        m = mantissas(e);
+    }
     let expoente = e + 128;
     if !(1..=255).contains(&expoente) {
         return [0; 4];
     }
-    let escala = 256.0 / 2f32.powi(e);
-    let byte = |v: f32| {
-        if v.is_finite() && v > 0.0 {
-            (v * escala).floor().min(255.0) as u8
-        } else {
-            0
-        }
-    };
-    [byte(c[0]), byte(c[1]), byte(c[2]), expoente as u8]
+    [m[0] as u8, m[1] as u8, m[2] as u8, expoente as u8]
 }
 
 /// A luz da foto como a cena v3 a grava: o sol, o céu (que aponta para o `.hdr`) e os arquivos
@@ -301,5 +310,13 @@ mod testes {
         // x fica; z (cima) vira y; y do programa vira -z do glTF.
         assert_eq!(direcao_gltf([0.6, 0.0, 0.8]), [0.6, 0.8, 0.0]);
         assert_eq!(direcao_gltf([0.0, 1.0, 0.0]), [0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn rgbe_arredonda_e_sobe_o_expoente_quando_chega_a_256() {
+        // 1,99 · 128 = 254,7: arredonda para 255, sem subir o expoente.
+        assert_eq!(rgbe([0.0, 0.0, 1.99]), [0, 0, 255, 129]);
+        // 1,999 · 128 = 255,9: arredondaria para 256, então o expoente sobe e a mantissa é 128.
+        assert_eq!(rgbe([0.0, 0.0, 1.999]), [0, 0, 128, 130]);
     }
 }

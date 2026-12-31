@@ -379,6 +379,11 @@ def noite_pontos(caminho_cena):
     if melhor is None:
         raise SystemExit("FALHOU: nenhum piso atrás da porta aparece no quadro")
     pontos["piso_atras_vidro"] = list(melhor[1])
+    # Reflexo no espelho: a parede clara em (455,150) e a janela escura em (505,150), em 640x360.
+    # Em outro tamanho, escala pela largura.
+    escala = largura / 640
+    pontos["reflexo_parede"] = [round(455 * escala), round(150 * escala)]
+    pontos["reflexo_janela"] = [round(505 * escala), round(150 * escala)]
     return pontos
 
 
@@ -452,6 +457,14 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
     print(f"espelho na imagem: luma média={media:.1f}, desvio={desvio:.1f}")
     if desvio < 3.0:
         falhas.append("espelho: a janela é lisa (sem imagem)")
+    # Espelho com rugosidade 1 vira borrão: o reflexo da parede clara tem de ser pelo menos 3 vezes
+    # o reflexo da janela escura (com rugosidade 0 as duas ficam bem separadas).
+    refletida_parede = medido(base, "reflexo_parede")
+    refletida_janela = medido(base, "reflexo_janela")
+    print(f"espelho refletido: parede {refletida_parede:.3f}, janela {refletida_janela:.3f} "
+          f"({refletida_parede / refletida_janela:.2f} vez)")
+    if refletida_parede < 3 * refletida_janela:
+        falhas.append("espelho: o reflexo da parede não é 3 vezes o da janela (rugosidade?)")
     # Globo: tirar a sombra devolve a luz direta da pontual (`direta_piso_globo`, em noite-pontos)
     # e também os rebatimentos dela nas paredes claras (ganho 1/(1−ρ), que passa de 3 numa sala
     # fechada com ρ perto de 0,7). Por isso a diferença não é só a direta: ela tem de ser pelo

@@ -645,6 +645,8 @@ class NoiteTest(unittest.TestCase):
         "parede_espelho": [574, 163],
         "piso_globo": [327, 351],
         "piso_atras_vidro": [264, 284],
+        "reflexo_parede": [455, 150],
+        "reflexo_janela": [505, 150],
     }
     DIRETA_PISO_GLOBO = 1.849
 
@@ -680,8 +682,10 @@ class NoiteTest(unittest.TestCase):
     # Valores medidos na cena de noite (31/12/2026, 640x360, 64 amostras, vidro [204, 226, 235]):
     # parede da fita 77,4; espelho 46,8 contra parede 30,4; piso do globo 36,2 (com sombra 31,4);
     # piso atrás da porta 20,5 com o vidro e 46,0 sem (razão 0,446). A diferença do globo é 4,86.
-    BOM = dict(base=[77.4, 46.8, 30.4, 36.2, 20.5], sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0],
-               globo=[73.7, 40.9, 20.7, 31.4, 18.1])
+    # Reflexo no espelho (31/12/2026): parede 50,95 contra janela 3,86 na cena (13 vezes).
+    BOM = dict(base=[77.4, 46.8, 30.4, 36.2, 20.5, 50.95, 3.86],
+               sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0, 53.62, 3.95],
+               globo=[73.7, 40.9, 20.7, 31.4, 18.1, 44.27, 3.49])
 
     def test_cena_boa_passa(self):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
@@ -708,6 +712,19 @@ class NoiteTest(unittest.TestCase):
         r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("espelho", r.stderr)
+
+    def test_reflexo_da_parede_abaixo_de_3_vezes_a_janela_reprova(self):
+        base = list(self.BOM["base"])
+        base[5] = 2.0 * base[6]  # rugosidade 1: a parede e a janela refletidas quase se igualam
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("3 vezes o da janela", r.stderr)
+
+    def test_reflexo_da_parede_com_3_vezes_a_janela_passa(self):
+        base = list(self.BOM["base"])
+        base[5] = 3.0 * base[6] + 0.01  # acima do limite, logo passa
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_espelho_liso_reprova(self):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"], espelho_liso=True)

@@ -782,5 +782,73 @@ class FotometriaVidroTest(unittest.TestCase):
         self.assertIn("pela placa, canal B", r.stderr)
 
 
+class AgxTest(unittest.TestCase):
+    # Pixels de AgX para EV 13 (fator 1/(1,2 · 2^13)): 1000 cd/m² em cinza vira (101, 101, 101) e
+    # (300, 120, 40) vira (53, 23, 5).
+    def _rodar(self, pixel_de_40):
+        with tempfile.TemporaryDirectory() as pasta:
+            cena = os.path.join(pasta, "cena.json")
+            with open(cena, "w", encoding="utf-8") as f:
+                json.dump({"camera": {"exposicao_ev": 13.0}}, f)
+            metricas = os.path.join(pasta, "m.json")
+            with open(metricas, "w", encoding="utf-8") as f:
+                json.dump({"fator_de_exposicao": 1.0 / (1.2 * 2.0 ** 13), "pontos": [
+                    {"x": 10, "y": 5, "cd_m2": [1000.0, 1000.0, 1000.0]},
+                    {"x": 20, "y": 6, "cd_m2": [300.0, 120.0, 40.0]},
+                ]}, f)
+            png = os.path.join(pasta, "img.png")
+
+            def pixel(x, y):
+                if (x, y) == (10, 5):
+                    return (101, 101, 101)
+                if (x, y) == (20, 6):
+                    return pixel_de_40
+                return (0, 0, 0)
+
+            gravar_png(png, 32, 16, pixel)
+            return subprocess.run([sys.executable, "-I", CONFERE, "agx", png, metricas, cena],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_pixels_da_curva_passam(self):
+        r = self._rodar((53, 23, 5))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a curva AgX do adaptador bate", r.stdout)
+
+    def test_pixel_10_niveis_acima_reprova(self):
+        r = self._rodar((63, 33, 15))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ponto (20,6)", r.stderr)
+
+
+class NoitePontosTest(unittest.TestCase):
+    # A câmera da cena de noite (640x360, 60 graus), com as luzes da cena real para a direta.
+    CAMERA = {"olho": [2.3, 0.55, -2.7], "alvo": [-0.3, 0.15, -0.3], "cima": [0.0, 1.0, -0.0],
+              "campo_de_visao_graus": 60.0, "exposicao_ev": 7.0}
+
+    def _rodar(self, camera):
+        with tempfile.TemporaryDirectory() as pasta:
+            cena = os.path.join(pasta, "noite.json")
+            with open(cena, "w", encoding="utf-8") as f:
+                json.dump({"saida": {"largura": 640, "altura": 360, "amostras": 64, "semente": 1},
+                           "camera": camera, "luzes": [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0],
+                                                        "lumens": 800.0, "cor": [1.0, 1.0, 1.0]}]}, f)
+            return subprocess.run([sys.executable, "-I", CONFERE, "noite-pontos", cena],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_camera_da_noite_acha_os_pontos(self):
+        r = self._rodar(self.CAMERA)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pontos = json.loads(r.stdout)
+        self.assertEqual(pontos["espelho"], [471, 159])
+        self.assertEqual(pontos["parede_fita"], [261, 177])
+        self.assertIn("direta_piso_globo", pontos)
+
+    def test_camera_virada_para_fora_reprova(self):
+        virada = dict(self.CAMERA, alvo=[-0.3, 0.15, 0.7])  # olha para fora da sala, de costas para os pontos
+        r = self._rodar(virada)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("fora do quadro", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

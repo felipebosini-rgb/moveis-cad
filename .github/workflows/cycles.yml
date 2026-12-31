@@ -110,6 +110,7 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           python3 -I render-cycles/scripts/confere_imagem.py fotometria-luzes saida/fotometria_luz_pontual.m.json saida/fotometria_luz_spot.m.json saida/fotometria_luz_fita.m.json
           python3 -I render-cycles/scripts/confere_imagem.py fotometria-vidro saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_textura.m.json
+          python3 -I render-cycles/scripts/confere_imagem.py agx saida/fotometria_vidro_liso.png saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_liso.json
           python3 -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python3 -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
           python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
@@ -243,6 +244,7 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
           python -I render-cycles/scripts/confere_imagem.py fotometria-luzes saida/fotometria_luz_pontual.m.json saida/fotometria_luz_spot.m.json saida/fotometria_luz_fita.m.json
           python -I render-cycles/scripts/confere_imagem.py fotometria-vidro saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_textura.m.json
+          python -I render-cycles/scripts/confere_imagem.py agx saida/fotometria_vidro_liso.png saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_liso.json
           python -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
           $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json

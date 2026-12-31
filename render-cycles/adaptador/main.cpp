@@ -280,6 +280,7 @@ struct Opcoes {
   bool silencioso = false;
   std::vector<std::pair<int, int>> medir;
   int mapa_do_fundo = 0;  // 0: o padrão do Cycles para a luz de fundo
+  bool sem_luz_de_fundo = false;  // medição do ruído: sem a luz de fundo do céu
   bool sem_texturas = false;  // controle lisa: a mesma cena sem os mapas (só a cor do material)
 };
 
@@ -303,6 +304,7 @@ Opcoes ler_argumentos(int argc, char **argv)
     }
     else if (a == "--silencioso") o.silencioso = true;
     else if (a == "--mapa-do-fundo") o.mapa_do_fundo = inteiro_arg(a, valor(), 0, 8192);
+    else if (a == "--sem-luz-de-fundo") o.sem_luz_de_fundo = true;
     else if (a == "--sem-texturas") o.sem_texturas = true;
     else if (a == "--medir") {
       if (o.medir.size() >= 64) falhar("--medir: no máximo 64 pontos");
@@ -871,6 +873,8 @@ int executar(int argc, char **argv)
     mundo->tag_update(scene);
 
     // Luz de fundo: o Cycles sorteia as partes claras do céu por ela (MIS, com o shader do mundo).
+    // `--sem-luz-de-fundo` só existe para medir o ruído com e sem ela; o céu continua visível.
+    if (!opt.sem_luz_de_fundo) {
     Light *luz_do_fundo = scene->create_node<Light>();
     luz_do_fundo->set_light_type(LIGHT_BACKGROUND);
     luz_do_fundo->set_use_mis(true);
@@ -881,6 +885,7 @@ int executar(int argc, char **argv)
     Object *objeto_do_fundo = scene->create_node<Object>();
     objeto_do_fundo->set_geometry(luz_do_fundo);
     objeto_do_fundo->set_tfm(transform_identity());
+    }
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'ceu' inválido: ") + e.what());

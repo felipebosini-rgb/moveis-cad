@@ -263,6 +263,8 @@ pub struct ResultadoDaImportacao {
     pub movel: Option<Id<modelo::Movel>>,
     /// As chapas criadas, na ordem das sugestões.
     pub chapas: Vec<Id<modelo::Chapa>>,
+    /// A remessa do arquiteto criada, quando a importação foi a de um projeto do arquiteto.
+    pub remessa: Option<Id<modelo::Remessa>>,
 }
 
 /// Aviso exibido quando o exame automático falha por erro interno e o bloco entra isolado (`B00`).

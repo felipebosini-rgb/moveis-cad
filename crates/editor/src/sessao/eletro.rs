@@ -393,7 +393,7 @@ pub(super) fn recurso_citado(
                     mapas.relevo == Some(recurso) || mapas.rugosidade == Some(recurso)
                 })
     });
-    por_malha || por_imagem
+    por_malha || por_imagem || super::arquiteto::indice_citado(projeto, recurso)
 }
 
 /// Tira `recurso` da tabela se ele ainda está nela e nenhuma malha nem imagem o cita. Se ainda é

@@ -1274,6 +1274,11 @@ fn recursos_citados_com_materiais_ativos(
             citados.extend(mapas.rugosidade);
         }
     }
+    for (id, _) in projeto.recursos().iter() {
+        if crate::sessao::arquiteto::indice_citado(&projeto, id) {
+            citados.insert(id);
+        }
+    }
     citados
 }
 

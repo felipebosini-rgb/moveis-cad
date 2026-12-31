@@ -12,7 +12,7 @@ use editor::importacao::{
     Escopo, EstadoDeSaude, LinhaDaArvore, RespostaDeDecisao, Sugestao, UNIDADES, texto_mm,
 };
 use editor::peso::{PrevisaoDoTeto, previsao_do_teto_ao_importar};
-use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
+use editor::{ComoEntra, DadosDaRemessa, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::limite_de_malha::triangulos_em_texto;
 use vista3d::{CameraVista, CenaVista, Linha3d};
@@ -268,6 +268,12 @@ pub struct TelaDeImportacao {
     previsao_da_versao: Option<(u64, u64)>,
     /// "Simplificar depois de importar" escolhido na pergunta do B12 com excesso de triângulos.
     simplificar_depois: bool,
+    /// "Projeto do arquiteto" escolhido: o arquivo entra inteiro como referência (ver `confirmar`).
+    do_arquiteto: bool,
+    /// De quem veio o arquivo, como a pessoa digitou (a remessa grava aparado).
+    de_quem: String,
+    /// Observação livre da remessa, como a pessoa digitou.
+    observacao: String,
 }
 
 impl TelaDeImportacao {
@@ -327,6 +333,9 @@ impl TelaDeImportacao {
             previsao: None,
             previsao_da_versao: None,
             simplificar_depois: false,
+            do_arquiteto: false,
+            de_quem: String::new(),
+            observacao: String::new(),
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
@@ -568,7 +577,46 @@ impl TelaDeImportacao {
 
     pub fn definir_como(&mut self, como: ComoEntra) {
         self.como = como;
+        self.do_arquiteto = false;
         self.refazer_anotacoes();
+    }
+
+    /// Escolhe como o arquivo entra: 0 = decoração, 1 = chapas livres, 2 = projeto do arquiteto
+    /// (entra como decoração, sem "Simplificar depois"). Numa tela de troca o 2 não vale, e outro
+    /// número também não muda nada.
+    pub fn escolher_entrada(&mut self, i: i32) {
+        match i {
+            0 => self.definir_como(ComoEntra::Decoracao),
+            1 => self.definir_como(ComoEntra::ChapasLivres),
+            2 if self.troca.is_none() => {
+                self.definir_como(ComoEntra::Decoracao);
+                self.do_arquiteto = true;
+                self.simplificar_depois = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// Como a tela está escolhida, no número que a interface usa: 0, 1 ou 2 (projeto do arquiteto).
+    pub fn entrada(&self) -> i32 {
+        if self.do_arquiteto {
+            return 2;
+        }
+        match self.como() {
+            ComoEntra::Decoracao => 0,
+            ComoEntra::ChapasLivres => 1,
+        }
+    }
+
+    /// De quem veio e a observação, como foram digitados (a interface compara com o que já mostra).
+    pub fn dados_do_arquiteto(&self) -> (&str, &str) {
+        (&self.de_quem, &self.observacao)
+    }
+
+    /// Guarda o que a pessoa digitou nos campos do projeto do arquiteto. Não muda a importação.
+    pub fn mudar_dados_do_arquiteto(&mut self, de_quem: String, observacao: String) {
+        self.de_quem = de_quem;
+        self.observacao = observacao;
     }
 
     /// Seleciona uma linha da árvore (destaca a peça na prévia).
@@ -630,6 +678,7 @@ impl TelaDeImportacao {
         let aceito = self.importacao.marcar(alvo, marcada);
         if aceito && marcada {
             self.como = ComoEntra::ChapasLivres;
+            self.do_arquiteto = false;
         }
         self.refazer_anotacoes();
         Ok(aceito)
@@ -1006,6 +1055,13 @@ impl TelaDeImportacao {
     /// Responde ao B12 com excesso de triângulos: libera a importação (sem trabalho pesado, como "Manter
     /// assim") e guarda se a pessoa quer simplificar depois de importar. Trocar a importação zera isso.
     pub fn responder_excesso(&mut self, indice: usize, simplificar: bool) -> Result<(), String> {
+        // O projeto do arquiteto entra inteiro: não há "Simplificar depois" para ele.
+        if self.do_arquiteto && simplificar {
+            return Err(
+                "O projeto do arquiteto entra inteiro, sem simplificar. Escolha «Importar assim mesmo»."
+                    .to_owned(),
+            );
+        }
         self.iniciar_decisao(indice, false)?;
         self.simplificar_depois = simplificar;
         Ok(())
@@ -1100,6 +1156,14 @@ impl TelaDeImportacao {
 
     /// Põe o modelo no projeto como a pessoa escolheu.
     pub fn confirmar(&self, sessao: &mut Sessao) -> Result<ResultadoDaImportacao, ErroImportar> {
+        if self.do_arquiteto {
+            let dados = DadosDaRemessa {
+                data: crate::prancha_ui::data_de_hoje(),
+                de_quem: self.de_quem.clone(),
+                observacao: self.observacao.clone(),
+            };
+            return sessao.confirmar_importacao_do_arquiteto(&self.importacao, &dados);
+        }
         sessao.confirmar_importacao(&self.importacao, self.como)
     }
 
@@ -1913,7 +1977,11 @@ mod testes {
         assert!(!tela.contains("Key.Return"), "Enter não pode confirmar");
         assert!(tela.contains("Key.Escape"));
         // M2: em "Decoração" as caixas de marcar ficam esmaecidas.
-        assert!(tela.contains("esmaecida: ImportacaoUi.entrar-como == 0;"));
+        // Decoração (0) e projeto do arquiteto (2) são os dois em que nada vira chapa: `!= 1`.
+        assert!(tela.contains("esmaecida: ImportacaoUi.entrar-como != 1;"));
+        // Projeto do arquiteto: a linha dos campos aparece só no 2, e o botão some na troca.
+        assert!(tela.contains("if ImportacaoUi.entrar-como == 2: HorizontalLayout {"));
+        assert!(tela.contains("if ImportacaoUi.pode-ser-do-arquiteto: Botao {"));
         // R2: os diálogos genéricos (salvar alterações, trava perdida...) vêm DEPOIS da tela de
         // importação no principal.slint, para ficarem por cima dela.
         let principal = include_str!("../ui/principal.slint");
@@ -2203,6 +2271,90 @@ mod testes {
         let r = tela.confirmar(&mut sessao).unwrap();
         assert_eq!(r.chapas.len(), 1);
         assert_eq!(sessao.projeto().moveis().len(), n_antes + 1);
+    }
+
+    /// O projeto do arquiteto vira uma remessa (com quem veio e a data de hoje) e uma malha; voltar a
+    /// "Decoração" depois dele, sem remessa, não cria nenhuma.
+    #[test]
+    fn projeto_do_arquiteto_vira_uma_remessa_e_decoracao_nao_vira() {
+        let (mut sessao, mut tela) = tela(&painel_e_vidro());
+        tela.escolher_entrada(2);
+        tela.mudar_dados_do_arquiteto("Escritório Exemplo".to_owned(), "Revisão 2".to_owned());
+        let malhas_antes = sessao.projeto().malhas().len();
+        tela.confirmar(&mut sessao).unwrap();
+        let remessas: Vec<_> = sessao
+            .projeto()
+            .remessas()
+            .iter()
+            .map(|(_, r)| r.clone())
+            .collect();
+        assert_eq!(remessas.len(), 1);
+        assert_eq!(remessas[0].de_quem, "Escritório Exemplo");
+        assert_eq!(remessas[0].data, crate::prancha_ui::data_de_hoje());
+        assert_eq!(sessao.projeto().malhas().len(), malhas_antes + 1);
+        sessao.desfazer();
+
+        tela.escolher_entrada(0);
+        tela.confirmar(&mut sessao).unwrap();
+        assert_eq!(sessao.projeto().remessas().iter().count(), 0);
+    }
+
+    /// "Chapas livres" desliga o projeto do arquiteto; numa tela de troca o 2 não muda nada; e
+    /// escolher o 2 zera "Simplificar depois de importar".
+    #[test]
+    fn escolher_entrada_desliga_e_zera_como_o_contrato_manda() {
+        // A tela de troca é uma tela nova: começa em "Decoração".
+        let (_outra, tela_de_troca) = tela(&painel_e_vidro());
+        let (_sessao, mut tela) = tela(&painel_e_vidro());
+        tela.escolher_entrada(2);
+        assert_eq!(tela.entrada(), 2);
+        tela.escolher_entrada(1);
+        assert_eq!(tela.entrada(), 1);
+        assert!(!tela.do_arquiteto);
+
+        tela.escolher_entrada(2);
+        tela.simplificar_depois = true;
+        tela.escolher_entrada(2);
+        assert!(!tela.simplificar_depois);
+
+        let bloco = modelo::Id::<modelo::ObjetoMalha>::novo();
+        let mut troca = tela_de_troca.com_troca(Some(bloco));
+        troca.escolher_entrada(2);
+        assert_eq!(troca.entrada(), 0);
+        assert!(!troca.do_arquiteto);
+    }
+
+    /// Com o projeto do arquiteto, "Simplificar depois" é recusado com o texto da regra; a
+    /// pergunta do B12 fica como estava.
+    #[test]
+    fn projeto_do_arquiteto_recusa_simplificar_depois_e_nao_muda_a_pergunta() {
+        let (_sessao, mut tela) = tela(&painel_e_vidro());
+        tela.escolher_entrada(2);
+        let pendentes = tela.importacao().decisoes_pendentes();
+        let erro = tela.responder_excesso(0, true).unwrap_err();
+        assert_eq!(
+            erro,
+            "O projeto do arquiteto entra inteiro, sem simplificar. Escolha «Importar assim mesmo»."
+        );
+        assert_eq!(tela.entrada(), 2);
+        assert!(!tela.simplificar_depois);
+        assert_eq!(tela.importacao().decisoes_pendentes(), pendentes);
+    }
+
+    /// Marcar uma peça para chapa sai do projeto do arquiteto, como "Chapas livres".
+    #[test]
+    fn marcar_uma_peca_tira_o_projeto_do_arquiteto() {
+        let (_sessao, mut tela) = tela(&painel_e_vidro());
+        tela.escolher_entrada(2);
+        // O painel começa com a Lateral marcada e as outras travadas: desmarcada, ela se marca de novo.
+        tela.marcar_todas(false).unwrap();
+        let i = tela
+            .linhas_tela()
+            .iter()
+            .position(|l| l.tem_sugestao && !l.travada && !l.marcada)
+            .expect("o painel de teste tem uma peça que se marca");
+        assert!(tela.marcar(i, true).unwrap());
+        assert_eq!(tela.entrada(), 1);
     }
 
     #[test]

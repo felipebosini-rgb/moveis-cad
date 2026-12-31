@@ -1141,7 +1141,10 @@ impl Sessao {
                         .malhas()
                         .iter()
                         .any(|(_, m)| m.recurso == id_rec || m.recurso_original == Some(id_rec));
-                    if !citado_por_imagem && !citado_por_malha && projeto.recursos().contem(id_rec)
+                    if !citado_por_imagem
+                        && !citado_por_malha
+                        && !crate::sessao::arquiteto::indice_citado(&projeto, id_rec)
+                        && projeto.recursos().contem(id_rec)
                     {
                         tx.remover(id_rec)?;
                     }

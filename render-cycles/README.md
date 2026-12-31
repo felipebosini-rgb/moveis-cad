@@ -39,18 +39,29 @@ python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/cozinha
 python3 render-cycles/scripts/teste_scripts.py
 ```
 
-Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear), `--metricas` (JSON com
-tempos e luminância), `--threads`, `--amostras`, `--exposicao` (EV, sobrepõe a da câmera), `--silencioso`.
+Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear, em cd/m²), `--metricas` (JSON com
+tempos, luminância e `pontos`), `--threads`, `--amostras`, `--exposicao` (EV de −10 a 25, sobrepõe a da câmera),
+`--medir X,Y` (até 64 pontos: média 11 x 11 em cd/m², cortada na borda), `--silencioso`. Para medir e
+conferir: `--mapa-do-fundo N` (resolução do mapa de MIS da luz de fundo; o padrão é o do Cycles) e
+`--sem-texturas` (a mesma cena sem os mapas, só com a cor dos materiais: o controle lisa das conferências).
 
-## Formato da cena (versão 2)
+## Formato da cena (versão 3)
 
 Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
 espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
 para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` (caminho do `.glb`,
 relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
 `cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `intensidade`
-em W/m², `tamanho_graus`, `cor`), `ceu` (`tipo` `"nishita"` ou `"cor"`, `intensidade`, `cor`).
-Versão diferente de 2 é recusada: a versão 1 de antes não abre mais.
+em lux por canal num plano perpendicular (0 a 1000000), `tamanho_graus`), `ceu` (`{"tipo":"cor","nits":[r,g,b]}`
+em cd/m², ou `{"tipo":"imagem","arquivo":"ceu_xxx.hdr"}`, o `.hdr` ao lado do JSON, em cd/m² por pixel: float,
+3 canais, de 8 a 8192 de largura e 4 a 4096 de altura, todo valor finito e não negativo).
+`camera.exposicao_ev` é o EV100 absoluto, de −10 a 25. Versão diferente de 3 é recusada (a 2 não abre mais).
+
+Todas as fontes (sol e céu) entram multiplicadas pelo **fator de exposição** `1 / (1,2 · 2^EV)` antes do render,
+porque o Cycles corta os raios indiretos acima de 10 (`sample_clamp_indirect`): em cd/m² crus, a luz indireta
+apagaria. A luz de fundo (`LIGHT_BACKGROUND`, com MIS) sorteia as partes claras do céu. Saída: o EXR e as
+métricas em cd/m² (pixel ÷ fator); o PNG pela curva AgX (a mesma de `tom::agx`), com sRGB. As métricas trazem
+`fator_de_exposicao` (para conferir o EV contra o da cena) e `pontos` (com `--medir`).
 
 O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Com textura, leva também
 `TEXCOORD_0` (VEC2 de float, um por vértice) e os PNG na pasta do `.glb`: cor (`baseColorTexture`, sRGB,
@@ -65,7 +76,8 @@ Todo número do arquivo (offsets, strides, contagens, índices) passa por limite
 ## Cena de texturas
 
 `axiordos-cena saida --texturas` grava `texturas.json` e `texturas.glb` (com as PNG `cor_*` e `rel_*`):
-três placas, câmera a 2 m, 40 graus, 640x360, exposição −3 EV. As placas 1 e 2 são de 400 mm: a 1 tem
+três placas, câmera a 2 m, 40 graus, 640x360, exposição 17 EV (medida: nenhum ponto da placa passa de 245 por canal;
+na grade de 0,25 EV, 247,9 em 16,5 e 242,4 em 17,0). As placas 1 e 2 são de 400 mm: a 1 tem
 quatro cores puras (vermelha, verde, azul, amarela); a 2 é cinza, com relevo de 35 graus e sol da direita e de
 cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosidade 0,3 na metade esquerda e 0,9
 na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
@@ -100,3 +112,16 @@ Duas exceções, cada uma pela frase do texto: `zstd` (licença dupla: usamos a 
 (JBIG-KIT, GPL-2+). Por isso o script de build compila o próprio libtiff (sem JBIG, LZMA, ZSTD, WebP,
 LERC) e uma OpenImageIO mínima (o pacote do Ubuntu puxa 262 bibliotecas, entre elas ffmpeg e GDAL).
 Nunca distribuir o binário feito com o `libopenimageio-dev` do Ubuntu.
+
+## Fotometria e conferências da curva de tons
+
+`axiordos-cena saida 640 360 64 --fotometria` grava `fotometria_sol` (50.000 lux a 60 graus, céu apagado) e
+`fotometria_ceu` (céu de cor de 1000 cd/m², sol apagado), sobre um piso de cor linear 0,5 e rugosidade 1. O centro
+do piso tem de sair em 50.000 · sen 60° · 0,5 / π = 6.891,6 cd/m² (sol) e 500 cd/m² (céu), ±8%. Medido em
+31/12/2026: 6.891,6 e 500,0 (erro de 0,00%). `confere_imagem.py fotometria` faz essa conta; `confere_imagem.py agx`
+compara os pixels do PNG com a curva AgX calculada a partir de `pontos` (±2 níveis), com o fator lido do EV da cena.
+
+Medição do MIS (31/12/2026, `projeto` a 640x360, 64 amostras, duas sementes): o padrão do Cycles para a luz de
+fundo levou 15,3 s; mapa de 1024, 14,1 s; mapa de 512, 13,1 a 14,1 s. A luminância média mudou só 0,0001%: o mapa
+não é a causa do custo. Sem céu (só o sol), o mesmo render leva 10,4 s: o céu, com a amostragem da textura de
+2048 x 1024, responde por cerca de um terço do tempo. Por isso o padrão do Cycles é mantido.

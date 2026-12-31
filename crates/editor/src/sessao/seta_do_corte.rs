@@ -1,7 +1,7 @@
 //! A seta do corte 3D: a alça que o ponteiro pega na vista 3D para deslocar o plano de corte ao longo do eixo `e`.
 //!
-//! A seta sai do ponto `A` do plano (o mais perto do centro da cena, ou onde o raio do centro da vista fura o plano
-//! quando `A` sai da tela). Ela tem `90` px lógicos para cada lado, na profundidade de `A`, e pega-se a até `10` px
+//! A seta sai do ponto `A` do plano: a âncora do giro, se ela cai na tela; senão o mais perto do centro da cena, ou
+//! onde o raio do centro da vista fura o plano quando esse também sai da tela. O arco de girar usa o mesmo `A`. Ela tem `90` px lógicos para cada lado, na profundidade de `A`, e pega-se a até `10` px
 //! dela. O arrasto leva a cota ao ponto do eixo que passa por `A` mais perto do raio do ponteiro ([`t_no_eixo`]): a
 //! cota segue o ponteiro com exatidão, em perspectiva e na vista paralela. Esta parte não desenha a seta (o desenho
 //! grosso e o cursor vêm depois, na tela).

@@ -578,7 +578,7 @@ fn cancelar_pela_alca_devolve_o_corte_inteiro() {
 
     // Seta: a cota volta à do começo.
     let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
-    let cota0 = s.corte_ajustavel().cota();
+    let corte0 = *s.corte_ajustavel();
     let seta = s.seta_do_corte().expect("há seta");
     let (ux, uy) = sentido_mais(&seta);
     let esc = s.escala();
@@ -589,7 +589,11 @@ fn cancelar_pela_alca_devolve_o_corte_inteiro() {
         "a cota deveria ter mudado"
     );
     assert!(s.cancelar_alca_do_corte());
-    assert_eq!(s.corte_ajustavel().cota(), cota0, "a cota volta");
+    assert_eq!(
+        *s.corte_ajustavel(),
+        corte0,
+        "o corte inteiro volta, com a âncora"
+    );
     assert!(!s.arrastando_alca_corte());
 }
 
@@ -777,6 +781,7 @@ fn arco_some_abaixo_de_5_graus_e_na_vista_de_frente() {
     let mut s = preparar(DirecaoDoCorte::Inclinado, Some((6.0, 0.0)));
     assert!(s.arco_do_corte().is_some(), "6° tem arco");
     s.definir_vista(VistaPronta::Frente);
+    assert!(s.seta_do_corte().is_some(), "só o arco some, não a seta");
     assert!(
         s.arco_do_corte().is_none(),
         "na vista de frente não há arco"
@@ -868,6 +873,21 @@ fn de_topo_mais_30_da_giro_30() {
     let meio = arco(&mut s).pontos[13];
     assert!(s.pegar_alca_do_corte(meio));
     assert!(s.arrastar_alca_do_corte(alvo, false));
+    assert!(dif(s.corte_ajustavel().giro(), 30.0).abs() < 1e-6);
+    s.soltar_alca_do_corte();
+}
+
+/// Com a câmera por baixo, o sentido na tela inverte, mas +30° no mundo ainda dá giro 30.
+#[test]
+fn por_baixo_mais_30_da_giro_30() {
+    let mut s = preparar(DirecaoDoCorte::Inclinado, Some((45.0, 0.0)));
+    s.definir_elevacao_da_camera(-60.0);
+    s.enquadrar_tudo();
+    let pontos = arco(&mut s).pontos;
+    // De −30° a 0°: daqui, a seta cobre o arco perto de +15° e ganharia dele.
+    assert!(s.pegar_alca_do_corte(pontos[4]));
+    assert!(s.arrastando_arco_corte(), "pegou o arco, não a seta");
+    assert!(s.arrastar_alca_do_corte(pontos[10], false));
     assert!(dif(s.corte_ajustavel().giro(), 30.0).abs() < 1e-6);
     s.soltar_alca_do_corte();
 }

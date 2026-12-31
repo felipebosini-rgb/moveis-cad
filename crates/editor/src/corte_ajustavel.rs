@@ -52,7 +52,7 @@ pub struct CorteAjustavel {
     /// A cota (mm, absoluta ao longo do eixo) de cada direção; `None` até ela ser escolhida.
     cotas: [Option<f64>; 4],
     /// O ponto (mm, cena) em volta do qual o Inclinado gira. Guardado no primeiro giro e usado nos seguintes, até a
-    /// posição, a cota ou a direção mudarem. Recalcular a âncora a cada giro empurraria o plano para o centro da cena.
+    /// posição ou a direção mudarem; arrastando a seta, ele anda junto com a cota. Recalcular a âncora a cada giro empurraria o plano para o centro da cena.
     ancora_do_giro: Option<V3>,
 }
 

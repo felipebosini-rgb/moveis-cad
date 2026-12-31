@@ -638,6 +638,11 @@ class FotometriaLuzesTest(unittest.TestCase):
 
 
 # Modo `noite`: métricas e PNG sintéticos com os pontos de `noite-pontos` (640x360).
+def _parede_refletida(verde):
+    # A parede refletida em RGB, com a proporção medida (77,38 / 54,46 / 37,56) e o verde dado.
+    return [verde * 77.38 / 54.46, verde, verde * 37.56 / 54.46]
+
+
 class NoiteTest(unittest.TestCase):
     PONTOS = {
         "parede_fita": [261, 177],
@@ -647,6 +652,7 @@ class NoiteTest(unittest.TestCase):
         "piso_atras_vidro": [264, 284],
         "reflexo_parede": [455, 150],
         "reflexo_janela": [505, 150],
+        "porta_no_espelho": [485, 130],
     }
     DIRETA_PISO_GLOBO = 1.849
 
@@ -658,11 +664,14 @@ class NoiteTest(unittest.TestCase):
             json.dump({"pontos": pontos}, f)
         return caminho
 
-    def _rodar(self, base, sem_vidro, globo, espelho_liso=False):
+    def _rodar(self, base, sem_vidro, globo, espelho_liso=False, sem_porta=False):
         with tempfile.TemporaryDirectory() as pasta:
             pontos = os.path.join(pasta, "pontos.json")
+            dados = dict(self.PONTOS, direta_piso_globo=self.DIRETA_PISO_GLOBO)
+            if sem_porta:
+                del dados["porta_no_espelho"]
             with open(pontos, "w", encoding="utf-8") as f:
-                json.dump(dict(self.PONTOS, direta_piso_globo=self.DIRETA_PISO_GLOBO), f)
+                json.dump(dados, f)
             m_base = self._metricas(pasta, "base", base)
             m_sv = self._metricas(pasta, "sem_vidro", sem_vidro)
             m_gs = self._metricas(pasta, "globo", globo)
@@ -684,7 +693,8 @@ class NoiteTest(unittest.TestCase):
     # fita em RGB 82,97 / 78,68 / 48,66; espelho 50,37 contra parede 32,50; piso do globo 37,10 (com sombra
     # 32,05); piso atrás da porta 21,64 com o vidro e 46,04 sem (razão 0,470); reflexo da parede 54,46 e da
     # janela 4,55. A diferença do globo é 5,05.
-    BOM = dict(base=[[82.967, 78.676, 48.655], 50.37, 32.5, 37.1, 21.64, 54.46, 4.55],
+    # A porta refletida no espelho (485,130): azul/vermelho 1,946 contra a parede refletida (sem a cor, 1,0).
+    BOM = dict(base=[[82.967, 78.676, 48.655], 50.37, 32.5, 37.1, 21.64, [77.38, 54.46, 37.56], 4.55, [27.6, 29.72, 26.06]],
                sem_vidro=[[291.39, 177.34, 91.98], 51.32, 32.53, 37.42, 46.04, 53.74, 4.55],
                globo=[[76.69, 74.73, 47.45], 42.99, 22.48, 32.05, 19.06, 46.5, 4.1])
 
@@ -716,14 +726,14 @@ class NoiteTest(unittest.TestCase):
 
     def test_reflexo_da_parede_abaixo_de_3_vezes_a_janela_reprova(self):
         base = list(self.BOM["base"])
-        base[5] = 2.0 * base[6]  # rugosidade 1: a parede e a janela refletidas quase se igualam
+        base[5] = _parede_refletida(2.0 * base[6])  # rugosidade 1: a parede e a janela refletidas quase se igualam
         r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("3 vezes o da janela", r.stderr)
 
     def test_reflexo_da_parede_com_3_vezes_a_janela_passa(self):
         base = list(self.BOM["base"])
-        base[5] = 3.0 * base[6] + 0.01  # acima do limite, logo passa
+        base[5] = _parede_refletida(3.0 * base[6] + 0.01)  # acima do limite, logo passa
         r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -745,6 +755,11 @@ class NoiteTest(unittest.TestCase):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("±15% do valor medido", r.stderr)
+
+    def test_ponto_da_porta_no_espelho_ausente_reprova(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"], sem_porta=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("falta o ponto da porta refletida", r.stderr)
 
 
 class FotometriaTest(unittest.TestCase):

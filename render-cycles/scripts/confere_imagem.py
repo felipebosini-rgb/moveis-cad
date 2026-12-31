@@ -558,9 +558,11 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
           f"({refletida_parede / refletida_janela:.2f} vez)")
     if refletida_parede < 3 * refletida_janela:
         falhas.append("espelho: o reflexo da parede não é 3 vezes o da janela (rugosidade?)")
-    # Prova de "Is Singular Ray": o vidro tem de estar tingido no reflexo perfeito. Sem o ponto no
-    # arquivo de pontos (cena antiga), a checagem não roda.
-    if "porta_no_espelho" in pontos:
+    # Prova de "Is Singular Ray": o vidro tem de estar tingido no reflexo perfeito. Sem o ponto em
+    # noite-pontos, a conferência reprova (não pula).
+    if "porta_no_espelho" not in pontos:
+        falhas.append("espelho: falta o ponto da porta refletida em noite-pontos")
+    else:
         falhas += porta_no_espelho(caminho_pontos, base)
     # Globo: tirar a sombra devolve a luz direta da pontual (`direta_piso_globo`, em noite-pontos)
     # e também os rebatimentos dela nas paredes claras (ganho 1/(1−ρ), que passa de 3 numa sala

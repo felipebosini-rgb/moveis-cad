@@ -21,6 +21,10 @@ import zlib
 
 TEMPO_LIMITE = 60  # segundos por caso
 
+NOME_CEU = "ceu_0123456789abcdef.hdr"
+# .hdr plano de 8 x 4 (RGBE, sem compressão), com 1,0 em cada canal de cada pixel.
+HDR_VALIDO = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n" + b"\x80\x80\x80\x81" * 32
+
 
 def png_rgb(largura, altura, pixel):
     """PNG RGB de 8 bits, sem entrelaçamento; pixel(x, y) devolve (r, g, b)."""
@@ -82,13 +86,13 @@ def cena_minima():
         "buffers": [{"byteLength": len(binario)}],
     }
     cena = {
-        "versao": 2,
+        "versao": 3,
         "modelo": "cena.glb",
         "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1},
         "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
-                   "campo_de_visao_graus": 40.0, "exposicao_ev": 0.0},
-        "sol": {"direcao": [0.5, 0.5, 0.7], "intensidade": 1.0, "tamanho_graus": 0.8, "cor": [1.0, 1.0, 1.0]},
-        "ceu": {"tipo": "cor", "intensidade": 1.0, "cor": [0.3, 0.3, 0.3]},
+                   "campo_de_visao_graus": 40.0, "exposicao_ev": 13.0},
+        "sol": {"direcao": [0.5, 0.5, 0.7], "lux": [1000.0, 1000.0, 1000.0], "tamanho_graus": 0.8},
+        "ceu": {"tipo": "imagem", "arquivo": NOME_CEU},
     }
     png = png_rgb(8, 8, lambda x, y: (200, 30, 30) if x < 4 else (30, 200, 30))
     return cena, gltf, binario, png
@@ -151,6 +155,32 @@ ESTRAGOS = [
 ]
 
 
+# Estragos do céu em .hdr (a cena tem o céu de imagem; a parte do glTF fica certa).
+ESTRAGOS_CEU = [
+    ("ceu_cortado", "arquivo cortado ou corrompido"),
+    ("ceu_nome_de_pasta", "sem pasta"),
+    ("versao_2", "versão da cena ausente ou não suportada"),
+    ("lux_negativo", "'lux' fora de 0 a 1000000"),
+]
+
+
+def estragar_ceu(nome, cena):
+    """Devolve (cena, bytes do .hdr) estragados do jeito `nome`."""
+    c = copy.deepcopy(cena)
+    h = HDR_VALIDO
+    if nome == "ceu_cortado":
+        h = HDR_VALIDO[: len(HDR_VALIDO) - 40]
+    elif nome == "ceu_nome_de_pasta":
+        c["ceu"]["arquivo"] = "sub/" + NOME_CEU
+    elif nome == "versao_2":
+        c["versao"] = 2
+    elif nome == "lux_negativo":
+        c["sol"]["lux"][0] = -1.0
+    else:
+        raise SystemExit("caso desconhecido: " + nome)
+    return c, h
+
+
 def rodar(binario_render, pasta, cena_json):
     """Roda o programa com o tempo-limite. Devolve (código, stderr inteiro) ou None se travou."""
     try:
@@ -174,8 +204,10 @@ def ultima_linha(stderr):
     return linhas[-1] if linhas else "(sem stderr)"
 
 
-def gravar(pasta, cena, gltf, binario, png):
+def gravar(pasta, cena, gltf, binario, png, hdr=None):
     os.makedirs(pasta, exist_ok=True)
+    with open(os.path.join(pasta, NOME_CEU), "wb") as f:
+        f.write(HDR_VALIDO if hdr is None else hdr)
     with open(os.path.join(pasta, "cena.json"), "w", encoding="utf-8") as f:
         json.dump(cena, f)
     with open(os.path.join(pasta, "cena.glb"), "wb") as f:
@@ -215,12 +247,25 @@ def main():
                 print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
             else:
                 print(f"{nome}: código 1 | {trecho}")
+        for nome, trecho in ESTRAGOS_CEU:
+            pasta = os.path.join(raiz, nome)
+            c, h = estragar_ceu(nome, cena)
+            caminho = gravar(pasta, c, gltf, binario, png, h)
+            resultado = rodar(binario_render, pasta, caminho)
+            if resultado is None:
+                falhas.append(f"{nome}: travou (mais de {TEMPO_LIMITE} s)")
+                print(f"{nome}: TRAVOU")
+            elif not a_mensagem_certa(resultado, trecho):
+                falhas.append(f"{nome}: esperado código 1 com {trecho!r}; veio código {resultado[0]}: {ultima_linha(resultado[1])}")
+                print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
+            else:
+                print(f"{nome}: código 1 | {trecho}")
     if falhas:
         print("FALHOU:")
         for f in falhas:
             print("  " + f)
         sys.exit(1)
-    print("ok: o leitor recusa os dez estragos com código 1 e mensagem, e aceita o caso certo")
+    print("ok: o leitor recusa os 14 estragos com código 1 e mensagem, e aceita o caso certo")
 
 
 if __name__ == "__main__":

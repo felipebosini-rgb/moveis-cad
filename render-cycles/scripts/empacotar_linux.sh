@@ -4,6 +4,8 @@
 # dela, só com LD_LIBRARY_PATH, para provar que a pasta basta, e imprime o tamanho.
 #
 # Uso: empacotar_linux.sh <binario> <pasta-de-saida> [cena.json]
+# Com OIDN_DIR (a pasta do OpenImageDenoise de construir_linux.sh), entram também o dispositivo de CPU do
+# OIDN (carregado com dlopen, que o ldd não vê) e as licenças do OIDN, e a prova roda com --limpar 1.
 set -euo pipefail
 BIN="$1"
 SAIDA="$2"
@@ -17,11 +19,18 @@ ldd "$BIN" | awk '/=>/ && $3 ~ /^\// {print $3}' | while read -r lib; do
     *) cp -L "$lib" "$SAIDA/lib/" ;;
   esac
 done
+if [ -n "${OIDN_DIR:-}" ]; then
+  cp -L "$OIDN_DIR/lib/libOpenImageDenoise_device_cpu.so.2.3.3" "$SAIDA/lib/"
+  mkdir -p "$SAIDA/licencas/OpenImageDenoise"
+  cp "$OIDN_DIR/doc/LICENSE.txt" "$OIDN_DIR"/doc/third-party-programs*.txt "$SAIDA/licencas/OpenImageDenoise/"
+fi
 echo "bibliotecas copiadas: $(ls "$SAIDA/lib" | wc -l)"
 du -sh "$SAIDA" | awk '{print "tamanho da pasta distribuível: " $1}'
 du -sh "$SAIDA/bin" "$SAIDA/lib" | sed 's/^/  /'
 if [ -n "$CENA" ]; then
-  LD_LIBRARY_PATH="$SAIDA/lib" "$SAIDA/bin/axiordos-render" "$CENA" --saida "$SAIDA/prova.png" --silencioso
+  LIMPAR=""
+  if [ -n "${OIDN_DIR:-}" ]; then LIMPAR="--limpar 1"; fi
+  LD_LIBRARY_PATH="$SAIDA/lib" "$SAIDA/bin/axiordos-render" "$CENA" --saida "$SAIDA/prova.png" $LIMPAR --silencioso
   rm -f "$SAIDA/prova.png"
   echo "a pasta roda sozinha (LD_LIBRARY_PATH apontando só para ela)"
 fi

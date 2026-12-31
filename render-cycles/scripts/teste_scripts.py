@@ -4,6 +4,7 @@
 Só biblioteca padrão. Os scripts rodam com `python -I`, numa pasta temporária, como no CI.
 Uso: python3 render-cycles/scripts/teste_scripts.py
 """
+import importlib.util
 import json
 import os
 import struct
@@ -16,6 +17,7 @@ import zlib
 PASTA = os.path.dirname(os.path.abspath(__file__))
 CONFERE = os.path.join(PASTA, "confere_imagem.py")
 LICENCAS = os.path.join(PASTA, "licencas_vcpkg.py")
+LICENCAS_LINUX = os.path.join(PASTA, "licencas_linux.py")
 
 
 def rodar(script, *args):
@@ -915,6 +917,36 @@ class NoitePontosTest(unittest.TestCase):
         r = self._rodar(virada)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("fora do quadro", r.stderr)
+
+
+# Auditoria Linux: o OIDN é conhecido pelo nome exato e pela versão fixada (licencas_linux.py).
+def carregar_licencas_linux():
+    spec = importlib.util.spec_from_file_location("licencas_linux", LICENCAS_LINUX)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+class OidnLicencaLinuxTest(unittest.TestCase):
+    def setUp(self):
+        self.lic = carregar_licencas_linux()
+
+    def test_oidn_da_versao_fixada_tem_licenca_apache(self):
+        self.assertEqual(
+            self.lic.licenca_oidn("libOpenImageDenoise_device_cpu.so.2.3.3"),
+            "Apache-2.0 (OpenImageDenoise 2.3.3)",
+        )
+        self.assertEqual(
+            self.lic.licenca_oidn("/caminho/lib/libOpenImageDenoise.so.2"),
+            "Apache-2.0 (OpenImageDenoise 2.3.3)",
+        )
+
+    def test_outra_versao_do_oidn_nao_e_conhecida(self):
+        self.assertIsNone(self.lic.licenca_oidn("libOpenImageDenoise_core.so.2.2.0"))
+
+    def test_bibliotecas_desconhecidas_continuam_sem_licenca(self):
+        for nome in ["libOpenImageDenoise_device_cuda.so.2.3.3", "libsycl.so.8", "libtbb.so.12", "libfoo.so.1"]:
+            self.assertIsNone(self.lic.licenca_oidn(nome), nome)
 
 
 if __name__ == "__main__":

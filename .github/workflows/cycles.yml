@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: render-cycles/build
-          key: cycles-linux-v1-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
 
       - name: Compilar o axiordos-render
         run: render-cycles/scripts/construir_linux.sh
@@ -128,7 +128,7 @@ jobs:
 
       - name: Medir a pasta distribuível
         run: |
-          render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
+          OIDN_DIR=render-cycles/build/oidn render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
             saida/pacote saida/cozinha.json | tee saida/tamanho.txt
 
       - uses: actions/upload-artifact@v4

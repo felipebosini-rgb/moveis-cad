@@ -33,6 +33,24 @@ SISTEMA = re.compile(
     r"libgcc_s\.so|libstdc\+\+\.so|libresolv\.so)"
 )
 
+# OpenImageDenoise 2.3.3 (Apache-2.0): baixado do site oficial e conferido pelo sha256 em construir_linux.sh.
+# Só estes três nomes, nesta versão, passam por ele; outra versão ou outro nome segue a regra geral (pendência).
+OIDN_VERSAO = "2.3.3"
+OIDN_LICENCA = "Apache-2.0"
+OIDN_ARQUIVOS = {
+    "libOpenImageDenoise.so.2",
+    "libOpenImageDenoise_core.so.2.3.3",
+    "libOpenImageDenoise_device_cpu.so.2.3.3",
+}
+
+
+def licenca_oidn(nome):
+    """Licença declarada do OIDN, pelo nome exato do arquivo, ou None se não for o OIDN desta versão."""
+    if os.path.basename(nome) in OIDN_ARQUIVOS:
+        return f"{OIDN_LICENCA} (OpenImageDenoise {OIDN_VERSAO})"
+    return None
+
+
 PERMISSIVAS = re.compile(
     r"^(bsd|mit|expat|zlib|apache|isc|x11|bsl|boost|pd|public|unlicense|libpng|openexr|hylafax)", re.I
 )
@@ -142,6 +160,10 @@ def main():
         nome = partes[0]
         caminho = partes[2] if len(partes) >= 3 and partes[1] == "=>" else nome
         if SISTEMA.match(os.path.basename(nome)):
+            continue
+        oidn = licenca_oidn(nome)
+        if oidn:
+            linhas.append(f"| {nome} | OpenImageDenoise oficial, sha256 conferido | {oidn} |")
             continue
         real = os.path.realpath(caminho)
         nossa = any(real == d or real.startswith(d + os.sep) for d in dirs)

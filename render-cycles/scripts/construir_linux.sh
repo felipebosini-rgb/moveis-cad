@@ -65,6 +65,33 @@ fi
 
 echo "$VERSOES" > "$DEPS/.versoes"
 
+# 3b. OpenImageDenoise 2.3.3 oficial (Apache-2.0), para o denoiser do Cycles em CPU. O tarball é conferido
+#     pelo sha256 antes de extrair, e a pasta é nova. Do tarball só entra o que o pacote usa: as três libs de
+#     CPU, os cabeçalhos e as licenças. O TBB do tarball NÃO entra: o build tem um só TBB, o do sistema.
+OIDN_VERSAO=2.3.3
+OIDN_ARQ=oidn-$OIDN_VERSAO.x86_64.linux.tar.gz
+OIDN_SHA256=3c385230d9e6f63527ba72f2229594dbac5051674219d72e0044b5d0b841796f
+OIDN="$DEPS/oidn"
+if [ ! -f "$OIDN/.sha256" ] || [ "$(cat "$OIDN/.sha256")" != "$OIDN_SHA256" ]; then
+  DL="$TRABALHO/oidn-download"
+  rm -rf "$DL" "$OIDN"
+  mkdir -p "$DL" "$OIDN"
+  curl -fL --retry 2 -o "$DL/$OIDN_ARQ" "https://github.com/RenderKit/oidn/releases/download/v$OIDN_VERSAO/$OIDN_ARQ"
+  if ! echo "$OIDN_SHA256  $DL/$OIDN_ARQ" | sha256sum -c --status; then
+    echo "sha256 do OIDN não confere (esperado $OIDN_SHA256): nada foi extraído" >&2
+    exit 1
+  fi
+  P=oidn-$OIDN_VERSAO.x86_64.linux
+  tar -xzf "$DL/$OIDN_ARQ" -C "$OIDN" --strip-components=1 \
+    "$P/include" \
+    "$P/lib/libOpenImageDenoise.so" "$P/lib/libOpenImageDenoise.so.2" "$P/lib/libOpenImageDenoise.so.2.3.3" \
+    "$P/lib/libOpenImageDenoise_core.so.2.3.3" "$P/lib/libOpenImageDenoise_device_cpu.so.2.3.3" \
+    "$P/doc/LICENSE.txt" "$P/doc/third-party-programs.txt" "$P/doc/third-party-programs-DPCPP.txt" \
+    "$P/doc/third-party-programs-oneDNN.txt" "$P/doc/third-party-programs-oneTBB.txt"
+  rm -rf "$DL"
+  echo "$OIDN_SHA256" > "$OIDN/.sha256"
+fi
+
 # 3. A configuração CMake do OpenColorIO do Ubuntu calcula caminhos errados (aponta para /include);
 #    este "shim" declara o alvo na mão, com a versão que o pacote tem.
 OCIO_SHIM="$TRABALHO/ocio-shim"
@@ -96,14 +123,13 @@ for p in "$RAIZ"/patches/*.patch; do
   fi
 done
 
-# 5. Build: só CPU, sem OSL/OpenVDB/OpenSubdiv/Alembic/USD/OIDN/CUDA/OptiX/HIP (a prova de conceito é
-#    CPU; OIDN e as placas de vídeo entram nas etapas seguintes da fase C).
+# 5. Build: só CPU, sem OSL/OpenVDB/OpenSubdiv/Alembic/USD/CUDA/OptiX/HIP. O OIDN (CPU) entra, da pasta $OIDN.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DWITH_LIBS_PRECOMPILED=OFF -DOpenColorIO_DIR="$OCIO_SHIM" \
   -DCMAKE_PREFIX_PATH="$DEPS" -DOpenImageIO_ROOT="$DEPS" \
   -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OPENSUBDIV=OFF \
   -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_USD=OFF -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF \
-  -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
+  -DWITH_CYCLES_OPENIMAGEDENOISE=ON -DOPENIMAGEDENOISE_ROOT_DIR="$OIDN" -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DAXIORDOS_ADAPTADOR_DIR="$RAIZ/adaptador"
 cmake --build build --target axiordos-render -j"$JOBS"
 

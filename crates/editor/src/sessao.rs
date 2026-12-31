@@ -142,6 +142,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod a_conferir;
 mod a_definir;
 mod aparencia;
+pub(crate) mod arquiteto;
 mod atualizar_ferragens;
 mod cabideiro;
 mod codigos_externos;
@@ -255,6 +256,8 @@ mod vaos_largos;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ErroImportar {
+    /// Não foi possível montar a lista de blocos do arquivo do arquiteto; o motivo diz por quê.
+    IndiceDeBlocos(String),
     /// O arquivo não pôde ser lido como modelo 3D.
     Arquivo(ErroImportacao),
     /// O projeto recusou a mudança.
@@ -349,6 +352,9 @@ impl std::fmt::Display for ErroImportar {
             ErroImportar::Projeto(e) => write!(f, "O projeto recusou a importação: {e}"),
             ErroImportar::SomenteLeitura => {
                 f.write_str("O projeto está aberto só para leitura: não dá para importar.")
+            }
+            ErroImportar::IndiceDeBlocos(motivo) => {
+                write!(f, "não foi possível listar os blocos do arquivo: {motivo}")
             }
             ErroImportar::UnidadeInvalida => {
                 f.write_str("A unidade precisa ser um número maior que zero.")
@@ -646,6 +652,8 @@ pub enum AvisoAoAbrir {
     /// Modelo livre cuja malha saiu incompleta (passa de um teto de desenho do núcleo): a vista não o mostra por
     /// inteiro. O objeto fica no projeto; nada é apagado.
     ModeloLivreMalhaIncompleta { nome: String },
+    /// O índice de blocos de um projeto do arquiteto não se lê, ou não confere com a remessa que o cita. O projeto abre.
+    IndiceDeBlocosIlegivel { nome: String, motivo: String },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -723,6 +731,10 @@ impl std::fmt::Display for AvisoAoAbrir {
                     "Não foi possível ler o modelo livre {nome}, que não aparece na vista: {motivo}. Nada foi apagado."
                 )
             }
+            AvisoAoAbrir::IndiceDeBlocosIlegivel { nome, motivo } => write!(
+                f,
+                "Não foi possível ler a lista de blocos do projeto do arquiteto {nome}: {motivo}"
+            ),
             AvisoAoAbrir::ModeloLivreMalhaIncompleta { nome } => {
                 write!(
                     f,
@@ -929,6 +941,10 @@ pub struct Sessao {
     peso_em_cache: std::sync::Mutex<Option<((u64, u64, bool), Arc<crate::peso::PesoDoProjeto>)>>,
     /// Arrasto de decoração em curso na vista 3D (AC5), ainda sem passo gravado no histórico.
     arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
+    /// O índice de blocos de cada projeto do arquiteto que confere com a remessa, pelo hash do recurso.
+    indices_de_blocos: BTreeMap<String, Arc<modelo::IndiceDeBlocos>>,
+    /// Ligado só em volta da importação do projeto do arquiteto: não reaproveita recurso por geometria.
+    importando_do_arquiteto: bool,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -1056,6 +1072,8 @@ impl Sessao {
             material_copiado: None,
             passo_em_montagem: None,
             troca_de_bloco: None,
+            indices_de_blocos: BTreeMap::new(),
+            importando_do_arquiteto: false,
             geracao_peso_aux: 0,
             geracao_caixas: 0,
             caixas_p99_em_cache: None,
@@ -1171,6 +1189,11 @@ impl Sessao {
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
+            // O índice de blocos do arquivo do arquiteto nunca vai ao importador 3D (ver `arquiteto`).
+            if recurso.extensao == modelo::EXTENSAO_DO_INDICE {
+                arquiteto::ler_indice_ao_abrir(&mut s, id, &recurso, bytes, &mut avisos);
+                continue;
+            }
             // Imagem (png, jpg ou jpeg) que nenhum material cita: sobra de uma troca de aparência, ou
             // de um arquivo antigo. Não é decoração (nenhum importador de decoração aceita esses
             // formatos), então não vira aviso nem cena. Fica na tabela: não se apaga ao abrir.

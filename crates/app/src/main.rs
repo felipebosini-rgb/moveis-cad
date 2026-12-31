@@ -85,6 +85,8 @@ mod gaveteiro_ui;
 mod icone_teste;
 mod ifc_ui;
 mod imagem_ui;
+#[cfg(test)]
+mod importacao_arquiteto_teste;
 mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
@@ -159,8 +161,8 @@ use crate::tipo_de_arquivo::{Rota, TipoDeArquivo};
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
-    AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores,
-    ModoDeTrabalho, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao, TipoProjecao, VistaPronta,
+    AcaoCamera, Botoes, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, ModoDeTrabalho,
+    PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao, TipoProjecao, VistaPronta,
 };
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::desenho2d::Renderizador2D;
@@ -1520,10 +1522,16 @@ pub(crate) fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         }
         None => ui.set_tem_detalhe(false),
     }
-    ui.set_entrar_como(match tela.como() {
-        ComoEntra::Decoracao => 0,
-        ComoEntra::ChapasLivres => 1,
-    });
+    ui.set_entrar_como(tela.entrada());
+    ui.set_pode_ser_do_arquiteto(tela.troca().is_none());
+    // Só escreve quando o valor difere: digitar não pode perder o cursor.
+    let (de_quem, observacao) = tela.dados_do_arquiteto();
+    if ui.get_arquiteto_de_quem().as_str() != de_quem {
+        ui.set_arquiteto_de_quem(de_quem.into());
+    }
+    if ui.get_arquiteto_observacao().as_str() != observacao {
+        ui.set_arquiteto_observacao(observacao.into());
+    }
     ui.set_marcadas(tela.marcadas() as i32);
     ui.set_contagem_marcadas(tela.contagem_de_marcadas().into());
     let lotes = tela.lotes();
@@ -1804,14 +1812,19 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         app.window().request_redraw();
     });
     ligar_imp!(on_escolher_como, |app, e, i| {
-        mudar_importacao(&app, e, |t| {
-            t.definir_como(if i == 1 {
-                ComoEntra::ChapasLivres
-            } else {
-                ComoEntra::Decoracao
-            });
-        });
+        mudar_importacao(&app, e, |t| t.escolher_entrada(i));
     });
+    ligar_imp!(
+        on_mudar_dados_do_arquiteto,
+        |app, e, de_quem, observacao| {
+            importacao_ui::mudar_dados_do_arquiteto_na_janela(
+                &app,
+                e.importacao.as_mut(),
+                de_quem.as_str(),
+                observacao.as_str(),
+            );
+        }
+    );
     ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {
         let indice = indice.max(0) as usize;
         let codigo = e

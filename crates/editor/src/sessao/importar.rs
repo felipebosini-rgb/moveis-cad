@@ -1363,7 +1363,8 @@ impl Sessao {
             && ocultas.is_empty()
             && importacao.partes_em_quarentena().is_empty()
             && importacao.quarentena_codigos().is_empty()
-            && !correcao_mudou_o_visual;
+            && !correcao_mudou_o_visual
+            && !self.importando_do_arquiteto;
         let recurso_limpo_existente = self
             .projeto
             .recursos()

@@ -1830,9 +1830,26 @@ fn o_tempo_da_mistura_recomeca_no_reinicio_da_acumulacao() {
         quadro(&mut r, &camera, &o);
     }
     std::thread::sleep(Duration::from_millis(400));
-    quadro(&mut r, &camera, &o);
-    let velho = r.ler_composicao_da_indireta().expect("composição");
-    assert!(velho.ms_da_mistura >= 400.0, "{}", velho.ms_da_mistura);
+    // A composição só se refaz quando o quadro fecha amostra nova ou muda o peso da mistura. Sem isso
+    // o programa reaproveita a imagem de antes da espera, com o tempo de antes dela: desenha até a
+    // composição lida passar dos 400 ms.
+    let mut velho = None;
+    for _ in 0..200 {
+        quadro(&mut r, &camera, &o);
+        let c = r.ler_composicao_da_indireta().expect("composição");
+        let pronta = c.ms_da_mistura >= 400.0;
+        velho = Some(c);
+        if pronta {
+            break;
+        }
+    }
+    let velho = velho.expect("ao menos um quadro");
+    assert!(
+        velho.ms_da_mistura >= 400.0,
+        "a composição lida ainda tem {} ms de mistura com {} amostras, depois de 200 quadros",
+        velho.ms_da_mistura,
+        velho.amostras
+    );
     let mut outra = camera;
     outra.olho[0] += 40.0;
     // O quadro que reinicia: tempo da mistura ~0, então o peso tem de ser ~0 (a imagem é a fase A).

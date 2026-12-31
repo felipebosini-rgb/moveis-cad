@@ -125,3 +125,17 @@ Medição do MIS (31/12/2026, `projeto` a 640x360, 64 amostras, duas sementes): 
 fundo levou 15,3 s; mapa de 1024, 14,1 s; mapa de 512, 13,1 a 14,1 s. A luminância média mudou só 0,0001%: o mapa
 não é a causa do custo. Sem céu (só o sol), o mesmo render leva 10,4 s: o céu, com a amostragem da textura de
 2048 x 1024, responde por cerca de um terço do tempo. Por isso o padrão do Cycles é mantido.
+
+## Luzes, vidro, emissão e a cena de noite (C3b)
+
+Formato da cena v3: `luzes` é sempre gravado, e cada luz tem `tipo`. `pontual`: `posicao`, `lumens`, `cor`. `spot`: `posicao`, `direcao`, `candelas`, `cos_interno`, `cos_corte`, `cor`. `fita`: `inicio`, `fim`, `emissao` (perpendicular à fita), `lumens`, `cor`. Lista de até 1024 luzes; no excesso ficam as de maior `candelas`.
+
+Fator único: `fator = 1 / (1,2 · 2^EV)` (EV 9,70243 no padrão da cena), aplicado à força de cada luz e à emissão. Força no Cycles: pontual `lumens · cor · fator`; spot `4π · candelas · cor · fator` (a intensidade fica `candelas · cor · fator`); fita (LIGHT_AREA de comprimento × 0,010 m) `lumens · cor · fator`. Pontual e spot precisam de um shader de emissão unitário (sem ele a luz fica apagada: medido zero).
+
+Conferência das luzes: `confere_imagem.py fotometria-luzes` com as cenas `--fotometria-luzes pontual|spot|fita` (640x360, 64 amostras, medição em (320,180) e (415,180)). Valores esperados: pontual 3,1663 e 2,0566 cd/m²; spot 47,267 e 15,350; fita 12,165. Tolerância ±5% no centro e ±10% fora do eixo.
+
+Vidro e espelho: `Aparencia` com `transparencia > 0,02` vira `KHR_materials_transmission`, com a cor da porta nas duas faces e Fresnel compensado pelo `Backfacing` (IOR 1,5 de frente; do verso a conta se inverte). Com `reflexo > 0,5` o material é espelho: metal 1, rugosidade 0, sem mapas. Emissão (`emissao`, `intensidade_emissao`) sai como `emissiveFactor` com `KHR_materials_emissive_strength` só quando a intensidade é maior que zero, e a intensidade recebe o `fator`. O `sem_sombra` (objetos que não bloqueiam luz, como o globo) vira `extras.sem_sombra` no nó e tira o raio de sombra. Referências de `sem_sombra` que não estão na cena viram aviso com a contagem.
+
+Cena de noite: `axiordos-cena saida 640 360 64 --noite` (com `--sem-vidro` tira a porta e com `--globo-com-sombra` põe sombra no globo). É a cena de `cena_do_projeto_de_exemplo`, com teto, painel emissor de 3000 cd/m², spot 800 lm 3000 K, globo de 160 mm com pontual 800 lm 3000 K, fita 1000 lm/m 4000 K, porta de vidro e espelho. Pontos fixos da conferência: `noite-pontos` (origem do modelo subtraída). Valores medidos em 31/12/2026 (640x360, 64 amostras, EV 7, vidro [204, 226, 235]): parede da fita 77,4 cd/m² (±10%); piso do globo 36,2 (±10%); razão do piso atrás da porta com e sem vidro 0,446 (±10%, entre 0,30 e 0,95); diferença do globo com e sem sombra 4,858 cd/m² (±15%, e no mínimo 0,8 vez a luz direta de 1,849 cd/m²). A luz direta sozinha não basta: tirar a sombra também tira os rebatimentos nas paredes claras (ganho 1/(1−ρ)), por isso o valor medido é a referência.
+
+Ruído (31/12/2026, 640x360, 64 amostras, duas sementes, janela de 15x15 px na parede ao lado do espelho): 12,30 com a luz de fundo e 10,19 sem (queda de 17,1%). Abaixo dos 20% da regra, a luz de fundo fica. A opção `--sem-luz-de-fundo` do adaptador só serve para essa medição.

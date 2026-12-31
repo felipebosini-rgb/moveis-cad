@@ -199,3 +199,182 @@ pub fn cena_de_fotometria_luzes(
         arquivos: Vec::new(),
     }
 }
+
+/// Lado da placa de vidro da prova de fotometria, em mm (600 x 600 x 6 mm).
+const LADO_DA_PLACA_MM: f64 = 600.0;
+/// Espessura da placa, em mm.
+const ESPESSURA_DA_PLACA_MM: f64 = 6.0;
+/// Altura da base da placa acima do piso, em mm.
+const BASE_DA_PLACA_MM: f64 = 1000.0;
+/// Cor sRGB da placa (liso: a cor do material; textura: a cor do PNG 4x4).
+pub const COR_DA_PLACA_SRGB: [u8; 3] = [200, 120, 60];
+/// Transmissão da placa.
+pub const TRANSMISSAO_DA_PLACA: f32 = 0.8;
+/// Nome do PNG da cor da placa na variante `textura` (fica ao lado do .glb).
+pub const ARQUIVO_DA_COR_DA_PLACA: &str = "vidro_cor.png";
+
+/// A prova do vidro: `liso` (a cor no material) ou `textura` (a cor num PNG 4x4 uniforme, com UV).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarianteDoVidro {
+    Liso,
+    Textura,
+}
+
+impl VarianteDoVidro {
+    /// O nome da variante, como na linha de comando.
+    pub fn nome(self) -> &'static str {
+        match self {
+            VarianteDoVidro::Liso => "liso",
+            VarianteDoVidro::Textura => "textura",
+        }
+    }
+
+    /// A variante pelo nome da linha de comando (`liso` ou `textura`).
+    pub fn de_nome(nome: &str) -> Option<Self> {
+        [VarianteDoVidro::Liso, VarianteDoVidro::Textura]
+            .into_iter()
+            .find(|v| v.nome() == nome)
+    }
+}
+
+/// A cena de fotometria do vidro: piso fosco, só o sol (50.000 lux a 60 graus, 0,5 grau), e uma placa
+/// fechada de vidro de 600 x 600 x 6 mm, com a base a 1000 mm e o centro em x = y = 0. A câmera está
+/// 6 m acima do centro, como na das luzes, com 640 x 360 e 64 amostras (ou o que vier na linha).
+/// Devolve também o PNG da cor (só na variante `textura`).
+pub fn cena_de_fotometria_vidro(
+    variante: VarianteDoVidro,
+    largura: u32,
+    altura: u32,
+    amostras: u32,
+) -> Cozinha {
+    let altura_do_sol = ALTURA_DO_SOL_GRAUS.to_radians();
+    let direcao_do_sol = [0.0, altura_do_sol.cos(), altura_do_sol.sin()];
+    let cena = CenaRender {
+        versao: VERSAO_DA_CENA,
+        modelo: format!("fotometria_vidro_{}.glb", variante.nome()),
+        saida: Saida {
+            largura,
+            altura,
+            amostras,
+            semente: 1,
+        },
+        camera: Camera {
+            olho: para_gltf([0.0, 0.0, 6000.0]),
+            alvo: para_gltf([0.0, 0.0, 0.0]),
+            cima: para_gltf_direcao([0.0, 1.0, 0.0]),
+            campo_de_visao_graus: 40.0,
+            exposicao_ev: 13.0,
+        },
+        sol: Sol {
+            direcao: para_gltf_direcao(direcao_do_sol),
+            lux: [LUX_DO_SOL; 3],
+            tamanho_graus: 0.5,
+        },
+        ceu: Ceu::Cor { nits: [0.0; 3] },
+        luzes: Vec::new(),
+    };
+    let (placa, arquivos) = match variante {
+        VarianteDoVidro::Liso => (placa_de_vidro(None), Vec::new()),
+        VarianteDoVidro::Textura => (
+            placa_de_vidro(Some(ARQUIVO_DA_COR_DA_PLACA)),
+            vec![(ARQUIVO_DA_COR_DA_PLACA.to_string(), png_da_cor_da_placa())],
+        ),
+    };
+    Cozinha {
+        cena,
+        pecas: vec![piso_fosco(), placa],
+        arquivos,
+    }
+}
+
+/// O PNG 4 x 4 uniforme com a cor sRGB da placa.
+fn png_da_cor_da_placa() -> Vec<u8> {
+    use vista3d::exportacao::png::{FormatoPng, codificar_png};
+    let dados: Vec<u8> = (0..16).flat_map(|_| COR_DA_PLACA_SRGB).collect();
+    codificar_png(4, 4, &dados, FormatoPng::Rgb8Srgb, &[]).expect("PNG 4 x 4 sempre codifica")
+}
+
+/// A placa fechada: 12 triângulos, com a face de fora em cada um (conferido pela normal). Na
+/// variante `liso` a cor vai no material; na `textura`, a cor vem do PNG, com UV, e o material
+/// tem cor linear branca.
+fn placa_de_vidro(textura: Option<&str>) -> PecaRender {
+    let m = LADO_DA_PLACA_MM / 2.0;
+    let z0 = BASE_DA_PLACA_MM;
+    let z1 = BASE_DA_PLACA_MM + ESPESSURA_DA_PLACA_MM;
+    // Oito cantos: (x, y, z) em mm, depois para glTF.
+    let c = |x: f64, y: f64, z: f64| para_gltf([x, y, z]);
+    let faces = [
+        // Topo e base, e as quatro laterais (o nó de cada face em ordem).
+        [c(-m, -m, z1), c(m, -m, z1), c(m, m, z1), c(-m, m, z1)],
+        [c(-m, -m, z0), c(-m, m, z0), c(m, m, z0), c(m, -m, z0)],
+        [c(m, -m, z0), c(m, m, z0), c(m, m, z1), c(m, -m, z1)],
+        [c(-m, -m, z0), c(-m, -m, z1), c(-m, m, z1), c(-m, m, z0)],
+        [c(-m, m, z0), c(-m, m, z1), c(m, m, z1), c(m, m, z0)],
+        [c(-m, -m, z0), c(m, -m, z0), c(m, -m, z1), c(-m, -m, z1)],
+    ];
+    let centro = para_gltf([0.0, 0.0, (z0 + z1) / 2.0]);
+    let mut triangulos = Vec::new();
+    for [a, b, cc, d] in faces {
+        for [p, q, r] in [[a, b, cc], [a, cc, d]] {
+            // A normal aponta para fora da placa: se não aponta, troca dois vértices.
+            let u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+            let v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let meio = [
+                (p[0] + q[0] + r[0]) / 3.0,
+                (p[1] + q[1] + r[1]) / 3.0,
+                (p[2] + q[2] + r[2]) / 3.0,
+            ];
+            let para_fora = [
+                meio[0] - centro[0],
+                meio[1] - centro[1],
+                meio[2] - centro[2],
+            ];
+            let produto: f32 = (0..3).map(|i| n[i] * para_fora[i]).sum();
+            triangulos.push(if produto >= 0.0 { [p, q, r] } else { [p, r, q] });
+        }
+    }
+    let uvs = vec![[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]; triangulos.len()];
+    let material = match textura {
+        None => {
+            let mut m = MaterialRender::de_srgb(
+                "vidro_fotometria",
+                [
+                    COR_DA_PLACA_SRGB[0],
+                    COR_DA_PLACA_SRGB[1],
+                    COR_DA_PLACA_SRGB[2],
+                    255,
+                ],
+                0.0,
+                0.0,
+            );
+            m.transmissao = TRANSMISSAO_DA_PLACA;
+            m
+        }
+        Some(arquivo) => MaterialRender {
+            emissao: [0.0; 3],
+            intensidade_emissao: 0.0,
+            transmissao: TRANSMISSAO_DA_PLACA,
+            nome: "vidro_fotometria_textura".into(),
+            cor_linear: [1.0, 1.0, 1.0, 1.0],
+            rugosidade: 0.0,
+            metalico: 0.0,
+            texturas: TexturasDoMaterial {
+                cor: Some(arquivo.to_string()),
+                ..TexturasDoMaterial::default()
+            },
+        },
+    };
+    let uvs = if textura.is_some() { uvs } else { Vec::new() };
+    PecaRender {
+        sem_sombra: false,
+        nome: "Placa de vidro".into(),
+        material,
+        triangulos,
+        uvs,
+    }
+}

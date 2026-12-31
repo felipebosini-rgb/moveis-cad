@@ -156,12 +156,58 @@ def fotometria(metricas_sol, metricas_ceu):
         ("sol", metricas_sol, esperado_sol),
         ("céu", metricas_ceu, esperado_ceu),
     ):
-        medido = json.load(open(caminho))["pontos"][0]["cd_m2"][1]
-        erro = (medido - esperado) / esperado
-        print(f"{nome}: centro do piso={medido:.1f} cd/m², esperado={esperado:.1f}, erro={erro * 100:+.2f}%")
-        if abs(erro) > 0.08:
-            raise SystemExit(f"FALHOU: {nome} fora de ±8% do valor das contas")
+        for canal, medido in zip("RGB", json.load(open(caminho))["pontos"][0]["cd_m2"]):
+            erro = (medido - esperado) / esperado
+            print(f"{nome}, canal {canal}: centro do piso={medido:.1f} cd/m², esperado={esperado:.1f}, erro={erro * 100:+.2f}%")
+            if abs(erro) > 0.08:
+                raise SystemExit(f"FALHOU: {nome}, canal {canal}, fora de ±8% do valor das contas")
     print("ok: o piso fosco sai com a luminância das contas, sol e céu")
+
+
+def fotometria_vidro(metricas_liso, metricas_textura):
+    """A placa de vidro da prova (sol a 60 graus, piso fosco), liso e textura, nos três canais.
+
+    Pontos (640x360): 420,180 é o piso livre; 320,180 é o piso visto pela placa; 320,228 é a mancha da luz
+    que passou pela placa. IOR 1,5; F é o Fresnel não polarizado, (rs² + rp²) / 2, a 30 e a 0 graus.
+    Mancha/livre = (1 − F(30°))², ±2% e igual nos três canais (a sombra passa só com a perda do Fresnel).
+    Pela placa/livre = (1 − F(0°))² · (cor linear · 0,8)², ±3% por canal (a cor linear de sRGB 200, 120, 60).
+    """
+    import json
+    import math
+
+    def fresnel(graus, n=1.5):
+        ti = math.radians(graus)
+        tt = math.asin(math.sin(ti) / n)
+        ci, ct = math.cos(ti), math.cos(tt)
+        rs = (ci - n * ct) / (ci + n * ct)
+        rp = (n * ci - ct) / (n * ci + ct)
+        return (rs * rs + rp * rp) / 2
+
+    def linear(c):
+        s = c / 255
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+    cor = [linear(c) for c in (200, 120, 60)]
+    esperado_mancha = (1 - fresnel(30)) ** 2
+    esperado_placa = [(1 - fresnel(0)) ** 2 * (c * 0.8) ** 2 for c in cor]
+    falhas = []
+    for nome, caminho in (("liso", metricas_liso), ("textura", metricas_textura)):
+        pontos = {(p["x"], p["y"]): p["cd_m2"] for p in json.load(open(caminho))["pontos"]}
+        livre, placa, mancha = pontos[(420, 180)], pontos[(320, 180)], pontos[(320, 228)]
+        for k, canal in enumerate("RGB"):
+            razao = mancha[k] / livre[k]
+            erro = (razao - esperado_mancha) / esperado_mancha
+            print(f"{nome}, mancha/livre, canal {canal}: {razao:.5f}, esperado {esperado_mancha:.5f}, erro={erro * 100:+.2f}%")
+            if abs(erro) > 0.02:
+                falhas.append(f"{nome}, mancha, canal {canal}, fora de ±2%")
+            razao = placa[k] / livre[k]
+            erro = (razao - esperado_placa[k]) / esperado_placa[k]
+            print(f"{nome}, pela placa/livre, canal {canal}: {razao:.5f}, esperado {esperado_placa[k]:.5f}, erro={erro * 100:+.2f}%")
+            if abs(erro) > 0.03:
+                falhas.append(f"{nome}, pela placa, canal {canal}, fora de ±3%")
+    if falhas:
+        raise SystemExit("FALHOU: " + "; ".join(falhas))
+    print("ok: a placa de vidro sai com as contas de Fresnel, liso e textura, nos três canais")
 
 
 def fotometria_luzes(metricas_pontual, metricas_spot, metricas_fita):
@@ -177,7 +223,7 @@ def fotometria_luzes(metricas_pontual, metricas_spot, metricas_fita):
     import math
 
     def medido(caminho, indice):
-        return json.load(open(caminho))["pontos"][indice]["cd_m2"][1]
+        return json.load(open(caminho))["pontos"][indice]["cd_m2"]
 
     def luminancia(e_lux):
         return e_lux * 0.5 / math.pi
@@ -208,11 +254,11 @@ def fotometria_luzes(metricas_pontual, metricas_spot, metricas_fita):
         ("fita, centro", metricas_fita, 0, luminancia(e_fita), 0.05),
     ]
     for nome, caminho, indice, esperado, tolerancia in casos:
-        valor = medido(caminho, indice)
-        erro = (valor - esperado) / esperado
-        print(f"{nome}: medido={valor:.3f} cd/m², esperado={esperado:.3f}, erro={erro * 100:+.2f}%")
-        if abs(erro) > tolerancia:
-            raise SystemExit(f"FALHOU: {nome} fora de ±{tolerancia * 100:.0f}% das contas")
+        for canal, valor in zip("RGB", medido(caminho, indice)):
+            erro = (valor - esperado) / esperado
+            print(f"{nome}, canal {canal}: medido={valor:.3f} cd/m², esperado={esperado:.3f}, erro={erro * 100:+.2f}%")
+            if abs(erro) > tolerancia:
+                raise SystemExit(f"FALHOU: {nome}, canal {canal}, fora de ±{tolerancia * 100:.0f}% das contas")
     print("ok: cada luz sai com a fotometria das contas (pontual, spot e fita)")
 
 
@@ -402,16 +448,22 @@ def _media_e_desvio_luma(linhas, cx, cy, meia):
 # Valores medidos da cena de noite (31/12/2026, 640x360, 64 amostras, EV 7, cena de
 # `cena_do_projeto_de_exemplo`, vidro com a cor [204, 226, 235]), em cd/m². O fator de tolerância
 # é de ±10%. Medidos depois de olhar a imagem (ver c3b-testes.txt).
+# Remedidos em 31/12/2026 com o adaptador do commit 78cfcd8 (vidro com a cor da luz pelo caminho,
+# que deixa a luz passar pelo vidro na sombra). Antes (adaptador anterior): piso do globo 36,2,
+# razão do vidro 0,446, diferença do globo 4,858. Motivo: a sombra do vidro agora é só a perda do
+# Fresnel, então entra mais luz pela porta e pelos rebatimentos.
+# A parede da fita é medida nos três canais (RGB), porque a fita é de 4000 K. Medida em 31/12/2026
+# (640x360, 64 amostras, EV 7), com o vidro novo (cor do adaptador de 31/12/2026, commit 78cfcd8).
 NOITE_MEDIDO = {
-    "parede_fita": 77.4,
-    "piso_globo": 36.2,
+    "parede_fita": [82.967, 78.676, 48.655],
+    "piso_globo": 37.1,
 }
 # Razão do piso atrás da porta, com e sem o vidro (mesmo pixel), medida em 31/12/2026: 0,446.
 # A razão é medida, com tolerância de ±10%, e tem de ficar entre 0,3 e 0,95.
-VIDRO_MEDIDO_RAZAO = 0.446
+VIDRO_MEDIDO_RAZAO = 0.470
 # Diferença do piso do globo, com e sem a sombra, medida em 31/12/2026: 4,858 cd/m² (direta
 # 1,849). Tolerância de ±15%.
-GLOBO_MEDIDO_DIFERENCA = 4.858
+GLOBO_MEDIDO_DIFERENCA = 5.050
 
 
 def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
@@ -426,15 +478,26 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
                 return p["cd_m2"][1]
         raise SystemExit(f"FALHOU: {nome} não está em {caminho}")
 
+    def medido_canais(caminho, nome):
+        x, y = pontos[nome]
+        for p in json.load(open(caminho))["pontos"]:
+            if p["x"] == x and p["y"] == y:
+                return p["cd_m2"]
+        raise SystemExit(f"FALHOU: {nome} não está em {caminho}")
+
     falhas = []
     for nome, referencia in NOITE_MEDIDO.items():
         if referencia is None:
             continue
-        valor = medido(base, nome)
-        erro = (valor - referencia) / referencia
-        print(f"{nome}: medido={valor:.3f} cd/m², referência={referencia:.3f}, erro={erro * 100:+.2f}%")
-        if abs(erro) > 0.10:
-            falhas.append(f"{nome} fora de ±10% da referência")
+        if isinstance(referencia, list):
+            canais, refs, valores = "RGB", referencia, medido_canais(base, nome)
+        else:
+            canais, refs, valores = "G", [referencia], [medido_canais(base, nome)[1]]
+        for canal, valor, ref in zip(canais, valores, refs):
+            erro = (valor - ref) / ref
+            print(f"{nome}, canal {canal}: medido={valor:.3f} cd/m², referência={ref:.3f}, erro={erro * 100:+.2f}%")
+            if abs(erro) > 0.10:
+                falhas.append(f"{nome}, canal {canal}, fora de ±10% da referência")
     # Vidro: o piso atrás da porta, com e sem o vidro (mesmo pixel). A razão tem de ficar entre 0,3
     # e 0,95 e no valor medido ±10%.
     razao = medido(base, "piso_atras_vidro") / medido(sem_vidro, "piso_atras_vidro")
@@ -822,6 +885,8 @@ if __name__ == "__main__":
         print(json.dumps(noite_pontos(sys.argv[2])))
     elif len(sys.argv) == 7 and sys.argv[1] == "noite":
         noite(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
+    elif len(sys.argv) == 4 and sys.argv[1] == "fotometria-vidro":
+        fotometria_vidro(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":
         fotometria_luzes(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":

@@ -652,7 +652,8 @@ class NoiteTest(unittest.TestCase):
 
     def _metricas(self, pasta, nome, valores):
         caminho = os.path.join(pasta, nome + ".json")
-        pontos = [{"x": x, "y": y, "cd_m2": [v, v, v]} for (x, y), v in zip(self.PONTOS.values(), valores)]
+        pontos = [{"x": x, "y": y, "cd_m2": list(v) if isinstance(v, list) else [v, v, v]}
+                  for (x, y), v in zip(self.PONTOS.values(), valores)]
         with open(caminho, "w", encoding="utf-8") as f:
             json.dump({"pontos": pontos}, f)
         return caminho
@@ -679,13 +680,13 @@ class NoiteTest(unittest.TestCase):
                 capture_output=True, encoding="utf-8",
             )
 
-    # Valores medidos na cena de noite (31/12/2026, 640x360, 64 amostras, vidro [204, 226, 235]):
-    # parede da fita 77,4; espelho 46,8 contra parede 30,4; piso do globo 36,2 (com sombra 31,4);
-    # piso atrás da porta 20,5 com o vidro e 46,0 sem (razão 0,446). A diferença do globo é 4,86.
-    # Reflexo no espelho (31/12/2026): parede 50,95 contra janela 3,86 na cena (13 vezes).
-    BOM = dict(base=[77.4, 46.8, 30.4, 36.2, 20.5, 50.95, 3.86],
-               sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0, 53.62, 3.95],
-               globo=[73.7, 40.9, 20.7, 31.4, 18.1, 44.27, 3.49])
+    # Valores medidos na cena de noite (31/12/2026, adaptador de 78cfcd8, vidro [204, 226, 235]): parede da
+    # fita em RGB 82,97 / 78,68 / 48,66; espelho 50,37 contra parede 32,50; piso do globo 37,10 (com sombra
+    # 32,05); piso atrás da porta 21,64 com o vidro e 46,04 sem (razão 0,470); reflexo da parede 54,46 e da
+    # janela 4,55. A diferença do globo é 5,05.
+    BOM = dict(base=[[82.967, 78.676, 48.655], 50.37, 32.5, 37.1, 21.64, 54.46, 4.55],
+               sem_vidro=[[291.39, 177.34, 91.98], 51.32, 32.53, 37.42, 46.04, 53.74, 4.55],
+               globo=[[76.69, 74.73, 47.45], 42.99, 22.48, 32.05, 19.06, 46.5, 4.1])
 
     def test_cena_boa_passa(self):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
@@ -744,6 +745,41 @@ class NoiteTest(unittest.TestCase):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("±15% do valor medido", r.stderr)
+
+
+class FotometriaVidroTest(unittest.TestCase):
+    # Valores das contas de Fresnel (IOR 1,5, sRGB 200, 120, 60, transmissão 0,8): livre 6.895 cd/m²;
+    # mancha/livre 0,91868 nos três canais; pela placa/livre 0,19676, 0,02081 e 0,00120.
+    LIVRE = [6895.0, 6895.0, 6895.0]
+
+    def _rodar(self, mancha, placa, nome):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = []
+            for variante in ("liso", "textura"):
+                caminho = os.path.join(pasta, f"{variante}.json")
+                pontos = [{"x": 420, "y": 180, "cd_m2": self.LIVRE},
+                          {"x": 320, "y": 180, "cd_m2": placa},
+                          {"x": 320, "y": 228, "cd_m2": mancha}]
+                with open(caminho, "w", encoding="utf-8") as f:
+                    json.dump({"pontos": pontos}, f)
+                caminhos.append(caminho)
+            return subprocess.run([sys.executable, "-I", CONFERE, "fotometria-vidro", *caminhos],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_contas_de_fresnel_passam(self):
+        r = self._rodar([6334.4, 6334.4, 6334.4], [1356.8, 143.5, 8.27], "passa")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a placa de vidro sai com as contas de Fresnel", r.stdout)
+
+    def test_mancha_5_por_cento_abaixo_reprova(self):
+        r = self._rodar([6334.4 * 0.95] * 3, [1356.8, 143.5, 8.27], "mancha")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mancha", r.stderr)
+
+    def test_placa_com_canal_azul_trocado_reprova(self):
+        r = self._rodar([6334.4, 6334.4, 6334.4], [1356.8, 143.5, 1356.8], "placa")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pela placa, canal B", r.stderr)
 
 
 if __name__ == "__main__":

@@ -96,6 +96,18 @@ def xadrez(x0, y0, delta, tam=16):
     return pixel
 
 
+def meio_grau(passo_extra=False):
+    """Cinza 100, com +1 em todo canal nos pixels do xadrez: média de 0,5. Com `passo_extra`, mais um canal +1."""
+
+    def pixel(x, y):
+        if passo_extra and (x, y) == (0, 1):
+            return (101, 100, 100)
+        v = 101 if (x + y) % 2 == 0 else 100
+        return (v, v, v)
+
+    return pixel
+
+
 class CompararTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -115,41 +127,47 @@ class CompararTest(unittest.TestCase):
         r = self.comparar(cor(100), cor(100))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_mais_dois_em_todo_canal_passa_no_limite(self):
-        r = self.comparar(cor(100), cor(102))
+    def test_media_de_meio_grau_passa_no_limite(self):
+        r = self.comparar(cor(100), meio_grau())
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_media_um_passo_acima_do_limite_reprova(self):
+        r = self.comparar(cor(100), meio_grau(passo_extra=True))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("diferença média", r.stderr)
 
     def test_mais_tres_em_todo_canal_reprova(self):
         r = self.comparar(cor(100), cor(103))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("FALHOU", r.stderr)
 
-    def test_um_por_cento_de_pixels_diferentes_passa_no_limite(self):
-        r = self.comparar(cor(100), com_pixels_diferentes(100))
+    def test_um_por_mil_de_pixels_diferentes_passa_no_limite(self):
+        r = self.comparar(cor(100), com_pixels_diferentes(10))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_mais_de_um_por_cento_de_pixels_diferentes_reprova(self):
-        r = self.comparar(cor(100), com_pixels_diferentes(101))
+    def test_um_por_mil_mais_um_pixel_reprova(self):
+        r = self.comparar(cor(100), com_pixels_diferentes(11))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("FALHOU", r.stderr)
+        self.assertIn("pixels demais", r.stderr)
+        self.assertIn("(limite 0.1%)", r.stdout)
 
     def test_tamanhos_diferentes_reprova(self):
         r = self.comparar(cor(100), cor(100), tamanho_b=(100, 101))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("tamanhos diferentes", r.stderr)
 
-    def test_bloco_16x16_com_mais_100_reprova_mesmo_com_media_e_fracao_ok(self):
-        r = self.comparar(cor(100), com_bloco(0, 0, 100), tamanho=(320, 320))
+    def test_bloco_16x16_com_mais_3_reprova_com_media_e_fracao_ok(self):
+        r = self.comparar(cor(100), com_bloco(0, 0, 3), tamanho=(320, 320))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("bloco 16x16", r.stderr)
         self.assertIn("x=0, y=0", r.stderr)
 
-    def test_bloco_com_mais_8_passa_no_limite(self):
-        r = self.comparar(cor(100), com_bloco(16, 32, 8), tamanho=(320, 320))
+    def test_bloco_com_mais_2_passa_no_limite(self):
+        r = self.comparar(cor(100), com_bloco(16, 32, 2), tamanho=(320, 320))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_bloco_com_mais_9_reprova(self):
-        r = self.comparar(cor(100), com_bloco(16, 32, 9), tamanho=(320, 320))
+    def test_bloco_com_mais_3_reprova(self):
+        r = self.comparar(cor(100), com_bloco(16, 32, 3), tamanho=(320, 320))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("bloco 16x16", r.stderr)
 
@@ -161,8 +179,12 @@ class CompararTest(unittest.TestCase):
         r = self.comparar(cor(100), espalhados(101, 24))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_limiar_por_pixel_25_espalhados_reprova_pela_fracao(self):
-        r = self.comparar(cor(100), espalhados(101, 25))
+    def test_limiar_por_pixel_25_no_limite_de_0_1_por_cento_passa(self):
+        r = self.comparar(cor(100), espalhados(10, 25))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_limiar_por_pixel_25_um_pixel_acima_do_limite_reprova_pela_fracao(self):
+        r = self.comparar(cor(100), espalhados(11, 25))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("pixels demais", r.stderr)
 
@@ -305,6 +327,42 @@ class LicencasTest(unittest.TestCase):
         self.porta("mit", MIT, licenca="MIT")
         r = self.licencas()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_licenca_nula_do_vcpkg_com_a_frase_do_embree_passa(self):
+        self.porta("embree", "Licensed under the Apache License, Version 2.0\n", licenca="LicenseRef-vcpkg-null")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("conferida pelo texto", r.stdout)
+
+    def test_licenca_nula_do_vcpkg_sem_a_frase_do_embree_reprova(self):
+        self.porta("embree", "Copyright Embree authors\n", licenca="LicenseRef-vcpkg-null")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_outra_porta_com_licenca_nula_do_vcpkg_reprova(self):
+        self.porta("outra-nula", MIT, licenca="LicenseRef-vcpkg-null")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_zstd_com_expressao_entre_parenteses_e_a_frase_passa(self):
+        self.porta("zstd", FRASE_ZSTD, licenca="(BSD-3-Clause OR GPL-2.0-only)")
+        r = self.licencas()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("licença dupla: usamos a BSD", r.stdout)
+
+    def test_parenteses_de_uma_licenca_so_reprovam(self):
+        self.porta("so-gpl", MIT, licenca="(GPL-2.0-only)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_dois_pares_de_parenteses_em_and_reprovam(self):
+        self.porta("and-mpl", MIT, licenca="(MIT) AND (MPL-2.0)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_dois_pares_de_parenteses_em_and_com_mit_reprovam(self):
+        self.porta("and-mit", MIT, licenca="(MIT) AND (MIT)")
+        self.assertNotEqual(self.licencas().returncode, 0)
+
+    def test_parenteses_duplos_em_volta_da_expressao_reprovam(self):
+        self.porta("duplo", MIT, licenca="((MIT))")
+        self.assertNotEqual(self.licencas().returncode, 0)
 
     def test_saida_e_gravada_com_o_relatorio(self):
         self.porta("mit", MIT, licenca="MIT")

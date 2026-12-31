@@ -26,6 +26,10 @@ DUPLAS = {"zstd": "ZSTD is dual licensed under BSD and GPLv2"}
 # Porta sem licença declarada que conferimos pelo texto: passa se o copyright tiver a frase.
 CONFERIDAS = {"embree": "Apache License"}
 
+# Valores de "licença não declarada" no vcpkg.spdx.json: NOASSERTION, e LicenseRef-vcpkg-null, que o vcpkg
+# grava para porta sem licença.
+SEM_LICENCA = {"NOASSERTION", "LicenseRef-vcpkg-null"}
+
 # Licenças aceitas (CLAUDE.md). Mais libpng-2.0, IJG e libtiff: permissivas das bibliotecas de imagem, já
 # presentes no pacote do Linux aprovado em 05/12/2026.
 ACEITAS = {
@@ -44,6 +48,15 @@ RE_COPYLEFT = re.compile(
 def normalizar(texto):
     """Espaços e quebras de linha contam como um espaço só."""
     return " ".join(texto.split())
+
+
+def tirar_parenteses_externos(expressao):
+    """Tira um único par de parênteses que envolve a expressão inteira. Outros parênteses ficam (e reprovam)."""
+    if expressao.startswith("(") and expressao.endswith(")"):
+        dentro = expressao[1:-1]
+        if "(" not in dentro and ")" not in dentro:
+            return dentro
+    return expressao
 
 
 def licenca_aceita(expressao):
@@ -70,7 +83,7 @@ def ler_expressao(pasta):
         if isinstance(pacote, dict) and pacote.get("SPDXID") == "SPDXRef-port":
             for campo in ("licenseConcluded", "licenseDeclared"):
                 valor = pacote.get(campo)
-                if isinstance(valor, str) and valor.strip() not in ("", "NOASSERTION"):
+                if isinstance(valor, str) and valor.strip() and valor.strip() not in SEM_LICENCA:
                     return valor.strip()
     return None
 
@@ -86,7 +99,7 @@ def avaliar(porta, texto, expressao):
         if frase_conferida and frase_conferida in normalizar(texto):
             return "conferida pelo texto", False
         return "**licença não declarada**", True
-    if not licenca_aceita(expressao):
+    if not licenca_aceita(tirar_parenteses_externos(expressao)):
         return f"**licença fora da lista: {expressao}**", True
     if dupla:
         return "licença dupla: usamos a BSD", False

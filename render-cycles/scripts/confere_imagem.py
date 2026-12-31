@@ -15,11 +15,13 @@ import zlib
 
 # Modo `comparar` (Linux x Windows). A semente é a mesma, então só arredondamento e versão de biblioteca
 # mudam o resultado. Reprova só acima do limite: exatamente no limite passa.
-LIMITE_DIFERENCA_MEDIA = 2.0  # média da diferença absoluta por canal, escala 0 a 255
+# Medida real, 31/12/2026, run 53004758146: cozinha 1280x720 com 64 amostras, Linux x Windows: média 0,000,
+# nenhum pixel acima do limiar e pior bloco 0,012. A folga acima dessa medida é para troca de versão de biblioteca.
+LIMITE_DIFERENCA_MEDIA = 0.5  # média da diferença absoluta por canal, escala 0 a 255
 LIMIAR_PIXEL = 24  # um pixel conta como diferente se algum canal difere mais que isso
-LIMITE_FRACAO_PIXELS = 0.01  # fração máxima de pixels diferentes (1%)
+LIMITE_FRACAO_PIXELS = 0.001  # fração máxima de pixels diferentes (0,1%)
 # Por bloco: o ruído se espalha e se cancela na média do bloco; uma peça que sumiu se concentra.
-LIMITE_BLOCO = 8.0  # diferença entre as médias de um bloco, por canal (vale o pior canal do pior bloco)
+LIMITE_BLOCO = 2.0  # diferença entre as médias de um bloco, por canal (vale o pior canal do pior bloco)
 TAMANHO_BLOCO = 16  # lado do bloco em pixels; os da borda direita e de baixo podem ser menores
 
 
@@ -180,7 +182,7 @@ def comparar(caminho_a, caminho_b):
             pior_bloco, canto = dif, (x0, y0)
     print(
         f"diferença média por canal={media:.3f} (limite {LIMITE_DIFERENCA_MEDIA}); "
-        f"pixels com diferença acima de {LIMIAR_PIXEL}={fracao:.4%} (limite {LIMITE_FRACAO_PIXELS:.0%}); "
+        f"pixels com diferença acima de {LIMIAR_PIXEL}={fracao:.4%} (limite {LIMITE_FRACAO_PIXELS:.1%}); "
         f"pior bloco {TAMANHO_BLOCO}x{TAMANHO_BLOCO}={pior_bloco:.3f} (limite {LIMITE_BLOCO}) "
         f"no canto x={canto[0]}, y={canto[1]}"
     )

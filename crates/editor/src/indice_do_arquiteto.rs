@@ -6,6 +6,7 @@
 //! dos pontos, a altura, a contagem de triângulos e a área por material da sua subárvore.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use importador::Cena;
 use importador::candidatas::Triangulo;
@@ -68,6 +69,34 @@ pub fn indice_de_blocos_da_cena(
     IndiceDeBlocos::novo(ordenar_blocos(cena, por_no))
 }
 
+/// O que a remessa grava do índice de um arquivo: o índice, o deslocamento usado, o JSON dele e o SHA-256 do
+/// JSON. Vem de [`indice_pronto`] e fica guardado na importação (ver `Importacao::indice_do_arquiteto`).
+#[derive(Clone, Debug)]
+pub struct IndicePronto {
+    pub indice: Arc<IndiceDeBlocos>,
+    pub deslocamento: Vetor3D,
+    pub bytes: Arc<[u8]>,
+    pub hash: String,
+}
+
+/// O índice pronto de uma cena com as correções dela: o deslocamento, o índice, o JSON e o hash. O erro é a
+/// mensagem do erro do índice, ou `o arquivo não tem nenhuma peça 3D` quando o índice vem vazio.
+pub fn indice_pronto(cena: &Cena, correcoes: &[CorrecaoFeita]) -> Result<IndicePronto, String> {
+    let deslocamento = deslocamento_da_importacao(cena, correcoes);
+    let indice = indice_de_blocos_da_cena(cena, deslocamento).map_err(|e| e.to_string())?;
+    if indice.blocos.is_empty() {
+        return Err("o arquivo não tem nenhuma peça 3D".into());
+    }
+    let bytes = indice.para_json().map_err(|e| e.to_string())?;
+    let hash = crate::recurso_arquivo::hash_sha256(&bytes);
+    Ok(IndicePronto {
+        indice: Arc::new(indice),
+        deslocamento,
+        bytes: Arc::from(bytes),
+        hash,
+    })
+}
+
 /// O que a conta precisa da cena inteira, calculado uma vez.
 struct Contexto {
     mm: f64,
@@ -102,6 +131,10 @@ struct Subarvore {
     z: (f64, f64),
     /// Área, em mm², de cada material (índice em `Cena::materiais`), em ordem crescente.
     areas: BTreeMap<usize, f64>,
+    /// Com quantos pontos o casco é refeito de novo. Depois de cada redução vira o dobro do que sobrou (nunca
+    /// menos de `TAMANHO_DO_LOTE`): o casco de um disco não encolhe, e sem isso cada lote seguinte refazia o
+    /// casco inteiro (tempo quadrático no número de lados).
+    proximo_limite: usize,
 }
 
 impl Default for Subarvore {
@@ -111,6 +144,7 @@ impl Default for Subarvore {
             tris: 0,
             z: (f64::INFINITY, f64::NEG_INFINITY),
             areas: BTreeMap::new(),
+            proximo_limite: TAMANHO_DO_LOTE,
         }
     }
 }
@@ -129,11 +163,12 @@ impl Subarvore {
 
     fn reduzir(&mut self) {
         self.pontos = casco_convexo(&self.pontos);
+        self.proximo_limite = TAMANHO_DO_LOTE.max(self.pontos.len().saturating_mul(2));
     }
 
     fn absorver(&mut self, outro: Subarvore) {
         self.pontos.extend(outro.pontos);
-        if self.pontos.len() >= TAMANHO_DO_LOTE {
+        if self.pontos.len() >= self.proximo_limite {
             self.reduzir();
         }
         self.tris = self.tris.saturating_add(outro.tris);
@@ -193,7 +228,7 @@ fn somar_triangulos(cena: &Cena, ctx: &Contexto, d: usize, acu: &mut Subarvore) 
         };
         let material = tri.material.filter(|&mi| mi < cena.materiais.len());
         acu.adicionar_triangulo(&pts, material);
-        if acu.pontos.len() >= TAMANHO_DO_LOTE {
+        if acu.pontos.len() >= acu.proximo_limite {
             acu.reduzir();
         }
     }

@@ -5,14 +5,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use modelo::{
-    EXTENSAO_DO_INDICE, ErroDoIndice, Id, IndiceDeBlocos, Recurso, Remessa, Vetor3D, VistaProjeto,
-};
+use modelo::{EXTENSAO_DO_INDICE, Id, IndiceDeBlocos, Recurso, Remessa, VistaProjeto};
 
 use super::{ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Sessao};
 use crate::importacao::{ComoEntra, Importacao, ResultadoDaImportacao};
-use crate::indice_do_arquiteto::{deslocamento_da_importacao, indice_de_blocos_da_cena};
-use crate::recurso_arquivo::hash_sha256;
+use crate::indice_do_arquiteto::IndicePronto;
 
 /// Nome do arquivo do índice de blocos (no pacote e no `nome_original` do recurso).
 const NOME_DO_INDICE: &str = "indice-de-blocos.json";
@@ -79,23 +76,19 @@ impl Sessao {
         if pendentes > 0 {
             return Err(ErroImportar::DecisoesPendentes(pendentes));
         }
-        let deslocamento = deslocamento_da_importacao(importacao.cena(), importacao.correcoes());
-        let indice =
-            indice_de_blocos_da_cena(importacao.cena(), deslocamento).map_err(erro_do_indice)?;
-        if indice.blocos.is_empty() {
-            return Err(ErroImportar::IndiceDeBlocos(
-                "o arquivo não tem nenhuma peça 3D".into(),
-            ));
-        }
-        let bytes = indice.para_json().map_err(erro_do_indice)?;
-        let blocos = indice.blocos.len();
-        let indice = Arc::new(indice);
+        let pronto = importacao
+            .indice_do_arquiteto()
+            .map_err(ErroImportar::IndiceDeBlocos)?;
+        let blocos = pronto.indice.blocos.len();
+        // Sai do modo de edição antes do passo: um modelo livre vazio sai num passo próprio, e não fica
+        // para trás quando a importação desfaz ou é recusada.
+        self.sair_do_modo_antes_de_agir();
         let selecao_antes = self.selecao.clone();
         let abriu_passo = self.passo_em_montagem.is_none();
         let inicio = self.passo_em_montagem.get_or_insert_with(Vec::new).len();
 
         self.importando_do_arquiteto = true;
-        let feito = self.montar_remessa(importacao, dados, deslocamento, &indice, &bytes);
+        let feito = self.montar_remessa(importacao, dados, &pronto);
         self.importando_do_arquiteto = false;
         match feito {
             Ok(resultado) => {
@@ -129,9 +122,7 @@ impl Sessao {
         &mut self,
         importacao: &Importacao,
         dados: &DadosDaRemessa,
-        deslocamento: Vetor3D,
-        indice: &Arc<IndiceDeBlocos>,
-        bytes: &[u8],
+        pronto: &IndicePronto,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
         let passo = format!(
             "Importar projeto do arquiteto {}",
@@ -145,19 +136,28 @@ impl Sessao {
                 "a malha do arquivo não foi criada".into(),
             ));
         };
-        let hash = hash_sha256(bytes);
-        self.conferir_limites_de_decoracao("índice de blocos", &hash, bytes.len() as u64, 0)?;
+        let hash = pronto.hash.clone();
         let existente = self
             .projeto
             .recursos()
             .iter()
             .find(|(_, r)| r.hash == hash && r.extensao == EXTENSAO_DO_INDICE)
             .map(|(id, _)| id);
+        // O limite de tamanho só vale para o índice novo: o que já está no projeto não cresce.
+        if existente.is_none() {
+            self.conferir_limites_de_decoracao(
+                "índice de blocos",
+                &hash,
+                pronto.bytes.len() as u64,
+                0,
+            )?;
+        }
         let registro_do_arquivo = importacao.registro_do_arquivo();
-        let quantidade = u32::try_from(indice.blocos.len()).unwrap_or(u32::MAX);
+        let quantidade = u32::try_from(pronto.indice.blocos.len()).unwrap_or(u32::MAX);
         let data = dados.data.clone();
         let de_quem = dados.de_quem.trim().to_owned();
         let observacao = dados.observacao.trim().to_owned();
+        let deslocamento = pronto.deslocamento;
         let (id_remessa, registro) = self
             .projeto
             .transacao(&passo, |tx| {
@@ -191,10 +191,11 @@ impl Sessao {
             .or_insert_with(|| ArquivosDoRecurso {
                 nome_arquivo: NOME_DO_INDICE.into(),
                 extensao_do_formato: EXTENSAO_DO_INDICE.into(),
-                principal: Arc::from(bytes),
+                principal: Arc::clone(&pronto.bytes),
                 externos: BTreeMap::new(),
             });
-        self.indices_de_blocos.insert(hash, Arc::clone(indice));
+        self.indices_de_blocos
+            .insert(hash, Arc::clone(&pronto.indice));
         resultado.remessa = Some(id_remessa);
         Ok(resultado)
     }
@@ -252,8 +253,4 @@ pub(crate) fn ler_indice_ao_abrir(
 /// sem uso (faxina, eletro, aparência e peso) soma este critério.
 pub(crate) fn indice_citado(projeto: &VistaProjeto<'_>, recurso: Id<Recurso>) -> bool {
     projeto.remessas().iter().any(|(_, r)| r.indice == recurso)
-}
-
-fn erro_do_indice(erro: ErroDoIndice) -> ErroImportar {
-    ErroImportar::IndiceDeBlocos(erro.to_string())
 }

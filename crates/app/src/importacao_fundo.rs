@@ -511,6 +511,7 @@ fn ler_em_fundo_com_memoria(
         .map(|importacao| {
             // A impressão da cena nova sai aqui, na thread de leitura, e não na tela na hora de confirmar.
             importacao.aquecer_impressao_de_geometria();
+            importacao.aquecer_indice_do_arquiteto();
             Preparado::Importacao(Box::new(importacao))
         })
         .map_err(|erro| match erro {

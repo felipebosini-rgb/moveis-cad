@@ -106,6 +106,10 @@ struct Anotacoes {
     cancelou: Cell<u32>,
     escolhas: RefCell<BTreeSet<i32>>,
     dados_do_arquiteto: Cell<u32>,
+    /// Digitação chegou ao campo "De quem veio" (o texto recebido tem `x`).
+    de_quem_recebeu: Cell<bool>,
+    /// Digitação chegou ao campo "Observação" (o texto recebido tem `x`).
+    observacao_recebeu: Cell<bool>,
 }
 
 fn registrar(app: &Janela) -> Rc<Anotacoes> {
@@ -120,8 +124,14 @@ fn registrar(app: &Janela) -> Rc<Anotacoes> {
         c.escolhas.borrow_mut().insert(i);
     });
     let c = a.clone();
-    ui.on_mudar_dados_do_arquiteto(move |_de_quem, _observacao| {
+    ui.on_mudar_dados_do_arquiteto(move |de_quem, observacao| {
         c.dados_do_arquiteto.set(c.dados_do_arquiteto.get() + 1);
+        if de_quem.contains('x') {
+            c.de_quem_recebeu.set(true);
+        }
+        if observacao.contains('x') {
+            c.observacao_recebeu.set(true);
+        }
     });
     a
 }
@@ -161,8 +171,12 @@ fn projeto_do_arquiteto_na_janela_minima_deixa_botoes_e_campos_ao_alcance() {
         "os três botões de \"Entrar como\" precisam caber e receber clique"
     );
     assert!(
-        a.dados_do_arquiteto.get() > 0,
-        "os campos \"De quem veio\" e \"Observação\" precisam receber a digitação"
+        a.de_quem_recebeu.get(),
+        "o campo \"De quem veio\" precisa receber a digitação"
+    );
+    assert!(
+        a.observacao_recebeu.get(),
+        "o campo \"Observação\" precisa receber a digitação"
     );
 }
 

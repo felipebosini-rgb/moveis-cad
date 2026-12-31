@@ -832,3 +832,57 @@ fn mm_por_unidade_invalido_da_indice_vazio() {
         assert!(indice(&cena).blocos.is_empty(), "mm = {mm}");
     }
 }
+
+/// Um disco de `lados` lados numa malha só: um leque de triângulos a partir do centro, no plano z = 0.
+fn disco(lados: usize, raio: f64) -> Vec<Triangulo> {
+    let ponto = |i: usize| {
+        let a = i as f64 * TAU / lados as f64;
+        [raio * a.cos(), raio * a.sin(), 0.0]
+    };
+    (0..lados)
+        .map(|i| tri([0.0, 0.0, 0.0], ponto(i), ponto((i + 1) % lados), None))
+        .collect()
+}
+
+/// Disco de 20.000 lados numa malha só. Conta à mão: raio 10.000 mm, sem deslocamento, a caixa vai de
+/// −10.000 a 10.000 em X e em Y, com Z 0. O contorno sai com no máximo 64 pontos, em menos de 5 s.
+#[test]
+fn disco_de_20_mil_lados_numa_malha_so_sai_com_caixa_certa_e_rapido() {
+    let inicio = std::time::Instant::now();
+    let mut cena = cena_vazia(Eixo::Z, 1.0);
+    let m = adicionar_malha(&mut cena, disco(20_000, 10_000.0));
+    adicionar_no(&mut cena, None, "Disco", IDENTIDADE, Some(m), None);
+    let blocos = indice(&cena);
+    let tempo = inicio.elapsed();
+    eprintln!("disco de 20 mil lados: {:.2} s", tempo.as_secs_f64());
+    assert!(
+        tempo.as_secs_f64() < 5.0,
+        "demorou {:.2} s",
+        tempo.as_secs_f64()
+    );
+    assert_eq!(blocos.blocos.len(), 1);
+    let bloco = &blocos.blocos[0];
+    assert!(
+        bloco.contorno.len() <= 64,
+        "pontos: {}",
+        bloco.contorno.len()
+    );
+    let xs = bloco.contorno.iter().map(|p| p.x);
+    let ys = bloco.contorno.iter().map(|p| p.y);
+    let (min_x, max_x) = (
+        xs.clone().fold(f64::INFINITY, f64::min),
+        xs.fold(f64::NEG_INFINITY, f64::max),
+    );
+    let (min_y, max_y) = (
+        ys.clone().fold(f64::INFINITY, f64::min),
+        ys.fold(f64::NEG_INFINITY, f64::max),
+    );
+    assert!(
+        (min_x + 10_000.0).abs() <= 0.5 && (max_x - 10_000.0).abs() <= 0.5,
+        "x: {min_x} a {max_x}"
+    );
+    assert!(
+        (min_y + 10_000.0).abs() <= 0.5 && (max_y - 10_000.0).abs() <= 0.5,
+        "y: {min_y} a {max_y}"
+    );
+}

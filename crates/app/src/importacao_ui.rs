@@ -615,8 +615,9 @@ impl TelaDeImportacao {
 
     /// Guarda o que a pessoa digitou nos campos do projeto do arquiteto. Não muda a importação.
     pub fn mudar_dados_do_arquiteto(&mut self, de_quem: String, observacao: String) {
-        self.de_quem = de_quem;
-        self.observacao = observacao;
+        self.de_quem = texto_do_arquiteto(&de_quem, modelo::MAX_CARACTERES_DA_PESSOA, false);
+        self.observacao =
+            texto_do_arquiteto(&observacao, modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE, true);
     }
 
     /// Seleciona uma linha da árvore (destaca a peça na prévia).
@@ -1115,6 +1116,7 @@ impl TelaDeImportacao {
             };
             // A impressão da cena nova também sai aqui, e não na tela ao confirmar.
             nova.aquecer_impressao_de_geometria();
+            nova.aquecer_indice_do_arquiteto();
             (nova, resultado.map_err(|erro| erro.to_string()))
         })
         .map_err(|erro| erro.to_string())?;
@@ -1455,6 +1457,16 @@ fn cartao_do_teto(previsao: &PrevisaoDoTeto) -> AchadoTela {
         aplicar_desabilitado: false,
         dica_aplicar: String::new(),
     }
+}
+
+/// O texto de quem mandou sem caracteres de controle (a quebra de linha fica se `manter_quebra`), cortado em
+/// `limite` caracteres (não bytes). Acento e espaço passam.
+fn texto_do_arquiteto(texto: &str, limite: usize, manter_quebra: bool) -> String {
+    texto
+        .chars()
+        .filter(|c| !c.is_control() || (manter_quebra && *c == '\n'))
+        .take(limite)
+        .collect()
 }
 
 #[cfg(test)]
@@ -2271,6 +2283,23 @@ mod testes {
         let r = tela.confirmar(&mut sessao).unwrap();
         assert_eq!(r.chapas.len(), 1);
         assert_eq!(sessao.projeto().moveis().len(), n_antes + 1);
+    }
+
+    /// O texto de quem mandou sai sem controle (a tabulação e o retorno somem; a quebra de linha fica só na
+    /// observação), cortado no limite de caracteres, não de bytes: o acento não se parte.
+    #[test]
+    fn texto_de_quem_mandou_sai_sem_controle_e_cortado_no_limite() {
+        let (_sessao, mut tela) = tela(&painel_e_vidro());
+        let de_quem = format!("Ação\tMarcenaria\u{7}{}", "á".repeat(300));
+        let observacao = format!("linha 1\n\tlinha 2\r{}", "ç".repeat(2000));
+        tela.mudar_dados_do_arquiteto(de_quem, observacao);
+        let (q, o) = tela.dados_do_arquiteto();
+        assert_eq!(q.chars().count(), modelo::MAX_CARACTERES_DA_PESSOA);
+        assert!(q.starts_with("AçãoMarcenaria"), "{q}");
+        assert!(!q.chars().any(char::is_control));
+        assert_eq!(o.chars().count(), modelo::MAX_CARACTERES_DO_TEXTO_DA_PONTE);
+        assert!(o.starts_with("linha 1\nlinha 2"), "{o}");
+        assert!(!o.contains('\t') && !o.contains('\r'));
     }
 
     /// O projeto do arquiteto vira uma remessa (com quem veio e a data de hoje) e uma malha; voltar a

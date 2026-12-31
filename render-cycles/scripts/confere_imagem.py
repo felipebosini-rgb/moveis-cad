@@ -216,6 +216,167 @@ def fotometria_luzes(metricas_pontual, metricas_spot, metricas_fita):
     print("ok: cada luz sai com a fotometria das contas (pontual, spot e fita)")
 
 
+# Modo `noite` (C3b): a cena de noite da cozinha de teste (`--noite`). Os pontos são pixels fixos,
+# calculados pela câmera do JSON; o modo `noite-pontos` imprime quais são, para o --medir.
+def _vetor(a, b, op):
+    return [op(x, y) for x, y in zip(a, b)]
+
+
+def _produto_escalar(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _produto_vetorial(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _unitario(v):
+    n = sum(x * x for x in v) ** 0.5
+    return [x / n for x in v]
+
+
+def _pixel_da_camera(cena, ponto, largura, altura):
+    """Pixel (x, y) de um ponto glTF pela câmera do JSON, ou None se fica fora do quadro."""
+    import math
+
+    cam = cena["camera"]
+    f = _unitario(_vetor(cam["alvo"], cam["olho"], lambda a, b: a - b))
+    r = _unitario(_produto_vetorial(f, cam["cima"]))
+    u = _produto_vetorial(r, f)
+    d = _vetor(ponto, cam["olho"], lambda a, b: a - b)
+    z = _produto_escalar(d, f)
+    if z <= 0:
+        return None
+    tg = math.tan(math.radians(cam["campo_de_visao_graus"]) / 2)
+    x = _produto_escalar(d, r) / (z * tg * largura / altura)
+    y = _produto_escalar(d, u) / (z * tg)
+    px, py = int((1 + x) / 2 * largura), int((1 - y) / 2 * altura)
+    return (px, py) if 0 <= px < largura and 0 <= py < altura else None
+
+
+def noite_pontos(caminho_cena):
+    """Os pixels fixos da conferência da noite, para o --medir do adaptador (JSON com nome -> [x, y])."""
+    import json
+
+    cena = json.load(open(caminho_cena))
+    largura, altura = cena["saida"]["largura"], cena["saida"]["altura"]
+    # Medidas da cozinha de teste (metros, glTF): ver crates/render-cena/src/noite.rs.
+    alvos = {
+        "parede_fita": [0.85, 1.5, -0.02],
+        "espelho": [-1.793, 1.4, -1.24],
+        "parede_espelho": [-1.793, 2.2, -1.24],
+        "piso_globo": [0.85, 0.0, -1.86],
+    }
+    pontos = {}
+    for nome, ponto in alvos.items():
+        px = _pixel_da_camera(cena, ponto, largura, altura)
+        if px is None:
+            raise SystemExit(f"FALHOU: {nome} fora do quadro")
+        pontos[nome] = list(px)
+    # Piso atrás do vidro: o piso cujo raio da câmera cruza a porta (z −2,604 m, x de 0,4 a 1,3 m,
+    # y de 0 a 2 m) e que aparece mais perto do centro da porta. Mesmo pixel com e sem vidro.
+    cam = cena["camera"]["olho"]
+    zg = -2.604
+    centro_da_porta = _pixel_da_camera(cena, [0.85, 1.0, zg], largura, altura)
+    melhor = None
+    for i in range(0, 61):
+        x = 0.40 + 0.02 * i
+        for j in range(0, 101):
+            z = -2.5 + 0.02 * j
+            t = (zg - cam[2]) / (z - cam[2])
+            if not (0 < t < 1):
+                continue
+            xc = cam[0] + t * (x - cam[0])
+            if not (0.4 <= xc <= 1.3):
+                continue
+            px = _pixel_da_camera(cena, [x, 0.0, z], largura, altura)
+            if px is None:
+                continue
+            dist = (px[0] - centro_da_porta[0]) ** 2 + (px[1] - centro_da_porta[1]) ** 2
+            if melhor is None or dist < melhor[0]:
+                melhor = (dist, px)
+    if melhor is None:
+        raise SystemExit("FALHOU: nenhum piso atrás da porta aparece no quadro")
+    pontos["piso_atras_vidro"] = list(melhor[1])
+    return pontos
+
+
+def _media_e_desvio_luma(linhas, cx, cy, meia):
+    valores = []
+    for y in range(cy - meia, cy + meia + 1):
+        linha = linhas[y]
+        for x in range(cx - meia, cx + meia + 1):
+            r, g, b = linha[x * 3], linha[x * 3 + 1], linha[x * 3 + 2]
+            valores.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
+    media = sum(valores) / len(valores)
+    desvio = (sum((v - media) ** 2 for v in valores) / len(valores)) ** 0.5
+    return media, desvio
+
+
+# Valores medidos da cena de noite (31/12/2026, 640x360, 64 amostras, EV 8), em cd/m². O fator de
+# tolerância é de ±10%. Medidos depois de olhar a imagem (ver c3b-testes.txt).
+NOITE_MEDIDO = {
+    "parede_fita": 102.9,
+    "piso_globo": 16.1,
+}
+
+
+def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
+    import json
+
+    pontos = json.load(open(caminho_pontos))
+
+    def medido(caminho, nome):
+        x, y = pontos[nome]
+        for p in json.load(open(caminho))["pontos"]:
+            if p["x"] == x and p["y"] == y:
+                return p["cd_m2"][1]
+        raise SystemExit(f"FALHOU: {nome} não está em {caminho}")
+
+    falhas = []
+    for nome, referencia in NOITE_MEDIDO.items():
+        if referencia is None:
+            continue
+        valor = medido(base, nome)
+        erro = (valor - referencia) / referencia
+        print(f"{nome}: medido={valor:.3f} cd/m², referência={referencia:.3f}, erro={erro * 100:+.2f}%")
+        if abs(erro) > 0.10:
+            falhas.append(f"{nome} fora de ±10% da referência")
+    # Vidro: o piso atrás da porta sai entre 0,5 e 0,95 do mesmo pixel sem o vidro.
+    razao = medido(base, "piso_atras_vidro") / medido(sem_vidro, "piso_atras_vidro")
+    print(f"vidro: piso atrás da porta com/sem = {razao:.3f} (entre 0,50 e 0,95)")
+    if not 0.5 <= razao <= 0.95:
+        falhas.append("vidro: razão fora de 0,50 a 0,95")
+    # Espelho: a média do espelho chega a 5% da parede ao lado, e a imagem tem desvio (não é lisa).
+    espelho = medido(base, "espelho")
+    parede = medido(base, "parede_espelho")
+    print(f"espelho: {espelho:.3f} cd/m² contra parede {parede:.3f} ({espelho / parede * 100:.1f}%)")
+    if espelho < 0.05 * parede:
+        falhas.append("espelho: menos de 5% da parede ao lado")
+    largura, altura, linhas = ler_png(caminho_png)
+    ex, ey = pontos["espelho"]
+    media, desvio = _media_e_desvio_luma(linhas, ex, ey, 5)
+    print(f"espelho na imagem: luma média={media:.1f}, desvio={desvio:.1f}")
+    if desvio < 3.0:
+        falhas.append("espelho: a janela é lisa (sem imagem)")
+    # Globo: sem sombra, a pontual de 800 lm ilumina o piso sob o globo (2,3 m) pela luz direta de
+    # 800/(4π · 2,3²) lux, ou seja (·0,5/π) cerca de 1,92 cd/m². Com sombra, essa parte some; a
+    # diferença tem de ficar entre 0,8 e 1,25 vezes essa luz direta (o resto é luz indireta).
+    import math
+
+    aceso = medido(base, "piso_globo")
+    sombra = medido(globo_sombra, "piso_globo")
+    direta = (800 / (4 * math.pi)) / 2.3**2 * 0.5 / math.pi
+    diferenca = aceso - sombra
+    print(f"globo: sem sombra={aceso:.3f}, com sombra={sombra:.3f}, diferença={diferenca:.3f} "
+          f"(direta da pontual {direta:.3f})")
+    if not 0.8 * direta <= diferenca <= 1.25 * direta:
+        falhas.append("globo: a diferença com e sem sombra não é a luz direta da pontual")
+    if falhas:
+        raise SystemExit("FALHOU: " + "; ".join(falhas))
+    print("ok: vidro, espelho e globo conferem na cena de noite")
+
+
 # AgX e sRGB: cópia de `tom::agx` e `tom::codificar_srgb` (vista3d/src/realista/tom.rs), com as mesmas
 # constantes e a mesma sequência. Serve para conferir o PNG do adaptador contra os `pontos` medidos.
 AGX_INSET = [
@@ -546,6 +707,12 @@ if __name__ == "__main__":
         agx_confere(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "fotometria":
         fotometria(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "noite-pontos":
+        import json
+
+        print(json.dumps(noite_pontos(sys.argv[2])))
+    elif len(sys.argv) == 7 and sys.argv[1] == "noite":
+        noite(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
     elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":
         fotometria_luzes(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":

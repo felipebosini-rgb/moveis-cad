@@ -196,6 +196,9 @@ pub fn ajuda_da_seta(
             "Arraste a seta laranja para mover o corte e o arco para girar."
         }
         Some(SituacaoDaSeta::Livre) => "Arraste a seta laranja para mover o corte.",
+        Some(SituacaoDaSeta::EixoParaOOlho) if arco_pega => {
+            "Arraste o arco para girar o corte. Para mover, use a barra."
+        }
         Some(SituacaoDaSeta::EixoParaOOlho) => {
             "Gire a vista para arrastar o corte, ou use a barra."
         }
@@ -378,6 +381,15 @@ mod testes {
         assert_eq!(
             ajuda_da_seta(Some(SituacaoDaSeta::Livre), false, true, false),
             "Arraste a seta laranja para mover o corte e o arco para girar."
+        );
+        // Eixo para o olho, com o arco pegando: a dica do arco, e a barra para mover.
+        assert_eq!(
+            ajuda_da_seta(Some(SituacaoDaSeta::EixoParaOOlho), false, true, false),
+            "Arraste o arco para girar o corte. Para mover, use a barra."
+        );
+        assert_eq!(
+            ajuda_da_seta(Some(SituacaoDaSeta::EixoParaOOlho), false, false, false),
+            "Gire a vista para arrastar o corte, ou use a barra."
         );
         // Durante o arrasto do arco, a dica do Ctrl (com ou sem a barra).
         assert_eq!(

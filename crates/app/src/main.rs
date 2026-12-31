@@ -4367,6 +4367,10 @@ mod testes",
             .find("arrastar_camera_em(")
             .expect("ao_mover_o_ponteiro arrasta a câmera");
         assert!(trava < camera, "a trava vem depois da câmera");
+        assert!(
+            mover.contains("arrastar_alca_do_corte(pos, mods.ctrl)"),
+            "o arrasto da alça não passa o Ctrl como giro fino"
+        );
         // O aperto que pega a seta descarta o texto pendente do campo, antes de o arrasto começar.
         let apertar = fim_de_funcao("fn ao_apertar(");
         let pega = apertar

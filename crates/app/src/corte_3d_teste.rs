@@ -9,6 +9,10 @@ use std::rc::Rc;
 use slint::ComponentHandle;
 use slint::platform::Key;
 
+use editor::camera::VistaPronta;
+use editor::exemplo::projeto_de_exemplo;
+use editor::{DirecaoDoCorte, Sessao};
+
 use crate::{Corte3dUi, Janela, VistaCorteUi};
 
 struct Plataforma {
@@ -618,6 +622,63 @@ fn rotulo_do_giro_aparece_so_com_texto() {
     assentar(&app);
     let com_texto = area(&app);
     assert_ne!(sem_texto, com_texto, "o rótulo devia aparecer com texto");
+}
+
+/// Um corte de verdade (projeto de exemplo, Inclinado 45°, isométrica, escala 1,5), com o arco pegável.
+fn sessao_do_arco() -> Sessao {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo());
+    s.definir_vista(VistaPronta::Isometrica);
+    s.definir_viewport(1000.0, 700.0);
+    s.escolher_direcao_do_corte(DirecaoDoCorte::Inclinado);
+    assert!(s.definir_angulo_do_corte(45.0, 0.0), "o ângulo não pegou");
+    s.alternar_corte_3d();
+    s.definir_escala(1.5);
+    s.enquadrar_tudo();
+    s
+}
+
+#[test]
+fn espelhar_mostra_o_realce_e_o_giro_do_arco() {
+    let (app, _) = tela();
+    let g = app.global::<Corte3dUi>();
+    let mut s = sessao_do_arco();
+    let meio = s.arco_do_corte().expect("há arco").pontos[10];
+    // Parado, com o cursor no meio do arco e sem botão: o arco realça, a seta não, e não há giro.
+    crate::seta_corte_ui::espelhar(&app, &mut s, meio, true);
+    assert!(g.get_arco_realce(), "parado sobre o arco devia realçar");
+    assert!(!g.get_seta_realce(), "a seta não devia realçar");
+    assert_eq!(g.get_arco_angulo().as_str(), "");
+    // Girando 30° pelo arco: o rótulo "30°", na posição do cursor (÷ 1,5), a seta sem realce e a dica do Ctrl.
+    let mais30 = s.arco_do_corte().expect("há arco").pontos[16];
+    assert!(s.pegar_alca_do_corte(meio));
+    assert!(s.arrastar_alca_do_corte(mais30, false));
+    crate::seta_corte_ui::espelhar(&app, &mut s, mais30, false);
+    assert_eq!(g.get_arco_angulo().as_str(), "30°");
+    assert!((g.get_arco_angulo_x() - (mais30.0 / 1.5) as f32).abs() < 1e-3);
+    assert!((g.get_arco_angulo_y() - (mais30.1 / 1.5) as f32).abs() < 1e-3);
+    assert!(!g.get_seta_realce(), "girando o arco, a seta não realça");
+    assert!(g.get_ajuda().contains("Segure Ctrl"), "{}", g.get_ajuda());
+    // Depois de soltar, o rótulo some.
+    s.soltar_alca_do_corte();
+    crate::seta_corte_ui::espelhar(&app, &mut s, mais30, true);
+    assert_eq!(g.get_arco_angulo().as_str(), "");
+}
+
+#[test]
+fn espelhar_some_o_rotulo_com_o_esc() {
+    let (app, _) = tela();
+    let g = app.global::<Corte3dUi>();
+    let mut s = sessao_do_arco();
+    let meio = s.arco_do_corte().expect("há arco").pontos[10];
+    let mais30 = s.arco_do_corte().expect("há arco").pontos[16];
+    assert!(s.pegar_alca_do_corte(meio));
+    assert!(s.arrastar_alca_do_corte(mais30, false));
+    crate::seta_corte_ui::espelhar(&app, &mut s, mais30, false);
+    assert_eq!(g.get_arco_angulo().as_str(), "30°");
+    // O Esc volta o corte ao do começo e o rótulo some.
+    assert!(s.cancelar_alca_do_corte());
+    crate::seta_corte_ui::espelhar(&app, &mut s, mais30, true);
+    assert_eq!(g.get_arco_angulo().as_str(), "");
 }
 
 #[test]

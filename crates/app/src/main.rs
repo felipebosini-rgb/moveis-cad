@@ -771,11 +771,11 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     if e.projeto.sessao.arrastando_alca_corte() {
         if !e.botoes.esquerdo {
             // O soltar se perdeu: a alça não segue o ponteiro sem botão.
-            e.projeto.sessao.encerrar_arrasto_alca_corte();
+            e.projeto.sessao.soltar_alca_do_corte();
             corte_3d::parar_parada(e);
             redesenhar(app, e);
         } else {
-            if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
+            if e.projeto.sessao.arrastar_alca_do_corte(pos, mods.ctrl) {
                 redesenhar(app, e);
                 corte_3d::armar_parada(app, e);
             }
@@ -888,7 +888,7 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
         e.corte_3d.seta_cancelada = false;
     } else if e.projeto.sessao.arrastando_alca_corte() {
         // Meio ou direito no meio do arrasto da seta: o arrasto termina e o resto deste clique não faz nada.
-        e.projeto.sessao.encerrar_arrasto_alca_corte();
+        e.projeto.sessao.soltar_alca_do_corte();
         e.corte_3d.seta_cancelada = true;
         redesenhar(app, e);
         return;
@@ -901,9 +901,9 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.decoracao_pressionada = None;
     e.arrasto_decoracao_cancelado = false;
     // Um arrasto da alça que ficou pendente (soltar perdido) termina aqui, antes de tudo.
-    e.projeto.sessao.encerrar_arrasto_alca_corte();
+    e.projeto.sessao.soltar_alca_do_corte();
     // A alça do plano de corte tem prioridade: pegá-la não seleciona nem arrasta a câmera.
-    if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
+    if botao == 0 && e.projeto.sessao.pegar_alca_do_corte(pos) {
         // A seta pegou: o texto digitado e não aplicado (sem Enter) é descartado, para o foco que sai não o aplicar.
         corte_3d::descartar_pendente(app, e);
         corte_3d::armar_parada(app, e);
@@ -965,7 +965,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         return;
     }
     if botao == 0 && e.projeto.sessao.arrastando_alca_corte() {
-        e.projeto.sessao.encerrar_arrasto_alca_corte();
+        e.projeto.sessao.soltar_alca_do_corte();
         corte_3d::parar_parada(e);
         zerar_arrastos_sem_botao(e);
         redesenhar(app, e);
@@ -1095,7 +1095,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     // Esc limparia a seleção.
     if texto == "\u{1b}" {
         if e.projeto.sessao.arrastando_alca_corte() {
-            e.projeto.sessao.cancelar_arrasto_alca_corte();
+            e.projeto.sessao.cancelar_alca_do_corte();
             corte_3d::parar_parada(e);
             e.corte_3d.seta_cancelada = true;
             redesenhar(app, e);
@@ -2232,7 +2232,7 @@ fn main() {
                 e.botoes = Botoes::NENHUM;
                 e.corte_3d.seta_cancelada = false;
                 if e.projeto.sessao.arrastando_alca_corte() {
-                    e.projeto.sessao.encerrar_arrasto_alca_corte();
+                    e.projeto.sessao.soltar_alca_do_corte();
                     redesenhar(&app, e);
                 }
                 e.camera_arrastada = false;
@@ -4343,7 +4343,7 @@ mod testes",
         };
         let digitar = fim_de_funcao("fn ao_digitar(");
         let esc = digitar
-            .find("cancelar_arrasto_alca_corte()")
+            .find("cancelar_alca_do_corte()")
             .expect("o Esc cancela o arrasto da seta");
         let tecla = digitar
             .find("edicao_livre_ui::tecla(")
@@ -4367,10 +4367,14 @@ mod testes",
             .find("arrastar_camera_em(")
             .expect("ao_mover_o_ponteiro arrasta a câmera");
         assert!(trava < camera, "a trava vem depois da câmera");
+        assert!(
+            mover.contains("arrastar_alca_do_corte(pos, mods.ctrl)"),
+            "o arrasto da alça não passa o Ctrl como giro fino"
+        );
         // O aperto que pega a seta descarta o texto pendente do campo, antes de o arrasto começar.
         let apertar = fim_de_funcao("fn ao_apertar(");
         let pega = apertar
-            .find("iniciar_arrasto_alca_corte(pos)")
+            .find("pegar_alca_do_corte(pos)")
             .expect("ao_apertar pega a seta");
         let bloco = &apertar[pega..];
         let bloco = &bloco[..bloco.find("\n    }\n").expect("o fim do bloco da seta")];
@@ -4380,7 +4384,7 @@ mod testes",
         );
         // O soltar perdido encerra o arrasto, para a parada e redesenha (o redesenhar já espelha a seta).
         let encerra = mover
-            .find("encerrar_arrasto_alca_corte()")
+            .find("soltar_alca_do_corte()")
             .expect("o soltar perdido encerra o arrasto");
         let perdido = &mover[encerra..];
         let perdido = &perdido[..perdido.find("} else {").expect("o ramo do soltar perdido")];
@@ -4400,7 +4404,7 @@ mod testes",
             .expect("o ponteiro perdido zera os botões");
         let arm = &principal[perdido..];
         let encerra = arm
-            .find("encerrar_arrasto_alca_corte()")
+            .find("soltar_alca_do_corte()")
             .expect("o ponteiro perdido encerra o arrasto da seta");
         let caixa = arm
             .find("definir_caixa(")

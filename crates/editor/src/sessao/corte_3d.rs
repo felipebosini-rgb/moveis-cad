@@ -42,7 +42,7 @@ impl Sessao {
     /// Liga ou desliga o corte na direção atual, com a cota guardada. Ligar com a caixa da cena. Desligar ou ligar
     /// solta o arrasto da alça em curso.
     pub fn alternar_corte_3d(&mut self) {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve();
         self.contorno_do_corte.soltar_a_barra();
         if self.corte.ligado() {
@@ -57,7 +57,7 @@ impl Sessao {
     /// Troca a cota do Deitado (mm). Recusa valor que não é número finito; devolve se aceitou. Com o Deitado ativo e o
     /// corte ligado, o plano se move na hora.
     pub fn definir_altura_corte_3d(&mut self, mm: f64) -> bool {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve_fora_da_barra();
         self.corte.definir_altura(mm)
     }
@@ -65,7 +65,7 @@ impl Sessao {
     /// Troca o lado que fica do plano de corte (o que estava retirado volta, e o que ficava some). Solta o arrasto da
     /// alça em curso.
     pub fn inverter_corte_3d(&mut self) {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve();
         self.contorno_do_corte.soltar_a_barra();
         self.corte.alternar_lado();
@@ -73,7 +73,7 @@ impl Sessao {
 
     /// Troca a direção do corte. Com o corte desligado, guarda a escolha e não liga. Solta o arrasto da alça em curso.
     pub fn escolher_direcao_do_corte(&mut self, direcao: DirecaoDoCorte) {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve();
         self.contorno_do_corte.soltar_a_barra();
         let caixa = self.cena().caixa();
@@ -82,7 +82,7 @@ impl Sessao {
 
     /// Põe o corte na posição `mm` (contada no sentido da seta). Não limita à faixa. Recusa valor que não é finito.
     pub fn definir_posicao_do_corte(&mut self, mm: f64) -> bool {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve_fora_da_barra();
         let caixa = self.cena().caixa();
         self.corte.definir_posicao(mm, &caixa)
@@ -91,7 +91,7 @@ impl Sessao {
     /// Põe o ângulo do Inclinado e gira o plano em volta do ponto dele mais perto do centro da cena. Só vale com o
     /// Inclinado ativo. No primeiro giro, a âncora é esse ponto; nos seguintes, a regra usa a guardada.
     pub fn definir_angulo_do_corte(&mut self, inclinacao: f64, giro: f64) -> bool {
-        self.arrasto_alca_corte = None;
+        self.arrasto_do_corte = None;
         self.contorno_do_corte.zerar_leve_fora_da_barra();
         let caixa = self.cena().caixa();
         let ancora = self.ancora_do_corte(&caixa);

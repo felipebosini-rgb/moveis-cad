@@ -52,7 +52,7 @@ pub struct CorteAjustavel {
     /// A cota (mm, absoluta ao longo do eixo) de cada direção; `None` até ela ser escolhida.
     cotas: [Option<f64>; 4],
     /// O ponto (mm, cena) em volta do qual o Inclinado gira. Guardado no primeiro giro e usado nos seguintes, até a
-    /// posição, a cota ou a direção mudarem. Recalcular a âncora a cada giro empurraria o plano para o centro da cena.
+    /// posição ou a direção mudarem; arrastando a seta, ele anda junto com a cota. Recalcular a âncora a cada giro empurraria o plano para o centro da cena.
     ancora_do_giro: Option<V3>,
 }
 
@@ -88,6 +88,12 @@ fn eixo_da_direcao(direcao: DirecaoDoCorte, inclinacao: f64, giro: f64) -> V3 {
             ]
         }
     }
+}
+
+/// O giro em [0, 360): o negativo minúsculo que arredonda para 360 vira zero.
+pub(crate) fn normalizar_giro(giro: f64) -> f64 {
+    let r = giro.rem_euclid(360.0);
+    if r == 360.0 { 0.0 } else { r }
 }
 
 /// Zera o ruído de ponto flutuante: componente com módulo menor que 1e-12 vira 0.
@@ -260,13 +266,7 @@ impl CorteAjustavel {
             return false;
         }
         self.inclinacao = inclinacao.clamp(0.0, 90.0);
-        let giro_normalizado = giro.rem_euclid(360.0);
-        // Um negativo minúsculo arredonda para 360 em f64: nesse caso o giro é zero.
-        self.giro = if giro_normalizado == 360.0 {
-            0.0
-        } else {
-            giro_normalizado
-        };
+        self.giro = normalizar_giro(giro);
         let ancora = match (self.ancora_do_giro, ancora) {
             (Some(guardada), _) => Some(guardada),
             (None, Some(nova)) => {
@@ -281,9 +281,41 @@ impl CorteAjustavel {
         true
     }
 
+    /// A âncora do giro guardada (mm), se há: o ponto em volta do qual o Inclinado gira.
+    pub fn ancora_do_giro(&self) -> Option<V3> {
+        self.ancora_do_giro
+    }
+
+    /// Gira em pé: De frente ou De lado passam a Inclinado, com inclinação 90, o giro `giro` (graus) e a âncora
+    /// `ancora` (mm). A cota da direção de origem fica como estava. `false` se a direção já é o Inclinado ou se o valor
+    /// não é finito.
+    pub fn girar_em_pe(&mut self, giro: f64, ancora: V3) -> bool {
+        if self.direcao == DirecaoDoCorte::Inclinado
+            || !giro.is_finite()
+            || !ancora.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        self.direcao = DirecaoDoCorte::Inclinado;
+        self.inclinado_usado = true;
+        self.inclinacao = 90.0;
+        self.giro = normalizar_giro(giro);
+        self.ancora_do_giro = Some(ancora);
+        self.cotas[DirecaoDoCorte::Inclinado.indice()] = Some(dot(self.eixo(), ancora));
+        true
+    }
+
     /// Solta a âncora do giro: o próximo giro guarda outra. A sessão faz isso quando a cena é remontada.
     pub(crate) fn soltar_ancora_do_giro(&mut self) {
         self.ancora_do_giro = None;
+    }
+
+    /// Guarda a âncora do giro de novo, depois de uma troca de cota que a apagou (a seta arrastada). Só grava se ela for
+    /// finita e a direção for o Inclinado; senão não muda nada.
+    pub(crate) fn guardar_ancora_do_giro(&mut self, a: V3) {
+        if self.direcao == DirecaoDoCorte::Inclinado && a.iter().all(|v| v.is_finite()) {
+            self.ancora_do_giro = Some(a);
+        }
     }
 
     /// O menor `e · canto` dos oito cantos da caixa: onde a posição 0 encosta. No Deitado é 0; caixa vazia, 0.

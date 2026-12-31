@@ -189,6 +189,7 @@ pub use quarentena::{
 };
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod ancora_da_camera;
+mod arco_do_corte;
 mod arquitetura;
 mod arremate;
 mod ceu;
@@ -197,6 +198,7 @@ mod contorno_do_corte;
 mod correr;
 mod corte_3d;
 mod seta_do_corte;
+pub use arco_do_corte::ArcoDoCorte;
 pub use corte_3d::PainelDoCorte;
 pub use seta_do_corte::{ArrastoAlcaCorte, SetaDoCorte, SituacaoDaSeta};
 mod dados_do_projeto;
@@ -804,7 +806,7 @@ pub struct Sessao {
     /// O corte 3D (direção, cota, lado e ângulo). Só vista: não entra no modelo.
     corte: CorteAjustavel,
     /// Arrasto da seta do corte em curso. Numa caixa: ele guarda o corte inteiro do começo, e a sessão tem teto de tamanho.
-    arrasto_alca_corte: Option<Box<ArrastoAlcaCorte>>,
+    arrasto_do_corte: Option<Box<seta_do_corte::ArrastoDoCorte>>,
     viewport: (f64, f64),
     escala: f64,
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
@@ -1011,7 +1013,7 @@ impl Sessao {
             abas: AreaDeVistas::default(),
             modo_vista: ModoVista::default(),
             corte: CorteAjustavel::default(),
-            arrasto_alca_corte: None,
+            arrasto_do_corte: None,
             viewport: (1000.0, 700.0),
             escala: 1.0,
             enquadrar_no_primeiro_tamanho: true,

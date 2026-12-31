@@ -27,6 +27,16 @@ export global Corte3dUi {
     in property <string> seta-comandos: "";
     in property <bool> seta-pega: false;
     in property <bool> seta-realce: false;
+    // O arco de girar: o traço e as pontas em px lógicos (vazio quando não há); se pega; se está realçado; e o giro
+    // que aparece durante o arrasto, na posição do ponteiro (x, y).
+    in property <bool> arco-visivel: false;
+    in property <string> arco-comandos: "";
+    in property <string> arco-pontas: "";
+    in property <bool> arco-pega: false;
+    in property <bool> arco-realce: false;
+    in property <string> arco-angulo: "";
+    in property <length> arco-angulo-x: 0px;
+    in property <length> arco-angulo-y: 0px;
     in property <int> geracao: 0;
     // O texto digitado e ainda não aplicado: 1 posição, 2 inclinação, 3 giro, 0 nenhum (e o texto).
     in-out property <int> pendente-de: 0;

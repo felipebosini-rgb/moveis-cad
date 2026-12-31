@@ -640,12 +640,13 @@ class FotometriaLuzesTest(unittest.TestCase):
 # Modo `noite`: métricas e PNG sintéticos com os pontos de `noite-pontos` (640x360).
 class NoiteTest(unittest.TestCase):
     PONTOS = {
-        "parede_fita": [211, 146],
-        "espelho": [389, 156],
-        "parede_espelho": [389, 109],
-        "piso_globo": [330, 300],
-        "piso_atras_vidro": [384, 293],
+        "parede_fita": [261, 177],
+        "espelho": [471, 159],
+        "parede_espelho": [574, 163],
+        "piso_globo": [327, 351],
+        "piso_atras_vidro": [264, 284],
     }
+    DIRETA_PISO_GLOBO = 1.849
 
     def _metricas(self, pasta, nome, valores):
         caminho = os.path.join(pasta, nome + ".json")
@@ -658,7 +659,7 @@ class NoiteTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as pasta:
             pontos = os.path.join(pasta, "pontos.json")
             with open(pontos, "w", encoding="utf-8") as f:
-                json.dump(self.PONTOS, f)
+                json.dump(dict(self.PONTOS, direta_piso_globo=self.DIRETA_PISO_GLOBO), f)
             m_base = self._metricas(pasta, "base", base)
             m_sv = self._metricas(pasta, "sem_vidro", sem_vidro)
             m_gs = self._metricas(pasta, "globo", globo)
@@ -676,10 +677,13 @@ class NoiteTest(unittest.TestCase):
                 capture_output=True, encoding="utf-8",
             )
 
-    # Valores de uma cena de noite que confere: parede 102,9; piso 16,1; vidro 0,66; espelho 34,4
-    # contra parede 7,9; globo com 16,1 e sem sombra 13,9 (diferença 2,2, direta 1,92).
-    BOM = dict(base=[102.9, 34.4, 7.9, 16.1, 8.4], sem_vidro=[102.7, 86.2, 21.1, 15.4, 12.7],
-               globo=[97.5, 33.5, 6.5, 13.9, 7.0])
+    # Valores medidos na cena de noite nova (31/12/2026, 640x360, 64 amostras): parede da fita 92,1;
+    # espelho 47,4 contra parede 30,7; piso do globo 36,4 (com sombra 31,5); piso atrás da porta
+    # 24,5 com o vidro e 46,0 sem. O globo medido (diferença 4,9) passa de 1,25 vez a direta (1,849),
+    # então a cena real reprova no globo; aqui o globo sintético fica na faixa (diferença 1,85),
+    # só para testar as outras conferências.
+    BOM = dict(base=[92.1, 47.4, 30.7, 36.4, 24.5], sem_vidro=[177.2, 51.1, 32.3, 37.4, 46.0],
+               globo=[87.9, 41.2, 20.9, 34.55, 21.6])
 
     def test_cena_boa_passa(self):
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
@@ -707,7 +711,7 @@ class NoiteTest(unittest.TestCase):
 
     def test_globo_com_o_dobro_da_direta_reprova(self):
         globo = list(self.BOM["globo"])
-        globo[3] = 16.1 - 2 * 1.92
+        globo[3] = 36.4 - 2 * self.DIRETA_PISO_GLOBO
         r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("globo", r.stderr)

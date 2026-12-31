@@ -59,7 +59,7 @@ Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que fal
 
 ## Licenças e segurança
 
-- Aceitas: MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense, BSL-1.0, CC0 e Unicode-3.0. Em "A OR B", basta uma ser aceita. O Slint usa a licença royalty-free, com crédito obrigatório. MPL-2.0 caso a caso (aprovadas: acadrust e ifc-lite). GPL, LGPL e AGPL não entram, nem trecho copiado.
+- Aceitas: MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense, BSL-1.0, CC0 e Unicode-3.0. Em "A OR B", basta uma ser aceita. O Slint usa a licença royalty-free, com crédito obrigatório. Só no pacote do Cycles (foto final), também libpng, IJG e libtiff, com crédito na tela Sobre (Felipe, 31/12/2026). MPL-2.0 caso a caso (aprovadas: acadrust e ifc-lite). GPL, LGPL e AGPL não entram, nem trecho copiado.
 - Não abra o código do OpenCADStudio nem do LibreDWG (GPL). A regra é sala limpa: leia só a especificação de comportamento, em `/mnt/project-files/openCADStudio-especificacao/`; se não achar, peça.
 - O repositório é público, e os PRs também. Arquivo de cliente (`.skp`, `.dwg`, `.ifc`), segredo e dado pessoal nunca entram no Git nem no texto do PR. O `.gitignore` barra `.skp`, `.rvt`, `.rfa`, `.rte` e `.dwg`; `.ifc` não é barrado. Confira o `git status` antes do commit.
 - Dependência direta nova que vai no programa entregue entra na tela Sobre e nos créditos do instalador no mesmo PR.

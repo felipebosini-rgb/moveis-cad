@@ -30,8 +30,8 @@ CONFERIDAS = {"embree": "Apache License"}
 # grava para porta sem licença.
 SEM_LICENCA = {"NOASSERTION", "LicenseRef-vcpkg-null"}
 
-# Licenças aceitas (CLAUDE.md). Mais libpng-2.0, IJG e libtiff: permissivas das bibliotecas de imagem, já
-# presentes no pacote do Linux aprovado em 05/12/2026.
+# Licenças aceitas (CLAUDE.md). Mais libpng-2.0, IJG e libtiff: permissivas das bibliotecas de imagem,
+# aceitas pelo Felipe em 31/12/2026 só para o pacote do Cycles.
 ACEITAS = {
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC", "Unlicense", "BSL-1.0",
     "CC0-1.0", "Unicode-3.0", "libpng-2.0", "IJG", "libtiff",

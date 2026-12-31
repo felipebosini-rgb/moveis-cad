@@ -1,9 +1,8 @@
 # Compila o axiordos-render (adaptador sobre o Cycles) no Windows com MSVC e vcpkg.
 #
-# ATENÇÃO: a primeira execução no GitHub Actions foi em 31/12/2026 (run 52981438729) e parou no
-# `vcpkg install`: no PowerShell, `--x-manifest-root=(Join-Path ...)` virava dois argumentos e o vcpkg
-# recebia caminho vazio. Esta versão corrige isso, mas ainda não há execução verde num Windows. É o
-# job "windows" do workflow `.github/workflows/cycles.yml`.
+# Provado no Windows Server 2022 com Visual Studio 2022 em 31/12/2026 (run 53018310925). Lição: no
+# PowerShell, `--x-manifest-root=(Join-Path ...)` vira dois argumentos e o vcpkg recebia caminho vazio;
+# por isso o caminho vai numa string só. É o job "windows" do workflow `.github/workflows/cycles.yml`.
 #
 # Pré-requisitos: Visual Studio 2022 (C++), CMake, Ninja, Git, Python 3.
 $ErrorActionPreference = 'Stop'

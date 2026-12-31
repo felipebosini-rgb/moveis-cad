@@ -111,11 +111,12 @@ jobs:
   windows:
     name: Windows (Server 2022, MSVC)
     if: ${{ inputs.windows }}
-    # windows-2022 e não windows-latest: no run 52982698428 o windows-latest trouxe o Visual Studio 2026
-    # (MSVC 14.52), e a compilação do Embree 4.5.0 (dentro do vcpkg install) ficou 56 minutos parada, sem
-    # saída. O Cycles 4.5 é da geração do VS 2022.
+    # windows-2022 e não windows-latest: o Cycles 4.5 é da geração do Visual Studio 2022. O run 52982698428
+    # caiu no windows-latest, que trouxe o VS 2026 (MSVC 14.52); o VS 2026 não chegou a ser provado com o Cycles.
     runs-on: windows-2022
-    timeout-minutes: 120
+    # A primeira vez compila o Embree, que é lento no MSVC (168 de 272 arquivos em 27 min, sem erro); depois
+    # o binário vem do cache.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -144,9 +145,9 @@ jobs:
 
       - name: Compilar o axiordos-render
         shell: pwsh
-        # Se travar (como o Embree no run 52982698428), falha aqui com o log, em vez de gastar o job todo.
-        # O passo de salvar o cache roda mesmo assim, e o que já ficou pronto não se perde.
-        timeout-minutes: 75
+        # A primeira vez compila o Embree, que é lento no MSVC (168 de 272 arquivos em 27 min, sem erro); depois
+        # o binário vem do cache. O passo de salvar o cache roda mesmo se este passo falhar.
+        timeout-minutes: 200
         run: |
           # Ambiente do MSVC (x64) para o CMake/Ninja.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -162,7 +163,7 @@ jobs:
           path: vcpkg-cache
           key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # O vcpkg não mostra o andamento da compilação: sem o log, um travamento não diz onde parou.
+      # O vcpkg não mostra o andamento da compilação: o log diz em que arquivo ela estava quando parou ou foi cancelada.
       - name: Guardar os logs do vcpkg se falhar
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4

@@ -580,10 +580,15 @@ int executar(int argc, char **argv)
   };
   // Material sem textura: cor, metal e rugosidade constantes, como antes. Com textura, a imagem liga
   // na entrada do Principled (o valor constante fica ali, sem efeito).
-  // Vidro fino sem refração (como o Realista): mistura, pelo Fresnel, de um transparente tingido
-  // pela cor base e de um brilho branco com a rugosidade do material. O Fresnel usa IOR 1,5 de
-  // frente; no verso, o nó inverte o IOR (1,5 + verso·(1/1,5 − 1,5)), senão daria reflexão total.
-  auto vidro_fino = [](ShaderGraph *grafo, const axiordos::MaterialGlb &m) -> ShaderOutput * {
+  // Vidro fino sem refração (como o Realista): mistura, pelo Fresnel, de um transparente tingido e de
+  // um brilho branco com a rugosidade do material. O Fresnel usa IOR 1,5 de frente; no verso, o nó
+  // inverte o IOR (1,5 + verso·(1/1,5 − 1,5)), senão daria reflexão total.
+  // A cor do transparente é uma mistura, pelo caminho da luz: na câmera e no reflexo perfeito (vista = 1)
+  // o vidro sai tingido, como hoje; na sombra e no raio difuso (vista = 0) passa branco, só com a perda
+  // do Fresnel. O Realista não dá sombra ao vidro; a cor é de aparência, não medida.
+  // As saídas da cor, da rugosidade e da normal vêm de `criar_shader` (nada é criado de novo aqui).
+  auto vidro_fino = [](ShaderGraph *grafo, const axiordos::MaterialGlb &m, ShaderOutput *saida_cor,
+                       ShaderOutput *saida_rugosidade, ShaderOutput *saida_normal) -> ShaderOutput * {
     GeometryNode *geometria = grafo->create_node<GeometryNode>();
     MathNode *no_verso = grafo->create_node<MathNode>();
     no_verso->set_math_type(NODE_MATH_MULTIPLY);
@@ -593,14 +598,39 @@ int executar(int argc, char **argv)
     no_ior->set_math_type(NODE_MATH_ADD);
     no_ior->set_value2(1.5f);
     grafo->connect(no_verso->output("Value"), no_ior->input("Value1"));
+    LightPathNode *caminho = grafo->create_node<LightPathNode>();
+    MathNode *vista = grafo->create_node<MathNode>();
+    vista->set_math_type(NODE_MATH_MAXIMUM);
+    grafo->connect(caminho->output("Is Camera Ray"), vista->input("Value1"));
+    grafo->connect(caminho->output("Is Singular Ray"), vista->input("Value2"));
+    // Cor do transparente: branco na luz (vista = 0), cor × transmissão na câmera (vista = 1).
+    MixNode *cor_do_vidro = grafo->create_node<MixNode>();
+    cor_do_vidro->set_color1(one_float3());
+    grafo->connect(vista->output("Value"), cor_do_vidro->input("Fac"));
+    if (saida_cor) {
+      MixNode *tingida = grafo->create_node<MixNode>();
+      tingida->set_mix_type(NODE_MIX_MUL);
+      tingida->set_fac(1.0f);
+      tingida->set_color2(make_float3(m.transmissao, m.transmissao, m.transmissao));
+      grafo->connect(saida_cor, tingida->input("Color1"));
+      grafo->connect(tingida->output("Color"), cor_do_vidro->input("Color2"));
+    }
+    else {
+      cor_do_vidro->set_color2(make_float3(m.cor_linear[0] * m.transmissao, m.cor_linear[1] * m.transmissao,
+                                           m.cor_linear[2] * m.transmissao));
+    }
     FresnelNode *fresnel = grafo->create_node<FresnelNode>();
     grafo->connect(no_ior->output("Value"), fresnel->input("IOR"));
     TransparentBsdfNode *transparente = grafo->create_node<TransparentBsdfNode>();
-    transparente->set_color(make_float3(m.cor_linear[0] * m.transmissao, m.cor_linear[1] * m.transmissao,
-                                        m.cor_linear[2] * m.transmissao));
+    grafo->connect(cor_do_vidro->output("Color"), transparente->input("Color"));
     GlossyBsdfNode *brilho = grafo->create_node<GlossyBsdfNode>();
     brilho->set_color(one_float3());
     brilho->set_roughness(m.rugosidade);
+    if (saida_rugosidade) grafo->connect(saida_rugosidade, brilho->input("Roughness"));
+    if (saida_normal) {
+      grafo->connect(saida_normal, fresnel->input("Normal"));
+      grafo->connect(saida_normal, brilho->input("Normal"));
+    }
     MixClosureNode *mistura = grafo->create_node<MixClosureNode>();
     grafo->connect(fresnel->output("Fac"), mistura->input("Fac"));
     grafo->connect(transparente->output("BSDF"), mistura->input("Closure1"));
@@ -618,12 +648,10 @@ int executar(int argc, char **argv)
   auto criar_shader = [&](const axiordos::MaterialGlb &m) {
     Shader *shader = scene->create_node<Shader>();
     auto grafo = std::make_unique<ShaderGraph>();
-    PrincipledBsdfNode *bsdf = grafo->create_node<PrincipledBsdfNode>();
-    if (m.textura_cor.empty()) {
-      bsdf->set_base_color(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
-    }
-    else {
-      ShaderOutput *saida_cor = imagem_de_textura(grafo.get(), m.textura_cor, true)->output("Color");
+    // Cor, rugosidade e normal: cada saída de textura é criada uma vez e usada pelo vidro ou pelo Principled.
+    ShaderOutput *saida_cor = nullptr;  // com textura: imagem × fator de cor do glTF
+    if (!m.textura_cor.empty()) {
+      saida_cor = imagem_de_textura(grafo.get(), m.textura_cor, true)->output("Color");
       if (m.cor_linear[0] != 1.0f || m.cor_linear[1] != 1.0f || m.cor_linear[2] != 1.0f) {
         // Fator de cor do glTF: a imagem vezes o fator (mistura de multiplicação, fac 1).
         MixNode *mistura = grafo->create_node<MixNode>();
@@ -633,39 +661,56 @@ int executar(int argc, char **argv)
         grafo->connect(saida_cor, mistura->input("Color1"));
         saida_cor = mistura->output("Color");
       }
-      grafo->connect(saida_cor, bsdf->input("Base Color"));
     }
-    bsdf->set_metallic(m.metalico);
-    bsdf->set_roughness(m.rugosidade);
+    SeparateColorNode *canais = nullptr;
+    ShaderOutput *saida_rugosidade = nullptr;  // verde × fator (glTF)
     if (!m.textura_metal_rugosidade.empty()) {
       // glTF: verde = rugosidade, azul = metal; cada canal vezes o fator correspondente.
       ImageTextureNode *mr = imagem_de_textura(grafo.get(), m.textura_metal_rugosidade, false);
-      SeparateColorNode *canais = grafo->create_node<SeparateColorNode>();
+      canais = grafo->create_node<SeparateColorNode>();
       canais->set_color_type(NODE_COMBSEP_COLOR_RGB);
       grafo->connect(mr->output("Color"), canais->input("Color"));
       MathNode *no_rugosidade = grafo->create_node<MathNode>();
       no_rugosidade->set_math_type(NODE_MATH_MULTIPLY);
       no_rugosidade->set_value2(m.rugosidade);
       grafo->connect(canais->output("Green"), no_rugosidade->input("Value1"));
-      grafo->connect(no_rugosidade->output("Value"), bsdf->input("Roughness"));
-      MathNode *no_metal = grafo->create_node<MathNode>();
-      no_metal->set_math_type(NODE_MATH_MULTIPLY);
-      no_metal->set_value2(m.metalico);
-      grafo->connect(canais->output("Blue"), no_metal->input("Value1"));
-      grafo->connect(no_metal->output("Value"), bsdf->input("Metallic"));
+      saida_rugosidade = no_rugosidade->output("Value");
     }
+    ShaderOutput *saida_normal = nullptr;  // normal map no espaço tangente (o Cycles calcula as tangentes pelo UV), força 1
     if (!m.textura_relevo.empty()) {
-      // Normal map no espaço tangente (o Cycles calcula as tangentes pelo UV), força 1.
       ImageTextureNode *relevo = imagem_de_textura(grafo.get(), m.textura_relevo, false);
       NormalMapNode *normal = grafo->create_node<NormalMapNode>();
       normal->set_space(NODE_NORMAL_MAP_TANGENT);
       normal->set_strength(1.0f);
       grafo->connect(relevo->output("Color"), normal->input("Color"));
-      grafo->connect(normal->output("Normal"), bsdf->input("Normal"));
+      saida_normal = normal->output("Normal");
     }
-    ShaderOutput *superficie = bsdf->output("BSDF");
+    ShaderOutput *superficie = nullptr;
     if (m.transmissao > 0.0f) {
-      superficie = vidro_fino(grafo.get(), m);
+      // Vidro: o Principled não entra no grafo.
+      superficie = vidro_fino(grafo.get(), m, saida_cor, saida_rugosidade, saida_normal);
+    }
+    else {
+      PrincipledBsdfNode *bsdf = grafo->create_node<PrincipledBsdfNode>();
+      // Material sem textura: cor, metal e rugosidade constantes. Com textura, a imagem liga na entrada.
+      if (saida_cor) {
+        grafo->connect(saida_cor, bsdf->input("Base Color"));
+      }
+      else {
+        bsdf->set_base_color(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
+      }
+      bsdf->set_metallic(m.metalico);
+      bsdf->set_roughness(m.rugosidade);
+      if (saida_rugosidade) grafo->connect(saida_rugosidade, bsdf->input("Roughness"));
+      if (canais) {
+        MathNode *no_metal = grafo->create_node<MathNode>();
+        no_metal->set_math_type(NODE_MATH_MULTIPLY);
+        no_metal->set_value2(m.metalico);
+        grafo->connect(canais->output("Blue"), no_metal->input("Value1"));
+        grafo->connect(no_metal->output("Value"), bsdf->input("Metallic"));
+      }
+      if (saida_normal) grafo->connect(saida_normal, bsdf->input("Normal"));
+      superficie = bsdf->output("BSDF");
     }
     if (m.intensidade_emissao > 0.0f) {
       EmissionNode *emite = grafo->create_node<EmissionNode>();

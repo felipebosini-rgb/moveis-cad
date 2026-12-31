@@ -14,6 +14,7 @@ render-cycles/
                            confere_imagem.py, licencas_linux.py, licencas_vcpkg.py,
                            teste_scripts.py (testes dos dois scripts de conferência e licença do Windows)
   windows/vcpkg.json       dependências no Windows, versões presas
+  windows/triplets/        tríade x64-windows-release do Windows (Embree só até AVX2)
 .github/workflows/cycles.yml   CI: Linux (completo), Windows (com a opção `windows`) e comparação
 ```
 

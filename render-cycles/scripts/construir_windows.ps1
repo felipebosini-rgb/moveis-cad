@@ -23,11 +23,13 @@ New-Item -ItemType Directory -Force -Path $Trabalho | Out-Null
 # Caminhos do vcpkg. A tríade é só Release (metade do tempo de build) e vale em todo lugar.
 $Triade = 'x64-windows-release'
 $Manifesto = Join-Path $Raiz 'windows'
+$Triades = Join-Path $Manifesto 'triplets'
 $Instalado = Join-Path $Trabalho 'vcpkg_installed'
 $Prefixo = Join-Path $Instalado $Triade
 # O CMake quer barra normal: estes são os caminhos que vão nos -D.
 $RaizCmake = "$Raiz" -replace '\\','/'
 $InstaladoCmake = "$Instalado" -replace '\\','/'
+$TriadesCmake = "$Triades" -replace '\\','/'
 $PrefixoCmake = "$Prefixo" -replace '\\','/'
 
 # 1. vcpkg na versão fixada pelo builtin-baseline do manifesto.
@@ -43,6 +45,7 @@ Rodar 'bootstrap do vcpkg' { & (Join-Path $Vcpkg 'bootstrap-vcpkg.bat') -disable
 Rodar 'vcpkg install' {
   & (Join-Path $Vcpkg 'vcpkg.exe') install --triplet $Triade --host-triplet $Triade `
     "--x-manifest-root=$Manifesto" `
+    "--overlay-triplets=$Triades" `
     "--x-install-root=$Instalado"
 }
 
@@ -70,6 +73,7 @@ $env:CL = '/utf-8'
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   "-DCMAKE_TOOLCHAIN_FILE=$VcpkgCmake/scripts/buildsystems/vcpkg.cmake" `
   "-DVCPKG_TARGET_TRIPLET=$Triade" -DVCPKG_MANIFEST_MODE=OFF `
+  "-DVCPKG_OVERLAY_TRIPLETS=$TriadesCmake" `
   "-DVCPKG_INSTALLED_DIR=$InstaladoCmake" `
   "-DCMAKE_PREFIX_PATH=$PrefixoCmake" `
   "-DTBB_LIBRARY=$PrefixoCmake/lib/tbb12.lib" `

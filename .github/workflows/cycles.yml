@@ -139,7 +139,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: vcpkg-windows-2022-v1-
 
       - name: Compilar o axiordos-render
@@ -160,7 +160,16 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # O vcpkg não mostra o andamento da compilação: sem o log, um travamento não diz onde parou.
+      - name: Guardar os logs do vcpkg se falhar
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cycles-windows-logs
+          path: render-cycles/build/vcpkg/buildtrees/*/*.log
+          if-no-files-found: ignore
 
       - name: Gerar as cenas e renderizar
         shell: bash

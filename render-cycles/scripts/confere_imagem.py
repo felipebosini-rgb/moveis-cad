@@ -164,6 +164,58 @@ def fotometria(metricas_sol, metricas_ceu):
     print("ok: o piso fosco sai com a luminância das contas, sol e céu")
 
 
+def fotometria_luzes(metricas_pontual, metricas_spot, metricas_fita):
+    """Cada luz sozinha sobre o piso fosco (cor linear 0,5) tem de sair nas contas, ±5% (±10% fora do eixo).
+
+    Pontual de 1000 lm a 2 m: E = 1000/(4π·2²) lux no centro. Spot de 1000 lm, 60 graus, suavidade 0,4, a 2 m:
+    I = 1000/(2π(1 − cos 30°)) cd; no centro E = I/2²; a 30° do eixo (1,1547 m do centro), perfil 0,5 e
+    E = 0,5 · I · cos³30° / 2². A pontual a 30° tem E = I · cos³30° / 2². Fita de 1 m com 1000 lm, a 2 m, emitindo para baixo: J0 = 1000/π cd/m e
+    E = ∫ 4·J0/(4 + s²)² ds, de s = −0,5 a 0,5 m (integral numérica aqui). Luminância = E · 0,5/π cd/m².
+    Os pontos da imagem: 0 é o centro do piso; 1 é o ponto de 30° (em 640x360 é o pixel 415,180).
+    """
+    import json
+    import math
+
+    def medido(caminho, indice):
+        return json.load(open(caminho))["pontos"][indice]["cd_m2"][1]
+
+    def luminancia(e_lux):
+        return e_lux * 0.5 / math.pi
+
+    i_pontual = 1000 / (4 * math.pi)
+    e_pontual = i_pontual / 4
+    cos30 = math.cos(math.radians(30))
+    i_spot = 1000 / (2 * math.pi * (1 - cos30))
+    e_spot_centro = i_spot / 4
+    e_spot_30 = 0.5 * i_spot * cos30**3 / 4
+
+    # Fita: integral numérica (regra do trapézio, 2000 passos) de 4·J0/(4 + s²)², com J0 = 1000/π.
+    j0 = 1000 / math.pi
+    passos = 2000
+    h = 1.0 / passos
+    soma = 0.0
+    for k in range(passos + 1):
+        s = -0.5 + k * h
+        peso = 0.5 if k in (0, passos) else 1.0
+        soma += peso * 4 * j0 / (4 + s * s) ** 2
+    e_fita = soma * h
+
+    casos = [
+        ("pontual, centro", metricas_pontual, 0, luminancia(e_pontual), 0.05),
+        ("pontual, 30 graus", metricas_pontual, 1, luminancia(i_pontual * cos30**3 / 4), 0.10),
+        ("spot, centro", metricas_spot, 0, luminancia(e_spot_centro), 0.05),
+        ("spot, 30 graus", metricas_spot, 1, luminancia(e_spot_30), 0.10),
+        ("fita, centro", metricas_fita, 0, luminancia(e_fita), 0.05),
+    ]
+    for nome, caminho, indice, esperado, tolerancia in casos:
+        valor = medido(caminho, indice)
+        erro = (valor - esperado) / esperado
+        print(f"{nome}: medido={valor:.3f} cd/m², esperado={esperado:.3f}, erro={erro * 100:+.2f}%")
+        if abs(erro) > tolerancia:
+            raise SystemExit(f"FALHOU: {nome} fora de ±{tolerancia * 100:.0f}% das contas")
+    print("ok: cada luz sai com a fotometria das contas (pontual, spot e fita)")
+
+
 # AgX e sRGB: cópia de `tom::agx` e `tom::codificar_srgb` (vista3d/src/realista/tom.rs), com as mesmas
 # constantes e a mesma sequência. Serve para conferir o PNG do adaptador contra os `pontos` medidos.
 AGX_INSET = [
@@ -494,6 +546,8 @@ if __name__ == "__main__":
         agx_confere(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "fotometria":
         fotometria(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":
+        fotometria_luzes(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas", "projeto"):

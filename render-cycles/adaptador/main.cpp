@@ -111,6 +111,137 @@ ccl::float3 direcao_unitaria(const json &j, const char *campo)
   return c / n;
 }
 
+using namespace ccl;
+
+// --- Luzes artificiais (campo "luzes" da cena v3) ------------------------------------------
+// Cada luz vira um Light do Cycles, com a normalização ligada e a força já multiplicada pelo
+// fator de exposição, para a intensidade bater com a conta do programa:
+//   pontual: LIGHT_POINT de raio 0,025 m; força = lumens · cor · fator (I = lumens/4π).
+//   spot: LIGHT_SPOT de raio 0,025 m; força = 4π · candelas · cor · fator (I = candelas · cor · fator).
+//   fita: LIGHT_AREA de comprimento × 0,010 m; força = lumens · cor · fator (emite Lambert).
+// Spot e fita emitem para −Z do objeto: o eixo Z do objeto é o oposto da direção de emissão.
+const float RAIO_DA_LUZ_PONTUAL = 0.025f;  // m
+const float LARGURA_DA_FITA = 0.010f;      // m
+const size_t MAXIMO_DE_LUZES = 1024;
+
+// Base ortonormal com Z = `z_objeto` (unitário) e X ao longo de `x_objeto`, na `origem` (Cycles).
+Transform transformacao_da_luz(const float3 &origem, const float3 &z_objeto, const float3 &x_objeto)
+{
+  const float3 z = normalize(z_objeto);
+  const float3 x = normalize(x_objeto - dot(x_objeto, z) * z);
+  const float3 y = cross(z, x);
+  return make_transform(x.x, y.x, z.x, origem.x, x.y, y.y, z.y, origem.y, x.z, y.z, z.z, origem.z);
+}
+
+// Emissão 1 em todas as cores: a fita usa isso como shader (a força vem do Light).
+Shader *emissao_unitaria(Scene *scene)
+{
+  Shader *emissao = scene->create_node<Shader>();
+  auto grafo = std::make_unique<ShaderGraph>();
+  EmissionNode *no = grafo->create_node<EmissionNode>();
+  no->set_color(one_float3());
+  no->set_strength(1.0f);
+  grafo->connect(no->output("Emission"), grafo->output()->input("Surface"));
+  emissao->set_graph(std::move(grafo));
+  emissao->tag_update(scene);
+  return emissao;
+}
+
+// Cor da luz: três números não negativos e finitos (a luminância 1 já vem do programa).
+ccl::float3 cor_da_luz(const json &l)
+{
+  const ccl::float3 cor = vetor3(l, "cor");
+  if (cor.x < 0.0f || cor.y < 0.0f || cor.z < 0.0f) falhar("luz: 'cor' não pode ser negativa");
+  return cor;
+}
+
+void criar_luzes_artificiais(Scene *scene, const json &cena, float fator)
+{
+  if (!cena.contains("luzes")) return;
+  const json &lista = cena["luzes"];
+  if (!lista.is_array()) falhar("campo 'luzes' precisa ser uma lista");
+  if (lista.size() > MAXIMO_DE_LUZES) falhar("campo 'luzes' passa de 1024 luzes");
+  for (const json &l : lista) {
+    if (!l.is_object() || !l.contains("tipo") || !l["tipo"].is_string()) falhar("luz sem 'tipo' de texto");
+    const std::string tipo = l["tipo"].get<std::string>();
+    const ccl::float3 cor = cor_da_luz(l);
+    if (tipo == "pontual") {
+      const float3 g = vetor3(l, "posicao");
+      const float3 p = para_cycles(g.x, g.y, g.z);
+      const float lumens = numero(l, "lumens", 0.0f, 1.0e9f);
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_POINT);
+      luz->set_size(RAIO_DA_LUZ_PONTUAL);
+      luz->set_strength(cor * (lumens * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      // Sem shader de emissão a luz de ponto fica apagada no Cycles (zero medido).
+      array<Node *> usados_no_ponto;
+      usados_no_ponto.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados_no_ponto);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      objeto->set_tfm(make_transform(1.0f, 0.0f, 0.0f, p.x, 0.0f, 1.0f, 0.0f, p.y, 0.0f, 0.0f, 1.0f, p.z));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else if (tipo == "spot") {
+      const float3 g = vetor3(l, "posicao");
+      const float3 p = para_cycles(g.x, g.y, g.z);
+      const float3 para_onde = direcao_unitaria(l, "direcao");
+      const float candelas = numero(l, "candelas", 0.0f, 1.0e9f);
+      const float cos_interno = numero(l, "cos_interno", -1.0f, 1.0f);
+      const float cos_corte = numero(l, "cos_corte", -1.0f, 1.0f);
+      if (!(cos_corte < cos_interno)) falhar("spot: 'cos_corte' precisa ser menor que 'cos_interno'");
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_SPOT);
+      luz->set_size(RAIO_DA_LUZ_PONTUAL);
+      luz->set_strength(cor * (4.0f * M_PI_F * candelas * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      luz->set_spot_angle(2.0f * acosf(cos_corte));
+      luz->set_spot_smooth(fmaxf(1e-4f, (cos_interno - cos_corte) / (1.0f - cos_corte)));
+      array<Node *> usados_no_spot;
+      usados_no_spot.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados_no_spot);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      const float3 ajuda = fabsf(para_onde.z) < 0.99f ? make_float3(0, 0, 1) : make_float3(1, 0, 0);
+      objeto->set_tfm(transformacao_da_luz(p, -para_onde, ajuda));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else if (tipo == "fita") {
+      const float3 ga = vetor3(l, "inicio");
+      const float3 gb = vetor3(l, "fim");
+      const float3 a = para_cycles(ga.x, ga.y, ga.z);
+      const float3 b = para_cycles(gb.x, gb.y, gb.z);
+      const float comprimento = len(b - a);
+      if (!(comprimento > 1e-4f)) falhar("fita: 'inicio' e 'fim' são o mesmo ponto");
+      const float3 eixo = (b - a) / comprimento;
+      const float3 emissao = direcao_unitaria(l, "emissao");
+      if (fabsf(dot(emissao, eixo)) > 1e-3f) falhar("fita: 'emissao' precisa ser perpendicular à fita");
+      const float lumens = numero(l, "lumens", 0.0f, 1.0e9f);
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_AREA);
+      luz->set_size(1.0f);
+      luz->set_sizeu(comprimento);
+      luz->set_sizev(LARGURA_DA_FITA);
+      luz->set_strength(cor * (lumens * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      array<Node *> usados;
+      usados.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      objeto->set_tfm(transformacao_da_luz((a + b) * 0.5f, -emissao, eixo));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else {
+      falhar("tipo de luz desconhecido: " + tipo);
+    }
+  }
+}
+
 int inteiro_arg(const std::string &opcao, const std::string &texto, int minimo, int maximo)
 {
   char *fim = nullptr;
@@ -642,6 +773,13 @@ int executar(int argc, char **argv)
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'sol' inválido: ") + e.what());
+  }
+
+  try {
+    criar_luzes_artificiais(scene, cena, fator);
+  }
+  catch (const std::exception &e) {
+    falhar(std::string("campo 'luzes' inválido: ") + e.what());
   }
 
   try {

@@ -135,6 +135,13 @@ def estragar(nome, gltf, binario, png):
         g["textures"][0]["source"] = 99
     elif nome == "wrap_diferente":
         g["samplers"][0]["wrapS"] = 33071
+    elif nome == "transmissao_1_5":
+        g["extensionsUsed"] = ["KHR_materials_transmission"]
+        g["materials"][0]["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 1.5}}
+    elif nome == "emissao_negativa":
+        g["extensionsUsed"] = ["KHR_materials_emissive_strength"]
+        g["materials"][0]["emissiveFactor"] = [-0.1, 0.0, 0.0]
+        g["materials"][0]["extensions"] = {"KHR_materials_emissive_strength": {"emissiveStrength": 100.0}}
     else:
         raise SystemExit("caso desconhecido: " + nome)
     return g, b, png
@@ -152,6 +159,8 @@ ESTRAGOS = [
     ("indice_textura_fora", "'index' aponta para fora da lista"),
     ("source_fora", "'source' aponta para fora da lista"),
     ("wrap_diferente", "sampler com wrap diferente de repetir"),
+    ("transmissao_1_5", "'transmissionFactor' fora de 0 a 1"),
+    ("emissao_negativa", "'emissiveFactor' fora de 0 a 1"),
 ]
 
 
@@ -161,6 +170,9 @@ ESTRAGOS_CEU = [
     ("ceu_nome_de_pasta", "sem pasta"),
     ("versao_2", "versão da cena ausente ou não suportada"),
     ("lux_negativo", "'lux' fora de 0 a 1000000"),
+    ("luz_tipo_desconhecido", "tipo de luz desconhecido"),
+    ("spot_corte_maior", "'cos_corte' precisa ser menor que 'cos_interno'"),
+    ("luzes_1025", "passa de 1024 luzes"),
 ]
 
 
@@ -176,6 +188,14 @@ def estragar_ceu(nome, cena):
         c["versao"] = 2
     elif nome == "lux_negativo":
         c["sol"]["lux"][0] = -1.0
+    elif nome == "luz_tipo_desconhecido":
+        c["luzes"] = [{"tipo": "laser", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0, "cor": [1.0, 1.0, 1.0]}]
+    elif nome == "spot_corte_maior":
+        c["luzes"] = [{"tipo": "spot", "posicao": [0.0, 1.0, 0.0], "direcao": [0.0, -1.0, 0.0],
+                       "candelas": 10.0, "cos_interno": 0.5, "cos_corte": 0.8, "cor": [1.0, 1.0, 1.0]}]
+    elif nome == "luzes_1025":
+        c["luzes"] = [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0,
+                       "cor": [1.0, 1.0, 1.0]}] * 1025
     else:
         raise SystemExit("caso desconhecido: " + nome)
     return c, h
@@ -265,7 +285,8 @@ def main():
         for f in falhas:
             print("  " + f)
         sys.exit(1)
-    print("ok: o leitor recusa os 14 estragos com código 1 e mensagem, e aceita o caso certo")
+    total = len(ESTRAGOS) + len(ESTRAGOS_CEU)
+    print(f"ok: o leitor recusa os {total} estragos com código 1 e mensagem, e aceita o caso certo")
 
 
 if __name__ == "__main__":

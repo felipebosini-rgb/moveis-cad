@@ -88,13 +88,6 @@ fn main() -> ExitCode {
     let noite_globo_sombra = args.iter().any(|a| a == "--globo-com-sombra");
     args.retain(|a| a != "--noite" && a != "--sem-vidro" && a != "--globo-com-sombra");
     if noite {
-        let c = cena_de_noite(
-            largura,
-            altura,
-            amostras,
-            !noite_sem_vidro,
-            !noite_globo_sombra,
-        );
         let mut nome = "noite".to_string();
         if noite_sem_vidro {
             nome.push_str("_sem_vidro");
@@ -102,30 +95,15 @@ fn main() -> ExitCode {
         if noite_globo_sombra {
             nome.push_str("_globo_sombra");
         }
-        let r = std::fs::create_dir_all(&pasta)
-            .and_then(|()| {
-                std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))
-            })
-            .and_then(|()| {
-                c.arquivos
-                    .iter()
-                    .try_for_each(|(arquivo, bytes)| std::fs::write(pasta.join(arquivo), bytes))
-            })
-            .and_then(|()| {
-                let mut cena = c.cena;
-                cena.modelo = format!("{nome}.glb");
-                std::fs::write(pasta.join(format!("{nome}.json")), cena.para_json())
-            });
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        let (cena, mut opcoes) = cena_de_noite(
+            largura,
+            altura,
+            amostras,
+            !noite_sem_vidro,
+            !noite_globo_sombra,
+        );
+        opcoes.nome = nome;
+        return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }
     if let Some(luz) = prova_de_luz {
         let c = cena_de_fotometria_luzes(luz, largura, altura, amostras);

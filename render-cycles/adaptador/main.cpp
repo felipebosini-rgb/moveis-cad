@@ -407,6 +407,8 @@ int executar(int argc, char **argv)
   Shader *shader_padrao = criar_shader(padrao);
 
   // --- Geometria: uma malha por primitiva do .glb -------------------------------------
+  // Guardado antes de liberar as malhas lidas: a mensagem abaixo usa este número.
+  const size_t n_malhas = modelo.malhas.size();
   size_t triangulos = 0;
   for (const axiordos::MalhaGlb &m : modelo.malhas) {
     Mesh *mesh = scene->create_node<Mesh>();
@@ -448,6 +450,9 @@ int executar(int argc, char **argv)
     objeto->set_geometry(mesh);
     objeto->set_tfm(transform_identity());
   }
+  // As malhas já estão no Cycles: libera a cópia lida do .glb antes do render.
+  modelo.malhas.clear();
+  modelo.malhas.shrink_to_fit();
 
   // --- Câmera -------------------------------------------------------------------------
   float exposicao_ev = 0.0f;
@@ -579,7 +584,7 @@ int executar(int argc, char **argv)
 
   if (!opt.silencioso) {
     std::fprintf(stderr, "axiordos-render: %zu malhas, %zu triângulos, %dx%d, %d amostras\n",
-                 modelo.malhas.size(), triangulos, largura, altura, amostras);
+                 n_malhas, triangulos, largura, altura, amostras);
   }
   const double t_preparo = segundos_desde(t_inicio);
   const auto t_render = Relogio::now();

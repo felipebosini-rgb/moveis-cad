@@ -217,7 +217,7 @@ pub fn cena_do_projeto_de_exemplo(
             perto: 1.0,
             longe: 100_000.0,
         },
-        exposicao_ev: -1.0,
+        exposicao_ev: -2.0,
         sol: sol_de_teste(),
         ceu: ceu_de_teste(),
     };

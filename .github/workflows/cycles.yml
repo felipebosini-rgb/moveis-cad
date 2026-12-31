@@ -88,7 +88,8 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
           python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
-          python3 -I render-cycles/scripts/confere_imagem.py cozinha saida/projeto.png
+          python3 -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png
+          python3 -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render
 
       - name: Auditar as licenças (nenhuma GPL)
         run: |
@@ -201,7 +202,8 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
           python -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
           python -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
-          python -I render-cycles/scripts/confere_imagem.py cozinha saida/projeto.png
+          python -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png
+          python -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render.exe
 
       - name: Auditar as licenças (nenhuma GPL)
         shell: bash

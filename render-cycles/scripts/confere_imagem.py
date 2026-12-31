@@ -7,7 +7,7 @@ Uso:
   confere_imagem.py ceu para_o_sol.json oposto.json   # métricas: o céu é mais claro na direção do sol
   confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
   confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo, rugosidade e valores medidos
-  confere_imagem.py projeto imagem.png        # cena --projeto-exemplo (1280x720): portas e piso com textura
+  confere_imagem.py projeto imagem.png        # foto final do projeto (1280x720): portas e piso com textura visível
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
@@ -318,12 +318,83 @@ def texturas(caminho):
     print("ok: as cores das placas, o relevo, a rugosidade e os valores medidos estão nos lugares certos")
 
 
+# Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, −2,0 EV). Duas portas e o piso, em pontos
+# fixos. Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
+# (o .glb sem texturas, cor média da madeira e da cerâmica). Porta: média por canal numa janela 21x21 (±10 do
+# valor medido) e desvio-padrão da luma mínimo, que é o ponto médio entre a textura e a cor lisa. Piso: janela
+# 41x41 e desvio-padrão dos blocos 4x4 (as juntas), também no ponto médio. Só a parte iluminada pelo sol.
+TAMANHO_PROJETO = (1280, 720)
+TOLERANCIA_PROJETO = 10  # por canal, na média das janelas
+PORTAS_PROJETO = {"porta do aéreo": (465, 120), "porta do balcão": (735, 480)}
+MEDIDO_PORTAS = {"porta do aéreo": (189.0, 156.0, 107.8), "porta do balcão": (169.1, 130.3, 80.4)}
+# Ponto médio: aéreo (9,23 com textura, 4,30 lisa) e balcão (9,04 e 6,75).
+DESVIO_MINIMO_PORTAS = {"porta do aéreo": 6.77, "porta do balcão": 7.90}
+PISO_PROJETO = (410, 660)
+MEIA_JANELA_PISO = 20  # janela 41x41
+MEDIDO_PISO = (131.3, 133.5, 138.3)
+# Ponto médio: textura 5,15 e lisa 2,37.
+DESVIO_BLOCOS_MINIMO_PISO = 3.76
+
+
+def desvio_luma(linhas, cx, cy, meia):
+    """Desvio-padrão da luma numa janela de 2 * meia + 1 pixels de lado."""
+    valores = [
+        luma_cinza(linhas[y][x * 3:x * 3 + 3])
+        for y in range(cy - meia, cy + meia + 1)
+        for x in range(cx - meia, cx + meia + 1)
+    ]
+    media = sum(valores) / len(valores)
+    return (sum((v - media) ** 2 for v in valores) / len(valores)) ** 0.5
+
+
+def desvio_dos_blocos(linhas, cx, cy, meia, bloco=4):
+    """Desvio-padrão da luma média de cada bloco bloco x bloco dentro da janela (as juntas aparecem aqui)."""
+    medias = []
+    for by in range(cy - meia, cy + meia + 1 - bloco + 1, bloco):
+        for bx in range(cx - meia, cx + meia + 1 - bloco + 1, bloco):
+            valores = [
+                luma_cinza(linhas[y][x * 3:x * 3 + 3])
+                for y in range(by, by + bloco)
+                for x in range(bx, bx + bloco)
+            ]
+            medias.append(sum(valores) / len(valores))
+    media = sum(medias) / len(medias)
+    return (sum((a - media) ** 2 for a in medias) / len(medias)) ** 0.5
+
+
+def projeto(caminho):
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != TAMANHO_PROJETO:
+        raise SystemExit(f"FALHOU: tamanho {w}x{h}; a foto final sai em 1280x720")
+    falhas = []
+    for nome, (x, y) in PORTAS_PROJETO.items():
+        media = media_da_janela(linhas, x, y)
+        desvio = desvio_luma(linhas, x, y, MEIA_JANELA_TEXTURAS)
+        print(f"{nome} ({x},{y}): R={media[0]:.1f} G={media[1]:.1f} B={media[2]:.1f} desvio_luma={desvio:.2f}")
+        esperado = MEDIDO_PORTAS[nome]
+        if not all(abs(media[k] - esperado[k]) <= TOLERANCIA_PROJETO for k in range(3)):
+            falhas.append(f"{nome}: média fora de {esperado} ±{TOLERANCIA_PROJETO}: {tuple(round(v, 1) for v in media)}")
+        if desvio < DESVIO_MINIMO_PORTAS[nome]:
+            falhas.append(f"{nome}: sem textura visível, desvio {desvio:.2f} < {DESVIO_MINIMO_PORTAS[nome]}")
+    x, y = PISO_PROJETO
+    media = media_da_janela(linhas, x, y, MEIA_JANELA_PISO)
+    desvio = desvio_dos_blocos(linhas, x, y, MEIA_JANELA_PISO)
+    print(f"piso ({x},{y}) 41x41: R={media[0]:.1f} G={media[1]:.1f} B={media[2]:.1f} desvio_blocos_4x4={desvio:.2f}")
+    if not all(abs(media[k] - MEDIDO_PISO[k]) <= TOLERANCIA_PROJETO for k in range(3)):
+        falhas.append(f"piso: média fora de {MEDIDO_PISO} ±{TOLERANCIA_PROJETO}: {tuple(round(v, 1) for v in media)}")
+    if desvio < DESVIO_BLOCOS_MINIMO_PISO:
+        falhas.append(f"piso: sem juntas visíveis, desvio dos blocos {desvio:.2f} < {DESVIO_BLOCOS_MINIMO_PISO}")
+    if falhas:
+        raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
+    print("ok: as portas e o piso têm a cor e a textura da foto final")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas"):
-        {"lateralidade": lateralidade, "cozinha": cozinha, "texturas": texturas}[sys.argv[1]](sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas", "projeto"):
+        {"lateralidade": lateralidade, "cozinha": cozinha, "texturas": texturas, "projeto": projeto}[sys.argv[1]](sys.argv[2])
     else:
         raise SystemExit(__doc__)

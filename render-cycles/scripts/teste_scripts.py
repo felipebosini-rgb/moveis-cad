@@ -493,5 +493,106 @@ class TexturasTest(unittest.TestCase):
         self.assertIn("1,25", r.stderr)
 
 
+# Modo `projeto`: imagens sintéticas 1280x720. A certa tem variação dentro das janelas (ponto médio), com a
+# média medida; as erradas são piso preto, porta branca e porta lisa (sem textura).
+PROJETO_FUNDO = (120, 120, 120)
+
+
+def pixel_do_projeto(janelas):
+    """Pixel(x, y) com as janelas dadas: ((cx, cy), meia, função (x, y) -> cor); o resto é cinza médio."""
+
+    def pixel(x, y):
+        for (cx, cy), meia, cor in janelas:
+            if abs(x - cx) <= meia and abs(y - cy) <= meia:
+                return cor(x, y)
+        return PROJETO_FUNDO
+
+    return pixel
+
+
+def com_listras(media):
+    """Porta com variação de ±10 em cada coluna par ou ímpar: desvio de luma 10 (acima do ponto médio)."""
+    return lambda x, y: tuple(c + (10 if x % 2 == 0 else -10) for c in media)
+
+
+def cor_lisa(media):
+    return lambda x, y: media
+
+
+def com_juntas(media):
+    """Piso com blocos 4x4 alternados em ±5 (as juntas): desvio dos blocos 5, acima do ponto médio."""
+
+    def cor(x, y):
+        par = ((x - 390) // 4 + (y - 640) // 4) % 2 == 0
+        return tuple(c + (5 if par else -5) for c in media)
+
+    return cor
+
+
+PORTA_AEREO = ((465, 120), 10)
+PORTA_BALCAO = ((735, 480), 10)
+PISO = ((410, 660), 20)
+MEDIA_AEREO = (189, 156, 108)
+MEDIA_BALCAO = (169, 130, 80)
+MEDIA_PISO = (131, 134, 138)
+
+
+def cena_certa():
+    return [
+        (PORTA_AEREO[0], PORTA_AEREO[1], com_listras(MEDIA_AEREO)),
+        (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+        (PISO[0], PISO[1], com_juntas(MEDIA_PISO)),
+    ]
+
+
+class ProjetoTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def conferir(self, pixel, tamanho=(1280, 720)):
+        caminho = os.path.join(self.dir, "projeto.png")
+        gravar_png(caminho, tamanho[0], tamanho[1], pixel)
+        return rodar(CONFERE, "projeto", caminho)
+
+    def test_certa_passa_e_imprime_as_medidas(self):
+        r = self.conferir(pixel_do_projeto(cena_certa()))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("porta do aéreo (465,120): R=188.5 G=155.5 B=107.5", r.stdout)
+        self.assertIn("piso (410,660) 41x41", r.stdout)
+
+    def test_piso_preto_reprova(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], com_listras(MEDIA_AEREO)),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], cor_lisa((0, 0, 0)))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("piso: média fora", r.stderr)
+
+    def test_porta_branca_reprova(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], cor_lisa((255, 255, 255))),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], com_juntas(MEDIA_PISO))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta do aéreo: média fora", r.stderr)
+
+    def test_porta_lisa_reprova_sem_textura(self):
+        cena = [(PORTA_AEREO[0], PORTA_AEREO[1], cor_lisa(MEDIA_AEREO)),
+                (PORTA_BALCAO[0], PORTA_BALCAO[1], com_listras(MEDIA_BALCAO)),
+                (PISO[0], PISO[1], com_juntas(MEDIA_PISO))]
+        r = self.conferir(pixel_do_projeto(cena))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta do aéreo: sem textura visível", r.stderr)
+
+    def test_tamanho_errado_reprova(self):
+        r = self.conferir(pixel_do_projeto(cena_certa()), tamanho=(1280, 719))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tamanho 1280x719", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

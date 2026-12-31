@@ -1,4 +1,4 @@
-versao_formato: 30
+versao_formato: 31
 
 arquivo Cabecalho.criado_em: DataHora
 arquivo Cabecalho.formato: String
@@ -60,6 +60,11 @@ modelo Alterado.em: usize
 modelo Alvo #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
 modelo Alvo::Chapa.0: Chave
 modelo Alvo::Ferragem.0: ChaveFerragem
+modelo AlvoDaJustificativa #[rename_all = "snake_case"] #[tag = "alvo"]
+modelo AlvoDaJustificativa::Bloco.bloco: u32
+modelo AlvoDaJustificativa::Bloco.remessa: Id<Remessa>
+modelo AlvoDaJustificativa::Item.item: Id<ItemDaPonte>
+modelo AlvoDaJustificativa::Movel.movel: Id<Movel>
 modelo Ambiente.codigo: u32
 modelo Ambiente.etiquetas: Vec<Id<Etiqueta>>
 modelo Ambiente.nivel: Option<Id<Nivel>>
@@ -82,6 +87,12 @@ modelo ApoioDoPonto::Parede.parede: Id<Parede>
 modelo ApoioDoPonto::Parede.posicao: f64
 modelo ApoioDoPonto::Piso.comodo: Id<Comodo>
 modelo ApoioDoPonto::Piso.ponto: PontoPlanta
+modelo AprovacaoDaPonte.data: String
+modelo AprovacaoDaPonte.moveis: Vec<MovelAprovado>
+modelo AprovacaoDaPonte.por: String
+modelo AprovacaoDaPonte.remessas: Vec<RemessaAprovada>
+modelo AprovacaoDaPonte.tolerancia: Medida
+modelo AprovacaoDaPonte.versao_das_impressoes: u32
 modelo Arco.angulo_fim: f64
 modelo Arco.angulo_inicio: f64
 modelo Arco.centro: Vetor3D
@@ -115,6 +126,18 @@ modelo Bloco.descricao: String
 modelo Bloco.entidades: Vec<Entidade2D>
 modelo Bloco.nome: String
 modelo Bloco.ponto_base: Vetor3D
+modelo BlocoDoArquiteto.contorno: Vec<PontoPlanta>
+modelo BlocoDoArquiteto.definicao: Option<String>
+modelo BlocoDoArquiteto.etiqueta: Option<String>
+modelo BlocoDoArquiteto.guid: Option<String>
+modelo BlocoDoArquiteto.impressao: String
+modelo BlocoDoArquiteto.material: Option<MaterialDoBloco>
+modelo BlocoDoArquiteto.no: u32
+modelo BlocoDoArquiteto.nome: String
+modelo BlocoDoArquiteto.pai: Option<u32>
+modelo BlocoDoArquiteto.triangulos: u32
+modelo BlocoDoArquiteto.z_max: f64
+modelo BlocoDoArquiteto.z_min: f64
 modelo Borda #[rename_all = "snake_case"]
 modelo Borda::C1
 modelo Borda::C2
@@ -336,6 +359,7 @@ modelo CreditoDoObjeto.titulo: String
 modelo CreditoDoObjeto.url: String
 modelo Dados.aberturas: Tabela<Abertura>
 modelo Dados.ambientes: Tabela<Ambiente>
+modelo Dados.aprovacoes_da_ponte: Tabela<AprovacaoDaPonte>
 modelo Dados.avisos_aceitos: Tabela<AvisoAceito>
 modelo Dados.cenas: Tabela<Cena>
 modelo Dados.chapas: Tabela<Chapa>
@@ -347,7 +371,9 @@ modelo Dados.escadas: Tabela<Escada>
 modelo Dados.etiquetas: Tabela<Etiqueta>
 modelo Dados.ferragens: Tabela<FerragemAplicada>
 modelo Dados.forros: Tabela<Forro>
+modelo Dados.itens_da_ponte: Tabela<ItemDaPonte>
 modelo Dados.itens_ferragem: Tabela<ItemFerragem>
+modelo Dados.justificativas_da_ponte: Tabela<JustificativaDaPonte>
 modelo Dados.lajes: Tabela<Laje>
 modelo Dados.malhas: Tabela<ObjetoMalha>
 modelo Dados.materiais: Tabela<Material>
@@ -361,6 +387,7 @@ modelo Dados.pisos: Tabela<Piso>
 modelo Dados.pontos: Tabela<Ponto>
 modelo Dados.pranchas: Tabela<Prancha>
 modelo Dados.recursos: Tabela<Recurso>
+modelo Dados.remessas: Tabela<Remessa>
 modelo Dados.vigas: Tabela<Viga>
 modelo Dados.vistas: Tabela<DefinicaoDeVista>
 modelo DefinicaoAtributo.etiqueta: String
@@ -618,6 +645,8 @@ modelo IdQualquer.tabela: NomeTabela
 modelo ImpressaoDaParte.caixa: Option<[i64; 6]>
 modelo ImpressaoDaParte.parte: ParteDaMalha
 modelo ImpressaoDaParte.triangulos: u32
+modelo IndiceDeBlocos.blocos: Vec<BlocoDoArquiteto>
+modelo IndiceDeBlocos.versao: u32
 modelo Insercao.atributos: Vec<Atributo>
 modelo Insercao.escala: Vetor3D
 modelo Insercao.nome_bloco: String
@@ -642,6 +671,8 @@ modelo Item::PrateleiraFixa.no: u32
 modelo Item::PrateleirasRegulaveis.no: u32
 modelo Item::PrateleirasRegulaveis.quantidade: u8
 modelo Item::PrateleirasRegulaveis.recuo: Medida
+modelo ItemDaPonte.blocos: Vec<RefBloco>
+modelo ItemDaPonte.moveis: Vec<Id<Movel>>
 modelo ItemFerragem.codigo: String
 modelo ItemFerragem.codigos_externos: BTreeMap<String, String>
 modelo ItemFerragem.conferido_em: Option<Conferencia>
@@ -677,6 +708,12 @@ modelo JuncaoCaixa #[rename_all = "snake_case"]
 modelo JuncaoCaixa::Cavilha
 modelo JuncaoCaixa::MinifixCavilha
 modelo JuncaoCaixa::Parafuso
+modelo JustificativaDaPonte.alvo: AlvoDaJustificativa
+modelo JustificativaDaPonte.data: String
+modelo JustificativaDaPonte.diferenca: TipoDeDiferenca
+modelo JustificativaDaPonte.impressao: String
+modelo JustificativaDaPonte.por: String
+modelo JustificativaDaPonte.texto: String
 modelo Lado #[rename_all = "snake_case"]
 modelo Lado::Direita
 modelo Lado::Esquerda
@@ -750,6 +787,8 @@ modelo Material.nome: String
 modelo Material.revisao: u32
 modelo Material.textura: Option<Id<Recurso>>
 modelo Material.tipo: TipoMaterial
+modelo MaterialDoBloco.cor: [u8; 3]
+modelo MaterialDoBloco.nome: String
 modelo Medida.0: i32
 modelo MedidaTravada.ate: PontoPlanta
 modelo MedidaTravada.de: PontoPlanta
@@ -785,6 +824,11 @@ modelo Movel.numero: u32
 modelo Movel.posicao: Transformacao
 modelo Movel.proximo_numero_peca: u32
 modelo Movel.receita: Option<Receita>
+modelo MovelAprovado.impressao_de_fabricacao: String
+modelo MovelAprovado.impressao_do_conferido: String
+modelo MovelAprovado.movel: Id<Movel>
+modelo MovelAprovado.nome: String
+modelo MovelAprovado.numero: u32
 modelo Mudanca #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
 modelo Mudanca::Deslocar.dx: Medida
 modelo Mudanca::Deslocar.dy: Medida
@@ -1037,6 +1081,8 @@ modelo Receita.trechos: Vec<Trecho>
 modelo Recurso.extensao: String
 modelo Recurso.hash: String
 modelo Recurso.nome_original: String
+modelo RefBloco.bloco: u32
+modelo RefBloco.remessa: Id<Remessa>
 modelo RefObjeto #[content = "valor"] #[rename_all = "snake_case"] #[tag = "tipo"]
 modelo RefObjeto::Chapa.0: Id<Chapa>
 modelo RefObjeto::Ferragem.0: Id<FerragemAplicada>
@@ -1187,6 +1233,21 @@ modelo RegraTuboCabideiro.distancia_topo: Medida
 modelo RegraTuboCabideiro.largura_maxima_sem_apoio: Medida
 modelo RegraTuboCabideiro.largura_secao: Medida
 modelo RegraTuboCabideiro.profundidade_minima: Medida
+modelo Remessa.arquivo: ArquivoRecebido
+modelo Remessa.blocos_da_marcenaria: Vec<u32>
+modelo Remessa.data: String
+modelo Remessa.de_quem: String
+modelo Remessa.deslocamento: Vetor3D
+modelo Remessa.encaixe: Option<Transformacao>
+modelo Remessa.indice: Id<Recurso>
+modelo Remessa.malha: Option<Id<ObjetoMalha>>
+modelo Remessa.observacao: String
+modelo Remessa.quantidade_de_blocos: u32
+modelo Remessa.substitui: Option<Id<Remessa>>
+modelo Remessa.travada: bool
+modelo RemessaAprovada.nome: String
+modelo RemessaAprovada.remessa: Id<Remessa>
+modelo RemessaAprovada.sha256: String
 modelo Removido.de: usize
 modelo Removido.valor: T
 modelo Secao::Tabela.0: Arc<BTreeMap<String, ValorLivre>>
@@ -1285,6 +1346,13 @@ modelo TipoDeCanto #[rename_all = "snake_case"]
 modelo TipoDeCanto::Aberto
 modelo TipoDeCanto::Cego
 modelo TipoDeCanto::Diagonal
+modelo TipoDeDiferenca #[rename_all = "snake_case"] #[tag = "tipo"]
+modelo TipoDeDiferenca::AMais
+modelo TipoDeDiferenca::FaltaFazer
+modelo TipoDeDiferenca::Medida.eixo: Eixo
+modelo TipoDeDiferenca::Posicao.eixo: Eixo
+modelo TipoDeDiferenca::SemBloco
+modelo TipoDeDiferenca::VaoNoConjunto
 modelo TipoDeEscada #[rename_all = "snake_case"]
 modelo TipoDeEscada::Escada
 modelo TipoDeEscada::Rampa

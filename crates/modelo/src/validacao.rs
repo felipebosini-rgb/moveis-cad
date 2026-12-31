@@ -78,6 +78,8 @@ use crate::vista::{
 /// Maior largura do reforço de canto, em mm (a mesma faixa da régua de canto: 0 a 300 mm).
 const REFORCO_DE_CANTO_MAXIMO_MM: f64 = 300.0;
 
+mod ponte;
+
 type R = Result<(), Erro>;
 
 /// Um desenho 2D que a transação tocou: `mudanca` é a diferença para o estado anterior; `None`
@@ -154,6 +156,7 @@ fn validar_com(
     v.chapas()?;
     v.ferragens()?;
     v.malhas()?;
+    v.ponte()?;
     v.modelos_livres()?;
     v.materiais()?;
     v.itens_ferragem()?;
@@ -926,21 +929,28 @@ fn quarentena_e_laudo(o: IdQualquer, m: &ObjetoMalha) -> R {
         validar_chave_do_laudo(o, chave)?;
     }
     if let Some(a) = &m.arquivo_original {
-        texto(
-            o,
-            "arquivo_original.nome",
-            &a.nome,
-            LIMITE_NOME_DO_ARQUIVO,
-            true,
-            false,
-        )?;
-        if !sha256_bom(&a.sha256) {
-            return Err(Erro::TextoInvalido {
-                objeto: o,
-                campo: "arquivo_original.sha256".to_owned(),
-                motivo: "o SHA-256 do arquivo precisa ter 64 caracteres hexadecimais minúsculos",
-            });
-        }
+        arquivo_recebido(o, "arquivo_original", a)?;
+    }
+    Ok(())
+}
+
+/// Impressão digital de um arquivo recebido: o nome (obrigatório, até o limite) e o SHA-256 bom. `campo`
+/// é o nome do campo que leva o arquivo (ex.: `arquivo_original`).
+fn arquivo_recebido(o: IdQualquer, campo: &str, a: &crate::malha::ArquivoRecebido) -> R {
+    texto(
+        o,
+        &format!("{campo}.nome"),
+        &a.nome,
+        LIMITE_NOME_DO_ARQUIVO,
+        true,
+        false,
+    )?;
+    if !sha256_bom(&a.sha256) {
+        return Err(Erro::TextoInvalido {
+            objeto: o,
+            campo: format!("{campo}.sha256"),
+            motivo: "o SHA-256 do arquivo precisa ter 64 caracteres hexadecimais minúsculos",
+        });
     }
     Ok(())
 }

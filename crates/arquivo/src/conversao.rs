@@ -82,6 +82,9 @@ pub struct Conversao {
 ///   ponto (`Ponto::potencia_w` e `Ponto::comandos`), os eletrodutos (tabela `eletrodutos`), os quatro conteúdos de planta (`luz`, `forca`, `dados_e_tv` e `hidraulica`) e a opção
 ///   `Meta::dados_e_tv_em_folha_propria`: nenhum arquivo da versão 29 os tem; só sobe a versão
 ///   ([`de_29_para_30`]).
+/// - 30 → 31: a ponte com o arquiteto (as tabelas `remessas`, `itens_da_ponte`,
+///   `justificativas_da_ponte` e `aprovacoes_da_ponte`): nenhum arquivo da versão 30 as tem; só sobe a
+///   versão ([`de_30_para_31`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
@@ -207,6 +210,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 29,
         converter: de_29_para_30,
+    },
+    Conversao {
+        de: 30,
+        converter: de_30_para_31,
     },
 ];
 
@@ -390,6 +397,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 29,
         registro: de_29_para_30_registro,
         base: de_29_para_30_base,
+    },
+    ConversaoDeDiario {
+        de: 30,
+        registro: de_30_para_31_registro,
+        base: de_30_para_31_base,
     },
 ];
 
@@ -2182,6 +2194,50 @@ pub fn de_29_para_30_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_29_para_30(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 30 → 31 (a ponte com o arquiteto: as tabelas `remessas`, `itens_da_ponte`, `justificativas_da_ponte` e
+/// `aprovacoes_da_ponte`): nenhum arquivo da versão 30 tem essas tabelas, então nenhum dado muda, só a
+/// versão sobe. Exige `meta.versao_formato == 30`; falha sem mexer em nada se não confere.
+pub fn de_30_para_31(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(30) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 30, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 30, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(31));
+    Ok(())
+}
+
+/// 30 → 31 sobre um registro do diário.
+pub fn de_30_para_31_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 30)
+}
+
+/// 30 → 31 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_30_para_31_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_30_para_31(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

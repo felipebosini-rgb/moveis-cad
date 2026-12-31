@@ -1125,6 +1125,10 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Pranchas => NomeTabela::Pranchas,
             NomeTabela::ModelosLivres => NomeTabela::ModelosLivres,
             NomeTabela::Eletrodutos => NomeTabela::Eletrodutos,
+            NomeTabela::Remessas => NomeTabela::Remessas,
+            NomeTabela::ItensDaPonte => NomeTabela::ItensDaPonte,
+            NomeTabela::JustificativasDaPonte => NomeTabela::JustificativasDaPonte,
+            NomeTabela::AprovacoesDaPonte => NomeTabela::AprovacoesDaPonte,
         ]
         .into_iter()
         // Tabelas introduzidas após a v5 não constam nos registros de exemplo v5.
@@ -1139,6 +1143,10 @@ fn exemplo_v5_tem_todas_as_variantes() {
                     | NomeTabela::Pontos
                     | NomeTabela::ModelosLivres
                     | NomeTabela::Eletrodutos
+                    | NomeTabela::Remessas
+                    | NomeTabela::ItensDaPonte
+                    | NomeTabela::JustificativasDaPonte
+                    | NomeTabela::AprovacoesDaPonte
             )
         })
         .map(|t| serde_json::json!({ "tabela": t }))

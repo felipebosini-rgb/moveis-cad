@@ -107,7 +107,7 @@ fn ponto_na_parede(tipo: TipoDePonto, parede: Id<Parede>, posicao: f64) -> Ponto
 
 #[test]
 fn versao_do_formato_e_30() {
-    assert_eq!(VERSAO_FORMATO, 30);
+    assert_eq!(VERSAO_FORMATO, 31);
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn projeto_novo_nao_grava_os_campos_novos() {
     let json = serde_json::to_string(&p).unwrap();
     assert!(!json.contains("\"eletrodutos\""), "{json}");
     assert!(!json.contains("dados_e_tv_em_folha_propria"), "{json}");
-    assert!(json.contains("\"versao_formato\":30"), "{json}");
+    assert!(json.contains("\"versao_formato\":31"), "{json}");
 }
 
 #[test]

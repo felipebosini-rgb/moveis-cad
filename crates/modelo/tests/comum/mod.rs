@@ -72,14 +72,14 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v29_para_v30(projeto_v28_para_v29(projeto_v27_para_v28(
-        projeto_v26_para_v27(projeto_v25_para_v26(projeto_v24_para_v25(
-            projeto_v23_para_v24(projeto_v22_para_v23(projeto_v21_para_v22(
-                projeto_v20_para_v21(projeto_v19_para_v20(projeto_v18_para_v19(
-                    projeto_v17_para_v18(projeto_v16_para_v17(projeto_v15_para_v16(
-                        projeto_v14_para_v15(projeto_v13_para_v14(projeto_v12_para_v13(
-                            projeto_v11_para_v12(projeto_v10_para_v11(projeto_v9_para_v10(
-                                projeto_v8_para_v9(v),
+    projeto_v30_para_v31(projeto_v29_para_v30(projeto_v28_para_v29(
+        projeto_v27_para_v28(projeto_v26_para_v27(projeto_v25_para_v26(
+            projeto_v24_para_v25(projeto_v23_para_v24(projeto_v22_para_v23(
+                projeto_v21_para_v22(projeto_v20_para_v21(projeto_v19_para_v20(
+                    projeto_v18_para_v19(projeto_v17_para_v18(projeto_v16_para_v17(
+                        projeto_v15_para_v16(projeto_v14_para_v15(projeto_v13_para_v14(
+                            projeto_v12_para_v13(projeto_v11_para_v12(projeto_v10_para_v11(
+                                projeto_v9_para_v10(projeto_v8_para_v9(v)),
                             ))),
                         ))),
                     ))),
@@ -264,6 +264,14 @@ pub fn projeto_v28_para_v29(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v29_para_v30(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 29, "não é um projeto v29");
     v["meta"]["versao_formato"] = serde_json::json!(30);
+    v
+}
+
+/// 30 → 31 sobre o JSON de um projeto: só a versão de `meta` muda (as quatro tabelas da ponte são
+/// aditivas e vazias nos projetos antigos).
+pub fn projeto_v30_para_v31(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 30, "não é um projeto v30");
+    v["meta"]["versao_formato"] = serde_json::json!(31);
     v
 }
 

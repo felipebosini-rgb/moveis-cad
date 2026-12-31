@@ -11,6 +11,9 @@
 //!
 //! Para gravar (só ao criar o exemplo; recusa se já existe):
 //! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v30 -- --ignored`.
+//!
+//! Desde a versão 31 este é o arquivo antigo: abre (com aviso de versão anterior), converte e, regravado, só
+//! muda o número da versão. O exemplo atual é o da versão 31 (`formato_v31.rs`).
 
 mod comum;
 
@@ -646,18 +649,30 @@ fn exemplo_v30_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v30 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(versao_gravada(&entradas), 30);
 }
 
-/// Gravar de novo o exemplo v30 dá o mesmo arquivo, byte a byte. O exemplo segue congelado: o rigor do formato
-/// está aqui, não só nos valores lidos.
+/// Gravar de novo o exemplo v30 dá o mesmo arquivo, só com o número da versão trocado para o atual. O exemplo
+/// segue congelado: o rigor do formato está aqui, não só nos valores lidos.
 #[test]
 fn exemplo_v30_regravado_e_igual_byte_a_byte() {
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    // O exemplo, sem `\r` nos `.json`.
+    // O exemplo, sem `\r` nos `.json` e com o número da versão trocado para o atual, em texto.
     let mut exemplo = ler_pasta(&dados("v30"));
     for e in exemplo.iter_mut().filter(|e| e.nome.ends_with(".json")) {
         e.bytes.retain(|&b| b != b'\r');
+        let texto = String::from_utf8(std::mem::take(&mut e.bytes)).expect("json em UTF-8");
+        let trocado = texto
+            .replace(
+                "\"versao_formato\":30",
+                &format!("\"versao_formato\":{VERSAO_FORMATO}"),
+            )
+            .replace(
+                "\"versao_formato\": 30",
+                &format!("\"versao_formato\": {VERSAO_FORMATO}"),
+            );
+        e.bytes = trocado.into_bytes();
     }
     assert_eq!(gravado, exemplo);
 }
@@ -792,8 +807,15 @@ fn exemplo_v30_abre_como_documento_e_confere_vistas_e_ligacao() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v30")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v30());
-    // O exemplo já está na versão atual do programa: não há aviso de versão anterior.
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // Abrir uma versão anterior avisa uma vez (o programa grava a versão atual ao salvar).
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 30, programa }] if *programa == VERSAO_FORMATO
+        ),
+        "{:?}",
+        a.avisos
+    );
     confere_os_dois_casos(&a.projeto);
     // As sete vistas de marcenaria vêm do arquivo, com o conteúdo e a escala de cada uma.
     for (n, (nome, definicao)) in vistas_do_exemplo().into_iter().enumerate() {
@@ -1030,7 +1052,9 @@ fn registro_do_eletroduto_v30_le_e_se_reaplica() {
     ] {
         assert!(texto.contains(chave), "o registro leva {chave}");
     }
-    let valor: Value = serde_json::from_str(&texto).unwrap();
+    // O registro da versão 30 passa pela conversão antes de ser lido (o arquivo fica como está).
+    let mut valor: Value = serde_json::from_str(&texto).unwrap();
+    arquivo::conversao::de_30_para_31_registro(&mut valor).unwrap();
     let lido: modelo::Registro = serde_json::from_value(valor.clone()).unwrap();
     assert_eq!(serde_json::to_value(&lido).unwrap(), valor);
     assert_eq!(
@@ -1081,4 +1105,56 @@ fn gravar_registro_eletroduto_v30() {
     let mut texto = serde_json::to_string_pretty(&registro_do_eletroduto_v30()).unwrap();
     texto.push('\n');
     fs::write(destino, texto).unwrap();
+}
+
+/// Um projeto da versão 30 (com o quadro, a luz, os interruptores, a arandela, os eletrodutos, as plantas do caderno
+/// e a opção de dados e TV) abre, mantém o que a 30 trouxe e, regravado, muda só o número da versão nos dois JSON de
+/// topo: o resto das entradas fica igual, byte a byte.
+#[test]
+fn projeto_v30_regrava_so_a_versao() {
+    let bytes = fs::read(dados("exemplo-v30.axarq")).expect("o exemplo da versão 30 existe");
+    let original = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .expect("o ZIP do exemplo v30 abre");
+    let lido = Pacote::de_entradas(original.clone(), &Limites::default())
+        .expect("o exemplo v30 abre no programa atual");
+    assert_eq!(lido.projeto, projeto_completo_v30());
+    let regravado = lido.para_entradas().unwrap();
+
+    let mapa = |v: &[Entrada]| -> BTreeMap<String, Vec<u8>> {
+        v.iter()
+            .map(|e| (e.nome.clone(), e.bytes.clone()))
+            .collect()
+    };
+    let (antigo, novo) = (mapa(&original), mapa(&regravado));
+    assert_eq!(
+        antigo.keys().collect::<Vec<_>>(),
+        novo.keys().collect::<Vec<_>>(),
+        "as mesmas entradas"
+    );
+    for (nome, bytes_antigos) in &antigo {
+        let bytes_novos = &novo[nome];
+        if nome == NOME_MANIFESTO || nome == "projeto.json" {
+            let mut a: Value = serde_json::from_slice(bytes_antigos).unwrap();
+            let mut b: Value = serde_json::from_slice(bytes_novos).unwrap();
+            for v in [&mut a, &mut b] {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.remove("versao_formato");
+                }
+                if let Some(meta) = v.get_mut("meta").and_then(Value::as_object_mut) {
+                    meta.remove("versao_formato");
+                }
+            }
+            assert_eq!(a, b, "{nome}: só o número da versão muda");
+        } else {
+            assert_eq!(bytes_novos, bytes_antigos, "{nome} fica igual");
+        }
+    }
+    let versao_nova = |m: &BTreeMap<String, Vec<u8>>| -> u64 {
+        serde_json::from_slice::<Value>(&m[NOME_MANIFESTO]).unwrap()["versao_formato"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(versao_nova(&antigo), 30);
+    assert_eq!(versao_nova(&novo), u64::from(VERSAO_FORMATO));
 }

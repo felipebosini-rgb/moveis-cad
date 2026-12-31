@@ -1,0 +1,398 @@
+[
+  {
+    "nome": "ponte do formato 31: insere, altera e remove nas quatro tabelas",
+    "alteracoes": [
+      {
+        "tabela": "remessas",
+        "id": "00000000-0000-0000-0000-00000000060a",
+        "antes": null,
+        "depois": {
+          "arquivo": {
+            "nome": "cozinha-de-exemplo-3.skp",
+            "tamanho": 12000000,
+            "sha256": "7dd9b955c7fc31638fc45462932699ae7082865889380b35d8c19c36d7acc60a"
+          },
+          "data": "2026-12-31",
+          "de_quem": "Arquiteto de exemplo",
+          "observacao": "",
+          "deslocamento": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "travada": false,
+          "indice": "00000000-0000-0000-0000-000000000600",
+          "quantidade_de_blocos": 4,
+          "blocos_da_marcenaria": [
+            2
+          ]
+        }
+      },
+      {
+        "tabela": "itens_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060b",
+        "antes": null,
+        "depois": {
+          "blocos": [
+            {
+              "remessa": "00000000-0000-0000-0000-00000000060a",
+              "bloco": 2
+            }
+          ],
+          "moveis": []
+        }
+      },
+      {
+        "tabela": "justificativas_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060c",
+        "antes": null,
+        "depois": {
+          "alvo": {
+            "alvo": "item",
+            "item": "00000000-0000-0000-0000-00000000060b"
+          },
+          "diferenca": {
+            "tipo": "falta_fazer"
+          },
+          "impressao": "bloco 2 sem móvel",
+          "texto": "Falta fabricar o bloco 2 da nova remessa.",
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo"
+        }
+      },
+      {
+        "tabela": "aprovacoes_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060d",
+        "antes": null,
+        "depois": {
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo",
+          "remessas": [
+            {
+              "remessa": "00000000-0000-0000-0000-00000000060a",
+              "nome": "cozinha-de-exemplo-3.skp",
+              "sha256": "7dd9b955c7fc31638fc45462932699ae7082865889380b35d8c19c36d7acc60a"
+            }
+          ],
+          "tolerancia": 1.0,
+          "versao_das_impressoes": 1,
+          "moveis": []
+        }
+      },
+      {
+        "tabela": "remessas",
+        "id": "00000000-0000-0000-0000-000000000601",
+        "antes": {
+          "arquivo": {
+            "nome": "cozinha-de-exemplo.skp",
+            "tamanho": 15728640,
+            "sha256": "621172dd1fd9e38e6975a81693a18cbba66d637cf644b5e04f35eefb643713af"
+          },
+          "data": "2026-12-31",
+          "de_quem": "Escritório de exemplo",
+          "observacao": "Primeira versão.\nVeio sem a porta da geladeira.",
+          "malha": "00000000-0000-0000-0000-0000000005c0",
+          "deslocamento": {
+            "x": 1000.0,
+            "y": -500.0,
+            "z": 0.0
+          },
+          "encaixe": {
+            "translacao": [
+              2500.0,
+              100.0,
+              0.0
+            ],
+            "rotacao": [
+              [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ]
+          },
+          "travada": true,
+          "indice": "00000000-0000-0000-0000-000000000600",
+          "quantidade_de_blocos": 4,
+          "blocos_da_marcenaria": [
+            1
+          ]
+        },
+        "depois": {
+          "arquivo": {
+            "nome": "cozinha-de-exemplo.skp",
+            "tamanho": 15728640,
+            "sha256": "621172dd1fd9e38e6975a81693a18cbba66d637cf644b5e04f35eefb643713af"
+          },
+          "data": "2026-12-31",
+          "de_quem": "Escritório de exemplo",
+          "observacao": "Revisada pelo arquiteto.",
+          "malha": "00000000-0000-0000-0000-0000000005c0",
+          "deslocamento": {
+            "x": 1000.0,
+            "y": -500.0,
+            "z": 0.0
+          },
+          "encaixe": {
+            "translacao": [
+              2500.0,
+              100.0,
+              0.0
+            ],
+            "rotacao": [
+              [
+                0.0,
+                -1.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ]
+          },
+          "travada": true,
+          "indice": "00000000-0000-0000-0000-000000000600",
+          "quantidade_de_blocos": 4,
+          "blocos_da_marcenaria": [
+            1
+          ]
+        }
+      },
+      {
+        "tabela": "justificativas_da_ponte",
+        "id": "00000000-0000-0000-0000-000000000605",
+        "antes": {
+          "alvo": {
+            "alvo": "item",
+            "item": "00000000-0000-0000-0000-000000000603"
+          },
+          "diferenca": {
+            "tipo": "medida",
+            "eixo": "x"
+          },
+          "impressao": "X: 3600,0 / 3598,5 mm",
+          "texto": "Sobra de 1,5 mm no vão; a obra fica como está.",
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo"
+        },
+        "depois": {
+          "alvo": {
+            "alvo": "item",
+            "item": "00000000-0000-0000-0000-000000000603"
+          },
+          "diferenca": {
+            "tipo": "medida",
+            "eixo": "x"
+          },
+          "impressao": "X: 3600,0 / 3598,5 mm",
+          "texto": "Sobra de 1,5 mm no vão; conferida de novo na obra.",
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo"
+        }
+      },
+      {
+        "tabela": "itens_da_ponte",
+        "id": "00000000-0000-0000-0000-000000000604",
+        "antes": {
+          "blocos": [
+            {
+              "remessa": "00000000-0000-0000-0000-000000000602",
+              "bloco": 1
+            }
+          ],
+          "moveis": []
+        },
+        "depois": {
+          "blocos": [
+            {
+              "remessa": "00000000-0000-0000-0000-000000000602",
+              "bloco": 1
+            }
+          ],
+          "moveis": [
+            "00000000-0000-0000-0000-000000000082"
+          ]
+        }
+      },
+      {
+        "tabela": "aprovacoes_da_ponte",
+        "id": "00000000-0000-0000-0000-000000000609",
+        "antes": {
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo",
+          "remessas": [
+            {
+              "remessa": "00000000-0000-0000-0000-000000000601",
+              "nome": "cozinha-de-exemplo.skp",
+              "sha256": "621172dd1fd9e38e6975a81693a18cbba66d637cf644b5e04f35eefb643713af"
+            }
+          ],
+          "tolerancia": 1.0,
+          "versao_das_impressoes": 1,
+          "moveis": [
+            {
+              "movel": "00000000-0000-0000-0000-000000000078",
+              "nome": "Torre",
+              "numero": 1,
+              "impressao_de_fabricacao": "torre-fab-1",
+              "impressao_do_conferido": "torre-conf-1"
+            },
+            {
+              "movel": "00000000-0000-0000-0000-000000000999",
+              "nome": "Móvel que já não existe",
+              "numero": 9,
+              "impressao_de_fabricacao": "x-fab-9",
+              "impressao_do_conferido": "x-conf-9"
+            }
+          ]
+        },
+        "depois": {
+          "data": "2026-12-31",
+          "por": "Arquiteta de exemplo",
+          "remessas": [
+            {
+              "remessa": "00000000-0000-0000-0000-000000000601",
+              "nome": "cozinha-de-exemplo.skp",
+              "sha256": "621172dd1fd9e38e6975a81693a18cbba66d637cf644b5e04f35eefb643713af"
+            }
+          ],
+          "tolerancia": 1.0,
+          "versao_das_impressoes": 1,
+          "moveis": [
+            {
+              "movel": "00000000-0000-0000-0000-000000000078",
+              "nome": "Torre",
+              "numero": 1,
+              "impressao_de_fabricacao": "torre-fab-1",
+              "impressao_do_conferido": "torre-conf-1"
+            },
+            {
+              "movel": "00000000-0000-0000-0000-000000000999",
+              "nome": "Móvel que já não existe",
+              "numero": 9,
+              "impressao_de_fabricacao": "x-fab-9",
+              "impressao_do_conferido": "x-conf-9"
+            }
+          ]
+        }
+      },
+      {
+        "tabela": "justificativas_da_ponte",
+        "id": "00000000-0000-0000-0000-000000000607",
+        "antes": {
+          "alvo": {
+            "alvo": "movel",
+            "movel": "00000000-0000-0000-0000-000000000082"
+          },
+          "diferenca": {
+            "tipo": "a_mais"
+          },
+          "impressao": "sem bloco no arquivo",
+          "texto": "Móvel do projeto sem bloco correspondente.",
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo"
+        },
+        "depois": null
+      }
+    ]
+  },
+  {
+    "nome": "ponte do formato 31: tira a aprovação, a justificativa, o item e a remessa novos",
+    "alteracoes": [
+      {
+        "tabela": "aprovacoes_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060d",
+        "antes": {
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo",
+          "remessas": [
+            {
+              "remessa": "00000000-0000-0000-0000-00000000060a",
+              "nome": "cozinha-de-exemplo-3.skp",
+              "sha256": "7dd9b955c7fc31638fc45462932699ae7082865889380b35d8c19c36d7acc60a"
+            }
+          ],
+          "tolerancia": 1.0,
+          "versao_das_impressoes": 1,
+          "moveis": []
+        },
+        "depois": null
+      },
+      {
+        "tabela": "justificativas_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060c",
+        "antes": {
+          "alvo": {
+            "alvo": "item",
+            "item": "00000000-0000-0000-0000-00000000060b"
+          },
+          "diferenca": {
+            "tipo": "falta_fazer"
+          },
+          "impressao": "bloco 2 sem móvel",
+          "texto": "Falta fabricar o bloco 2 da nova remessa.",
+          "data": "2026-12-31",
+          "por": "Equipe de exemplo"
+        },
+        "depois": null
+      },
+      {
+        "tabela": "itens_da_ponte",
+        "id": "00000000-0000-0000-0000-00000000060b",
+        "antes": {
+          "blocos": [
+            {
+              "remessa": "00000000-0000-0000-0000-00000000060a",
+              "bloco": 2
+            }
+          ],
+          "moveis": []
+        },
+        "depois": null
+      },
+      {
+        "tabela": "remessas",
+        "id": "00000000-0000-0000-0000-00000000060a",
+        "antes": {
+          "arquivo": {
+            "nome": "cozinha-de-exemplo-3.skp",
+            "tamanho": 12000000,
+            "sha256": "7dd9b955c7fc31638fc45462932699ae7082865889380b35d8c19c36d7acc60a"
+          },
+          "data": "2026-12-31",
+          "de_quem": "Arquiteto de exemplo",
+          "observacao": "",
+          "deslocamento": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "travada": false,
+          "indice": "00000000-0000-0000-0000-000000000600",
+          "quantidade_de_blocos": 4,
+          "blocos_da_marcenaria": [
+            2
+          ]
+        },
+        "depois": null
+      }
+    ]
+  }
+]

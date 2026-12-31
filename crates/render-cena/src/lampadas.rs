@@ -412,21 +412,54 @@ mod testes {
         let pontual = Luz::pontual([1.0e42, 0.0, 0.0], 100.0, 4000.0);
         let r = luzes_da_foto(&[pontual], [0.0; 3]);
         assert!(r.luzes.is_empty());
-        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
-        let spot = Luz::spot([1.0e42, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1000.0, 4000.0);
+        assert_eq!(
+            r.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
+        let spot = Luz::spot(
+            [1.0e42, 0.0, 2000.0],
+            [0.0, 0.0, -1.0],
+            60.0,
+            0.4,
+            1000.0,
+            4000.0,
+        );
         assert!(luzes_da_foto(&[spot], [0.0; 3]).luzes.is_empty());
-        let fita = Luz::fita([1.0e42, 0.0, 0.0], [1.0e42 + 1000.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1000.0, 4000.0);
+        let fita = Luz::fita(
+            [1.0e42, 0.0, 0.0],
+            [1.0e42 + 1000.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            1000.0,
+            4000.0,
+        );
         assert!(luzes_da_foto(&[fita], [0.0; 3]).luzes.is_empty());
     }
 
     #[test]
     fn teto_de_candelas_do_spot() {
         // Lúmens enormes dão candelas acima de 1e9: a luz fica de fora; a luz normal passa.
-        let grande = Luz::spot([0.0, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1.0e10, 4000.0);
+        let grande = Luz::spot(
+            [0.0, 0.0, 2000.0],
+            [0.0, 0.0, -1.0],
+            60.0,
+            0.4,
+            1.0e10,
+            4000.0,
+        );
         let r = luzes_da_foto(&[grande], [0.0; 3]);
         assert!(r.luzes.is_empty());
-        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
-        let normal = Luz::spot([0.0, 0.0, 2000.0], [0.0, 0.0, -1.0], 60.0, 0.4, 1000.0, 4000.0);
+        assert_eq!(
+            r.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
+        let normal = Luz::spot(
+            [0.0, 0.0, 2000.0],
+            [0.0, 0.0, -1.0],
+            60.0,
+            0.4,
+            1000.0,
+            4000.0,
+        );
         assert_eq!(luzes_da_foto(&[normal], [0.0; 3]).luzes.len(), 1);
     }
 
@@ -438,6 +471,9 @@ mod testes {
         let acima = Luz::fita([0.0; 3], [1000.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.1e9, 4000.0);
         let r = luzes_da_foto(&[acima], [0.0; 3]);
         assert!(r.luzes.is_empty());
-        assert_eq!(r.avisos, vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]);
+        assert_eq!(
+            r.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
     }
 }

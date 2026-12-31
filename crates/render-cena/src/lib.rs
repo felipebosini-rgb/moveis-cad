@@ -30,6 +30,7 @@ pub mod cena;
 pub mod cozinha;
 pub mod glb;
 pub mod lateralidade;
+pub mod luz;
 pub mod projeto;
 pub mod prova_textura;
 mod texturas;

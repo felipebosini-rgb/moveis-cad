@@ -836,10 +836,10 @@ def texturas(caminho):
     print("ok: as cores das placas, o relevo, a rugosidade e os valores medidos estão nos lugares certos")
 
 
-# Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, −2,0 EV). Duas portas e o piso, em pontos
-# (as janelas têm transparência 0,85, crates/vista3d/src/cena/geometria_da_obra.rs:63; estes valores foram conferidos
-# em 31/12/2026 com o vidro novo, no job Linux completo: passaram sem mudar, c3c-testes.txt).
-# fixos. Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
+# Modo `projeto`: a foto final (cena --projeto-exemplo, 1280x720, EV 13). Duas portas e o piso, em pontos
+# fixos. Janelas com transparência 0,85 (crates/vista3d/src/cena/geometria_da_obra.rs:63): estes valores foram
+# conferidos em 31/12/2026 com o vidro novo, no job Linux completo, e passaram sem mudar (c3c-testes.txt).
+# Medido em 31/12/2026 com a cena certa e com a mesma cena com as texturas trocadas por cor lisa
 # (o .glb sem texturas, cor média da madeira e da cerâmica). Porta: média por canal numa janela 21x21 (±10 do
 # valor medido) e desvio-padrão da luma mínimo, que é o ponto médio entre a textura e a cor lisa. Piso: janela
 # 41x41 e desvio-padrão dos blocos 4x4 (as juntas), também no ponto médio. Só a parte iluminada pelo sol.

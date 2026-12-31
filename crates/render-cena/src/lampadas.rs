@@ -408,7 +408,7 @@ mod testes {
 
     #[test]
     fn posicao_que_nao_e_finita_em_f32_fica_de_fora() {
-        // 1e40 mm é finito em f64, mas vira infinito em f32 depois da conversão para metros.
+        // 1e42 mm é 1e39 m, acima do máximo de f32 (3,4e38): vira infinito depois da conversão para metros.
         let pontual = Luz::pontual([1.0e42, 0.0, 0.0], 100.0, 4000.0);
         let r = luzes_da_foto(&[pontual], [0.0; 3]);
         assert!(r.luzes.is_empty());
@@ -427,12 +427,17 @@ mod testes {
         assert!(luzes_da_foto(&[spot], [0.0; 3]).luzes.is_empty());
         let fita = Luz::fita(
             [1.0e42, 0.0, 0.0],
-            [1.0e42 + 1000.0, 0.0, 0.0],
+            [2.0e42, 0.0, 0.0],
             [0.0, 1.0, 0.0],
             1000.0,
             4000.0,
         );
-        assert!(luzes_da_foto(&[fita], [0.0; 3]).luzes.is_empty());
+        let r = luzes_da_foto(&[fita], [0.0; 3]);
+        assert!(r.luzes.is_empty());
+        assert_eq!(
+            r.avisos,
+            vec!["1 luz(es) com valor fora da faixa ficaram de fora".to_string()]
+        );
     }
 
     #[test]

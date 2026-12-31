@@ -376,20 +376,20 @@ class LicencasTest(unittest.TestCase):
 # Modo `texturas`: imagens sintéticas 640x360 com as janelas 21x21 de confere_imagem.py nos mesmos pontos.
 # Valores medidos da cena --texturas (ver confere_imagem.py): a imagem "certa" tem que passar.
 PLACA_1_CERTA = [
-    ((221, 155), (77, 1, 1)),  # cima-esquerda: vermelha
-    ((271, 155), (1, 52, 1)),  # cima-direita: verde
-    ((221, 205), (1, 1, 77)),  # baixo-esquerda: azul
-    ((271, 205), (77, 64, 1)),  # baixo-direita: amarela
+    ((221, 155), (95, 2, 2)),  # cima-esquerda: vermelha
+    ((271, 155), (2, 63, 1)),  # cima-direita: verde
+    ((221, 205), (3, 2, 70)),  # baixo-esquerda: azul
+    ((271, 205), (91, 73, 5)),  # baixo-direita: amarela
 ]
 PLACA_2_CERTA = [
-    ((369, 155), (50, 50, 50)),  # cima-esquerda: mais clara (relevo para a direita)
-    ((419, 155), (26, 26, 26)),
-    ((369, 205), (50, 50, 50)),  # baixo-esquerda: mais clara
-    ((419, 205), (26, 26, 26)),
+    ((369, 155), (63, 63, 63)),  # cima-esquerda: mais clara (relevo para a direita)
+    ((419, 155), (27, 27, 27)),
+    ((369, 205), (63, 63, 63)),  # baixo-esquerda: mais clara
+    ((419, 205), (27, 27, 27)),
 ]
 PLACA_3_CERTA = [
-    ((302, 292), (245, 218, 80)),  # metade esquerda: lisa (rugosidade 0,3), mais clara
-    ((338, 290), (65, 18, 1)),  # metade direita: fosca (rugosidade 0,9)
+    ((302, 292), (242, 201, 135)),  # metade esquerda: lisa (rugosidade 0,3), mais clara
+    ((338, 290), (86, 27, 2)),  # metade direita: fosca (rugosidade 0,9)
 ]
 CENA_CERTA = PLACA_1_CERTA + PLACA_2_CERTA + PLACA_3_CERTA
 FUNDO_TEXTURAS = (128, 128, 128)
@@ -429,9 +429,9 @@ class TexturasTest(unittest.TestCase):
     def test_certa_passa_e_imprime_as_medidas(self):
         r = self.conferir(cenario(CENA_CERTA))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("placa 1 cima-esquerda (221,155): R=77.0 G=1.0 B=1.0", r.stdout)
-        self.assertIn("placa 2 baixo-direita (419,205): luma=26.0", r.stdout)
-        self.assertIn("placa 3 esquerda (302,292): R=245.0 G=218.0 B=80.0", r.stdout)
+        self.assertIn("placa 1 cima-esquerda (221,155): R=95.0 G=2.0 B=2.0", r.stdout)
+        self.assertIn("placa 2 baixo-direita (419,205): luma=27.0", r.stdout)
+        self.assertIn("placa 3 esquerda (302,292): R=242.0 G=201.0 B=135.0", r.stdout)
 
     def test_espelhada_na_horizontal_reprova(self):
         r = self.conferir(espelhado_na_horizontal(cenario(CENA_CERTA)))
@@ -445,10 +445,10 @@ class TexturasTest(unittest.TestCase):
 
     def test_relevo_trocado_reprova(self):
         trocado = [
-            ((369, 155), (26, 26, 26)),
-            ((419, 155), (50, 50, 50)),
-            ((369, 205), (26, 26, 26)),
-            ((419, 205), (50, 50, 50)),
+            ((369, 155), (27, 27, 27)),
+            ((419, 155), (63, 63, 63)),
+            ((369, 205), (27, 27, 27)),
+            ((419, 205), (63, 63, 63)),
         ]
         r = self.conferir(cenario(PLACA_1_CERTA + trocado + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
@@ -457,10 +457,10 @@ class TexturasTest(unittest.TestCase):
 
     def test_cores_da_placa_1_trocadas_reprova(self):
         trocadas = [
-            ((221, 155), (1, 52, 1)),  # verde no lugar do vermelho
-            ((271, 155), (77, 1, 1)),
-            ((221, 205), (1, 1, 77)),
-            ((271, 205), (77, 64, 1)),
+            ((221, 155), (2, 63, 1)),  # verde no lugar do vermelho
+            ((271, 155), (95, 2, 2)),
+            ((221, 205), (3, 2, 70)),
+            ((271, 205), (91, 73, 5)),
         ]
         r = self.conferir(cenario(trocadas + PLACA_2_CERTA + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
@@ -472,7 +472,7 @@ class TexturasTest(unittest.TestCase):
         self.assertIn("tamanho 640x359", r.stderr)
 
     def test_relevo_lido_como_srgb_reprova_pelos_valores_medidos(self):
-        # Relevo lido como sRGB sai mais escuro nesta exposição (−3 EV): 24 e 7 no lugar de 50 e 26.
+        # Relevo lido como sRGB sai mais escuro nesta exposição (17 EV): 24 e 7 no lugar de 63 e 27.
         lido = [
             ((369, 155), (24, 24, 24)),
             ((419, 155), (7, 7, 7)),
@@ -481,12 +481,12 @@ class TexturasTest(unittest.TestCase):
         ]
         r = self.conferir(cenario(PLACA_1_CERTA + lido + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("placa 2 cima-esquerda fora de luma 50", r.stderr)
+        self.assertIn("placa 2 cima-esquerda fora de luma 63", r.stderr)
 
     def test_placa_3_com_as_metades_iguais_reprova(self):
         iguais = [
-            ((302, 292), (245, 218, 80)),
-            ((338, 290), (245, 218, 80)),
+            ((302, 292), (242, 201, 135)),
+            ((338, 290), (242, 201, 135)),
         ]
         r = self.conferir(cenario(CENA_CERTA[:8] + iguais))
         self.assertNotEqual(r.returncode, 0)
@@ -532,9 +532,9 @@ def com_juntas(media):
 PORTA_AEREO = ((465, 120), 10)
 PORTA_BALCAO = ((735, 480), 10)
 PISO = ((410, 660), 20)
-MEDIA_AEREO = (189, 156, 108)
-MEDIA_BALCAO = (169, 130, 80)
-MEDIA_PISO = (131, 134, 138)
+MEDIA_AEREO = (217, 193, 159)
+MEDIA_BALCAO = (216, 191, 153)
+MEDIA_PISO = (171, 167, 163)
 
 
 def cena_certa():
@@ -561,7 +561,7 @@ class ProjetoTest(unittest.TestCase):
     def test_certa_passa_e_imprime_as_medidas(self):
         r = self.conferir(pixel_do_projeto(cena_certa()))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("porta do aéreo (465,120): R=188.5 G=155.5 B=107.5", r.stdout)
+        self.assertIn("porta do aéreo (465,120): R=216.5 G=192.5 B=158.5", r.stdout)
         self.assertIn("piso (410,660) 41x41", r.stdout)
 
     def test_piso_preto_reprova(self):

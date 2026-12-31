@@ -12,6 +12,7 @@ Uso:
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
 import struct
+import math
 import sys
 import zlib
 
@@ -163,6 +164,79 @@ def fotometria(metricas_sol, metricas_ceu):
     print("ok: o piso fosco sai com a luminância das contas, sol e céu")
 
 
+# AgX e sRGB: cópia de `tom::agx` e `tom::codificar_srgb` (vista3d/src/realista/tom.rs), com as mesmas
+# constantes e a mesma sequência. Serve para conferir o PNG do adaptador contra os `pontos` medidos.
+AGX_INSET = [
+    [0.842479062, 0.0784336, 0.079223745],
+    [0.042328242, 0.87846864, 0.07916613],
+    [0.042375654, 0.0784336, 0.879143],
+]
+AGX_OUTSET = [
+    [1.196879, -0.09802088, -0.09902974],
+    [-0.05289685, 1.1519031, -0.09896118],
+    [-0.052971635, -0.09804345, 1.1510737],
+]
+AGX_EV_MINIMO = -12.47393
+AGX_EV_MAXIMO = 4.026069
+
+
+def _mat_vec(m, v):
+    return [sum(m[i][k] * v[k] for k in range(3)) for i in range(3)]
+
+
+def _contraste_agx(x):
+    x2 = x * x
+    x4 = x2 * x2
+    return (15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
+            + 0.1191 * x - 0.00232)
+
+
+def agx(rgb):
+    """Radiância já exposta (linear) para o linear de exibição, como tom::agx."""
+    v = _mat_vec(AGX_INSET, rgb)
+    c = []
+    for k in range(3):
+        x = math.log2(max(v[k], 1e-10))
+        x = min(max(x, AGX_EV_MINIMO), AGX_EV_MAXIMO)
+        c.append(_contraste_agx((x - AGX_EV_MINIMO) / (AGX_EV_MAXIMO - AGX_EV_MINIMO)))
+    o = _mat_vec(AGX_OUTSET, c)
+    return [min(max(q, 0.0) ** 2.2, 1.0) for q in o]
+
+
+def srgb(x):
+    x = min(max(x, 0.0), 1.0)
+    return 12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055
+
+
+def agx_confere(caminho_png, caminho_metricas, caminho_cena):
+    """Os pixels do PNG nos pontos medidos batem com AgX(cd/m² · fator), em sRGB, ±2 níveis.
+
+    O fator vem do EV da CENA (camera.exposicao_ev, lido do JSON), e não só das métricas: as métricas
+    dividem pelo mesmo fator, então um EV errado no adaptador se cancelaria nelas e só apareceria
+    aqui. A janela de 11x11 do ponto tem de cair numa região lisa (a placa de quadrantes, a cinza).
+    """
+    import json
+
+    m = json.load(open(caminho_metricas))
+    ev = json.load(open(caminho_cena))["camera"]["exposicao_ev"]
+    fator = 1.0 / (1.2 * 2.0 ** ev)
+    if abs(m["fator_de_exposicao"] - fator) > 1e-6 * fator:
+        raise SystemExit(f"FALHOU: fator {m['fator_de_exposicao']} do adaptador não é o da cena (EV {ev}: {fator})")
+    w, h, linhas = ler_png(caminho_png)
+    falhas = []
+    for ponto in m["pontos"]:
+        x, y = ponto["x"], ponto["y"]
+        esperado = [round(srgb(v) * 255) for v in agx([c * fator for c in ponto["cd_m2"]])]
+        pixel = list(linhas[y][x * 3:x * 3 + 3])
+        erro = max(abs(pixel[k] - esperado[k]) for k in range(3))
+        print(f"ponto ({x},{y}): pixel={tuple(pixel)} AgX={tuple(esperado)} erro_max={erro}")
+        if erro > 2:
+            falhas.append(f"ponto ({x},{y}): pixel {tuple(pixel)} fora de {tuple(esperado)} ±2")
+    if falhas:
+        raise SystemExit("FALHOU: " + "; ".join(falhas))
+    print("ok: a curva AgX do adaptador bate com a fórmula nos pontos medidos (±2 níveis)")
+
+
 def medias_dos_blocos(linhas, w, h):
     """Média por canal (0 a 255) de cada bloco TAMANHO_BLOCO x TAMANHO_BLOCO: lista de (x, y, [r, g, b]).
 
@@ -240,24 +314,24 @@ PONTOS_PLACA_2 = {
     "baixo-esquerda": (369, 205),
     "baixo-direita": (419, 205),
 }
-# Valores medidos em 31/12/2026 com a cena --texturas (exposição -3 EV, 64 amostras, adaptador desta
-# rodada). Tolerância ±8 por canal, em todos os pontos. Quem muda a cena, a câmera ou a exposição mede de
+# Valores medidos em 31/12/2026 com a cena --texturas (exposição 17 EV, 64 amostras, adaptador desta
+# rodada; o EV é o menor da grade de 0,25 em que nenhum ponto passa de 245: 242,4 em 17,0, 247,9 em 16,5). Tolerância ±8 por canal, em todos os pontos. Quem muda a cena, a câmera ou a exposição mede de
 # novo e atualiza estas constantes e a data.
 TOLERANCIA_TEXTURAS = 8
 MEDIDO_PLACA_1 = {
-    "cima-esquerda": (77, 1, 1),
-    "cima-direita": (1, 52, 1),
-    "baixo-esquerda": (1, 1, 77),
-    "baixo-direita": (77, 64, 1),
+    "cima-esquerda": (95, 2, 2),
+    "cima-direita": (2, 63, 1),
+    "baixo-esquerda": (3, 2, 70),
+    "baixo-direita": (91, 73, 5),
 }
-MEDIDO_PLACA_2_LUMA = {"cima-esquerda": 50, "cima-direita": 26, "baixo-esquerda": 50, "baixo-direita": 26}
+MEDIDO_PLACA_2_LUMA = {"cima-esquerda": 63, "cima-direita": 27, "baixo-esquerda": 63, "baixo-direita": 27}
 # Placa 3 (metal, 300 mm, inclinada), janela 11x11 (meia janela 5). Os centros são a projeção, pela câmera
 # da prova (olho (0, -2000, 0), alvo (0, 0, 0), Z para cima, 40 graus, 640x360), dos pontos u = 0,25 e
 # u = 0,75 da placa, em v = 0,5: (-71,85; -21,5; -450) mm -> pixel (302,04; 292,48) -> (302, 292), e
 # (71,85; 21,5; -450) mm -> pixel (337,58; 290,09) -> (338, 290).
 PONTOS_PLACA_3 = {"esquerda": (302, 292), "direita": (338, 290)}
 MEIA_JANELA_PLACA_3 = 5
-MEDIDO_PLACA_3 = {"esquerda": (245, 218, 80), "direita": (65, 18, 1)}
+MEDIDO_PLACA_3 = {"esquerda": (242, 201, 135), "direita": (86, 27, 2)}
 
 
 def media_da_janela(linhas, cx, cy, meia=MEIA_JANELA_TEXTURAS):
@@ -349,14 +423,15 @@ def texturas(caminho):
 TAMANHO_PROJETO = (1280, 720)
 TOLERANCIA_PROJETO = 10  # por canal, na média das janelas
 PORTAS_PROJETO = {"porta do aéreo": (465, 120), "porta do balcão": (735, 480)}
-MEDIDO_PORTAS = {"porta do aéreo": (189.0, 156.0, 107.8), "porta do balcão": (169.1, 130.3, 80.4)}
-# Ponto médio: aéreo (9,23 com textura, 4,30 lisa) e balcão (9,04 e 6,75).
-DESVIO_MINIMO_PORTAS = {"porta do aéreo": 6.77, "porta do balcão": 7.90}
+# Medido em 31/12/2026 com a cena --projeto-exemplo a 1280x720, 64 amostras, EV 13 (adaptador desta rodada).
+MEDIDO_PORTAS = {"porta do aéreo": (216.8, 192.7, 158.6), "porta do balcão": (216.4, 190.5, 153.0)}
+# Ponto médio de 31/12/2026: aéreo (4,77 com textura, 0,74 lisa) e balcão (3,79 e 0,87).
+DESVIO_MINIMO_PORTAS = {"porta do aéreo": 2.76, "porta do balcão": 2.33}
 PISO_PROJETO = (410, 660)
 MEIA_JANELA_PISO = 20  # janela 41x41
-MEDIDO_PISO = (131.3, 133.5, 138.3)
-# Ponto médio: textura 5,15 e lisa 2,37.
-DESVIO_BLOCOS_MINIMO_PISO = 3.76
+MEDIDO_PISO = (171.3, 166.9, 162.7)
+# Ponto médio de 31/12/2026: textura 3,24 e lisa 0,96.
+DESVIO_BLOCOS_MINIMO_PISO = 2.10
 
 
 def desvio_luma(linhas, cx, cy, meia):
@@ -415,6 +490,8 @@ def projeto(caminho):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 5 and sys.argv[1] == "agx":
+        agx_confere(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "fotometria":
         fotometria(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":

@@ -148,6 +148,8 @@ struct Opcoes {
   float exposicao_ev = 0.0f;
   bool silencioso = false;
   std::vector<std::pair<int, int>> medir;
+  int mapa_do_fundo = 0;  // 0: o padrão do Cycles para a luz de fundo
+  bool sem_texturas = false;  // controle lisa: a mesma cena sem os mapas (só a cor do material)
 };
 
 Opcoes ler_argumentos(int argc, char **argv)
@@ -169,6 +171,8 @@ Opcoes ler_argumentos(int argc, char **argv)
       o.tem_exposicao = true;
     }
     else if (a == "--silencioso") o.silencioso = true;
+    else if (a == "--mapa-do-fundo") o.mapa_do_fundo = inteiro_arg(a, valor(), 0, 8192);
+    else if (a == "--sem-texturas") o.sem_texturas = true;
     else if (a == "--medir") {
       if (o.medir.size() >= 64) falhar("--medir: no máximo 64 pontos");
       o.medir.push_back(ponto_arg(valor()));
@@ -375,6 +379,14 @@ int executar(int argc, char **argv)
     if (!axiordos::ler_glb(caminho_glb, modelo, erro)) falhar(erro);
   }
   conferir_texturas(modelo);
+  if (opt.sem_texturas) {
+    // Controle lisa (medição): sem os mapas, cada material sai só com a cor dele.
+    for (axiordos::MaterialGlb &m : modelo.materiais) {
+      m.textura_cor.clear();
+      m.textura_metal_rugosidade.clear();
+      m.textura_relevo.clear();
+    }
+  }
 
   int largura = 0, altura = 0, amostras = 0;
   unsigned semente = 0;
@@ -670,6 +682,7 @@ int executar(int argc, char **argv)
     Light *luz_do_fundo = scene->create_node<Light>();
     luz_do_fundo->set_light_type(LIGHT_BACKGROUND);
     luz_do_fundo->set_use_mis(true);
+    if (opt.mapa_do_fundo > 0) luz_do_fundo->set_map_resolution(opt.mapa_do_fundo);
     array<Node *> usados_no_fundo;
     usados_no_fundo.push_back_slow(mundo);
     luz_do_fundo->set_used_shaders(usados_no_fundo);
@@ -782,6 +795,7 @@ int executar(int argc, char **argv)
       {"segundos_render", s_render},
       {"segundos_total", s_total},
       {"pontos", pontos},
+      {"fator_de_exposicao", fator},
   };
   if (!opt.metricas.empty()) {
     std::ofstream arq(std::filesystem::u8path(opt.metricas));

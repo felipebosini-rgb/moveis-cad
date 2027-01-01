@@ -428,7 +428,7 @@ fn a_sessao_e_o_painel_acompanham_os_passos_e_os_10_mm_gravam() {
     espelhar(&app, &s);
     assert_eq!(
         ui.get_passo_texto().as_str(),
-        "2 de 4. Clique no lugar desse canto na obra."
+        "2 de 4. Clique no lugar desse canto na obra. O modelo do arquiteto fica escondido neste passo."
     );
     clicar_no(&mut s, [600.0, 0.0, 0.0]);
     espelhar(&app, &s);
@@ -441,7 +441,7 @@ fn a_sessao_e_o_painel_acompanham_os_passos_e_os_10_mm_gravam() {
     espelhar(&app, &s);
     assert_eq!(
         ui.get_passo_texto().as_str(),
-        "4 de 4. Clique no lugar desse segundo canto na obra."
+        "4 de 4. Clique no lugar desse segundo canto na obra. O modelo do arquiteto fica escondido neste passo."
     );
     clicar_no(&mut s, OBRA_B_COM_10_MM);
     espelhar(&app, &s);
@@ -465,7 +465,7 @@ fn a_sessao_e_o_painel_acompanham_os_passos_e_os_10_mm_gravam() {
     espelhar(&app, &s);
     assert_eq!(
         ui.get_passo_texto().as_str(),
-        "4 de 4. Clique no lugar desse segundo canto na obra."
+        "4 de 4. Clique no lugar desse segundo canto na obra. O modelo do arquiteto fica escondido neste passo."
     );
     assert!(!ui.get_pode_confirmar());
 
@@ -1131,4 +1131,32 @@ fn destravar_e_encaixar_baixam_a_medida_pendente() {
         "Encaixar de novo baixa a medida pendente"
     );
     assert_eq!(*log.borrow(), vec!["comecar"]);
+}
+
+/// O item do menu Exibir: o callback e as propriedades que ele lê. Abrir o popup e acionar o
+/// `ItemMenu` não é feito aqui: o backend de teste do Slint não está nas dependências do `app`.
+#[test]
+fn o_item_do_modelo_do_arquiteto_segue_as_propriedades_e_o_callback() {
+    let app = janela();
+    let chamadas = Rc::new(RefCell::new(0u32));
+    let contar = chamadas.clone();
+    app.on_alternar_modelo_do_arquiteto(move || *contar.borrow_mut() += 1);
+    app.set_tem_modelo_do_arquiteto(false);
+    assert!(
+        !app.get_tem_modelo_do_arquiteto(),
+        "sem remessa, desabilitado"
+    );
+    app.set_tem_modelo_do_arquiteto(true);
+    app.set_mostrar_modelo_do_arquiteto(true);
+    assert!(
+        app.get_mostrar_modelo_do_arquiteto(),
+        "marcado com o modelo à vista"
+    );
+    app.set_mostrar_modelo_do_arquiteto(false);
+    assert!(
+        !app.get_mostrar_modelo_do_arquiteto(),
+        "desmarcado quando sai"
+    );
+    app.invoke_alternar_modelo_do_arquiteto();
+    assert_eq!(*chamadas.borrow(), 1, "acionar chama o callback uma vez");
 }

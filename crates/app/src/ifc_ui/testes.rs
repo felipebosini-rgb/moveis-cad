@@ -582,13 +582,8 @@ fn os_dois_fins_do_main_encerram_a_importacao() {
         .split_once("avisar_e_sair(")
         .expect("o caminho do erro sai daqui");
     for caminho in [com_erro, sem_erro] {
-        // A foto final (C5e) também precisa sair nos dois fins: pede o cancelamento e espera a thread.
-        for chamada in ["e.ifc.encerrar();", "foto_final_ui::encerrar(&mut e.foto);"] {
-            assert!(
-                caminho.lines().any(|l| l.trim() == chamada),
-                "{chamada} falta em:\n{caminho}"
-            );
-        }
+        let chama = |l: &str| l.trim() == "e.ifc.encerrar();";
+        assert!(caminho.lines().any(chama), "{caminho}");
     }
 }
 

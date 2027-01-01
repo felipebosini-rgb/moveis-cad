@@ -83,6 +83,7 @@ impl Sessao {
             p.transacao(&texto, |tx| tx.alterar(remessa, |m| m.travada = false))
         })
         .map_err(ErroDeEncaixar::Falhou)?;
+        self.mostrar_modelo_do_arquiteto = true;
         self.mensagem = format!("Destravado: {nome}");
         Ok(())
     }
@@ -135,6 +136,7 @@ impl Sessao {
             })
         })
         .map_err(ErroDeEncaixar::Falhou)?;
+        self.mostrar_modelo_do_arquiteto = true;
         self.mensagem = format!("Travado: {nome}");
         Ok(())
     }

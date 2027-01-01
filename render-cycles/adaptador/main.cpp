@@ -7,13 +7,6 @@
 //
 //   axiordos-render cena.json --saida imagem.png [--exr linear.exr] [--metricas m.json]
 //                             [--threads N] [--amostras N] [--exposicao EV] [--silencioso]
-//                             [--andamento] [--sair-com-o-pai]
-//
-// --andamento: escreve no stdout "andamento 0.ddd" (de 0.000 a 1.000, três casas, no máximo 5 linhas por segundo,
-// uma por mudança, sem nunca diminuir) e, uma vez, "limpando" quando a limpeza de ruído começa. O stdout é
-// esvaziado a cada linha.
-// --sair-com-o-pai: uma thread lê o stdin; quando ele fecha, apaga os .parcial de todas as saídas pedidas e sai
-// na hora com código 3 (std::_Exit), mesmo no meio do render. Depois que a gravação das saídas começa, não cancela.
 //
 // Espaço: o JSON e o .glb estão em metros com Y para cima (glTF). Aqui tudo é convertido para
 // o espaço do Cycles (Z para cima) por `para_cycles`, a única conversão do programa.
@@ -32,12 +25,6 @@
 #endif
 #endif
 
-#if defined(_WIN32)
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -48,11 +35,9 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -336,8 +321,6 @@ struct Opcoes {
   bool sem_luz_de_fundo = false;  // medição do ruído: sem a luz de fundo do céu
   bool sem_texturas = false;  // controle lisa: a mesma cena sem os mapas (só a cor do material)
   int limpar = -1;  // --limpar 0|1: sobrepõe a cena (-1: a cena manda)
-  bool andamento = false;  // --andamento: progresso no stdout
-  bool sair_com_o_pai = false;  // --sair-com-o-pai: o stdin fechado cancela o programa
 };
 
 Opcoes ler_argumentos(int argc, char **argv)
@@ -359,8 +342,6 @@ Opcoes ler_argumentos(int argc, char **argv)
       o.tem_exposicao = true;
     }
     else if (a == "--silencioso") o.silencioso = true;
-    else if (a == "--andamento") o.andamento = true;
-    else if (a == "--sair-com-o-pai") o.sair_com_o_pai = true;
     else if (a == "--mapa-do-fundo") o.mapa_do_fundo = inteiro_arg(a, valor(), 0, 8192);
     else if (a == "--sem-luz-de-fundo") o.sem_luz_de_fundo = true;
     else if (a == "--sem-texturas") o.sem_texturas = true;
@@ -381,145 +362,10 @@ Opcoes ler_argumentos(int argc, char **argv)
     std::fprintf(stderr,
                  "uso: axiordos-render cena.json --saida imagem.png [--exr linear.exr] "
                  "[--metricas m.json] [--threads N] [--amostras N] [--exposicao EV] "
-                 "[--silencioso] [--limpar 0|1] [--andamento] [--sair-com-o-pai]\n");
+                 "[--silencioso] [--limpar 0|1]\n");
     std::exit(2);
   }
   return o;
-}
-
-// --sair-com-o-pai: estado da thread do stdin. Fica no heap e nunca é destruído, porque a thread solta
-// pode ler depois que o `main` termina.
-struct EstadoDoPai {
-  std::mutex trava;
-  bool saida_comecou = false;  // com a trava tomada: a gravação começou, e o stdin não cancela mais
-  std::vector<std::string> parciais;
-};
-EstadoDoPai *g_pai = nullptr;
-
-// Thread do stdin: lê até o fim. Fim (ou erro) quer dizer que o pai foi embora. Se a gravação ainda não
-// começou, apaga os .parcial e sai com código 3, sem esperar o render.
-void esperar_o_pai()
-{
-  // read/_read, e não fread: o exit() do C espera os FILE, e uma thread presa no fread(stdin) travaria a saída.
-  char lixo[256];
-#if defined(_WIN32)
-  while (_read(0, lixo, sizeof lixo) > 0) {
-  }
-#else
-  while (read(0, lixo, sizeof lixo) > 0) {
-  }
-#endif
-  const std::lock_guard<std::mutex> guarda(g_pai->trava);
-  if (g_pai->saida_comecou) return;
-  for (const std::string &parcial : g_pai->parciais) {
-    std::error_code ec;
-    std::filesystem::remove(std::filesystem::u8path(parcial), ec);
-  }
-  std::_Exit(3);
-}
-
-void iniciar_o_pai(const std::vector<std::string> &destinos)
-{
-  g_pai = new EstadoDoPai;
-  for (const std::string &destino : destinos) {
-    if (!destino.empty()) g_pai->parciais.push_back(parcial_de(destino));
-  }
-  std::thread(esperar_o_pai).detach();
-}
-
-// Começa a gravação das saídas. Com --sair-com-o-pai, a trava fica com quem chama até o fim do programa:
-// o stdin espera, e depois que a imagem é gravada ele não cancela mais. Sem a opção, não faz nada.
-std::unique_lock<std::mutex> comecar_a_gravacao(bool sair_com_o_pai)
-{
-  if (!sair_com_o_pai || g_pai == nullptr) return {};
-  std::unique_lock<std::mutex> trava(g_pai->trava);
-  g_pai->saida_comecou = true;
-  return trava;
-}
-
-// --andamento: o progresso vai ao stdout. Uma thread vigia `get_progress()` a cada 0,2 s (no máximo 5 linhas por
-// segundo). O "limpando" sai pelo callback, quando o Cycles põe o status "Limpando" (uma vez).
-struct Andamento {
-  std::mutex trava;
-  int ultimo = -1;  // último valor escrito, em milésimos (-1: nenhum)
-  bool limpar = false;
-  bool limpando = false;
-  bool parar = false;
-  Relogio::time_point ultima_linha;
-};
-Andamento *g_andamento = nullptr;
-std::thread g_vigia;
-
-// Escreve "andamento d.ddd" se o valor subiu. Sem `forcar`, no máximo uma linha a cada 0,2 s.
-// Chamar com a trava tomada.
-void escrever_andamento(int milesimos, bool forcar)
-{
-  Andamento &a = *g_andamento;
-  if (milesimos <= a.ultimo) return;
-  const Relogio::time_point agora = Relogio::now();
-  if (!forcar && a.ultimo >= 0 && segundos_desde(a.ultima_linha) < 0.2) return;
-  std::printf("andamento %d.%03d\n", milesimos / 1000, milesimos % 1000);
-  std::fflush(stdout);
-  a.ultimo = milesimos;
-  a.ultima_linha = agora;
-}
-
-void vigiar_andamento(const ccl::Progress *progresso)
-{
-  for (;;) {
-    {
-      Andamento &a = *g_andamento;
-      const std::lock_guard<std::mutex> guarda(a.trava);
-      const int milesimos = static_cast<int>(std::lround(std::clamp(progresso->get_progress(), 0.0, 1.0) * 1000.0));
-      // Depois de "limpando" o andamento cala: na cena pequena o progresso só sobe depois da limpeza (a amostragem
-      // adaptativa encerra e limpa), e a linha atrasada sairia depois dela. A trava é a mesma do callback.
-      if (!a.limpando) escrever_andamento(milesimos, false);
-      if (a.parar) return;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  }
-}
-
-void iniciar_andamento(ccl::Progress &progresso, bool limpar)
-{
-  g_andamento = new Andamento;
-  g_andamento->limpar = limpar;
-  {
-    const std::lock_guard<std::mutex> guarda(g_andamento->trava);
-    escrever_andamento(0, true);
-  }
-  // O Cycles avisa cada mudança de status (set_status chama o callback). A limpeza põe o status "Limpando"
-  // logo antes do denoise (patch 0004): é aí que sai "limpando", uma vez. O callback só lê o status.
-  progresso.set_update_callback([&progresso] {
-    Andamento &a = *g_andamento;
-    const std::lock_guard<std::mutex> guarda(a.trava);
-    if (!a.limpar || a.limpando) return;
-    std::string status, substatus;
-    progresso.get_status(status, substatus);
-    if (status == "Limpando") {
-      std::printf("limpando\n");
-      std::fflush(stdout);
-      a.limpando = true;
-    }
-  });
-  g_vigia = std::thread(vigiar_andamento, &progresso);
-}
-
-// Logo depois do render: para a vigia (ela termina em até 0,2 s) antes de qualquer falha sair do programa.
-void parar_andamento()
-{
-  {
-    const std::lock_guard<std::mutex> guarda(g_andamento->trava);
-    g_andamento->parar = true;
-  }
-  g_vigia.join();
-}
-
-// Com a imagem gravada: garante o "andamento 1.000" (a vigia pode não ter chegado a ele).
-void concluir_andamento()
-{
-  const std::lock_guard<std::mutex> guarda(g_andamento->trava);
-  escrever_andamento(1000, true);
 }
 
 // Recebe a imagem pronta do Cycles na memória (passe "combined", RGBA float linear).
@@ -699,7 +545,6 @@ int executar(int argc, char **argv)
 {
   const auto t_inicio = Relogio::now();
   const Opcoes opt = ler_argumentos(argc, argv);
-  if (opt.sair_com_o_pai) iniciar_o_pai({opt.saida, opt.exr, opt.metricas});
 
   // --- Cena em JSON -------------------------------------------------------------------
   json cena;
@@ -1208,14 +1053,11 @@ int executar(int argc, char **argv)
   const double t_preparo = segundos_desde(t_inicio);
   const auto t_render = Relogio::now();
   sessao.reset(params_sessao, buffer);
-  if (opt.andamento) iniciar_andamento(sessao.progress, limpar);
   sessao.start();
   sessao.wait();
-  if (opt.andamento) parar_andamento();
   const double s_render = segundos_desde(t_render);
   if (sessao.progress.get_error()) falhar("o Cycles falhou: " + sessao.progress.get_error_message());
   if (!memoria->recebeu) falhar("o Cycles não devolveu a imagem");
-  if (opt.andamento) concluir_andamento();
 
   // Pixel não finito: até 0,1% dos pixels vira 0 com aviso; acima disso o render é recusado.
   size_t nao_finitos = 0;
@@ -1260,8 +1102,6 @@ int executar(int argc, char **argv)
       lumas.push_back(luma);
     }
   }
-  // A partir daqui a saída é gravada: com --sair-com-o-pai, o stdin não cancela mais.
-  const std::unique_lock<std::mutex> trava_da_gravacao = comecar_a_gravacao(opt.sair_com_o_pai);
   g_saidas.push_back(opt.saida);
   if (!gravar(parcial_de(opt.saida), u8, nullptr, w, h, 3)) falhar("não consegui gravar " + opt.saida);
   if (!opt.exr.empty()) {

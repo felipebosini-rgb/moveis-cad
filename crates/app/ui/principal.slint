@@ -10,7 +10,6 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
-import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal } from "foto_final.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -64,7 +63,6 @@ export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi }
 export { Digitacao }
-export { FotoFinal }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
@@ -167,6 +165,9 @@ export component Janela inherits Window {
     in property <bool> corte-ligado;
     in property <bool> mostrar-a-demolir;
     in property <bool> tem-a-demolir;
+    // Modelo do arquiteto (menu Exibir): marcado quando aparece; habilitado quando há remessa.
+    in property <bool> mostrar-modelo-do-arquiteto;
+    in property <bool> tem-modelo-do-arquiteto;
     // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432 lógicos.
     // O limiar (1500) tem folga de ~70 px sobre essa medida; abaixo dele a barra fica compacta. O corte 3D não
     // ocupa a barra de cima: ele fica na aba à direita da vista e no botão "Corte" da barra das abas.
@@ -481,6 +482,7 @@ export component Janela inherits Window {
     callback escolher-modo(int);
     callback alternar-corte();
     callback alternar-mostrar-a-demolir();
+    callback alternar-modelo-do-arquiteto();
     callback inverter-corte();
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
@@ -844,6 +846,12 @@ export component Janela inherits Window {
                             marcado: root.mostrar-a-demolir;
                             habilitado: root.tem-a-demolir;
                             ativado => { root.alternar-mostrar-a-demolir(); }
+                        }
+                        ItemMenu {
+                            texto: "Mostrar o modelo do arquiteto";
+                            marcado: root.mostrar-modelo-do-arquiteto;
+                            habilitado: root.tem-modelo-do-arquiteto;
+                            ativado => { root.alternar-modelo-do-arquiteto(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -1260,9 +1268,6 @@ export component Janela inherits Window {
                 }
             }
         }
-
-        // ---- faixa da foto final (Cycles): andamento, "Cancelar" e resultado
-        if FotoFinal.faixa != "": FaixaFotoFinal {}
 
         // ---- faixa do rodapé da exportação de imagem: andamento (com "Parar") ou resultado
         if root.imagem-faixa != "": Rectangle {
@@ -2485,13 +2490,6 @@ export component Janela inherits Window {
                         Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
-                            texto: "Foto final";
-                            habilitado: !FotoFinal.ocupada && !root.imagem-exportando;
-                            clicado => { FotoFinal.abrir(); }
-                        }
-                        Rectangle { width: 4px; }
-                        Botao {
-                            altura: 32px;
                             texto: root.realista-compat;
                             clicado => { root.alternar-compatibilidade(); }
                         }
@@ -3269,9 +3267,6 @@ export component Janela inherits Window {
     }
     // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).
     if CreditosUi.aberta: TelaCreditos { }
-
-    // ---- foto final (Cycles): o diálogo de qualidade e tamanho
-    if FotoFinal.dialogo: DialogoFotoFinal {}
 
     // ---- exportar imagem (Realista): tamanho e passes para a IA
     if root.imagem-dialogo: Dialogo {

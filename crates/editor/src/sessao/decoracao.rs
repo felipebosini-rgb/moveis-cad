@@ -436,6 +436,14 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
         }
+        // B2c2-b: o modelo do arquiteto fora da vista não gira pela seleção (o painel digitado segue).
+        if let Alvo::Decoracao(id) = alvo
+            && self.malhas_fora_da_vista().contains(&id)
+        {
+            return Err(ErroDecoracao::Invalido(
+                "o modelo do arquiteto não está à vista".into(),
+            ));
+        }
         let (x, y, base, giro) = self.posicao_do_alvo(alvo).ok_or(ErroDecoracao::SemModelo)?;
         self.posicionar_alvo(alvo, x, y, base, giro + delta_graus)?;
         Ok(true)

@@ -114,6 +114,9 @@ pub struct VerticeLinha {
 /// Cor padrão das arestas da cena.
 pub const COR_ARESTA: [u8; 4] = [38, 38, 46, 255];
 
+/// Alfa de `cor_face` das arestas de objeto esmaecido: a aresta recua no shader (o alfa 255 é o de sempre).
+pub const ALFA_ARESTA_RECUADA: u8 = 200;
+
 /// Uma linha de anotação (medida, guia) em coordenadas do mundo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Linha3d {
@@ -359,7 +362,12 @@ pub fn para_cada_vertice_dos_niveis_do_intervalo(
 
 /// Acrescenta em `destino` os vértices de linha das arestas de uma única [`MalhaMundo`], relativos
 /// a `origem`.
-fn acrescentar_arestas_da_malha(malha: &MalhaMundo, origem: V3, destino: &mut Vec<VerticeLinha>) {
+fn acrescentar_arestas_da_malha(
+    malha: &MalhaMundo,
+    origem: V3,
+    esmaecido: bool,
+    destino: &mut Vec<VerticeLinha>,
+) {
     // Um objeto sem arestas não paga nada (antes o mapa de cores era montado para todos os
     // triângulos, mesmo sem arestas: ~200 MB de pico num objeto de 4 milhões).
     if malha.arestas.is_empty() {
@@ -384,6 +392,7 @@ fn acrescentar_arestas_da_malha(malha: &MalhaMundo, origem: V3, destino: &mut Ve
             }
         }
     }
+    let alfa = if esmaecido { ALFA_ARESTA_RECUADA } else { 255 };
     for a in &malha.arestas {
         let cor = cor_da_aresta
             .get(&(a[0].min(a[1]), a[0].max(a[1])))
@@ -393,7 +402,7 @@ fn acrescentar_arestas_da_malha(malha: &MalhaMundo, origem: V3, destino: &mut Ve
             destino.push(VerticeLinha {
                 posicao: relativo_f32(malha.posicoes[*k as usize], origem),
                 cor: COR_ARESTA,
-                cor_face: [cor[0], cor[1], cor[2], 255],
+                cor_face: [cor[0], cor[1], cor[2], alfa],
             });
         }
     }
@@ -403,7 +412,7 @@ fn acrescentar_arestas_da_malha(malha: &MalhaMundo, origem: V3, destino: &mut Ve
 /// malhas-base locais instanciadas).
 pub fn montar_arestas_da_malha(malha: &MalhaMundo, origem: V3) -> Vec<VerticeLinha> {
     let mut v = Vec::with_capacity(malha.arestas.len() * 2);
-    acrescentar_arestas_da_malha(malha, origem, &mut v);
+    acrescentar_arestas_da_malha(malha, origem, false, &mut v);
     v
 }
 
@@ -437,19 +446,29 @@ pub fn montar_arestas_soltas_diretas(
     v
 }
 
-/// Arestas apenas dos objetos diretos (não instanciados) da cena, relativas a `origem`.
+/// Arestas apenas dos objetos diretos (não instanciados) da cena, relativas a `origem`. Os objetos de `esmaecidos`
+/// vêm primeiro: as linhas não gravam profundidade, e entre duas linhas no mesmo pixel ganha a desenhada por último,
+/// então a do esmaecido não pode cobrir a do objeto comum. Com `esmaecidos` vazio, a ordem é a da cena.
+/// Limite: a cópia instanciada (só quando duas malhas ou mais dividem a mesma base) vem depois das diretas e pode
+/// cobrir meio pixel da linha vizinha. Esse caso não é tratado.
 pub fn montar_arestas_diretas(
     cena: &CenaVista,
     diretos: &[usize],
     origem: V3,
+    esmaecidos: &[u32],
 ) -> Vec<VerticeLinha> {
     let total: usize = diretos
         .iter()
         .map(|&i| cena.objetos[i].malha.arestas.len())
         .sum();
     let mut v = Vec::with_capacity(total * 2);
-    for &i in diretos {
-        acrescentar_arestas_da_malha(&cena.objetos[i].malha, origem, &mut v);
+    let (primeiro, depois): (Vec<usize>, Vec<usize>) = diretos
+        .iter()
+        .copied()
+        .partition(|&i| esmaecidos.contains(&cena.objetos[i].id));
+    for &i in primeiro.iter().chain(depois.iter()) {
+        let esmaecido = esmaecidos.contains(&cena.objetos[i].id);
+        acrescentar_arestas_da_malha(&cena.objetos[i].malha, origem, esmaecido, &mut v);
     }
     v
 }
@@ -460,7 +479,7 @@ pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
     let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
     let mut v = Vec::with_capacity(total * 2);
     for o in &cena.objetos {
-        acrescentar_arestas_da_malha(&o.malha, origem, &mut v);
+        acrescentar_arestas_da_malha(&o.malha, origem, false, &mut v);
     }
     v
 }
@@ -1021,5 +1040,67 @@ mod testes {
             .collect();
         assert_eq!(instancias, vec![base]);
         assert!(copia.malhas_base.get(base as usize).is_some());
+    }
+}
+
+#[cfg(test)]
+mod ordem_das_arestas_testes {
+    use super::*;
+
+    fn caixa(x: f64) -> crate::cena::MalhaMundo {
+        crate::cena::MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(x, 0.0, 0.0),
+            100.0,
+            100.0,
+            100.0,
+            [200, 60, 60, 255],
+        )
+    }
+
+    #[test]
+    fn o_esmaecido_sai_primeiro_com_alfa_200() {
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            crate::cena::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            "comum".into(),
+            caixa(0.0),
+        );
+        c.adicionar(
+            crate::cena::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            "esm".into(),
+            caixa(300.0),
+        );
+        let n = c.objetos[0].malha.arestas.len();
+        let m = c.objetos[1].malha.arestas.len();
+        // O esmaecido é o id 2, o segundo da cena: com ele na lista, as arestas dele saem antes, com alfa 200.
+        let out = montar_arestas_diretas(&c, &[0, 1], [0.0; 3], &[2]);
+        assert_eq!(out.len(), 2 * (n + m));
+        assert!(out[..2 * m].iter().all(|v| v.cor_face[3] == 200));
+        assert!(out[2 * m..].iter().all(|v| v.cor_face[3] == 255));
+    }
+
+    #[test]
+    fn lista_vazia_da_a_ordem_da_cena() {
+        let mut c = CenaVista::vazia();
+        c.adicionar(
+            crate::cena::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            "a".into(),
+            caixa(0.0),
+        );
+        c.adicionar(
+            crate::cena::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            "b".into(),
+            caixa(300.0),
+        );
+        let sem = montar_arestas_diretas(&c, &[0, 1], [0.0; 3], &[]);
+        assert_eq!(sem, montar_arestas(&c, [0.0; 3]));
     }
 }

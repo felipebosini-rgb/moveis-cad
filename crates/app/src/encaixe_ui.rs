@@ -43,6 +43,12 @@ pub fn texto_do_passo(passo: PassoDoEncaixe) -> &'static str {
 pub fn passo_mostrado(s: &SituacaoDoEncaixe) -> String {
     if s.parado {
         format!("{PARA_CONTINUAR}{}", texto_do_passo(s.passo))
+    } else if matches!(s.passo, PassoDoEncaixe::ObraA | PassoDoEncaixe::ObraB) {
+        // B2c2-b: nos passos da obra, a remessa do encaixe sai da vista (ver `vista_da_referencia.rs`).
+        format!(
+            "{} O modelo do arquiteto fica escondido neste passo.",
+            texto_do_passo(s.passo)
+        )
     } else {
         texto_do_passo(s.passo).to_owned()
     }
@@ -566,6 +572,27 @@ mod testes {
     }
 
     #[test]
+    fn so_os_passos_da_obra_dizem_que_o_modelo_fica_escondido() {
+        const FRASE: &str = " O modelo do arquiteto fica escondido neste passo.";
+        let obra_b = situacao(PassoDoEncaixe::ObraB, None, false, false);
+        assert_eq!(
+            passo_mostrado(&obra_b),
+            format!("{}{FRASE}", texto_do_passo(PassoDoEncaixe::ObraB))
+        );
+        for passo in [
+            PassoDoEncaixe::ModeloA,
+            PassoDoEncaixe::ModeloB,
+            PassoDoEncaixe::Pronto,
+        ] {
+            let s = situacao(passo, None, false, false);
+            assert_eq!(passo_mostrado(&s), texto_do_passo(passo), "passo {passo:?}");
+        }
+        // Parado, a frase não entra, mesmo na obra.
+        let parado = situacao(PassoDoEncaixe::ObraA, None, false, true);
+        assert!(!passo_mostrado(&parado).contains("escondido"));
+    }
+
+    #[test]
     fn cada_passo_tem_o_texto_do_guia() {
         assert_eq!(
             texto_do_passo(PassoDoEncaixe::ModeloA),
@@ -597,7 +624,10 @@ mod testes {
             "Escolha \"Continuar\" para voltar aos cliques. 2 de 4. Clique no lugar desse canto na obra."
         );
         let s = situacao(PassoDoEncaixe::ObraA, None, false, false);
-        assert_eq!(passo_mostrado(&s), texto_do_passo(PassoDoEncaixe::ObraA));
+        assert_eq!(
+            passo_mostrado(&s),
+            "2 de 4. Clique no lugar desse canto na obra. O modelo do arquiteto fica escondido neste passo."
+        );
     }
 
     #[test]

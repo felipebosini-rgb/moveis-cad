@@ -5,6 +5,8 @@
 //! limpeza do que some estão em `transacao/ponte.rs`; as regras de cada campo, em
 //! `validacao/ponte.rs`.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::desenho2d::Vetor3D;
@@ -238,9 +240,22 @@ impl<'a> VistaProjeto<'a> {
             .iter()
             .any(|(_, r)| r.substitui == Some(remessa))
     }
+
+    /// As malhas que mostram um arquivo do arquiteto (a `malha` de cada remessa). Sem remessa, vazio.
+    pub fn malhas_do_arquiteto(self) -> BTreeSet<Id<ObjetoMalha>> {
+        self.remessas()
+            .iter()
+            .filter_map(|(_, r)| r.malha)
+            .collect()
+    }
 }
 
 impl Projeto {
+    /// Veja [`VistaProjeto::malhas_do_arquiteto`].
+    pub fn malhas_do_arquiteto(&self) -> BTreeSet<Id<ObjetoMalha>> {
+        self.vista().malhas_do_arquiteto()
+    }
+
     /// A remessa que mostra a malha, se ela é a referência de alguém.
     pub fn remessa_da_malha(&self, malha: Id<ObjetoMalha>) -> Option<(Id<Remessa>, &Remessa)> {
         self.vista().remessa_da_malha(malha)

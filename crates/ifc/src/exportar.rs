@@ -144,7 +144,13 @@ impl Construtor<'_> {
     }
 
     pub fn malhas_omitidas(&mut self) {
-        let n = self.projeto.malhas_ativas().count();
+        // A referência do arquiteto não é decoração do projeto: não conta e não gera o aviso.
+        let do_arquiteto = self.projeto.malhas_do_arquiteto();
+        let n = self
+            .projeto
+            .malhas_ativas()
+            .filter(|(id, _)| !do_arquiteto.contains(id))
+            .count();
         self.contagens.malhas_omitidas = n;
         if n > 0 {
             self.aviso(

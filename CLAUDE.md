@@ -29,7 +29,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core -- -D warnings
 git fetch origin main && AXIORDOS_EXIGIR_GPU=1 python3 scripts/testar/testar.py   # sem placa, instale mesa-vulkan-drivers; --listar só mostra os pacotes
 rustup target add wasm32-unknown-unknown   # uma vez
-cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel
+cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web -p croqui -p croqui_movel -p ponte
 cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features   # como no iPad
 cargo deny --locked check advisories licenses   # mexeu em dependência (cargo install --locked cargo-deny@0.22.3)
 ```

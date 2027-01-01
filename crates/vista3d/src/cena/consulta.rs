@@ -25,6 +25,61 @@ impl CenaVista {
         Self::default()
     }
 
+    /// Cópia da cena sem as texturas que nenhuma aparência em uso cita. Em uso: as aparências (id diferente de 0)
+    /// das malhas dos objetos e das malhas-base citadas por algum `instancia`. A lista `aparencias` mantém o tamanho
+    /// (os ids não mudam): a `textura_cor` das em uso vai para a nova posição, e as sem uso viram `None`. As
+    /// texturas que sobram ficam na mesma ordem. Sem textura solta, a cena sai igual.
+    pub fn sem_texturas_soltas(mut self) -> Self {
+        // Uma marca por aparência da tabela (índice = id - 1). O id 0 e o id fora da tabela são ignorados.
+        let mut em_uso = vec![false; self.aparencias.len()];
+        let mut marcar = |ids: &[IdAparencia]| {
+            for &id in ids {
+                if let Some(marca) = id.checked_sub(1).and_then(|i| em_uso.get_mut(i as usize)) {
+                    *marca = true;
+                }
+            }
+        };
+        for objeto in &self.objetos {
+            marcar(&objeto.malha.aparencias);
+            if let Some(instancia) = &objeto.instancia
+                && let Some(base) = self.malhas_base.get(instancia.base as usize)
+            {
+                marcar(&base.aparencias);
+            }
+        }
+        let mut textura_em_uso = vec![false; self.texturas.len()];
+        for (i, aparencia) in self.aparencias.iter().enumerate() {
+            if !em_uso[i] {
+                continue;
+            }
+            if let Some(marca) = aparencia
+                .textura_cor
+                .and_then(|t| textura_em_uso.get_mut(t as usize))
+            {
+                *marca = true;
+            }
+        }
+        let mut nova_posicao: Vec<Option<u32>> = vec![None; self.texturas.len()];
+        let mut novas = Vec::new();
+        for (t, textura) in std::mem::take(&mut self.texturas).into_iter().enumerate() {
+            if textura_em_uso[t] {
+                nova_posicao[t] = Some(novas.len() as u32);
+                novas.push(textura);
+            }
+        }
+        for (i, aparencia) in self.aparencias.iter_mut().enumerate() {
+            if em_uso[i] {
+                aparencia.textura_cor = aparencia
+                    .textura_cor
+                    .and_then(|t| nova_posicao.get(t as usize).copied().flatten());
+            } else {
+                aparencia.textura_cor = None;
+            }
+        }
+        self.texturas = novas;
+        self
+    }
+
     /// Cópia da cena sem as decorações indicadas (mantendo os ids dos demais objetos).
     /// Usado pelo fusível do render e pela exportação sem alterar o projeto.
     pub fn sem_decoracoes(&self, excluidas: &BTreeSet<Id<ObjetoMalha>>) -> Self {

@@ -738,9 +738,12 @@ pub fn estado_dos_creditos(
 /// desenho não leva carimbo: quem leva o projeto para fora manda os créditos junto). `None` quando não tem.
 /// Decisão única: todas as exportações de projeto chamam esta função.
 pub fn aviso_de_credito_na_exportacao(projeto: &modelo::Projeto) -> Option<&'static str> {
+    // A malha da remessa do arquiteto traz o crédito da obra dele, não do projeto: não leva o aviso.
+    let do_arquiteto = projeto.malhas_do_arquiteto();
     projeto
         .malhas()
         .iter()
+        .filter(|(id, _)| !do_arquiteto.contains(id))
         .any(|(_, m)| m.credito.as_ref().is_some_and(|c| e_cc_by(&c.licenca)))
         .then_some(AVISO_DE_CREDITO_NA_EXPORTACAO)
 }
@@ -2102,6 +2105,136 @@ mod creditos_de_teste {
                 "licença escrita como {licenca:?}"
             );
         }
+    }
+
+    #[test]
+    fn obra_cc_by_so_na_malha_da_remessa_nao_leva_o_aviso() {
+        use modelo::{
+            Ambiente, ArquivoRecebido, ObjetoMalha, Projeto, Recurso, Remessa, Transformacao,
+            Vetor3D,
+        };
+        let malha_sem_remessa = |tx: &mut modelo::Tx<'_>, nome: &str, credito| {
+            let ambiente = tx.inserir(Ambiente {
+                nome: "A".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+                nivel: None,
+                codigo: 0,
+            });
+            let recurso = tx.inserir(Recurso {
+                hash: "f".repeat(64),
+                extensao: "glb".into(),
+                nome_original: "f.glb".into(),
+            });
+            tx.inserir(ObjetoMalha {
+                credito,
+                parametrico: None,
+                ambiente,
+                recurso,
+                nome: nome.into(),
+                posicao: Transformacao::translacao(0.0, 0.0, 0.0),
+                dicas: None,
+                etiquetas: vec![],
+                partes_ocultas: vec![],
+                mm_por_unidade: None,
+                impressoes_das_partes: vec![],
+                quarentena: None,
+                partes_em_quarentena: vec![],
+                impressoes_das_partes_em_quarentena: vec![],
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                arquivo_original: None,
+                laudo: None,
+            })
+        };
+        let mut projeto = Projeto::novo("Remessa com crédito");
+        projeto
+            .transacao("Remessa com obra CC BY", |tx| {
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "A".into(),
+                    pe_direito: 2600.0,
+                    ordem: 1,
+                    etiquetas: vec![],
+                    nivel: None,
+                    codigo: 0,
+                });
+                let recurso = tx.inserir(Recurso {
+                    hash: "d".repeat(64),
+                    extensao: "glb".into(),
+                    nome_original: "d.glb".into(),
+                });
+                let indice = tx.inserir(Recurso {
+                    hash: "e".repeat(64),
+                    extensao: "json".into(),
+                    nome_original: "indice-de-blocos.json".into(),
+                });
+                let malha = tx.inserir(ObjetoMalha {
+                    credito: Some(credito_do_projeto("Obra do arquiteto", None)),
+                    parametrico: None,
+                    ambiente,
+                    recurso,
+                    nome: "Referência".into(),
+                    posicao: Transformacao::translacao(0.0, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    arquivo_original: None,
+                    laudo: None,
+                });
+                tx.inserir(Remessa {
+                    arquivo: ArquivoRecebido {
+                        nome: "arquiteto.obj".into(),
+                        tamanho: 120,
+                        sha256: "a".repeat(64),
+                    },
+                    data: "2026-12-30".into(),
+                    de_quem: "Escritório".into(),
+                    observacao: String::new(),
+                    substitui: None,
+                    malha: Some(malha),
+                    deslocamento: Vetor3D {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    encaixe: None,
+                    travada: false,
+                    indice,
+                    quantidade_de_blocos: 1,
+                    blocos_da_marcenaria: vec![0],
+                });
+                Ok(())
+            })
+            .expect("remessa de teste");
+        assert_eq!(
+            aviso_de_credito_na_exportacao(&projeto),
+            None,
+            "o crédito da malha da remessa não é do projeto"
+        );
+        // Controle: uma obra CC BY que não é remessa continua avisando.
+        projeto
+            .transacao("Obra CC BY do projeto", |tx| {
+                malha_sem_remessa(
+                    tx,
+                    "Cadeira",
+                    Some(credito_do_projeto("Obra do projeto", None)),
+                );
+                Ok(())
+            })
+            .expect("obra do projeto");
+        assert_eq!(
+            aviso_de_credito_na_exportacao(&projeto),
+            Some(AVISO_DE_CREDITO_NA_EXPORTACAO),
+            "a obra CC BY do projeto continua avisando"
+        );
     }
 
     /// N1: o aviso vai à frente da mensagem (a faixa do rodapé corta o fim); sem aviso, a mensagem volta igual.

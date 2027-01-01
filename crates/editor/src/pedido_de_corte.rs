@@ -3,9 +3,11 @@
 //! 2 s em cena grande) roda numa thread da janela; o resultado vira desenho 2D próprio (ver
 //! `Sessao::guardar_vista_de_corte`).
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use cad2d::vistas::{AvisoDaVista, CodigoDeAviso};
+use modelo::{Id, ObjetoMalha};
 use vista_corte::{
     ErroCorte, MalhaCorte, OpcoesCorte, Plano, VistaDeCorte, gerar_vista_corte,
     gerar_vista_corte_com_prazo,
@@ -24,11 +26,16 @@ pub struct MalhasDaCena {
 }
 
 /// As malhas da cena para o corte. Pontos técnicos (tomada, interruptor, ponto de água) são marcadores só de vista:
-/// não entram, como não entram na exportação (R7).
-pub fn malhas_da_cena(cena: &CenaVista) -> MalhasDaCena {
+/// não entram, como não entram na exportação (R7). `excluidas` são as malhas que ficam fora do corte por inteiro
+/// (a referência do arquiteto): não entram nem em `malhas` nem em `ignoradas`.
+pub fn malhas_da_cena(cena: &CenaVista, excluidas: &BTreeSet<Id<ObjetoMalha>>) -> MalhasDaCena {
     let mut saida = MalhasDaCena::default();
     for objeto in &cena.objetos {
         if matches!(objeto.referencia, ReferenciaObjeto::Ponto { .. }) {
+            continue;
+        }
+        if matches!(objeto.referencia, ReferenciaObjeto::Decoracao { malha } if excluidas.contains(&malha))
+        {
             continue;
         }
         // Numa esquadria, as dobradiças, as maçanetas e os pinos ficam de fora da vista (M3 da revisão do PR 8).
@@ -156,7 +163,7 @@ mod testes {
             "bancada".into(),
             triangulo(1000.0),
         );
-        let malhas = malhas_da_cena(&cena);
+        let malhas = malhas_da_cena(&cena, &BTreeSet::new());
         assert_eq!(malhas.malhas.len(), 1);
         assert!(malhas.ignoradas.is_empty());
         assert_eq!(malhas.malhas[0].posicoes[0], [1000.0, 0.0, 0.0]);
@@ -180,7 +187,7 @@ mod testes {
             base,
             transformacao,
         );
-        let malhas = malhas_da_cena(&cena).malhas;
+        let malhas = malhas_da_cena(&cena, &BTreeSet::new()).malhas;
         assert_eq!(malhas.len(), 1);
         assert_eq!(malhas[0].posicoes[0], [5000.0, 2000.0, 300.0]);
         assert_eq!(malhas[0].posicoes[1], [5100.0, 2000.0, 300.0]);
@@ -201,7 +208,7 @@ mod testes {
             "bancada".into(),
             triangulo(1000.0),
         );
-        let malhas = malhas_da_cena(&cena);
+        let malhas = malhas_da_cena(&cena, &BTreeSet::new());
         assert_eq!(malhas.malhas.len(), 1);
         assert_eq!(malhas.malhas[0].posicoes[0], [1000.0, 0.0, 0.0]);
         assert!(malhas.ignoradas.is_empty());
@@ -221,7 +228,7 @@ mod testes {
             "bancada".into(),
             triangulo(1000.0),
         );
-        let malhas = malhas_da_cena(&cena);
+        let malhas = malhas_da_cena(&cena, &BTreeSet::new());
         assert_eq!(malhas.malhas.len(), 1);
         assert_eq!(malhas.ignoradas, vec!["Lateral do armário".to_owned()]);
         let vista = pedido(malhas.malhas, malhas.ignoradas)
@@ -255,7 +262,10 @@ mod testes {
 
     #[test]
     fn pedido_com_cena_vazia_sai_sem_linhas_e_com_aviso() {
-        let pedido = pedido(malhas_da_cena(&CenaVista::vazia()).malhas, Vec::new());
+        let pedido = pedido(
+            malhas_da_cena(&CenaVista::vazia(), &BTreeSet::new()).malhas,
+            Vec::new(),
+        );
         let vista = pedido.calcular().expect("cena vazia não é erro");
         assert!(vista.vista.documento.modelo.is_empty());
         assert_eq!(vista.nome, "Corte 3D ()");

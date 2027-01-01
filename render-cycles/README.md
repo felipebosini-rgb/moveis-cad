@@ -9,7 +9,7 @@ Especificação, medições e decisões: [`docs/especificacoes/2026-12-05-cycles
 crates/render-cena/        Rust: gera cena.json + modelo.glb (cozinha de teste, prova de lateralidade)
 render-cycles/
   adaptador/               C++: main.cpp (cena -> Cycles -> PNG/EXR) e glb.cpp (leitor de .glb)
-  patches/                 2 patches sobre o Cycles v4.5.0 (ver abaixo)
+  patches/                 patches sobre o Cycles v4.5.0 (ver abaixo)
   scripts/                 construir_linux.sh, construir_windows.ps1, empacotar_linux.sh,
                            confere_imagem.py, licencas_linux.py, licencas_vcpkg.py,
                            teste_scripts.py (testes dos dois scripts de conferência e licença do Windows)

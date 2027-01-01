@@ -1,0 +1,26 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 18b0278..8fc8b7d 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -410,7 +410,7 @@ if(WITH_CYCLES_PUGIXML OR OPENIMAGEIO_PUGIXML_FOUND)
+ endif()
+ 
+ if(CYCLES_STANDALONE_REPOSITORY)
+-  include_directories(../third_party/atomic)
++  include_directories(${AXIORDOS_SEM_GPL_DIR})
+ else()
+   include_directories(../atomic)
+ endif()
+diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
+index e5a1afa..869e4ff 100644
+--- a/third_party/CMakeLists.txt
++++ b/third_party/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ add_subdirectory(cuew)
+ add_subdirectory(hipew)
+-add_subdirectory(sky)
++set(AXIORDOS_CYCLES_TERCEIROS ${CMAKE_CURRENT_SOURCE_DIR})
++add_subdirectory(${AXIORDOS_SEM_GPL_DIR}/sky ${CMAKE_CURRENT_BINARY_DIR}/sky)
+ if(UNIX AND NOT APPLE)
+   add_subdirectory(libc_compat)
+ endif()

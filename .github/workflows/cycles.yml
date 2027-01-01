@@ -36,6 +36,9 @@ jobs:
       - name: Testes dos scripts
         run: python3 render-cycles/scripts/teste_scripts.py
 
+      - name: Testes das licenças do código-fonte
+        run: python3 -I render-cycles/scripts/teste_licencas_fontes.py
+
       - name: Instalar Rust 1.100
         run: |
           rustup toolchain install 1.100 --profile minimal
@@ -56,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: render-cycles/build
-          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**', 'render-cycles/sem-gpl/**') }}
 
       - name: Compilar o axiordos-render
         run: render-cycles/scripts/construir_linux.sh
@@ -127,6 +130,7 @@ jobs:
             --propria libOpenImageIO=BSD-3-Clause \
             --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
             --saida saida/licencas.md
+          python3 -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build --cycles render-cycles/build/cycles --saida saida/licencas-fontes.md
 
       - name: Medir a pasta distribuível
         shell: bash
@@ -277,6 +281,7 @@ jobs:
           python -I render-cycles/scripts/licencas_vcpkg.py \
             render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
             --dlls render-cycles/build/cycles/build/bin
+          python -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build --cycles render-cycles/build/cycles --saida saida/licencas-fontes-windows.md
           cp -r render-cycles/build/cycles/build/bin/licencas saida/
           python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls, sem o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 

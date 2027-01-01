@@ -504,8 +504,7 @@ impl Veio {
     }
 }
 
-/// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
-/// Consulta `parar`: se a pessoa cancelou, a exportação para aqui.
+/// Devolve `Cancelada` se `parar` pediu para parar; senão, segue. Chamada entre as etapas da exportação.
 pub(crate) fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto> {
     if parar() {
         Err(ErroDaFoto::Cancelada)
@@ -514,6 +513,8 @@ pub(crate) fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto
     }
 }
 
+/// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
+/// Consulta `parar` a cada objeto: se a pessoa cancelou, devolve `Cancelada` e a exportação para aqui.
 fn montar_pecas(
     cena: &CenaVista,
     arquivos: &BTreeMap<usize, ArquivosDaTextura>,
@@ -676,11 +677,33 @@ fn limitado(x: f32, maximo: f32) -> f32 {
 mod testes {
     use super::*;
 
-    fn pasta_temporaria(nome: &str) -> PathBuf {
+    /// Pasta que o teste criou: apagada ao sair do escopo, mesmo se o teste falhar.
+    struct PastaDeTeste(PathBuf);
+
+    impl Drop for PastaDeTeste {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for PastaDeTeste {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for PastaDeTeste {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn pasta_temporaria(nome: &str) -> PastaDeTeste {
         let p =
             std::env::temp_dir().join(format!("render-cena-unit-{nome}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        p
+        PastaDeTeste(p)
     }
 
     /// Exportar a cozinha de exemplo com obra duas vezes dá os mesmos bytes em todos os arquivos.
@@ -704,8 +727,6 @@ mod testes {
                 "{n}"
             );
         }
-        let _ = std::fs::remove_dir_all(&a);
-        let _ = std::fs::remove_dir_all(&b);
     }
 
     /// Parar na N-ésima consulta devolve Cancelada, para todo N dentro das consultas da exportação.

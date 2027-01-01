@@ -221,6 +221,7 @@ void criar_luzes_artificiais(Scene *scene, const json &cena, float fator)
       luz->set_normalize(true);
       luz->set_use_mis(true);
       luz->set_spot_angle(2.0f * acosf(cos_corte));
+      // std::max e não fmaxf: no Windows, fmaxf sem qualificação é ambíguo (UCRT x ccl::fmaxf).
       luz->set_spot_smooth(std::max(1e-4f, (cos_interno - cos_corte) / (1.0f - cos_corte)));
       array<Node *> usados_no_spot;
       usados_no_spot.push_back_slow(emissao_unitaria(scene));

@@ -26,9 +26,18 @@
 static_assert(sizeof(void *) == 8, "o atomic_ops.h do MSVC é só para x64");
 #endif
 
+/* Toda função deste arquivo é static, com always_inline (__forceinline no MSVC). O mesmo cabeçalho entra em
+ * unidades compiladas para SSE4.2 e para AVX2: com ligação externa, o ligador pode ficar com a cópia AVX2 e o
+ * programa fechar em processador mais antigo. Por isso não pode ser só `inline`. */
+#if defined(AXIORDOS_ATOMIC_MSVC)
+#  define AXIORDOS_INLINE static __forceinline
+#else
+#  define AXIORDOS_INLINE static inline __attribute__((always_inline))
+#endif
+
 /* Primitivas sobre 32 e 64 bits. Cada uma devolve o valor que estava na memória ANTES da operação. */
 
-inline uint32_t axiordos_carrega32(uint32_t *p)
+AXIORDOS_INLINE uint32_t axiordos_carrega32(uint32_t *p)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (uint32_t)_InterlockedOr(reinterpret_cast<volatile long *>(p), 0);
@@ -37,7 +46,7 @@ inline uint32_t axiordos_carrega32(uint32_t *p)
 #endif
 }
 
-inline uint32_t axiordos_soma32(uint32_t *p, uint32_t x)
+AXIORDOS_INLINE uint32_t axiordos_soma32(uint32_t *p, uint32_t x)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (uint32_t)_InterlockedExchangeAdd(reinterpret_cast<volatile long *>(p), (long)x);
@@ -46,7 +55,7 @@ inline uint32_t axiordos_soma32(uint32_t *p, uint32_t x)
 #endif
 }
 
-inline uint32_t axiordos_ou32(uint32_t *p, uint32_t x)
+AXIORDOS_INLINE uint32_t axiordos_ou32(uint32_t *p, uint32_t x)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (uint32_t)_InterlockedOr(reinterpret_cast<volatile long *>(p), (long)x);
@@ -56,7 +65,7 @@ inline uint32_t axiordos_ou32(uint32_t *p, uint32_t x)
 }
 
 /* Troca *p por `novo` se *p for `esperado`. Devolve o valor que estava em *p (igual a `esperado` se trocou). */
-inline uint32_t axiordos_cas32(uint32_t *p, uint32_t esperado, uint32_t novo)
+AXIORDOS_INLINE uint32_t axiordos_cas32(uint32_t *p, uint32_t esperado, uint32_t novo)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (uint32_t)_InterlockedCompareExchange(
@@ -67,7 +76,7 @@ inline uint32_t axiordos_cas32(uint32_t *p, uint32_t esperado, uint32_t novo)
 #endif
 }
 
-inline size_t axiordos_carrega64(size_t *p)
+AXIORDOS_INLINE size_t axiordos_carrega64(size_t *p)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (size_t)_InterlockedCompareExchange64(reinterpret_cast<volatile __int64 *>(p), 0, 0);
@@ -76,7 +85,7 @@ inline size_t axiordos_carrega64(size_t *p)
 #endif
 }
 
-inline size_t axiordos_soma64(size_t *p, size_t x)
+AXIORDOS_INLINE size_t axiordos_soma64(size_t *p, size_t x)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (size_t)_InterlockedExchangeAdd64(reinterpret_cast<volatile __int64 *>(p), (__int64)x);
@@ -85,7 +94,7 @@ inline size_t axiordos_soma64(size_t *p, size_t x)
 #endif
 }
 
-inline size_t axiordos_cas64(size_t *p, size_t esperado, size_t novo)
+AXIORDOS_INLINE size_t axiordos_cas64(size_t *p, size_t esperado, size_t novo)
 {
 #ifdef AXIORDOS_ATOMIC_MSVC
   return (size_t)_InterlockedCompareExchange64(
@@ -97,14 +106,14 @@ inline size_t axiordos_cas64(size_t *p, size_t esperado, size_t novo)
 }
 
 /* Os 32 bits de um float, sem union. */
-inline uint32_t axiordos_bits_de_float(float valor)
+AXIORDOS_INLINE uint32_t axiordos_bits_de_float(float valor)
 {
   uint32_t bits;
   std::memcpy(&bits, &valor, sizeof(bits));
   return bits;
 }
 
-inline float axiordos_float_de_bits(uint32_t bits)
+AXIORDOS_INLINE float axiordos_float_de_bits(uint32_t bits)
 {
   float valor;
   std::memcpy(&valor, &bits, sizeof(valor));
@@ -114,7 +123,7 @@ inline float axiordos_float_de_bits(uint32_t bits)
 /* Funções que o Cycles chama. */
 
 /* *p += x, em float. Devolve o valor novo. */
-inline float atomic_add_and_fetch_fl(float *p, float x)
+AXIORDOS_INLINE float atomic_add_and_fetch_fl(float *p, float x)
 {
   uint32_t *bits = reinterpret_cast<uint32_t *>(p);
   uint32_t antigo = axiordos_carrega32(bits);
@@ -129,7 +138,7 @@ inline float atomic_add_and_fetch_fl(float *p, float x)
 }
 
 /* Se *p tem os mesmos bits de `antigo`, põe `novo`. Devolve o valor que estava em *p. */
-inline float atomic_cas_float(float *p, float antigo, float novo)
+AXIORDOS_INLINE float atomic_cas_float(float *p, float antigo, float novo)
 {
   uint32_t visto = axiordos_cas32(reinterpret_cast<uint32_t *>(p),
                                   axiordos_bits_de_float(antigo),
@@ -138,18 +147,18 @@ inline float atomic_cas_float(float *p, float antigo, float novo)
 }
 
 /* size_t: soma e subtração devolvem o valor novo. */
-inline size_t atomic_add_and_fetch_z(size_t *p, size_t x)
+AXIORDOS_INLINE size_t atomic_add_and_fetch_z(size_t *p, size_t x)
 {
   return axiordos_soma64(p, x) + x;
 }
 
-inline size_t atomic_sub_and_fetch_z(size_t *p, size_t x)
+AXIORDOS_INLINE size_t atomic_sub_and_fetch_z(size_t *p, size_t x)
 {
   return axiordos_soma64(p, 0 - x) - x;
 }
 
 /* *p = máximo entre *p e x. Devolve o valor que estava em *p antes. */
-inline size_t atomic_fetch_and_update_max_z(size_t *p, size_t x)
+AXIORDOS_INLINE size_t atomic_fetch_and_update_max_z(size_t *p, size_t x)
 {
   size_t antigo = axiordos_carrega64(p);
   while (x > antigo) {
@@ -163,28 +172,28 @@ inline size_t atomic_fetch_and_update_max_z(size_t *p, size_t x)
 }
 
 /* Inteiro de 32 bits (int ou uint32_t). Devolve o valor ANTERIOR. Com x = -1, é o decremento. */
-template<typename T> inline T atomic_fetch_and_add_uint32(T *p, int x)
+template<typename T> AXIORDOS_INLINE T atomic_fetch_and_add_uint32(T *p, int x)
 {
   static_assert(sizeof(T) == 4, "atomic_fetch_and_add_uint32 é para inteiros de 32 bits");
   return static_cast<T>(
       axiordos_soma32(reinterpret_cast<uint32_t *>(p), static_cast<uint32_t>(x)));
 }
 
-template<typename T> inline T atomic_fetch_and_sub_uint32(T *p, int x)
+template<typename T> AXIORDOS_INLINE T atomic_fetch_and_sub_uint32(T *p, int x)
 {
   static_assert(sizeof(T) == 4, "atomic_fetch_and_sub_uint32 é para inteiros de 32 bits");
   return static_cast<T>(
       axiordos_soma32(reinterpret_cast<uint32_t *>(p), 0u - static_cast<uint32_t>(x)));
 }
 
-template<typename T> inline T atomic_fetch_and_or_uint32(T *p, int x)
+template<typename T> AXIORDOS_INLINE T atomic_fetch_and_or_uint32(T *p, int x)
 {
   static_assert(sizeof(T) == 4, "atomic_fetch_and_or_uint32 é para inteiros de 32 bits");
   return static_cast<T>(axiordos_ou32(reinterpret_cast<uint32_t *>(p), static_cast<uint32_t>(x)));
 }
 
 /* Inteiro de 32 bits sem sinal ou com sinal (path_trace.cpp usa com contador unsigned). Devolve o NOVO. */
-template<typename T, typename U> inline T atomic_add_and_fetch_u(T *p, U x)
+template<typename T, typename U> AXIORDOS_INLINE T atomic_add_and_fetch_u(T *p, U x)
 {
   static_assert(sizeof(T) == 4, "atomic_add_and_fetch_u é para inteiros de 32 bits");
   const uint32_t soma = static_cast<uint32_t>(x);

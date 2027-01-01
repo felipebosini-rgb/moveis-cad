@@ -17,6 +17,8 @@ from unittest import mock
 PASTA = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(PASTA, "montar_componente_windows.py")
 LICENCAS_TXT = os.path.join("licencas", "LICENCAS-DA-FOTO-FINAL.txt")
+# O alvo do Cycles usa o substituto do atomic do sem-gpl: o ninja falso sempre o lista (A4).
+ATOMIC = os.path.join(os.path.dirname(PASTA), "sem-gpl", "atomic_ops.h")
 
 # ninja falso: responde a `-t inputs` e `-t deps` com os arquivos da pasta FAKE_NINJA_DIR.
 NINJA_FALSO = """#!/bin/sh
@@ -116,6 +118,7 @@ class Base(unittest.TestCase):
         self.env["PATH"] = os.path.dirname(ninja) + os.pathsep + os.environ.get("PATH", "")
         self.env["FAKE_NINJA_DIR"] = self.ninja_dir
         self.arq_ok = escrever(os.path.join(self.cycles, "src", "ok.cpp"), CABECALHO_OK)
+        self.cab_ok = escrever(os.path.join(self.cycles, "src", "ok.h"), "/* SPDX-License-Identifier: Apache-2.0 */\n#pragma once\nint h;\n")
         self._ninja([self.arq_ok])
 
     def _licencas_legais(self):
@@ -129,7 +132,13 @@ class Base(unittest.TestCase):
         escrever(os.path.join(self.oidn, "doc", "LICENSE.txt"), "OpenImageDenoise de teste, Apache-2.0.\n")
         escrever(os.path.join(self.oidn, "doc", "third-party-programs.txt"), "Avisos do OIDN de teste.\n")
 
-    def _ninja(self, inputs, deps=""):
+    def _ninja(self, inputs, deps=None):
+        # Por padrão, o alvo tem um cabeçalho que vem do ninja -t deps (a conferência de licença exige).
+        inputs = list(inputs)
+        if inputs and ATOMIC not in inputs:
+            inputs.append(ATOMIC)
+        if deps is None:
+            deps = f"{inputs[0]}: #deps 1, deps mtime 1 (VALID)\n    {self.cab_ok}\n"
         escrever(os.path.join(self.ninja_dir, "inputs"), "\n".join(inputs) + "\n")
         escrever(os.path.join(self.ninja_dir, "deps"), deps)
 
@@ -342,6 +351,75 @@ class LicencasDoComponente(Base):
         titulos = [titulo for titulo, _texto in partes]
         self.assertIn("Cycles: LICENSE", titulos)
         self.assertIn("Cycles: src/doc/license/BSD-3-Clause-license.txt", titulos)
+
+
+class CorrecoesDaRodada1(Base):
+    """Uma prova por correção da primeira revisão (C6c, parte A)."""
+
+    def test_pasta_do_cmake_sem_copyright_e_ignorada(self):
+        vc = os.path.join(self.tmp, "vc-pasta-cmake")
+        escrever(os.path.join(vc, "share", "nlohmann-json", "copyright"), "Licença MIT de teste.\n")
+        os.makedirs(os.path.join(vc, "share", "nlohmann_json"))
+        partes = MOD.partes_do_vcpkg(vc)
+        self.assertEqual([titulo for titulo, _ in partes], ["nlohmann-json (vcpkg)"])
+
+    def test_porta_com_spdx_e_sem_copyright_reprova(self):
+        vc = os.path.join(self.tmp, "vc-spdx")
+        escrever(os.path.join(vc, "share", "porta-sem-copyright", "vcpkg.spdx.json"), "{}\n")
+        with self.assertRaises(MOD.ErroComponente) as erro:
+            MOD.partes_do_vcpkg(vc)
+        self.assertIn("porta-sem-copyright", str(erro.exception))
+
+    def test_vcpkg_sem_nenhuma_porta_reprova(self):
+        vc = os.path.join(self.tmp, "vc-vazio")
+        os.makedirs(os.path.join(vc, "share", "jpeg"))
+        with self.assertRaises(MOD.ErroComponente):
+            MOD.partes_do_vcpkg(vc)
+
+    def test_aviso_de_copyright_no_meio_do_arquivo_entra(self):
+        corpo = ("#pragma once\nvoid f() {\n  /* SPDX-License-Identifier: MIT\n"
+                 "   * Copyright (c) 2019 Autor Inventado */\n  int y;\n}\n")
+        meio = escrever(os.path.join(self.cycles, "src", "kernel", "meio.h"),
+                        "/* SPDX-FileCopyrightText: 2011-2022 Blender Foundation\n *\n"
+                        " * SPDX-License-Identifier: Apache-2.0 */\n" + corpo)
+        self._ninja([self.arq_ok, meio])
+        with mock.patch.dict(os.environ, self.env):  # o ninja falso precisa estar no PATH deste processo
+            avisos = dict(MOD.partes_do_cycles(self.cycles, self.build))["Avisos dos arquivos do Cycles"]
+        self.assertIn("Autor Inventado", avisos)
+        self.assertIn("kernel/meio.h", avisos)
+
+    def test_aviso_inicial_aponta_a_fonte_e_as_alteracoes(self):
+        r = self._rodar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        texto = self._texto_licencas()
+        self.assertIn("A fonte do Cycles 4.5.0 está em github.com/blender/cycles (v4.5.0).", texto)
+        self.assertIn("As nossas alterações (os patches e a pasta sem-gpl) estão em "
+                      "github.com/felipebosini-rgb/moveis-cad, em render-cycles.", texto)
+        self.assertNotIn("A fonte do Cycles e as alterações estão em", texto)
+
+    def test_tbbmalloc_entra_quando_esta_no_bin(self):
+        escrever_pe(os.path.join(self.bin, "tbbmalloc.dll"))
+        r = self._rodar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.saida, "tbbmalloc.dll")))
+
+    def test_maquina_que_nao_e_x64_reprova(self):
+        caminho = escrever_pe(os.path.join(self.tmp, "arm.dll"))
+        with open(caminho, "rb") as f:
+            dados = bytearray(f.read())
+        struct.pack_into("<H", dados, 0x84, 0xAA64)
+        escrever(caminho, bytes(dados))
+        with self.assertRaises(MOD.ErroComponente) as erro:
+            MOD.ler_importacoes(caminho)
+        self.assertIn("0xaa64", str(erro.exception).lower())
+
+    def test_nota_do_oidn_vem_antes_dos_avisos_dele(self):
+        partes = MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn)
+        posicao_nota = next(i for i, (_t, texto) in enumerate(partes)
+                            if texto.startswith("Estes avisos são os do pacote oficial do Open Image Denoise"))
+        posicao_aviso = next(i for i, (titulo, _t) in enumerate(partes)
+                             if titulo == "OpenImageDenoise: third-party-programs.txt")
+        self.assertLess(posicao_nota, posicao_aviso)
 
 
 if __name__ == "__main__":

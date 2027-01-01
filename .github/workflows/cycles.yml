@@ -237,13 +237,10 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png saida/metricas-projeto.json
           python -I render-cycles/scripts/teste_leitor.py componente/axiordos-render.exe
 
-      - name: Auditar as licenças (nenhuma GPL)
+      - name: Copiar as licenças e medir o componente
         shell: bash
         run: |
-          python -I render-cycles/scripts/licencas_vcpkg.py \
-            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
-            --dlls render-cycles/build/cycles/build/bin
-          python -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build --cycles render-cycles/build/cycles --saida saida/licencas-fontes-windows.md
+          # As auditorias de GPL rodam antes, na action do motor, com o mesmo build.
           cp -r componente/licencas saida/
           python -c "import pathlib; d=pathlib.Path('componente'); print(sum(f.stat().st_size for f in d.rglob('*') if f.is_file()) / 1e6, 'MB (pasta componente: motor da foto final, com as DLLs e o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
@@ -262,10 +259,10 @@ jobs:
             saida/*.txt
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: foto-final-windows
           path: componente/**
+          retention-days: 3
 
   comparar:
     name: Comparar Windows com Linux

@@ -6,6 +6,7 @@ Só biblioteca padrão. O teste do atomic_ops.h compila um programa com `c++ -O2
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import unittest
 PASTA = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(PASTA, "licencas_fontes.py")
 SEM_GPL = os.path.join(os.path.dirname(PASTA), "sem-gpl")
+ATOMIC = os.path.join(SEM_GPL, "atomic_ops.h")
 
 CABECALHO_APACHE = "/* SPDX-License-Identifier: Apache-2.0 */\n#pragma once\n"
 CABECALHO_GPL = (
@@ -119,6 +121,7 @@ class TestesLicencasFontes(unittest.TestCase):
         os.makedirs(self.ninja_dir)
         self.arq_ok = self._escrever("src/ok.cpp", CABECALHO_APACHE)
         self.arq_gpl = self._escrever("third_party/atomic/gpl_exemplo.h", CABECALHO_GPL)
+        self.cab_ok = self._escrever("src/ok.h", CABECALHO_APACHE)
         bin_dir = os.path.join(self.tmp, "bin")
         os.makedirs(bin_dir)
         ninja = os.path.join(bin_dir, "ninja")
@@ -137,7 +140,13 @@ class TestesLicencasFontes(unittest.TestCase):
             f.write(texto)
         return caminho
 
-    def _ninja(self, inputs, deps=""):
+    def _ninja(self, inputs, deps=None, atomico=True):
+        # Por padrão o alvo usa o atomic_ops.h do sem-gpl e um cabeçalho que vem do ninja -t deps (o que a conferência exige).
+        inputs = list(inputs)
+        if atomico and inputs and ATOMIC not in inputs:
+            inputs.append(ATOMIC)
+        if deps is None:
+            deps = f"{inputs[0]}: #deps 1, deps mtime 1 (VALID)\n    {self.cab_ok}\n" if inputs else ""
         with open(os.path.join(self.ninja_dir, "inputs"), "w", encoding="utf-8") as f:
             f.write("\n".join(inputs) + "\n")
         with open(os.path.join(self.ninja_dir, "deps"), "w", encoding="utf-8") as f:
@@ -152,7 +161,7 @@ class TestesLicencasFontes(unittest.TestCase):
         self._ninja([self.arq_ok])
         r = self._rodar()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("1 arquivos conferidos", r.stdout)
+        self.assertIn("3 arquivos conferidos", r.stdout)
         self.assertIn("ok", r.stdout)
 
     def test_cabecalho_gpl_incluido_reprova_com_o_nome(self):
@@ -190,13 +199,13 @@ class TestesLicencasFontes(unittest.TestCase):
         self._ninja([self.arq_ok, interno])
         r = self._rodar()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("1 arquivos conferidos", r.stdout)
+        self.assertIn("3 arquivos conferidos", r.stdout)
 
     def test_nenhum_arquivo_da_fonte_reprova(self):
-        self._ninja([os.path.join(self.tmp, "fora", "x.cpp")])
+        self._ninja([os.path.join(self.tmp, "fora", "x.cpp")], atomico=False)
         r = self._rodar()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("nenhum arquivo da fonte", r.stderr)
+        self.assertIn("atomic_ops.h", r.stderr)
 
     def test_ninja_com_erro_reprova(self):
         self._ninja([self.arq_ok])
@@ -210,7 +219,7 @@ class TestesLicencasFontes(unittest.TestCase):
         self._ninja([self.arq_ok])
         r = self._rodar(cycles=self.cycles.upper())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("1 arquivos conferidos", r.stdout)
+        self.assertIn("3 arquivos conferidos", r.stdout)
 
     def test_caminhos_do_windows(self):
         mod = carregar_script()
@@ -233,6 +242,56 @@ class TestesLicencasFontes(unittest.TestCase):
         rodar = subprocess.run([binario], capture_output=True, text=True, timeout=120)
         self.assertEqual(rodar.returncode, 0, rodar.stdout)
         self.assertIn("ok", rodar.stdout)
+
+
+    def test_sem_cabecalho_vindo_do_deps_reprova(self):
+        self._ninja([self.arq_ok], deps="")
+        r = self._rodar()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cabeçalho", r.stderr)
+
+    def test_sem_atomic_ops_do_sem_gpl_reprova(self):
+        self._ninja([self.arq_ok], atomico=False)
+        r = self._rodar()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("atomic_ops.h", r.stderr)
+
+    def test_ninja_do_cmake_e_o_usado(self):
+        # O ninja do CMakeCache.txt vale. O do PATH aqui falha de propósito: só passa se o do CMake for usado.
+        self._ninja([self.arq_ok])
+        pasta = os.path.join(self.tmp, "cmake")
+        os.makedirs(pasta)
+        do_cmake = os.path.join(pasta, "ninja-do-cmake")
+        shutil.copy(os.path.join(self.tmp, "bin", "ninja"), do_cmake)
+        with open(os.path.join(self.build, "CMakeCache.txt"), "w", encoding="utf-8") as f:
+            f.write(f"CMAKE_MAKE_PROGRAM:FILEPATH={do_cmake}\n")
+        with open(os.path.join(self.tmp, "bin", "ninja"), "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\necho "ninja do PATH" >&2\nexit 3\n')
+        r = self._rodar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_atomic_ops_sem_simbolo_global(self):
+        # Função com ligação externa (W ou T) se repete entre unidades SSE4.2 e AVX2. Em -O0 a função não é
+        # embutida, então aparece no objeto se for global: o teste pega o cabeçalho antigo.
+        pasta = tempfile.mkdtemp(prefix="atomic-simbolo-")
+        self.addCleanup(shutil.rmtree, pasta, True)
+        fonte = os.path.join(pasta, "usa.cpp")
+        objeto = os.path.join(pasta, "usa.o")
+        with open(fonte, "w", encoding="utf-8") as f:
+            f.write('#include "atomic_ops.h"\n'
+                    "int usa(float *f, uint32_t *u, size_t *z) {\n"
+                    "  atomic_add_and_fetch_fl(f, 1.0f);\n"
+                    "  atomic_fetch_and_add_uint32(u, 1);\n"
+                    "  atomic_fetch_and_update_max_z(z, 3);\n"
+                    "  return (int)atomic_add_and_fetch_u(u, 2u);\n"
+                    "}\n")
+        compilar = subprocess.run(["c++", "-O0", "-c", "-I", SEM_GPL, fonte, "-o", objeto],
+                                  capture_output=True, text=True)
+        self.assertEqual(compilar.returncode, 0, compilar.stderr)
+        nm = subprocess.run(["nm", "-C", objeto], capture_output=True, text=True)
+        self.assertEqual(nm.returncode, 0, nm.stderr)
+        globais = [linha for linha in nm.stdout.splitlines() if re.search(r" [TWVDB] .*(atomic_|axiordos_)", linha)]
+        self.assertEqual(globais, [], "símbolos com ligação externa:\n" + "\n".join(globais))
 
 
 if __name__ == "__main__":

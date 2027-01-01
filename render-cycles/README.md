@@ -122,7 +122,7 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
 
 ## Licenças
 
-O código-fonte do Cycles que entra no `axiordos-render` é conferido por `scripts/licencas_fontes.py` (nos dois sistemas, no passo "Auditar as licenças"): ele pergunta ao ninja quais arquivos o alvo usa e reprova cabeçalho de GPL, LGPL ou AGPL. Antes, só as bibliotecas eram conferidas; `third_party/atomic` e `third_party/sky/source/sky_float3.h` passavam. O `patches/0005-sem-codigo-gpl.patch` troca os dois pelos substitutos de `sem-gpl/` (atômicas da CPU e céu com a saída zerada), e os scripts de construir passam `-DAXIORDOS_SEM_GPL_DIR`. O `sky_model.cpp` do Cycles (BSD-3) continua.
+O código-fonte do Cycles que entra no `axiordos-render` é conferido por `scripts/licencas_fontes.py` (no Linux, no passo "Auditar as licenças"; no Windows, na action do motor, antes de montar o componente): ele pergunta ao ninja quais arquivos o alvo usa e reprova cabeçalho de GPL, LGPL ou AGPL. Antes, só as bibliotecas eram conferidas; `third_party/atomic` e `third_party/sky/source/sky_float3.h` passavam. O `patches/0005-sem-codigo-gpl.patch` troca os dois pelos substitutos de `sem-gpl/` (atômicas da CPU e céu com a saída zerada), e os scripts de construir passam `-DAXIORDOS_SEM_GPL_DIR`. O `sky_model.cpp` do Cycles (BSD-3) continua.
 
 `scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)
 e `scripts/licencas_vcpkg.py` (Windows) geram o relatório e falham se houver GPL/AGPL ou licença que não dê para

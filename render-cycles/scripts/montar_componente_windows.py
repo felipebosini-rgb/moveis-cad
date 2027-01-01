@@ -20,6 +20,7 @@ import argparse
 import fnmatch
 import importlib.util
 import os
+import re
 import shutil
 import struct
 import sys
@@ -35,6 +36,9 @@ ARQUIVO_LICENCAS = "LICENCAS-DA-FOTO-FINAL.txt"
 VERSAO_CYCLES = "4.5.0"
 SPDX_APACHE = "SPDX-License-Identifier: Apache-2.0"
 FRASE_IJG = "This software is based in part on the work of the Independent JPEG Group."
+# Texto da nota que vem antes dos avisos do OIDN (A11): o pacote oficial traz avisos de partes que não entram aqui.
+NOTA_OIDN = ("Estes avisos são os do pacote oficial do Open Image Denoise, copiados inteiros. Incluem avisos de "
+             "partes que não vão neste programa (o TBB do pacote dele, os dispositivos de placa de vídeo).")
 # Runtime que sempre vai junto (o OpenImageDenoise_core.dll depende dele).
 RUNTIME_SEMPRE = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 # Qualquer DLL pedida com um destes prefixos sai de --runtime.
@@ -99,7 +103,9 @@ def _ler_pe(dados):
     (lfanew,) = _u("<I", dados, 0x3C)
     if dados[lfanew:lfanew + 4] != b"PE\0\0":
         raise ValueError("sem assinatura PE")
-    _maquina, secoes, _t, _p, _n, tam_opcional, _c = _u("<HHIIIHH", dados, lfanew + 4)
+    maquina, secoes, _t, _p, _n, tam_opcional, _c = _u("<HHIIIHH", dados, lfanew + 4)
+    if maquina != 0x8664:
+        raise ValueError(f"máquina 0x{maquina:04x}, não é x64 (0x8664)")
     opt = lfanew + 24
     (magia,) = _u("<H", dados, opt)
     if magia != 0x20B:
@@ -217,6 +223,10 @@ def achar_dlls(pasta_bin, pasta_runtime):
     falta_bin = {}   # nome pedido sem origem -> quem pediu
     falta_rt = {}    # runtime pedido e ausente em --runtime -> quem pediu
     fila = [(exe, False), (device, False)]
+    # tbbmalloc.dll é carregada por nome pela tbb12.dll (não aparece na tabela de importação): entra sempre que existir.
+    tbbmalloc = indice_bin.get("tbbmalloc.dll")
+    if tbbmalloc is not None:
+        fila.append((tbbmalloc, False))
     for nome in RUNTIME_SEMPRE:
         caminho = indice_rt.get(nome.lower())
         if caminho is None:
@@ -338,8 +348,38 @@ def _comentario_inicial(texto):
     return blocos, linhas
 
 
+RE_SPDX = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+-]+)")
+# "Copyright" como palavra: SPDX-FileCopyrightText (o cabeçalho Apache padrão do Blender) não conta.
+RE_DIREITOS = re.compile(r"(?<![A-Za-z-])[Cc]opyright\b")
+
+
+def _e_aviso(bloco):
+    """Comentário de autoria ou de licença que não é só a Apache padrão: tem 'Copyright' ou SPDX diferente de Apache-2.0."""
+    spdx = RE_SPDX.search(bloco)
+    return bool(RE_DIREITOS.search(bloco)) or bool(spdx and spdx.group(1) != "Apache-2.0")
+
+
+def _avisos_do_corpo(texto):
+    """Avisos no meio do arquivo: cada /* */ inteiro e cada sequência de linhas //, já sem as marcas."""
+    brutos = [m.group(0) for m in re.finditer(r"/\*.*?\*/", texto, re.S)]
+    barra = []
+    for linha in texto.splitlines() + [""]:
+        if linha.strip().startswith("//"):
+            barra.append(linha)
+        elif barra:
+            brutos.append("\n".join(barra))
+            barra = []
+    textos = []
+    for bruto in brutos:
+        limpo = "\n".join(_limpa(linha) for linha in bruto.splitlines()).strip()
+        if _e_aviso(limpo):
+            textos.append(limpo)
+    return textos
+
+
 def _avisos_do_codigo(pasta_build, pasta_cycles):
     """Avisos dos fontes do Cycles que o executável usa (os nossos, de render-cycles/, ficam de fora).
+    Todo aviso do arquivo entra, inclusive no meio dele e nos que têm o cabeçalho Apache.
 
     Devolve (avisos, sem_aviso): avisos é {texto normalizado: (texto, [arquivos])}; sem_aviso é a lista de
     arquivos sem comentário inicial. Arquivo com a linha SPDX-License-Identifier: Apache-2.0 exata não entra.
@@ -355,16 +395,20 @@ def _avisos_do_codigo(pasta_build, pasta_cycles):
             continue
         conferidos += 1
         rel = os.path.relpath(caminho, pasta_cycles).replace(os.sep, "/")
-        blocos, linhas = _comentario_inicial(_ler(caminho))
+        texto = _ler(caminho)
+        blocos, linhas = _comentario_inicial(texto)
         if SPDX_APACHE in linhas:
-            continue
-        if not blocos:
+            blocos = []  # cabeçalho Apache padrão não é aviso; entram só os avisos do corpo
+        elif not blocos:
             sem_aviso.append(rel)
-        for bloco in blocos:
+        vistos = {}
+        for bloco in blocos + _avisos_do_corpo(texto):
+            vistos.setdefault(" ".join(bloco.split()), bloco)
+        for chave, bloco in vistos.items():
             m = LICENCAS_VCPKG.RE_COPYLEFT.search(bloco)
             if m:
                 gpl.append(f"{rel}: {m.group(0)!r}")
-            avisos.setdefault(" ".join(bloco.split()), (bloco, []))[1].append(rel)
+            avisos.setdefault(chave, (bloco, []))[1].append(rel)
     if not conferidos:
         raise ErroComponente("nenhum arquivo da fonte do Cycles entrou no executável: confira --build e --cycles")
     if gpl:
@@ -386,7 +430,8 @@ def _aviso_inicial():
         f"Este pacote usa o Cycles {VERSAO_CYCLES} com alterações nossas. Os arquivos de patch são:",
         *[f"- {n}" for n in patches],
         "",
-        "A fonte do Cycles e as alterações estão em github.com/felipebosini-rgb/moveis-cad.",
+        "A fonte do Cycles 4.5.0 está em github.com/blender/cycles (v4.5.0). As nossas alterações (os patches e a "
+        "pasta sem-gpl) estão em github.com/felipebosini-rgb/moveis-cad, em render-cycles.",
     ])
 
 
@@ -409,7 +454,8 @@ def partes_do_cycles(pasta_cycles, pasta_build):
 
 
 def partes_do_vcpkg(pasta_vcpkg):
-    """Uma parte por porta do vcpkg (share/<porta>/copyright), menos as vcpkg-cmake*. Erro com GPL."""
+    """Uma parte por porta do vcpkg: a pasta share/<porta> com copyright ou vcpkg.spdx.json. As pastas do CMake
+    (share/jpeg...) não são porta. Erro com GPL, com spdx sem copyright, ou sem nenhuma porta."""
     share = os.path.join(pasta_vcpkg, "share")
     if not os.path.isdir(share):
         raise ErroComponente(f"não achei a pasta {share}")
@@ -420,13 +466,17 @@ def partes_do_vcpkg(pasta_vcpkg):
             continue
         caminho = os.path.join(pasta, "copyright")
         if not os.path.isfile(caminho):
-            raise ErroComponente(f"porta do vcpkg sem arquivo copyright: {porta}")
+            if os.path.isfile(os.path.join(pasta, "vcpkg.spdx.json")):
+                raise ErroComponente(f"porta do vcpkg sem arquivo copyright: {porta}")
+            continue
         texto = _ler(caminho)
         frase = LICENCAS_VCPKG.DUPLAS.get(porta)
         dupla = bool(frase) and frase in LICENCAS_VCPKG.normalizar(texto)
         if not dupla:
             _checar_copyleft(f"{porta} (vcpkg)", texto)
         partes.append((f"{porta} (vcpkg)", texto))
+    if not partes:
+        raise ErroComponente(f"nenhuma porta do vcpkg (share/<porta>/copyright) em {share}")
     return partes
 
 
@@ -436,6 +486,7 @@ def partes_de_embree_e_oidn(pasta_vcpkg, pasta_oidn):
     pasta_embree = os.path.join(pasta_vcpkg, "share", "embree", "doc")
     for nome in _nomes_com_padrao(pasta_embree, "third-party-programs*.txt"):
         partes.append(_texto_de_terceiro(f"Embree: {nome}", _ler(os.path.join(pasta_embree, nome))))
+    partes.append(("OpenImageDenoise: nota sobre os avisos", NOTA_OIDN))
     pasta_oidn_doc = os.path.join(pasta_oidn, "doc")
     for nome in _nomes_com_padrao(pasta_oidn_doc, "third-party-programs*.txt"):
         partes.append(_texto_de_terceiro(f"OpenImageDenoise: {nome}", _ler(os.path.join(pasta_oidn_doc, nome))))

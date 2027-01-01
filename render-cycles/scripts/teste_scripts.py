@@ -1408,5 +1408,45 @@ class MotorFotoFinalTest(unittest.TestCase):
         self.assertIn("    if: ${{ !cancelled() && needs.instalador-windows.result == 'success' && ((github.event_name == 'push'", publicar)
 
 
+class TextosDoFluxoDoMotor(unittest.TestCase):
+    """Textos da action, dos workflows e do licencas_linux que o GitHub não roda aqui (C6c, A5, A9, A12)."""
+
+    REPO = os.path.dirname(os.path.dirname(PASTA))
+
+    def _ler(self, *partes):
+        with open(os.path.join(self.REPO, *partes), encoding="utf-8") as f:
+            return f.read()
+
+    def test_action_audita_antes_de_montar(self):
+        acao = self._ler(".github", "actions", "motor-foto-final", "action.yml")
+        montar = acao.index("montar_componente_windows.py")
+        self.assertLess(acao.index("licencas_vcpkg.py"), montar)
+        self.assertLess(acao.index("licencas_fontes.py"), montar)
+
+    def test_cycles_nao_audita_o_windows_no_passo_proprio(self):
+        cycles = self._ler(".github", "workflows", "cycles.yml")
+        self.assertNotIn("licencas_vcpkg.py", cycles)
+        self.assertEqual(cycles.count("scripts/licencas_fontes.py"), 1)
+
+    def test_upload_do_componente_guarda_3_dias_e_so_com_sucesso(self):
+        cycles = self._ler(".github", "workflows", "cycles.yml")
+        passos = [p for p in cycles.split("\n      - ") if "name: foto-final-windows" in p]
+        self.assertEqual(len(passos), 1)
+        self.assertIn("retention-days: 3", passos[0])
+        self.assertNotIn("if: always()", passos[0])
+
+    def test_ci_roda_os_testes_do_motor_no_linux(self):
+        ci = self._ler(".github", "workflows", "ci.yml")
+        for nome in ("teste_scripts.py", "teste_componente.py", "teste_licencas_fontes.py"):
+            self.assertIn(nome, ci)
+
+    def test_licencas_linux_diz_a_verdade_sobre_sky_e_atomic(self):
+        lin = self._ler("render-cycles", "scripts", "licencas_linux.py")
+        self.assertIn("sky_model", lin)
+        self.assertIn("sem-gpl", lin)
+        self.assertNotIn("`third_party/atomic` (BSD)", lin)
+        self.assertNotIn("`third_party/sky` (Hosek-Wilkie, BSD-3)", lin)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 ALVO = "axiordos-render"
+CABECALHOS = (".h", ".hh", ".hpp")
 PASTA_DESTE_SCRIPT = os.path.dirname(os.path.abspath(__file__))
 RENDER_CYCLES = os.path.dirname(PASTA_DESTE_SCRIPT)
 
@@ -55,6 +56,19 @@ def resolver(caminho, pasta_build):
     return os.path.normpath(os.path.join(pasta_build, caminho))
 
 
+def ninja_do_build(pasta_build):
+    """Programa ninja do build: o CMAKE_MAKE_PROGRAM do CMakeCache.txt da pasta (o que o CMake usou); sem ele, o do PATH."""
+    cache = os.path.join(pasta_build, "CMakeCache.txt")
+    if os.path.isfile(cache):
+        with open(cache, encoding="utf-8", errors="replace") as f:
+            for linha in f:
+                if linha.startswith("CMAKE_MAKE_PROGRAM:"):
+                    caminho = linha.split("=", 1)[1].strip()
+                    if caminho:
+                        return caminho
+    return "ninja"
+
+
 def _rodar(cmd):
     try:
         resultado = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -69,12 +83,14 @@ def _rodar(cmd):
 def arquivos_do_alvo(pasta_build):
     """Arquivos que o alvo usa: as entradas do `-t inputs` e as dependências de cabeçalho (`-t deps`)
     dos nós que fazem parte dele. Dependências de nó fora do alvo não contam."""
-    entradas = _rodar(["ninja", "-C", pasta_build, "-t", "inputs", ALVO])
+    ninja = ninja_do_build(pasta_build)
+    entradas = _rodar([ninja, "-C", pasta_build, "-t", "inputs", ALVO])
     usados = {resolver(l.strip(), pasta_build) for l in entradas.splitlines() if l.strip()}
     if not usados:
         raise ErroLicenca(f"o ninja não listou nenhuma entrada para {ALVO}")
-    deps = _rodar(["ninja", "-C", pasta_build, "-t", "deps"])
+    deps = _rodar([ninja, "-C", pasta_build, "-t", "deps"])
     arquivos = set(usados)
+    deps_vistos = set()
     no_do_alvo = False
     for linha in deps.splitlines():
         if not linha.strip():
@@ -83,8 +99,16 @@ def arquivos_do_alvo(pasta_build):
             # cabeçalho de nó: "caminho: #deps N, deps mtime ..."
             no = linha.split(": #deps")[0] if ": #deps" in linha else linha.rstrip(":")
             no_do_alvo = resolver(no.strip(), pasta_build) in usados
-        elif no_do_alvo:
-            arquivos.add(resolver(linha.strip(), pasta_build))
+        else:
+            dep = resolver(linha.strip(), pasta_build)
+            deps_vistos.add(dep)
+            if no_do_alvo:
+                arquivos.add(dep)
+    if not any(a.lower().endswith(CABECALHOS) and not dentro_de(a, pasta_build) for a in deps_vistos):
+        raise ErroLicenca("nenhum cabeçalho da fonte do Cycles veio do ninja -t deps: confira --build")
+    if not any(chave(a).endswith("/sem-gpl/atomic_ops.h") for a in arquivos):
+        raise ErroLicenca("render-cycles/sem-gpl/atomic_ops.h não está entre os arquivos do alvo: "
+                          "o CMake não usou o substituto do atomic")
     return arquivos
 
 

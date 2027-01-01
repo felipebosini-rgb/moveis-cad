@@ -39,6 +39,19 @@ runs:
 
     # Acha o runtime do Visual C++ (a maior versão do Redist que tem a pasta x64\Microsoft.VC143.CRT) e monta
     # componente/. O pwsh não para em código de saída de programa externo: por isso o $LASTEXITCODE.
+    # Auditoria antes de montar: o mesmo build é conferido aqui, para o release também não passar com licença nova.
+    - name: Auditar as licenças (nenhuma GPL)
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path saida | Out-Null
+        python -I render-cycles/scripts/licencas_vcpkg.py `
+          render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md `
+          --dlls render-cycles/build/cycles/build/bin
+        if ($LASTEXITCODE -ne 0) { throw "licencas_vcpkg.py falhou com código $LASTEXITCODE" }
+        python -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build `
+          --cycles render-cycles/build/cycles --saida saida/licencas-fontes-windows.md
+        if ($LASTEXITCODE -ne 0) { throw "licencas_fontes.py falhou com código $LASTEXITCODE" }
+
     - name: Montar a pasta componente (exe, DLLs e runtime)
       shell: pwsh
       run: |

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 PASTA = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(PASTA, "licencas_fontes.py")
@@ -115,6 +116,7 @@ class TestesLicencasFontes(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="licencas-fontes-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.cycles = os.path.join(self.tmp, "fonte", "cycles")
+        self.fonte = os.path.dirname(self.cycles)
         self.build = os.path.join(self.tmp, "build")
         self.ninja_dir = os.path.join(self.tmp, "ninja")
         os.makedirs(self.build)
@@ -226,6 +228,58 @@ class TestesLicencasFontes(unittest.TestCase):
         r = self._rodar()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("não consegui ler", r.stderr)
+
+    def _arquivo_abs(self, caminho, texto):
+        os.makedirs(os.path.dirname(caminho), exist_ok=True)
+        with open(caminho, "w", encoding="utf-8") as f:
+            f.write(texto)
+        return caminho
+
+    def _conferir_com_rc(self, rc_falso, arquivos, deps):
+        """conferir() em processo, com RENDER_CYCLES trocado por pasta temporária (o script real lê a pasta dele)."""
+        self._ninja(arquivos, deps=deps)
+        mod = carregar_script()
+        mod.RENDER_CYCLES = rc_falso
+        with mock.patch.dict(os.environ, self.env):
+            conferidos, achados = mod.conferir(self.build, self.cycles)
+        return mod, conferidos, achados
+
+    def test_pacote_do_vcpkg_nao_conta(self):
+        # zstd.h e zstd_errors.h do vcpkg (BSD-3 OU GPL-2; valemos da BSD) em <render-cycles>/build/vcpkg_installed.
+        # Não entram na conferência nem no relatório: quem confere pacote do vcpkg é o licencas_vcpkg.py.
+        texto = "/* zstd: BSD-3-Clause OU GPLv2 */\n"
+        pasta = os.path.join(self.fonte, "build", "vcpkg_installed", "x64-windows-release", "include")
+        zstd = self._arquivo_abs(os.path.join(pasta, "zstd.h"), texto)
+        zstd_err = self._arquivo_abs(os.path.join(pasta, "zstd_errors.h"), texto)
+        deps = (f"{self.arq_ok}: #deps 3, deps mtime 1 (VALID)\n"
+                f"    {self.cab_ok}\n    {zstd}\n    {zstd_err}\n")
+        mod, conferidos, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, zstd, zstd_err], deps)
+        self.assertEqual(achados, [])
+        self.assertNotIn(zstd, conferidos)
+        self.assertNotIn(zstd_err, conferidos)
+        self.assertEqual(len(conferidos), 2)
+        relatorio = os.path.join(self.tmp, "relatorio.md")
+        mod.escrever_relatorio(relatorio, conferidos, achados)
+        with open(relatorio, encoding="utf-8") as f:
+            relatorio_texto = f.read()
+        self.assertNotIn(zstd, relatorio_texto)
+        self.assertNotIn(zstd_err, relatorio_texto)
+
+    def test_exececao_so_vale_para_a_pasta_do_vcpkg(self):
+        # Mesmo cabeçalho GPL em outra pasta de build continua REPROVADO.
+        texto = "/* GPLv2 */\n"
+        outra = self._arquivo_abs(os.path.join(self.fonte, "build", "outra_pasta", "include", "x.h"), texto)
+        deps = f"{self.arq_ok}: #deps 2, deps mtime 1 (VALID)\n    {self.cab_ok}\n    {outra}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, outra], deps)
+        self.assertIn(outra, [a for a, _ in achados])
+
+    def test_vcpkg_dentro_da_fonte_do_cycles_reprova(self):
+        # Uma pasta chamada vcpkg_installed DENTRO da raiz do Cycles não é a do vcpkg: continua REPROVADA.
+        texto = "/* GPLv2 */\n"
+        dentro = self._arquivo_abs(os.path.join(self.cycles, "vcpkg_installed", "x.h"), texto)
+        deps = f"{self.arq_ok}: #deps 2, deps mtime 1 (VALID)\n    {self.cab_ok}\n    {dentro}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, dentro], deps)
+        self.assertIn(dentro, [a for a, _ in achados])
 
     def test_nenhum_arquivo_da_fonte_reprova(self):
         self._ninja([os.path.join(self.tmp, "fora", "x.cpp")], atomico=False)

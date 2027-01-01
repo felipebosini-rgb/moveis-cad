@@ -18,7 +18,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "util/windows.h"
 #include <psapi.h>
 #if defined(_MSC_VER)
 #pragma comment(lib, "psapi.lib")
@@ -221,7 +221,7 @@ void criar_luzes_artificiais(Scene *scene, const json &cena, float fator)
       luz->set_normalize(true);
       luz->set_use_mis(true);
       luz->set_spot_angle(2.0f * acosf(cos_corte));
-      luz->set_spot_smooth(fmaxf(1e-4f, (cos_interno - cos_corte) / (1.0f - cos_corte)));
+      luz->set_spot_smooth(std::max(1e-4f, (cos_interno - cos_corte) / (1.0f - cos_corte)));
       array<Node *> usados_no_spot;
       usados_no_spot.push_back_slow(emissao_unitaria(scene));
       luz->set_used_shaders(usados_no_spot);

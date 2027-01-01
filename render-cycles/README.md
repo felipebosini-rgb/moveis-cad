@@ -157,29 +157,50 @@ não entra: o build usa um TBB só (o do sistema no Linux, conferido com LD_DEBU
 Pacote Linux com o OIDN (`empacotar_linux.sh`, com `OIDN_DIR`): 121 MB (bin 6,5 MB, lib 115 MB). O tamanho de antes não foi medido
 nesta etapa (o build do C3 não está mais disponível); a comparação fica para quando houver o pacote anterior.
 
-Prova do aceite (C4b), 640x360, referência 2048 amostras sem limpeza (semente 90001), ruidosa 256 (semente 90002), limpas
-16 a 128 (sementes 20016 a 20128). Modo `confere_imagem.py limpeza CENA REFERENCIA RUIDOSA LIMPA`. Critérios, em luz linear de
-exibição (o PNG pela curva inversa do sRGB; não há leitor de EXR na biblioteca padrão):
+Prova do aceite (C4c), 640x360, referência 2048 amostras sem limpeza (semente 90001), ruidosa 256 (semente 90002), limpas
+16 a 128 (sementes 20016 a 20128). Modo `confere_imagem.py limpeza CENA REFERENCIA RUIDOSA LIMPA`, em luz linear (PNG pela curva
+inversa do sRGB; não há leitor de EXR na biblioteca padrão). Critérios:
 - erro médio quadrático da limpa com 64 não maior que o da ruidosa com 256, na imagem toda e em cada janela;
-- sinal: a janela mede se cov(ruidosa, referência) é ao menos a variância do ruído que sobra na referência, que é
-  (var(ruidosa) − cov(ruidosa, referência)) / 8, pois 2048 = 8 × 256. Se não mede, reprova com "janela sem desenho para medir";
-- contraste preservado, cov(limpa, referência) / cov(ruidosa, referência), nas janelas de desenho (mínimo 0,8 na porta do
-  projeto, 0,7 na junta do piso visto pela porta de vidro da noite);
+- sinal: o desenho, cov(ruidosa, referência), tem de ser positivo e ao menos 3 erros-padrão da covariância
+  (raiz de (var(a)·var(b) + cov²)/n), senão reprova com "janela sem desenho para medir";
+- contraste preservado, cov(limpa, referência) / cov(ruidosa, referência), com ± incerteza (propagação do erro relativo
+  de cada covariância, sem a correlação entre elas), mínimo 0,8 em TODAS as janelas do critério;
 - média de cada janela da limpa a no máximo 2% da referência.
-Linha de informação: erro da limpa descontado o ruído da referência (MSE menos a variância do ruído da ruidosa / 8).
+Janelas do critério: porta (projeto), porta_vidro_piso (264,284) e junta_pelo_vidro (240,318) (noite).
+
+Tempo e erro (640x360, MSE em luz linear, imagem toda contra a referência):
+
+| Amostras | Projeto: tempo | Projeto: MSE | Noite: tempo | Noite: MSE |
+|---|---|---|---|---|
+| Ruidosa 256 | 51,4 s | 1,369e-4 | 106,0 s | 5,905e-4 |
+| Limpa 16 | 4,8 s | 6,43e-5 | 7,9 s | 1,16e-4 |
+| Limpa 32 | 11,1 s | 5,65e-5 | 14,6 s | 1,02e-4 |
+| Limpa 64 | 16,1 s | 5,06e-5 | 28,4 s | 9,36e-5 |
+| Limpa 128 | 30,0 s | 4,75e-5 | 54,2 s | 8,66e-5 |
+| Referência 2048 | 154,5 s | (referência) | 890,3 s | (referência) |
 
 Resultado com 64 amostras limpas:
-- projeto: passa. MSE da limpa abaixo da ruidosa em todas as janelas; porta com desenho 1,64e-4 contra 3,7e-6 de ruído da
-  referência, contraste 1,03; médias em até 0,06%.
-- noite: passa. MSE abaixo da ruidosa em todas as janelas; junta do piso visto pela porta de vidro (240,318) com desenho
-  8,9e-5 contra 5,7e-5 de ruído da referência, contraste 0,78; médias em até 0,46%.
+- projeto, 640x360: passa. MSE abaixo da ruidosa em todas as janelas; porta com contraste 1,03 ± 0,11 (mínimo 0,8).
+- projeto, 1280x720 (`modo projeto`): passa na limpa final. A parede lisa (1040,200) tem desvio 0,0317, e o máximo é 0,634,
+  o meio entre a limpa (0,0317) e a ruidosa com as mesmas 64 amostras (1,2356). A ruidosa reprova nessa janela e no
+  campo `limpar_ruido`.
+- noite, 640x360: REPROVA. O piso atrás do vidro no ponto (264,284) tem contraste 0,41 ± 0,11, e a junta pelo vidro (240,318),
+  0,78 ± 0,14; os dois estão abaixo do mínimo de 0,8. O modo `limpeza` sai com código 1 e diz as duas janelas. Não há exceção
+  no código: o limite é decisão do Felipe. Com 256 amostras, a junta dá 0,77 e o ponto dá 0,59 (medido pelo coordenador),
+  então mais amostras não bastam.
+- noite, com a limpeza no CI (`--limpa`, sem o teste de janela lisa): passa nas médias, no vidro (0,463 contra 0,470, −1,5%),
+  no espelho e no globo.
 
-Limite conhecido (sem enfeitar): o piso visto pela porta de vidro no ponto (264,284) não mede. O desenho dá 3,8e-5 e o ruído
-que sobra na referência dá 4,7e-5. Sai com contraste preservado 0,41, só como informação, fora do critério. É uma mancha fraca
-de porcelanato, e a limpeza a suaviza.
-Prefiltro e qualidade nessa janela (64 amostras, mesma semente): o commitado (accurate, high) tem o menor erro total; com
-prefiltro NONE e qualidade HIGH o contraste sobe de 0,42 para 0,61, com erro total 4% maior; BALANCED dá 0,64. Nenhuma
-combinação chega a 0,8.
+Tamanho (Linux, por subtração, não build sem OIDN): com o OIDN, 126,7 MB; sem ele, 75,3 MB. Os três .so do OIDN e as
+licenças somam 51,4 MB. O libtbb continua, e é o do sistema.
 
-As conferências medidas da noite rodam com `--limpar 0`: a checagem do espelho mede ruído, e na imagem limpa ela reprova por ser
-lisa de fato. Detalhes e números em `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`.
+Custo da limpeza no render (noite, 64 amostras, três rodadas alternadas): limpa 29,6 / 29,4 / 28,5 s; sem limpeza
+28,5 / 27,5 / 28,0 s. A diferença média é de cerca de 1,2 s (4%), dentro da variação de quase 2 s entre rodadas.
+A ruidosa com 256 amostras leva 106 s. Ou seja, com 64 amostras limpas, o custo é praticamente o de 64 amostras sem limpeza.
+
+Limite conhecido, sem enfeitar: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8. Com
+o filtro como está, o prefiltro e a qualidade testados nessa janela não passam (o commitado, accurate com high, tem o menor erro
+total; NONE com HIGH sobe o contraste do ponto para 0,61 com erro total 4% maior).
+
+As conferências medidas da noite rodam com `--limpar 0` (como o CI); a conferência com limpeza usa `--limpa`.
+Detalhes e números em `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`.

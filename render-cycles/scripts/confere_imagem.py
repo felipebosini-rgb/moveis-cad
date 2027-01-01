@@ -496,7 +496,7 @@ def porta_no_espelho(caminho_pontos, base):
     return []
 
 
-def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
+def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png, limpa=False):
     import json
 
     pontos = json.load(open(caminho_pontos))
@@ -548,7 +548,8 @@ def noite(caminho_pontos, base, sem_vidro, globo_sombra, caminho_png):
     ex, ey = pontos["espelho"]
     media, desvio = _media_e_desvio_luma(linhas, ex, ey, 5)
     print(f"espelho na imagem: luma média={media:.1f}, desvio={desvio:.1f}")
-    if desvio < 3.0:
+    # Com limpeza (--limpa) a superfície fica lisa de fato: o teste de janela lisa só vale para a imagem ruidosa.
+    if desvio < 3.0 and not limpa:
         falhas.append("espelho: a janela é lisa (sem imagem)")
     # Espelho com rugosidade 1 vira borrão: o reflexo da parede clara tem de ser pelo menos 3 vezes
     # o reflexo da janela escura (com rugosidade 0 as duas ficam bem separadas).
@@ -883,11 +884,22 @@ def desvio_dos_blocos(linhas, cx, cy, meia, bloco=4):
     return (sum((a - media) ** 2 for a in medias) / len(medias)) ** 0.5
 
 
-def projeto(caminho):
+# Parede lisa (1040,200), janela 21x21, medida em 1280x720 com 64 amostras (semente 77001): o desvio-padrão da
+# luma da limpa é 0,0317 e o da ruidosa, 1,2356. O limite é o meio entre os dois: a limpeza tem de ter aparecido.
+PAREDE_LISA_PROJETO = (1040, 200)
+DESVIO_MAXIMO_PAREDE_LISA = 0.634
+
+
+def projeto(caminho, metricas=None):
     w, h, linhas = ler_png(caminho)
     if (w, h) != TAMANHO_PROJETO:
         raise SystemExit(f"FALHOU: tamanho {w}x{h}; a foto final sai em 1280x720")
     falhas = []
+    if metricas is not None:
+        import json
+
+        if json.load(open(metricas)).get("limpar_ruido") is not True:
+            falhas.append("metricas: limpar_ruido não é true: a foto final saiu sem a limpeza")
     for nome, (x, y) in PORTAS_PROJETO.items():
         media = media_da_janela(linhas, x, y)
         desvio = desvio_luma(linhas, x, y, MEIA_JANELA_TEXTURAS)
@@ -897,6 +909,11 @@ def projeto(caminho):
             falhas.append(f"{nome}: média fora de {esperado} ±{TOLERANCIA_PROJETO}: {tuple(round(v, 1) for v in media)}")
         if desvio < DESVIO_MINIMO_PORTAS[nome]:
             falhas.append(f"{nome}: sem textura visível, desvio {desvio:.2f} < {DESVIO_MINIMO_PORTAS[nome]}")
+    x, y = PAREDE_LISA_PROJETO
+    desvio = desvio_luma(linhas, x, y, 10)
+    print(f"parede lisa ({x},{y}) 21x21: desvio_luma={desvio:.4f} (máximo {DESVIO_MAXIMO_PAREDE_LISA})")
+    if desvio > DESVIO_MAXIMO_PAREDE_LISA:
+        falhas.append(f"parede lisa: desvio {desvio:.4f} acima de {DESVIO_MAXIMO_PAREDE_LISA}: a limpeza não apareceu")
     x, y = PISO_PROJETO
     media = media_da_janela(linhas, x, y, MEIA_JANELA_PISO)
     desvio = desvio_dos_blocos(linhas, x, y, MEIA_JANELA_PISO)
@@ -917,12 +934,14 @@ LIMPEZA_TAMANHO = (640, 360)
 LIMPEZA_MEIA_JANELA = 10  # janela de 21x21, como nos outros modos
 LIMPEZA_JANELAS = {
     "projeto": {"porta": (232, 60), "junta_piso": (205, 330), "borda_movel": (335, 215), "parede_lisa": (520, 100)},
-    # (264,284) é o piso_atras_vidro do noite-pontos: só informação, fora do critério (mancha fraca do porcelanato).
+    # (264,284) é o piso_atras_vidro do noite-pontos: no critério desde a revisão C4c (mínimo 0,8).
     "noite": {"porta_vidro_piso": (264, 284), "junta_pelo_vidro": (240, 318), "junta_piso": (400, 320),
               "borda_movel": (335, 215), "parede_lisa": (590, 250)},
 }
 # Contraste preservado mínimo, por janela de desenho: cov(limpa, referência) / cov(ruidosa, referência).
-LIMPEZA_CONTRASTE_MINIMO = {"projeto": {"porta": 0.8}, "noite": {"junta_pelo_vidro": 0.7}}
+LIMPEZA_CONTRASTE_MINIMO = {"projeto": {"porta": 0.8},
+                            "noite": {"porta_vidro_piso": 0.8, "junta_pelo_vidro": 0.8}}
+LIMPEZA_SIGMAS = 3  # o desenho da janela tem de ser ao menos 3 erros-padrão da covariância
 LIMPEZA_TOLERANCIA_MEDIA = 0.02  # média de cada janela da limpa, em relação à referência (2%)
 
 
@@ -1001,28 +1020,32 @@ def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
         print(f"  média ref={m_ref:.5f} limpa={m_limpa:.5f} (variação {variacao * 100:.2f}%)")
         if variacao > LIMPEZA_TOLERANCIA_MEDIA:
             falhas.append(f"{nome}: a média muda {variacao * 100:.2f}% (limite de 2%)")
-        # 2. Contraste preservado: cov(limpa, referência) / cov(ruidosa, referência), luma linear da janela.
-        # O ruído das três imagens é independente (sementes diferentes), então sai da covariância.
+        # 2. Contraste preservado: cov(limpa, referência) / cov(ruidosa, referência), luma linear da janela. O ruído
+        # das três imagens é independente (sementes diferentes), então sai da covariância.
         sinal_r, sinal_n, sinal_l = _luma_lista(jr), _luma_lista(jn), _luma_lista(jl)
-        cov_nr = _covariancia(sinal_n, sinal_r)
-        contraste = _covariancia(sinal_l, sinal_r) / cov_nr if cov_nr > 0 else float("nan")
-        # Sinal: o desenho, cov(ruidosa, referência), tem de ser no mínimo o ruído que sobra na referência.
-        # var(ruidosa) = desenho + ruído da ruidosa, e o ruído da referência é o da ruidosa / 8 (2048 = 8 × 256).
-        ruido_ref = (_covariancia(sinal_n, sinal_n) - cov_nr) / 8
-        mede = cov_nr > 0 and cov_nr >= ruido_ref
+        n = len(sinal_r)
+        cov_nr, cov_lr = _covariancia(sinal_n, sinal_r), _covariancia(sinal_l, sinal_r)
+        # Erro-padrão de uma covariância: raiz[(var(a)·var(b) + cov²)/n], com a e b as duas séries.
+        ep_nr = ((_covariancia(sinal_n, sinal_n) * _covariancia(sinal_r, sinal_r) + cov_nr ** 2) / n) ** 0.5
+        ep_lr = ((_covariancia(sinal_l, sinal_l) * _covariancia(sinal_r, sinal_r) + cov_lr ** 2) / n) ** 0.5
+        # Sinal: o desenho, cov(ruidosa, referência), tem de ser positivo e ao menos LIMPEZA_SIGMAS erros-padrão.
+        mede = cov_nr > 0 and cov_nr >= LIMPEZA_SIGMAS * ep_nr
+        vezes_ep = cov_nr / ep_nr if ep_nr > 0 else float("inf")
+        contraste = cov_lr / cov_nr if cov_nr > 0 else float("nan")
+        # Incerteza do contraste: propagação do erro relativo de cada covariância (a correlação entre elas é ignorada).
+        incerteza = (abs(contraste) * ((ep_lr / cov_lr) ** 2 + (ep_nr / cov_nr) ** 2) ** 0.5
+                     if cov_nr > 0 and cov_lr != 0 else float("nan"))
         minimo = LIMPEZA_CONTRASTE_MINIMO[cena].get(nome)
+        rotulo = f"contraste preservado={contraste:.2f} ± {incerteza:.2f}; desenho = {vezes_ep:.1f} erros-padrão"
         if minimo is None:
-            print(f"  contraste preservado={contraste:.2f} (só informação, fora do critério); "
-                  f"desenho {cov_nr:.3g} contra ruído da referência {ruido_ref:.3g}: "
-                  f"{'mede' if mede else 'não mede'}")
+            print(f"  {rotulo} (só informação, fora do critério): {'mede' if mede else 'não mede'}")
             continue
-        print(f"  contraste preservado={contraste:.2f} (mínimo {minimo}); "
-              f"desenho {cov_nr:.3g} contra ruído da referência {ruido_ref:.3g}")
+        print(f"  {rotulo} (mínimo {minimo})")
         if not mede:
-            falhas.append(f"{nome}: janela sem desenho para medir (desenho {cov_nr:.3g} não passa do ruído "
-                          f"da referência {ruido_ref:.3g})")
+            falhas.append(f"{nome}: janela sem desenho para medir (desenho {vezes_ep:.1f} erros-padrão, "
+                          f"precisa de {LIMPEZA_SIGMAS})")
         elif contraste < minimo:
-            falhas.append(f"{nome}: contraste achatado (preservado {contraste:.2f}, mínimo {minimo})")
+            falhas.append(f"{nome}: contraste achatado (preservado {contraste:.2f} ± {incerteza:.2f}, mínimo {minimo})")
     if falhas:
         raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
     print("ok: a limpa com 64 amostras cumpre os critérios do aceite")
@@ -1039,8 +1062,12 @@ if __name__ == "__main__":
         import json
 
         print(json.dumps(noite_pontos(sys.argv[2])))
-    elif len(sys.argv) == 7 and sys.argv[1] == "noite":
-        noite(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6])
+    elif len(sys.argv) in (7, 8) and sys.argv[1] == "noite":
+        if len(sys.argv) == 8 and sys.argv[7] != "--limpa":
+            raise SystemExit(f"FALHOU: opção desconhecida {sys.argv[7]!r}; a única é --limpa")
+        noite(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], limpa=len(sys.argv) == 8)
+    elif len(sys.argv) == 4 and sys.argv[1] == "projeto":
+        projeto(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "fotometria-vidro":
         fotometria_vidro(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":

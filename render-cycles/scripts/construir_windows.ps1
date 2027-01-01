@@ -56,7 +56,8 @@ $OidnSha256 = '30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0'
 $Oidn = Join-Path $Trabalho 'oidn'
 $OidnDown = Join-Path $Trabalho 'oidn-download'
 $OidnCmake = "$Oidn" -replace '\\','/'
-if (-not (Test-Path (Join-Path $Oidn 'lib/OpenImageDenoise.lib'))) {
+$MarcaOidn = Join-Path $Oidn '.sha256'
+if (-not ((Test-Path $MarcaOidn) -and ((Get-Content $MarcaOidn -Raw).Trim() -eq $OidnSha256))) {
   Remove-Item -Recurse -Force $OidnDown, $Oidn -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $OidnDown | Out-Null
   $Zip = Join-Path $OidnDown $OidnArq
@@ -76,6 +77,8 @@ if (-not (Test-Path (Join-Path $Oidn 'lib/OpenImageDenoise.lib'))) {
   }
   Copy-Item "$Pacote/doc/LICENSE.txt", "$Pacote/doc/third-party-programs*.txt" "$Oidn/doc"
   Remove-Item -Recurse -Force $OidnDown
+  # Por último: a marca só existe se tudo acima deu certo; sem ela, a pasta é refeita.
+  Set-Content -Path $MarcaOidn -Value $OidnSha256 -NoNewline
 }
 
 # 2. Cycles na versão fixada, com os patches nossos.

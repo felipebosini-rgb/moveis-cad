@@ -1044,6 +1044,53 @@ class PacoteLinuxTest(unittest.TestCase):
             self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12"}), ["libfoo.so.1"])
             self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12", "libfoo.so.1"}), [])
 
+    def test_oidn_incompleto_no_pacote_reprova(self):
+        lic = carregar_licencas_linux()
+        with tempfile.TemporaryDirectory() as pacote:
+            os.makedirs(os.path.join(pacote, "lib"))
+            for nome in ["libOpenImageDenoise.so.2", "libOpenImageDenoise_core.so.2.3.3"]:
+                open(os.path.join(pacote, "lib", nome), "w").close()
+            self.assertEqual(
+                lic.faltando_oidn(pacote),
+                ["libOpenImageDenoise_device_cpu.so.2.3.3", "licencas/oidn/LICENSE.txt"],
+            )
+            for nome in ["libOpenImageDenoise_device_cpu.so.2.3.3"]:
+                open(os.path.join(pacote, "lib", nome), "w").close()
+            os.makedirs(os.path.join(pacote, "licencas", "oidn"))
+            open(os.path.join(pacote, "licencas", "oidn", "LICENSE.txt"), "w").close()
+            self.assertEqual(lic.faltando_oidn(pacote), [])
+
+
+def imagem_com_grao(pasta, nome, centros, fator, amplitude, semente, base=120):
+    """Imagem 640x360: o desenho (grão de ±8) multiplicado por `fator` nas janelas 21x21 de `centros`, e ruído de ±amplitude.
+    Dentro de cada janela, o ruído é tirado da parte que anda junto com o desenho: a covariância com a referência
+    fica exata e a razão de contraste sai igual ao `fator` (sem isso, o acaso mexe a razão em cerca de 7%)."""
+    import random
+
+    rnd = random.Random(semente)
+    grao = {}
+    ruido = {}
+    for cx, cy in centros:
+        celulas = [(x, y) for y in range(cy - 10, cy + 11) for x in range(cx - 10, cx + 11)]
+        for c in celulas:
+            grao[c] = ((c[0] * 7 + c[1] * 13) % 17) - 8
+        r = [rnd.randint(-amplitude, amplitude) for _ in celulas]
+        g = [grao[c] for c in celulas]
+        mr, mg = sum(r) / len(r), sum(g) / len(g)
+        vg = sum((v - mg) ** 2 for v in g)
+        b = sum((rv - mr) * (gv - mg) for rv, gv in zip(r, g)) / vg if vg else 0.0
+        for c, rv, gv in zip(celulas, r, g):
+            ruido[c] = rv - mr - b * (gv - mg)
+
+    def pixel(x, y):
+        ruido_aqui = ruido[(x, y)] if (x, y) in ruido else rnd.randint(-amplitude, amplitude)
+        v = round(base + grao.get((x, y), 0) * fator + ruido_aqui)
+        return (v, v, v)
+
+    caminho = os.path.join(pasta, nome)
+    gravar_png(caminho, 640, 360, pixel)
+    return caminho
+
 
 def imagem_achatada(pasta, nome, fator):
     """Limpa com o desenho da porta multiplicado por `fator` em torno da média (o grão fica menor)."""
@@ -1135,14 +1182,6 @@ class LimpezaTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("janela sem desenho para medir", r.stderr)
 
-    def test_desenho_abaixo_do_ruido_da_referencia_reprova(self):
-        # Referência com o desenho a 30% do grão: a covariância com a ruidosa fica abaixo do ruído que sobra na
-        # referência (a ruidosa tem variância ~52 e a referência, ~52/8 de ruído), e a janela não mede.
-        fraca = imagem_achatada(self.tmp.name, "ref_fraca.png", 0.3)
-        r = rodar(CONFERE, "limpeza", "projeto", fraca, self.ruidosa, self.limpa)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("janela sem desenho para medir", r.stderr)
-
     def test_limpa_com_media_que_muda_mais_de_2_por_cento_reprova(self):
         r = self.limpeza(self.limpa_mais_clara)
         self.assertNotEqual(r.returncode, 0)
@@ -1153,6 +1192,59 @@ class LimpezaTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("a limpa com 64 tem erro maior", r.stderr)
 
+
+
+class FatorDoContrasteTest(unittest.TestCase):
+    """Limpa com o desenho multiplicado por 0,75 (reprova, mínimo 0,8) e por 0,85 (passa), em projeto e em noite.
+    Cena noite: as duas janelas atrás do vidro (240,318) e (264,284) estão no critério, com mínimo 0,8."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        p = cls.tmp.name
+        cls.projeto = {
+            "centros": [(232, 60)],
+            "ref": imagem_com_grao(p, "p_ref.png", [(232, 60)], 1, 0, 1),
+            "ruidosa": imagem_com_grao(p, "p_ruidosa.png", [(232, 60)], 1, 12, 2),
+            "limpa085": imagem_com_grao(p, "p_limpa085.png", [(232, 60)], 0.85, 3, 3),
+            "limpa075": imagem_com_grao(p, "p_limpa075.png", [(232, 60)], 0.75, 3, 4),
+        }
+        centros = [(240, 318), (264, 284)]
+        cls.noite = {
+            "ref": imagem_com_grao(p, "n_ref.png", centros, 1, 0, 1),
+            "ruidosa": imagem_com_grao(p, "n_ruidosa.png", centros, 1, 12, 2),
+            "limpa085": imagem_com_grao(p, "n_limpa085.png", centros, 0.85, 3, 3),
+            "limpa075": imagem_com_grao(p, "n_limpa075.png", centros, 0.75, 3, 4),
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_projeto_com_desenho_085_passa(self):
+        c = self.projeto
+        r = rodar(CONFERE, "limpeza", "projeto", c["ref"], c["ruidosa"], c["limpa085"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
+
+    def test_projeto_com_desenho_075_reprova_na_porta(self):
+        c = self.projeto
+        r = rodar(CONFERE, "limpeza", "projeto", c["ref"], c["ruidosa"], c["limpa075"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta: contraste achatado", r.stderr)
+
+    def test_noite_com_desenho_085_passa(self):
+        c = self.noite
+        r = rodar(CONFERE, "limpeza", "noite", c["ref"], c["ruidosa"], c["limpa085"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
+
+    def test_noite_com_desenho_075_reprova_e_diz_as_duas_janelas(self):
+        c = self.noite
+        r = rodar(CONFERE, "limpeza", "noite", c["ref"], c["ruidosa"], c["limpa075"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("junta_pelo_vidro: contraste achatado", r.stderr)
+        self.assertIn("porta_vidro_piso: contraste achatado", r.stderr)
 
 
 if __name__ == "__main__":

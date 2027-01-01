@@ -167,6 +167,9 @@ export component Janela inherits Window {
     in property <bool> corte-ligado;
     in property <bool> mostrar-a-demolir;
     in property <bool> tem-a-demolir;
+    // Modelo do arquiteto (menu Exibir): marcado quando aparece; habilitado quando há remessa.
+    in property <bool> mostrar-modelo-do-arquiteto;
+    in property <bool> tem-modelo-do-arquiteto;
     // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432 lógicos.
     // O limiar (1500) tem folga de ~70 px sobre essa medida; abaixo dele a barra fica compacta. O corte 3D não
     // ocupa a barra de cima: ele fica na aba à direita da vista e no botão "Corte" da barra das abas.
@@ -481,6 +484,7 @@ export component Janela inherits Window {
     callback escolher-modo(int);
     callback alternar-corte();
     callback alternar-mostrar-a-demolir();
+    callback alternar-modelo-do-arquiteto();
     callback inverter-corte();
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
@@ -844,6 +848,12 @@ export component Janela inherits Window {
                             marcado: root.mostrar-a-demolir;
                             habilitado: root.tem-a-demolir;
                             ativado => { root.alternar-mostrar-a-demolir(); }
+                        }
+                        ItemMenu {
+                            texto: "Mostrar o modelo do arquiteto";
+                            marcado: root.mostrar-modelo-do-arquiteto;
+                            habilitado: root.tem-modelo-do-arquiteto;
+                            ativado => { root.alternar-modelo-do-arquiteto(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {

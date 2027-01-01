@@ -524,6 +524,7 @@ fn objeto_sem_pecas(o: &ObjetoVista, pecas: &[PecaDoObjeto], fora: &[usize]) -> 
         instancia: None,
         soltas: o.soltas.clone(),
         afastamento_do_desenho_mm: o.afastamento_do_desenho_mm,
+        esmaecido: o.esmaecido,
         grupos_internos: grupos_depois_do_corte(&o.grupos_internos, pecas, &novas),
         pecas: pecas_que_ficaram.into(),
     }
@@ -620,6 +621,7 @@ pub fn ajustar_ao_teto_de_triangulos(
                     instancia: None,
                     soltas: Vec::new(),
                     afastamento_do_desenho_mm: o.afastamento_do_desenho_mm,
+                    esmaecido: o.esmaecido,
                     grupos_internos: Vec::new(),
                     pecas: Arc::default(),
                 }

@@ -33,6 +33,8 @@ struct Globais {
     corte: vec4<f32>,
     // rgb: cor sólida da tampa (sRGB); w = 1 liga o corte, 0 desliga.
     corte_tampa: vec4<f32>,
+    // Ids (até 16) dos objetos esmaecidos que recuam; zero no resto. Só o desenho de id e de cor.
+    recuados: array<vec4<u32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globais;
@@ -77,29 +79,74 @@ fn transformar_normal_instancia(n: vec3<f32>, inst: EntradaInstancia) -> vec3<f3
     return vec3<f32>(dot(inst.normal_0, n), dot(inst.normal_1, n), dot(inst.normal_2, n));
 }
 
+// Direção, em mm, do ponto para o olho (na projeção paralela, a direção do uniforme).
+fn direcao_ao_olho(p: vec3<f32>) -> vec3<f32> {
+    if (g.olho.w > 0.5) {
+        return normalize(g.olho.xyz - p);
+    }
+    return g.para_olho.xyz;
+}
+
+// Fração do fundo na mistura do esmaecido (55 %). Constante de módulo, e não literal no ramo da Maquete.
+const FUNDO_DO_ESMAECIDO: f32 = 0.55;
+
+// Verdadeiro se o id é de um objeto esmaecido (até 16 ids no uniforme; o 0 é o fundo).
+fn recuado(id: u32) -> bool {
+    if (id == 0u || g.recuados[0].x == 0u) {
+        return false;
+    }
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let v = g.recuados[i];
+        if (v.x == id || v.y == id || v.z == id || v.w == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Quanto a profundidade (na escala de `w`) muda ao afastar 2 mm do olho, entre 1e-6 e 8e-6 de `w`: é o
+// recuo de um objeto esmaecido. Com o vértice atrás do olho (w <= 0), só a folga de 1e-6 (linear em `w`).
+// Usa a profundidade antes do ajuste do corte, para a face e a aresta dela darem o mesmo passo.
+// Na prática o recuo é de ~2 mm perto e maior longe (22 mm a 30 m, com o plano perto em 40). Dois
+// esmaecidos coincidentes entre si podem piscar (limite).
+fn passo_do_recuo(p: vec3<f32>) -> f32 {
+    let c = g.vp * vec4<f32>(p, 1.0);
+    let longe = g.vp * vec4<f32>(p - 2.0 * direcao_ao_olho(p), 1.0);
+    if (c.w <= 0.0 || longe.w <= 0.0) {
+        return 1.0e-6 * c.w;
+    }
+    let d2mm = longe.z * c.w / longe.w - c.z;
+    return clamp(d2mm, 1.0e-6 * c.w, 8.0e-6 * c.w);
+}
+
+// Aresta de objeto esmaecido: alfa 200 em `cor_face` (`ALFA_ARESTA_RECUADA` em `montagem.rs`).
+fn aresta_recuada(alfa: f32) -> bool {
+    return abs(alfa - 200.0 / 255.0) < 0.01;
+}
+
 // Com o corte ligado, a face de trás (a tampa) ganha o empate de profundidade com a face de outro
 // objeto no mesmo plano (a base de um móvel apoiado no piso). Só o z muda: x, y e w ficam iguais.
 // O avanço é de 5e-7 em profundidade normalizada, umas 8 vezes o passo do f32 perto de 1 e 1/8 do
 // que `vs_linha` puxa, para as arestas da tampa não sumirem. Nunca passa do que vale 1 mm no
 // mundo, para a face de trás de uma chapa fina ao longe não atravessar a da frente.
-fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+fn posicao_da_face(p: vec3<f32>, n: vec3<f32>, id: u32) -> vec4<f32> {
     var c = g.vp * vec4<f32>(p, 1.0);
-    if (g.corte_tampa.w <= 0.5) {
-        return c;
-    }
-    var ao_olho = g.para_olho.xyz;
-    if (g.olho.w > 0.5) {
-        ao_olho = normalize(g.olho.xyz - p);
-    }
-    if (dot(n, ao_olho) < 0.0) {
-        // Vértice atrás do olho (w <= 0): o teto de 1 mm inverte o sinal e empurraria a tampa
-        // para longe. Ali vale só a folga, que é linear em w.
-        let um_mm = g.vp * vec4<f32>(p + ao_olho, 1.0);
-        if (c.w > 0.0 && um_mm.w > 0.0) {
-            c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
-        } else {
-            c.z = c.z - 5.0e-7 * c.w;
+    if (g.corte_tampa.w > 0.5) {
+        let ao_olho = direcao_ao_olho(p);
+        if (dot(n, ao_olho) < 0.0) {
+            // Vértice atrás do olho (w <= 0): o teto de 1 mm inverte o sinal e empurraria a tampa
+            // para longe. Ali vale só a folga, que é linear em w.
+            let um_mm = g.vp * vec4<f32>(p + ao_olho, 1.0);
+            if (c.w > 0.0 && um_mm.w > 0.0) {
+                c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
+            } else {
+                c.z = c.z - 5.0e-7 * c.w;
+            }
         }
+    }
+    // Objeto esmaecido: recua depois da conta de hoje, para o objeto de trás ganhar o empate.
+    if (recuado(id)) {
+        c.z = c.z + passo_do_recuo(p);
     }
     return c;
 }
@@ -107,7 +154,7 @@ fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 @vertex
 fn vs_malha(e: EntradaMalha) -> SaidaMalha {
     var s: SaidaMalha;
-    s.posicao = posicao_da_face(e.posicao, e.normal);
+    s.posicao = posicao_da_face(e.posicao, e.normal, e.id);
     s.normal = e.normal;
     s.cor = e.cor;
     s.id = e.id;
@@ -120,7 +167,7 @@ fn vs_malha_instanciada(e: EntradaMalha, inst: EntradaInstancia) -> SaidaMalha {
     var s: SaidaMalha;
     let p = transformar_posicao_instancia(e.posicao, inst);
     s.normal = transformar_normal_instancia(e.normal, inst);
-    s.posicao = posicao_da_face(p, s.normal);
+    s.posicao = posicao_da_face(p, s.normal, inst.id);
     s.cor = e.cor;
     s.id = inst.id;
     s.rel = p;
@@ -154,6 +201,16 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (cortado(s.rel)) {
         discard;
     }
+    var c = cor_da_face(s);
+    // Objeto esmaecido: 55 % de fundo (a cor normal, a Maquete e a tampa do corte; o alfa não muda).
+    if (recuado(s.id)) {
+        c = vec4<f32>(mix(c.rgb, g.fundo.rgb, FUNDO_DO_ESMAECIDO), c.a);
+    }
+    return c;
+}
+
+// Cor de uma face, sem o corte e sem o esmaecido (o corpo de antes de `fs_cor`).
+fn cor_da_face(s: SaidaMalha) -> vec4<f32> {
     if (g.modo.x == 3u) {
         return vec4<f32>(g.fundo.rgb, 1.0);
     }
@@ -223,8 +280,13 @@ struct SaidaLinha {
 fn vs_linha(e: EntradaLinha) -> SaidaLinha {
     var s: SaidaLinha;
     var p = g.vp * vec4<f32>(e.posicao, 1.0);
-    // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
-    p.z = p.z - 4.0e-6 * p.w;
+    if (aresta_recuada(e.cor_face.a)) {
+        // Aresta do esmaecido: recua como a face e recebe o mesmo puxão de sempre.
+        p.z = p.z + passo_do_recuo(e.posicao) - 4.0e-6 * p.w;
+    } else {
+        // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
+        p.z = p.z - 4.0e-6 * p.w;
+    }
     s.posicao = p;
     s.cor = e.cor;
     s.cor_face = e.cor_face;
@@ -237,11 +299,18 @@ fn vs_linha_instanciada(e: EntradaLinha, inst: EntradaInstancia) -> SaidaLinha {
     var s: SaidaLinha;
     let p_rel = transformar_posicao_instancia(e.posicao, inst);
     var p = g.vp * vec4<f32>(p_rel, 1.0);
-    // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
-    p.z = p.z - 4.0e-6 * p.w;
+    var cor_face = e.cor_face;
+    if (recuado(inst.id)) {
+        // Aresta do esmaecido (cópia instanciada): recua como a face e marca o alfa 200.
+        p.z = p.z + passo_do_recuo(p_rel) - 4.0e-6 * p.w;
+        cor_face.a = 200.0 / 255.0;
+    } else {
+        // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
+        p.z = p.z - 4.0e-6 * p.w;
+    }
     s.posicao = p;
     s.cor = e.cor;
-    s.cor_face = e.cor_face;
+    s.cor_face = cor_face;
     s.rel = p_rel;
     return s;
 }
@@ -252,13 +321,24 @@ fn fs_linha(s: SaidaLinha) -> @location(0) vec4<f32> {
     if (s.cor_face.a > 0.5 && cortado(s.rel)) {
         discard;
     }
+    var c = vec4<f32>(s.cor.rgb, s.cor.a);
     if (g.modo.x == 4u && s.cor_face.a > 0.5) {
         if (g.cor_traco.w > 0.5) {
-            return vec4<f32>(g.cor_traco.rgb, 1.0);
+            c = vec4<f32>(g.cor_traco.rgb, 1.0);
+        } else {
+            c = vec4<f32>(s.cor_face.rgb * g.maquete.y, 1.0);
         }
-        return vec4<f32>(s.cor_face.rgb * g.maquete.y, 1.0);
     }
-    return vec4<f32>(s.cor.rgb, s.cor.a);
+    if (aresta_recuada(s.cor_face.a)) {
+        // Aresta do esmaecido: só se desenha onde a vizinhança 3x3 tem esmaecido (sobre a face coincidente
+        // do vizinho, some) e sai com a mistura de 55 % de fundo. Só ela lê a imagem de id.
+        // No Raio X a linha sempre sai (ela atravessa as faces); a imagem de id só guarda a primeira superfície.
+        if (g.modo.x != 2u && !vizinho_esmaecido(vec2<i32>(s.posicao.xy))) {
+            discard;
+        }
+        c = vec4<f32>(mix(c.rgb, g.fundo.rgb, FUNDO_DO_ESMAECIDO), c.a);
+    }
+    return c;
 }
 
 // ---- Contorno de seleção, sobre a imagem de id ----
@@ -327,7 +407,8 @@ fn grupo_em(c: vec2<i32>) -> i32 {
     if (cel.x >= tam.x || cel.y >= tam.y) {
         return 0;
     }
-    return i32(textureLoad(marcas, vec2<i32>(cel), 0).x >> 1u);
+    // Sem o bit 31 (objeto esmaecido, ver `esmaecido_id`).
+    return i32((textureLoad(marcas, vec2<i32>(cel), 0).x & 0x7fffffffu) >> 1u);
 }
 
 @fragment
@@ -341,9 +422,15 @@ fn fs_silhueta(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let raio_dentro = g.maquete.x;
     let raio_fora = g.maquete.z;
     let r = i32(ceil(max(raio_dentro, raio_fora)));
+    // Só esmaecido e fundo na vizinhança: o traço sai com a mistura (55 % de fundo). Com um objeto comum, cor cheia.
+    var comum = g.recuados[0].x == 0u || (id_em(c) != 0u && !esmaecido_em(c));
     var diferente = false;
     for (var dy = -r; dy <= r; dy = dy + 1) {
         for (var dx = -r; dx <= r; dx = dx + 1) {
+            let vizinho = c + vec2<i32>(dx, dy);
+            if (!comum && id_em(vizinho) != 0u && !esmaecido_em(vizinho)) {
+                comum = true;
+            }
             if (dx == 0 && dy == 0) {
                 continue;
             }
@@ -363,5 +450,45 @@ fn fs_silhueta(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if (!diferente) {
         discard;
     }
+    if (!comum) {
+        return vec4<f32>(mix(g.cor_silhueta.rgb, g.fundo.rgb, FUNDO_DO_ESMAECIDO), 1.0);
+    }
     return vec4<f32>(g.cor_silhueta.rgb, 1.0);
+}
+
+// ---- Esmaecer: leitura da imagem de id ----
+
+// Id do pixel c (0 fora da imagem).
+fn id_em(c: vec2<i32>) -> u32 {
+    let dim = vec2<i32>(textureDimensions(imagem_id));
+    if (c.x < 0 || c.y < 0 || c.x >= dim.x || c.y >= dim.y) {
+        return 0u;
+    }
+    return textureLoad(imagem_id, c, 0).x;
+}
+
+// Verdadeiro se o id é de um objeto esmaecido (bit 31 da marca; ver `gpu.rs`).
+fn esmaecido_id(id: u32) -> bool {
+    let tam = textureDimensions(marcas);
+    let cel = vec2<u32>(id % 1024u, id / 1024u);
+    if (cel.x >= tam.x || cel.y >= tam.y) {
+        return false;
+    }
+    return (textureLoad(marcas, vec2<i32>(cel), 0).x & 0x80000000u) != 0u;
+}
+
+fn esmaecido_em(c: vec2<i32>) -> bool {
+    return esmaecido_id(id_em(c));
+}
+
+// Verdadeiro se algum pixel da vizinhança 3x3 é de objeto esmaecido.
+fn vizinho_esmaecido(c: vec2<i32>) -> bool {
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            if (esmaecido_em(c + vec2<i32>(dx, dy))) {
+                return true;
+            }
+        }
+    }
+    return false;
 }

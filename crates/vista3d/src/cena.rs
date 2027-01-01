@@ -153,6 +153,13 @@ pub struct ObjetoVista {
     /// As peças de uma decoração importada, em ordem, cobrindo a malha inteira; vazio nos outros objetos.
     /// Só o teto de triângulos usa: as cópias do mesmo modelo dividem a lista.
     pub pecas: Arc<[PecaDoObjeto]>,
+    /// Marcado para ser desenhado esmaecido: mistura-se com o fundo (55 %), e onde a face dele coincide com a de
+    /// outro objeto, o outro aparece (o recuo, em `shader.wgsl`). Só o desenho lê este campo: malha, medida, fita,
+    /// corte 2D e exportação não mudam. No Realista e na exportação o objeto sai com a cor cheia; quem o tira da
+    /// cena é o `editor` (`preparar_cena_para_exportacao`). Limite: só os 16 primeiros esmaecidos com malha (triângulos ou instância)
+    /// valem; os demais saem como objeto comum (`gpu/esmaecer.rs`, `tratados`). O recuo é de ~2 mm perto e maior
+    /// longe (22 mm a 30 m, com o plano perto em 40). Dois esmaecidos coincidentes entre si podem piscar (limite).
+    pub esmaecido: bool,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.

@@ -664,6 +664,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_corte_ligado(s.corte_3d().is_some());
     app.set_mostrar_a_demolir(s.mostrar_a_demolir());
     app.set_tem_a_demolir(s.tem_a_demolir());
+    app.set_mostrar_modelo_do_arquiteto(s.mostrar_modelo_do_arquiteto());
+    app.set_tem_modelo_do_arquiteto(s.tem_modelo_do_arquiteto());
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
@@ -2865,6 +2867,10 @@ fn main() {
     });
     ligar!(on_alternar_mostrar_a_demolir, |app, e| {
         e.projeto.sessao.alternar_mostrar_a_demolir();
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_modelo_do_arquiteto, |app, e| {
+        e.projeto.sessao.alternar_modelo_do_arquiteto();
         redesenhar(&app, e);
     });
     ligar!(on_ajustar_hora, |app, e, delta| {

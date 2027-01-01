@@ -1,8 +1,8 @@
 //! A foto 360° em JPG: o PNG do render (equirretangular, largura igual ao dobro da altura) vira JPEG com a
 //! marca XMP `GPano` que o Google Fotos e o Facebook leem para abrir a imagem girando.
 
-use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, RgbImage};
 
 /// Qualidade do JPEG da foto 360° (de 1 a 100).
 pub const QUALIDADE: u8 = 90;
@@ -36,15 +36,22 @@ impl std::fmt::Display for ErroDoPanorama {
 
 impl std::error::Error for ErroDoPanorama {}
 
-/// Converte o PNG do render (equirretangular) em JPEG com a marca de foto 360°.
-pub fn jpeg_da_foto_360(png: &[u8]) -> Result<Vec<u8>, ErroDoPanorama> {
+/// Lê o PNG do render e confere que é equirretangular (a largura é o dobro da altura).
+pub(super) fn abrir_png_360(png: &[u8]) -> Result<RgbImage, ErroDoPanorama> {
     let imagem = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|erro| ErroDoPanorama::Png(erro.to_string()))?
-        .to_rgb8();
+        .into_rgb8();
     let (largura, altura) = imagem.dimensions();
     if altura == 0 || u64::from(largura) != 2 * u64::from(altura) {
         return Err(ErroDoPanorama::Proporcao { largura, altura });
     }
+    Ok(imagem)
+}
+
+/// Converte o PNG do render (equirretangular) em JPEG com a marca de foto 360°.
+pub fn jpeg_da_foto_360(png: &[u8]) -> Result<Vec<u8>, ErroDoPanorama> {
+    let imagem = abrir_png_360(png)?;
+    let (largura, altura) = imagem.dimensions();
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, QUALIDADE)
         .encode(imagem.as_raw(), largura, altura, ExtendedColorType::Rgb8)

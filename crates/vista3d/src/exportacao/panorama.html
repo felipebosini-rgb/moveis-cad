@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="generator" content="foto-360"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@titulo@@</title>
+<style>
+html,body{margin:0;height:100%;background:#222;overflow:hidden;font:16px system-ui,sans-serif}
+.aviso{position:fixed;left:12px;right:12px;z-index:9;padding:12px;border-radius:10px;background:#222c;color:#fff;text-align:center;pointer-events:none;overflow-wrap:anywhere}
+.aviso.cima{top:12px}.aviso.baixo{bottom:24px}
+/* Sem giro: as quatro paredes lado a lado. */
+.rolo{position:fixed;inset:0;overflow:auto}
+.area,.cena,.sobe,.faces{height:100%}
+.faces{display:flex}.faces img{height:100%;display:block}.faces .alto,.so-giro{display:none}
+@supports (animation-timeline:scroll()) and (scroll-timeline-name:--a){
+ :root{--p:65vh;--l:1280px}
+ .so-giro{display:inline}.so-tira{display:none}
+ .rolo{overflow:scroll;scrollbar-width:none;scroll-timeline:--gx x,--gy y;touch-action:pan-x pan-y;overscroll-behavior:none;
+  scroll-snap-type:both mandatory;animation:solta .01s .6s forwards}
+ .rolo::-webkit-scrollbar{display:none}
+ /* 720 graus na largura e 160 na altura, no passo em que a imagem acompanha o dedo. */
+ .area{position:relative;width:calc(100vw + var(--p)*12.566);height:calc(100vh + var(--p)*2.793)}
+ /* Começa no meio: o alvo prende a rolagem só no primeiro instante. */
+ .meio{position:absolute;left:50%;top:50%;width:1px;height:1px;scroll-snap-align:center;animation:solto .01s .6s forwards}
+ @keyframes solta{to{scroll-snap-type:none}}
+ @keyframes solto{to{scroll-snap-align:none}}
+ .cena{position:sticky;left:0;top:0;width:100vw;height:100vh;overflow:hidden;background:@@media@@;perspective:var(--p)}
+ .sobe,.faces{position:absolute;width:0;height:0;display:block;transform-style:preserve-3d}
+ .sobe{left:50%;top:50%;animation:sobe linear both;animation-timeline:--gy}
+ .faces{left:0;top:0;animation:gira linear both;animation-timeline:--gx}
+ @keyframes sobe{from{transform:translateZ(var(--p)) rotateX(80deg)}to{transform:translateZ(var(--p)) rotateX(-80deg)}}
+ @keyframes gira{from{transform:rotateY(-360deg)}to{transform:rotateY(360deg)}}
+ .faces img,.faces .alto{display:block;position:absolute;width:var(--l);height:var(--l);left:calc(var(--l)/-2);top:calc(var(--l)/-2);max-width:none}
+ .f{transform:translateZ(calc(var(--l)/-2))}
+ .d{transform:rotateY(-90deg) translateZ(calc(var(--l)/-2))}
+ .t{transform:rotateY(180deg) translateZ(calc(var(--l)/-2))}
+ .e{transform:rotateY(90deg) translateZ(calc(var(--l)/-2))}
+ .c{transform:rotateX(-90deg) translateZ(calc(var(--l)/-2))}
+ .b{transform:rotateX(90deg) translateZ(calc(var(--l)/-2))}
+}
+</style></head><body>
+<div class="aviso cima">@@titulo@@</div>
+<div class="rolo"><div class="area"><div class="meio"></div><div class="cena"><div class="sobe"><div class="faces">
+<img class="e" src="@@e@@" alt=""><img class="f" src="@@f@@" alt=""><img class="d" src="@@d@@" alt=""><img class="t" src="@@t@@" alt=""><img class="alto c" src="@@c@@" alt=""><img class="alto b" src="@@b@@" alt="">
+</div></div></div></div></div>
+<div class="aviso baixo"><span class="so-giro">Gire com o dedo</span><span class="so-tira">Arraste para o lado</span></div>
+<script>
+// Só para o mouse: o dedo já rola a página sem isto.
+(function(){var r=document.querySelector('.rolo'),a=null;
+r.addEventListener('pointerdown',function(e){if(e.pointerType==='mouse'&&e.button===0){a=[e.clientX,e.clientY];r.setPointerCapture(e.pointerId);e.preventDefault()}});
+r.addEventListener('pointermove',function(e){if(a){r.scrollBy(a[0]-e.clientX,a[1]-e.clientY);a=[e.clientX,e.clientY]}});
+r.addEventListener('pointerup',function(){a=null});r.addEventListener('pointercancel',function(){a=null});
+r.addEventListener('dragstart',function(e){e.preventDefault()})})();
+</script>
+</body></html>

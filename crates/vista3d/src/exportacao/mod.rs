@@ -16,6 +16,7 @@ pub mod json;
 pub mod medidas;
 pub mod memoria;
 pub mod panorama;
+pub mod panorama_html;
 pub mod passes;
 pub mod png;
 pub mod vaos;

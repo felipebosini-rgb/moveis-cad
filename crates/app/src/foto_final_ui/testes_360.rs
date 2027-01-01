@@ -560,3 +560,137 @@ fn a_entrada_da_360_sai_do_comodo_escolhido_entre_duas_salas_iguais() {
         entrada.camera.olho
     );
 }
+
+#[test]
+fn o_titulo_vai_ao_pedido_so_na_360() {
+    let mut em_360 = entrada(
+        perspectiva(),
+        Some(PathBuf::from("/x/axiordos-render")),
+        Qualidade::Padrao,
+    );
+    em_360.escolhas.tipo = Tipo::Foto360;
+    em_360.titulo = "Casa".to_owned();
+    let pedido = montar_pedido(em_360).expect("a foto 360° monta o pedido");
+    assert_eq!(pedido.pagina, Some("Casa".to_owned()));
+
+    let mut comum = entrada(
+        perspectiva(),
+        Some(PathBuf::from("/x/axiordos-render")),
+        Qualidade::Padrao,
+    );
+    comum.titulo = "Casa".to_owned();
+    let pedido = montar_pedido(comum).expect("a foto final monta o pedido");
+    assert_eq!(pedido.pagina, None);
+}
+
+#[test]
+fn os_textos_do_fim_da_360_saem_exatos_nos_tres_casos() {
+    let caminho = PathBuf::from("/x/casa.jpeg");
+    let pronta = |pagina: Pagina| FotoPronta {
+        caminho: caminho.clone(),
+        avisos: Vec::new(),
+        duracao: Duration::from_secs(130),
+        pagina,
+    };
+    let texto =
+        |foto: FotoPronta| texto_do_resultado(Tipo::Foto360, Ok(foto), 640, 360, None, None, None);
+    assert_eq!(
+        texto(pronta(Pagina::Gravada(PathBuf::from("/x/casa.html")))),
+        "Foto 360° pronta em /x (640 × 360, 2 min 10 s). Foram gravados dois arquivos: o casa.jpeg, para Google Fotos e Facebook, e o casa.html, para o cliente abrir no celular."
+    );
+    assert_eq!(
+        texto(pronta(Pagina::Falhou { antiga: false })),
+        "Foto 360° gravada em /x/casa.jpeg (640 × 360, 2 min 10 s). A foto foi gravada, mas o arquivo .html não pôde ser criado."
+    );
+    assert_eq!(
+        texto(pronta(Pagina::Nenhuma)),
+        "Foto 360° gravada em /x/casa.jpeg (640 × 360, 2 min 10 s)."
+    );
+}
+
+#[test]
+fn o_texto_da_falha_da_pagina_diz_quando_o_html_e_da_foto_anterior() {
+    let caminho = PathBuf::from("/x/casa.jpeg");
+    let pronta = |pagina: Pagina| FotoPronta {
+        caminho: caminho.clone(),
+        avisos: Vec::new(),
+        duracao: Duration::from_secs(130),
+        pagina,
+    };
+    let texto =
+        |foto: FotoPronta| texto_do_resultado(Tipo::Foto360, Ok(foto), 640, 360, None, None, None);
+    assert_eq!(
+        texto(pronta(Pagina::Falhou { antiga: true })),
+        "Foto 360° gravada em /x/casa.jpeg (640 × 360, 2 min 10 s). A foto foi gravada, mas o arquivo .html não pôde ser criado. O .html que está na pasta é da foto anterior."
+    );
+}
+
+#[test]
+fn titulo_de_tira_a_extensao_e_trata_sem_titulo() {
+    assert_eq!(titulo_de(Some(Path::new("/x/Casa.axarq")), ""), "Casa");
+    assert_eq!(titulo_de(None, "Projeto novo"), "Projeto novo");
+    assert_eq!(titulo_de(None, "Sem título"), "");
+    assert_eq!(titulo_de(Some(Path::new("/x/Sem título.axarq")), ""), "");
+}
+
+#[test]
+fn limpar_pagina_zera_o_caminho_o_botao_e_a_faixa() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let foto = EstadoDaFoto::default();
+    *foto.pagina.lock().unwrap() = Some(PathBuf::from("/x/casa.html"));
+    g.set_pagina_pronta(true);
+    g.set_faixa("Foto 360° pronta em /x.".into());
+    limpar_pagina(&app, &foto);
+    assert_eq!(*foto.pagina.lock().unwrap(), None);
+    assert!(!g.get_pagina_pronta(), "o botão devia sumir");
+    assert_eq!(g.get_faixa().to_string(), "");
+}
+
+#[test]
+fn pagina_da_foto_so_dá_caminho_quando_gravou() {
+    let gravada = FotoPronta {
+        caminho: PathBuf::from("/x/casa.jpeg"),
+        avisos: Vec::new(),
+        duracao: Duration::from_secs(1),
+        pagina: Pagina::Gravada(PathBuf::from("/x/casa.html")),
+    };
+    assert_eq!(
+        pagina_da_foto(&Ok(gravada)),
+        Some(PathBuf::from("/x/casa.html"))
+    );
+    let sem = |pagina: Pagina| FotoPronta {
+        caminho: PathBuf::from("/x/casa.jpeg"),
+        avisos: Vec::new(),
+        duracao: Duration::from_secs(1),
+        pagina,
+    };
+    assert_eq!(
+        pagina_da_foto(&Ok(sem(Pagina::Falhou { antiga: false }))),
+        None
+    );
+    assert_eq!(
+        pagina_da_foto(&Ok(sem(Pagina::Falhou { antiga: true }))),
+        None
+    );
+    assert_eq!(pagina_da_foto(&Ok(sem(Pagina::Nenhuma))), None);
+    assert_eq!(pagina_da_foto(&Err(Falha::Cancelada)), None);
+}
+
+#[test]
+fn abrir_pagina_sem_o_arquivo_diz_na_faixa_e_o_botao_fica() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let html = PathBuf::from("/nao/existe/sumiu.html");
+    let absoluto = std::path::absolute(&html).unwrap();
+    let foto = EstadoDaFoto::default();
+    *foto.pagina.lock().unwrap() = Some(html);
+    g.set_pagina_pronta(true);
+    // Sem o arquivo, o executor não é chamado: nenhum navegador abre.
+    abrir_pagina(&app, &foto);
+    assert_eq!(
+        g.get_faixa().to_string(),
+        format!("O arquivo {} não está mais na pasta.", absoluto.display())
+    );
+    assert!(g.get_pagina_pronta(), "o botão continua");
+}

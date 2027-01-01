@@ -1,7 +1,8 @@
 //! A foto final em outro processo. Exporta a cena para a pasta da rodada, chama o programa de render,
 //! acompanha o andamento, cancela (fecha a entrada e, se ele não sair em 500 ms, mata o processo) e só
 //! grava a foto no destino quando ela está inteira e do tamanho pedido. Com `panorama`, a foto é o JPG da
-//! foto 360° (a marca `GPano`, em `vista3d::exportacao::panorama`); sem ele, é o PNG do programa.
+//! foto 360° (a marca `GPano`, em `vista3d::exportacao::panorama`), e com título sai junto o `.html` dela
+//! (`pagina`), depois do JPG; sem `panorama`, é o PNG do programa.
 //!
 //! O programa lê a entrada padrão: quando ela fecha (o Axiordos Arq caiu ou cancelou), ele apaga o que fez e
 //! sai com 3. Saída 0 é foto pronta. A saída padrão traz `andamento 0.ddd` e `limpando`; o resto é ignorado.
@@ -21,6 +22,7 @@ use render_cena::{ErroDaFoto, OpcoesDaFoto};
 use vista3d::CenaVista;
 use vista3d::exportacao::panorama::jpeg_da_foto_360;
 
+use super::pagina::{self, Pagina};
 use super::pasta::{self, PastaDaFoto};
 use crate::imagem_ui;
 
@@ -55,6 +57,8 @@ pub struct PedidoDaFoto {
     pub destino: PathBuf,
     pub threads: u32,
     pub programa: PathBuf,
+    /// O título da página da foto 360° (o `.html`). `None` não grava página; só vale com `panorama`.
+    pub pagina: Option<String>,
 }
 
 /// O andamento que a tela mostra, na ordem em que acontece.
@@ -74,6 +78,8 @@ pub struct FotoPronta {
     /// Avisos da exportação (por exemplo, luz que ficou de fora).
     pub avisos: Vec<String>,
     pub duracao: Duration,
+    /// A página da foto 360° (o `.html`): gravada, sem página, ou falhou (o JPG continua no destino).
+    pub pagina: Pagina,
 }
 
 /// Por que a foto não saiu. O `Display` é a mensagem para a pessoa.
@@ -164,8 +170,9 @@ pub(super) fn threads_para(nucleos: u32) -> u32 {
 }
 
 /// Faz a foto. Bloqueia até o fim: a tela chama numa thread de trabalho. `avisar` recebe o andamento
-/// na thread que chamou. Com `cancelar` ligado, a foto para em até 20 ms e responde em até 500 ms. A foto
-/// só vai para o destino no fim, conferida.
+/// na thread que chamou. Com `cancelar` ligado, a foto para em até 20 ms e responde em até 500 ms, e isso vale até
+/// o JPG ser gravado. A foto só vai para o destino no fim, conferida. Depois que o JPG está gravado, o cancelamento
+/// não vale mais: a página termina, e a foto é dada como pronta.
 pub fn tirar_foto(
     pedido: PedidoDaFoto,
     avisar: &mut dyn FnMut(Andamento),
@@ -238,17 +245,18 @@ pub(super) fn tirar_foto_com(
         return Err(Falha::Cancelada);
     }
     avisar(Andamento::Gravando);
-    let (bytes, extensao) = if pedido.opcoes.panorama {
+    // Com `panorama`, o PNG fica na mão: a página é gerada dele, depois que o JPG já foi gravado.
+    let (gravado, extensao, png_da_pagina) = if pedido.opcoes.panorama {
         let jpeg = jpeg_da_foto_360(&bytes).map_err(|_| Falha::SemImagem)?;
         if cancelar.load(Ordering::SeqCst) {
             return Err(Falha::Cancelada);
         }
-        (jpeg, "jpg")
+        (jpeg, "jpg", Some(bytes))
     } else {
-        (bytes, "png")
+        (bytes, "png", None)
     };
     entregar_a_foto(
-        &bytes,
+        &gravado,
         &pedido.destino,
         &base.join(NOME_DAS_GUARDADAS),
         exportada.avisos.clone(),
@@ -259,10 +267,25 @@ pub(super) fn tirar_foto_com(
         ),
         extensao,
     )?;
+    // A página só sai depois do JPG e nunca derruba a foto: qualquer falha dela vira `Pagina::Falhou`.
+    let pagina = match (png_da_pagina, pedido.pagina.as_deref()) {
+        (Some(png), Some(titulo)) => pagina::gravar_a_pagina(
+            &png,
+            titulo,
+            &pedido.destino,
+            |de, para| fs::rename(de, para),
+            (
+                imagem_ui::TENTATIVAS_DO_RENOMEIO,
+                imagem_ui::ESPERA_ENTRE_TENTATIVAS,
+            ),
+        ),
+        _ => Pagina::Nenhuma,
+    };
     Ok(FotoPronta {
         caminho: pedido.destino,
         avisos: exportada.avisos,
         duracao: inicio.elapsed(),
+        pagina,
     })
 }
 

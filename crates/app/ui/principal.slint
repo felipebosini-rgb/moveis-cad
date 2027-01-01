@@ -10,6 +10,7 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
+import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal } from "foto_final.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -63,6 +64,7 @@ export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi }
 export { Digitacao }
+export { FotoFinal }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, AmbienteObraUi, ItemDeObraUi }
@@ -1268,6 +1270,9 @@ export component Janela inherits Window {
                 }
             }
         }
+
+        // ---- faixa da foto final (Cycles): andamento, "Cancelar" e resultado
+        if FotoFinal.faixa != "": FaixaFotoFinal {}
 
         // ---- faixa do rodapé da exportação de imagem: andamento (com "Parar") ou resultado
         if root.imagem-faixa != "": Rectangle {
@@ -2490,6 +2495,13 @@ export component Janela inherits Window {
                         Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
+                            texto: "Foto final";
+                            habilitado: !FotoFinal.ocupada && !root.imagem-exportando;
+                            clicado => { FotoFinal.abrir(); }
+                        }
+                        Rectangle { width: 4px; }
+                        Botao {
+                            altura: 32px;
                             texto: root.realista-compat;
                             clicado => { root.alternar-compatibilidade(); }
                         }
@@ -3267,6 +3279,9 @@ export component Janela inherits Window {
     }
     // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).
     if CreditosUi.aberta: TelaCreditos { }
+
+    // ---- foto final (Cycles): o diálogo de qualidade e tamanho
+    if FotoFinal.dialogo: DialogoFotoFinal {}
 
     // ---- exportar imagem (Realista): tamanho e passes para a IA
     if root.imagem-dialogo: Dialogo {

@@ -83,6 +83,8 @@ mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
 mod formato;
+mod foto_final;
+mod foto_final_ui;
 mod gaveteiro_ui;
 #[cfg(test)]
 mod icone_teste;
@@ -310,6 +312,8 @@ struct Estado {
     eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
     imagem: imagem_ui::EstadoDaImagem,
+    /// A foto final (Cycles): uma por vez, e o pedido de cancelar.
+    foto: foto_final_ui::EstadoDaFoto,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
     niveis: niveis_ui::EstadoDosNiveis,
     /// O nível e o cômodo abertos no painel de obra do Modo Arquitetura (etapa B2).
@@ -2084,6 +2088,7 @@ fn main() {
         biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
         ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
+        foto: foto_final_ui::EstadoDaFoto::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         obra: obra_ui::EstadoDaObra::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -2221,6 +2226,7 @@ fn main() {
     dados_projeto_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
+    foto_final_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
     vista_corte_ui::ligar(&ctx);
@@ -3091,6 +3097,10 @@ fn main() {
     let _ = std::thread::Builder::new()
         .name("limpeza-leitura-revit".into())
         .spawn(leitura_rvt::limpar_sobras);
+    // As pastas de foto que uma queda deixou. Igual à do Revit: fora da thread da janela, sem a feature rvt.
+    let _ = std::thread::Builder::new()
+        .name("limpeza-foto-final".into())
+        .spawn(foto_final::pasta::limpar_sobras);
 
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.
     {
@@ -3227,6 +3237,7 @@ fn main() {
         if let Ok(mut e) = estado.try_borrow_mut() {
             let _ = e.projeto.encerrar(false);
             e.ifc.encerrar();
+            foto_final_ui::encerrar(&mut e.foto);
         }
         avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
     }
@@ -3236,6 +3247,8 @@ fn main() {
         let _ = e.projeto.encerrar(false);
         // Uma leitura do Revit em curso: mata o processo dela e apaga a pasta temporária.
         e.ifc.encerrar();
+        // A foto final em andamento: pede o cancelamento e espera até 1 s.
+        foto_final_ui::encerrar(&mut e.foto);
     }
     drop(tique);
     drop(tique_da_importacao);
@@ -3680,6 +3693,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_mostrar_config()
         || app.get_mostrar_sobre()
         || app.get_imagem_dialogo()
+        || app.global::<FotoFinal>().get_dialogo()
         || app.get_importando()
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()

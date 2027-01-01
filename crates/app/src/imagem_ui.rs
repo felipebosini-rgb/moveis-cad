@@ -195,7 +195,7 @@ struct Trabalho {
 }
 
 /// O aviso de que o céu escolhido ainda não tinha chegado quando a exportação começou.
-const AVISO_DO_CEU_CARREGANDO: &str =
+pub(crate) const AVISO_DO_CEU_CARREGANDO: &str =
     "O céu escolhido ainda está carregando; a imagem usa o céu anterior.";
 
 /// Roda a exportação (na thread própria) e grava os arquivos. Devolve a mensagem final.
@@ -307,8 +307,9 @@ fn temporario_de(destino: &Path) -> PathBuf {
 /// Windows o antivírus e o indexador seguram por instantes o arquivo recém-gravado, e o `rename`
 /// falha com "acesso negado" sem que nada esteja errado de verdade (o instalador do Rust faz o
 /// mesmo).
-const TENTATIVAS_DO_RENOMEIO: u32 = 5;
-const ESPERA_ENTRE_TENTATIVAS: std::time::Duration = std::time::Duration::from_millis(100);
+pub(crate) const TENTATIVAS_DO_RENOMEIO: u32 = 5;
+pub(crate) const ESPERA_ENTRE_TENTATIVAS: std::time::Duration =
+    std::time::Duration::from_millis(100);
 
 /// Grava o conjunto de arquivos **de uma vez só**: cada um vai primeiro para um temporário na mesma
 /// pasta (`nome.parcial`) e só quando todos foram gravados os temporários são renomeados para os
@@ -334,7 +335,7 @@ pub fn gravar_conjunto(arquivos: &[(PathBuf, Vec<u8>)]) -> Result<usize, String>
 }
 
 /// [`gravar_conjunto`] com o renomeio, o número de tentativas e a espera dados (para os testes).
-fn gravar_conjunto_com(
+pub(crate) fn gravar_conjunto_com(
     arquivos: &[(PathBuf, Vec<u8>)],
     mut renomear: impl FnMut(&Path, &Path) -> std::io::Result<()>,
     tentativas: u32,
@@ -406,7 +407,7 @@ fn gravar_conjunto_com(
 }
 
 /// Zera `ocupada` ao sair do escopo, por qualquer caminho (inclusive o pânico).
-struct GuardaDeOcupada<'a>(&'a AtomicBool);
+pub(crate) struct GuardaDeOcupada<'a>(pub(crate) &'a AtomicBool);
 
 impl Drop for GuardaDeOcupada<'_> {
     fn drop(&mut self) {

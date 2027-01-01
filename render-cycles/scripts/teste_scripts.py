@@ -1045,6 +1045,31 @@ class PacoteLinuxTest(unittest.TestCase):
             self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12", "libfoo.so.1"}), [])
 
 
+def imagem_achatada(pasta, nome, fator):
+    """Limpa com o desenho da porta multiplicado por `fator` em torno da média (o grão fica menor)."""
+    import random
+
+    rnd = random.Random(5)
+    grao = {}
+    for y in range(60 - 10, 60 + 11):
+        for x in range(232 - 10, 232 + 11):
+            grao[(x, y)] = ((x * 7 + y * 13) % 17) - 8
+
+    def pixel(x, y):
+        v = round(120 + grao.get((x, y), 0) * fator + rnd.randint(-3, 3))
+        return (v, v, v)
+
+    caminho = os.path.join(pasta, nome)
+    gravar_png(caminho, 640, 360, pixel)
+    return caminho
+
+
+def imagem_lisa_ref(pasta):
+    caminho = os.path.join(pasta, "ref_lisa.png")
+    gravar_png(caminho, 640, 360, lambda x, y: (120, 120, 120))
+    return caminho
+
+
 # Modo `limpeza` (prova do aceite do OIDN): imagens sintéticas 640x360 com os três critérios.
 class LimpezaTest(unittest.TestCase):
     @classmethod
@@ -1089,12 +1114,26 @@ class LimpezaTest(unittest.TestCase):
     def test_limpa_com_64_que_cumpre_os_tres_criterios_passa(self):
         r = self.limpeza(self.limpa)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("ok: a limpa com 64 amostras cumpre os três critérios", r.stdout)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
 
-    def test_limpa_que_perde_o_veio_reprova(self):
+    def test_limpa_sem_o_desenho_da_porta_reprova(self):
         r = self.limpeza(self.limpa_sem_veio)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("o veio sumiu", r.stderr)
+        self.assertIn("contraste achatado", r.stderr)
+
+    def test_contraste_achatado_reprova(self):
+        # Metade do desenho da porta (o grão) na limpa: a covariância cai para cerca de metade.
+        achatada = imagem_achatada(self.tmp.name, "achatada.png", 0.5)
+        r = self.limpeza(achatada)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("contraste achatado", r.stderr)
+
+    def test_janela_sem_desenho_reprova(self):
+        # Referência lisa na porta: a covariância com a ruidosa é zero, e não há sinal para medir.
+        lisa = imagem_lisa_ref(self.tmp.name)
+        r = rodar(CONFERE, "limpeza", "projeto", lisa, self.ruidosa, self.limpa)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("janela sem desenho para medir", r.stderr)
 
     def test_limpa_com_media_que_muda_mais_de_2_por_cento_reprova(self):
         r = self.limpeza(self.limpa_mais_clara)

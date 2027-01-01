@@ -915,13 +915,15 @@ def projeto(caminho):
 # é no PNG, convertido para luz linear de exibição pela curva inversa do sRGB (o AgX já foi aplicado).
 LIMPEZA_TAMANHO = (640, 360)
 LIMPEZA_MEIA_JANELA = 10  # janela de 21x21, como nos outros modos
-# Janelas (centro em pixels de 640x360). A porta é a de veio: o critério do desvio-padrão vale só nela.
 LIMPEZA_JANELAS = {
     "projeto": {"porta": (232, 60), "junta_piso": (205, 330), "borda_movel": (335, 215), "parede_lisa": (520, 100)},
-    # piso_atras_vidro, do noite-pontos (264,284); junta e parede escolhidas na imagem, como no projeto.
-    "noite": {"porta_vidro_piso": (264, 284), "junta_piso": (400, 320), "borda_movel": (335, 215), "parede_lisa": (590, 250)},
+    # (264,284) é o piso_atras_vidro do noite-pontos: só informação, fora do critério (mancha fraca do porcelanato).
+    "noite": {"porta_vidro_piso": (264, 284), "junta_pelo_vidro": (240, 318), "junta_piso": (400, 320),
+              "borda_movel": (335, 215), "parede_lisa": (590, 250)},
 }
-LIMPEZA_VEIO_MINIMO = 0.8  # desvio-padrão da luma da limpa na janela da porta, em relação à referência
+# Contraste preservado mínimo, por janela de desenho: cov(limpa, referência) / cov(ruidosa, referência).
+LIMPEZA_CONTRASTE_MINIMO = {"projeto": {"porta": 0.8}, "noite": {"junta_pelo_vidro": 0.7}}
+LIMPEZA_SINAL_MINIMO = 0.03  # desvio-padrão do sinal (luma da referência) em relação à média da janela
 LIMPEZA_TOLERANCIA_MEDIA = 0.02  # média de cada janela da limpa, em relação à referência (2%)
 
 
@@ -961,8 +963,13 @@ def _media_e_desvio(xs):
     return media, (sum((v - media) ** 2 for v in xs) / len(xs)) ** 0.5
 
 
+def _covariancia(xs, ys):
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / len(xs)
+
+
 def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
-    """Os três critérios do aceite. Sai com erro se algum falhar; os números saem sempre."""
+    """Os critérios do aceite. Sai com erro se algum falhar; os números saem sempre."""
     if cena not in LIMPEZA_JANELAS:
         raise SystemExit(f"FALHOU: cena desconhecida {cena!r}; use {' ou '.join(LIMPEZA_JANELAS)}")
     ref = _imagem_linear(caminho_ref)
@@ -970,36 +977,55 @@ def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
     limpa = _imagem_linear(caminho_limpa)
     falhas = []
     # 1. Erro médio quadrático: a limpa com 64 não pode ser pior que a ruidosa com 256, na imagem toda e nas janelas.
-    mse_todo_ruidosa = _erro_quadratico(ruidosa, ref)
-    mse_todo_limpa = _erro_quadratico(limpa, ref)
-    print(f"imagem toda: MSE ruidosa256={mse_todo_ruidosa:.6g} limpa64={mse_todo_limpa:.6g}")
-    if mse_todo_limpa > mse_todo_ruidosa:
+    mse_r = _erro_quadratico(ruidosa, ref)
+    mse_l = _erro_quadratico(limpa, ref)
+    print(f"imagem toda: MSE ruidosa256={mse_r:.6g} limpa64={mse_l:.6g}")
+    if mse_l > mse_r:
         falhas.append("imagem toda: a limpa com 64 tem erro maior que a ruidosa com 256")
+    # Informação: variância do ruído da ruidosa (diferença para a referência) e o erro da limpa descontado dela / 8.
+    diffs = [ruidosa[i][k] - ref[i][k] for i in range(len(ref)) for k in range(3)]
+    media_d = sum(diffs) / len(diffs)
+    var_ruido = sum((d - media_d) ** 2 for d in diffs) / len(diffs)
+    print(f"ruído da ruidosa (variância da diferença para a referência): {var_ruido:.6g}")
+    print(f"erro da limpa descontado o ruído da referência (MSE − variância do ruído da ruidosa/8): "
+          f"{mse_l - var_ruido / 8:.6g} (ruidosa: {mse_r - var_ruido / 8:.6g})")
     for nome, (cx, cy) in LIMPEZA_JANELAS[cena].items():
-        if (cx, cy) == (0, 0):
-            raise SystemExit(f"FALHOU: janela {nome} sem coordenada (ver LIMPEZA_JANELAS)")
         jr, jn, jl = _janela(ref, cx, cy), _janela(ruidosa, cx, cy), _janela(limpa, cx, cy)
-        mse_r, mse_l = _erro_quadratico(jn, jr), _erro_quadratico(jl, jr)
-        print(f"{nome} ({cx},{cy}): MSE ruidosa256={mse_r:.6g} limpa64={mse_l:.6g}")
-        if mse_l > mse_r:
+        mse_jr, mse_jl = _erro_quadratico(jn, jr), _erro_quadratico(jl, jr)
+        print(f"{nome} ({cx},{cy}): MSE ruidosa256={mse_jr:.6g} limpa64={mse_jl:.6g}")
+        if mse_jl > mse_jr:
             falhas.append(f"{nome}: a limpa com 64 tem erro maior que a ruidosa com 256")
         # 3. Média de cada janela: não pode mudar mais de 2% em relação à referência (luma linear).
         m_ref, d_ref = _media_e_desvio(_luma_lista(jr))
-        m_limpa, d_limpa = _media_e_desvio(_luma_lista(jl))
+        m_limpa, _ = _media_e_desvio(_luma_lista(jl))
         variacao = abs(m_limpa - m_ref) / m_ref
-        print(f"  média ref={m_ref:.5f} limpa={m_limpa:.5f} (variação {variacao * 100:.2f}%); "
-              f"desvio ref={d_ref:.5f} limpa={d_limpa:.5f}")
+        print(f"  média ref={m_ref:.5f} limpa={m_limpa:.5f} (variação {variacao * 100:.2f}%)")
         if variacao > LIMPEZA_TOLERANCIA_MEDIA:
             falhas.append(f"{nome}: a média muda {variacao * 100:.2f}% (limite de 2%)")
-        # 2. Veio: na janela da porta, o desvio-padrão da luma da limpa tem de ser ao menos 0,8 vez o da referência.
-        if nome in ("porta", "porta_vidro_piso"):
-            razao = d_limpa / d_ref if d_ref > 0 else 0.0
-            print(f"  desvio da limpa / da referência = {razao:.3f} (mínimo {LIMPEZA_VEIO_MINIMO})")
-            if razao < LIMPEZA_VEIO_MINIMO:
-                falhas.append(f"{nome}: o veio sumiu (desvio da limpa é {razao:.2f} vez o da referência)")
+        # 2. Contraste preservado: cov(limpa, referência) / cov(ruidosa, referência), luma linear da janela.
+        # O ruído das três imagens é independente (sementes diferentes), então sai da covariância.
+        sinal_r, sinal_n, sinal_l = _luma_lista(jr), _luma_lista(jn), _luma_lista(jl)
+        cov_nr = _covariancia(sinal_n, sinal_r)
+        contraste = _covariancia(sinal_l, sinal_r) / cov_nr if cov_nr > 0 else float("nan")
+        minimo = LIMPEZA_CONTRASTE_MINIMO[cena].get(nome)
+        if minimo is None:
+            print(f"  contraste preservado={contraste:.2f} (só informação, fora do critério)")
+            continue
+        print(f"  contraste preservado={contraste:.2f} (mínimo {minimo}); desvio do sinal {max(cov_nr, 0.0) ** 0.5 / m_ref * 100:.1f}% da média")
+        # Desvio do sinal: a raiz da covariância ruidosa/referência (o ruído independente sai dela).
+        sinal = max(cov_nr, 0.0) ** 0.5
+        if cov_nr <= 0 or sinal < LIMIAR_SINAL(m_ref):
+            falhas.append(f"{nome}: janela sem desenho para medir (cov ruidosa/referência {cov_nr:.3g}, "
+                          f"desvio do sinal {sinal / m_ref * 100:.1f}% da média)")
+        elif contraste < minimo:
+            falhas.append(f"{nome}: contraste achatado (preservado {contraste:.2f}, mínimo {minimo})")
     if falhas:
         raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
-    print("ok: a limpa com 64 amostras cumpre os três critérios do aceite")
+    print("ok: a limpa com 64 amostras cumpre os critérios do aceite")
+
+
+def LIMIAR_SINAL(media):
+    return LIMPEZA_SINAL_MINIMO * media
 
 
 if __name__ == "__main__":

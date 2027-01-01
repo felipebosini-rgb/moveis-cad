@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use instalador::fluxo::{
     ComponentePacote, Computador, Entrada, Estilo, Evento, Fluxo, Gesto, InstalacaoAtual, Operacao,
-    PacoteInfo, TEXTO_RODAPE_CREDITOS,
+    PacoteInfo, TEXTO_RODAPE_CREDITOS, TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL,
 };
 use instalador::local::Escopo;
 use instalador::transacao::Relatorio;
@@ -144,7 +144,9 @@ fn fluxo_da_captura(nome: &str) -> Fluxo {
     match nome {
         "01-boas-vindas" => {}
         "02-licenca" => andar(&mut fluxo, &[Gesto::Comecar]),
-        "03-licenca-creditos" | "03-licenca-creditos-teste-revit" => {
+        "03-licenca-creditos"
+        | "03-licenca-creditos-teste-revit"
+        | "03-licenca-creditos-foto-final" => {
             andar(&mut fluxo, &[Gesto::Comecar, Gesto::MostrarCreditos])
         }
         "04-local" | "04-local-foto-final" => andar(&mut fluxo, &ate_local),
@@ -365,6 +367,26 @@ const RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 /// Uma captura: nome do PNG e as propriedades que a tela precisa.
 type Ajuste = Box<dyn Fn(&JanelaInstalador)>;
 
+/// A aba de créditos com o motor da foto final no pacote: o rodapé cita `cycles/licencas`.
+fn aba_creditos_foto_final(j: &JanelaInstalador) {
+    let entrada = entrada_com_foto_final();
+    j.set_tela(1);
+    j.set_aba_creditos(true);
+    j.set_creditos(lista(
+        instalador::fluxo::creditos_para(&entrada)
+            .into_iter()
+            .map(|c| Credito {
+                nome: c.nome.into(),
+                uso: c.uso.into(),
+                licenca: c.licenca.into(),
+            })
+            .collect(),
+    ));
+    j.set_aceite(false);
+    j.set_passos(passos(&NOMES_INSTALAR, 1));
+    j.set_rodape(TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL.into());
+}
+
 /// A tela Local da captura `nome` (`04-local` ou `04-local-foto-final`): as opções vêm do fluxo da captura.
 fn tela_local(j: &JanelaInstalador, nome: &str) {
     j.set_tela(2);
@@ -414,6 +436,10 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
         (
             "03-licenca-creditos-teste-revit",
             Box::new(|j: &JanelaInstalador| aba_creditos(j, true)),
+        ),
+        (
+            "03-licenca-creditos-foto-final",
+            Box::new(|j: &JanelaInstalador| aba_creditos_foto_final(j)),
         ),
         (
             "04-local",

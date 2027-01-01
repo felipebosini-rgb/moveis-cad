@@ -1045,5 +1045,68 @@ class PacoteLinuxTest(unittest.TestCase):
             self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12", "libfoo.so.1"}), [])
 
 
+# Modo `limpeza` (prova do aceite do OIDN): imagens sintéticas 640x360 com os três critérios.
+class LimpezaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import random
+
+        cls.tmp = tempfile.TemporaryDirectory()
+        base = 120
+        grao = {}  # textura da porta do projeto (232,60): grão de ±8 nos pixels da janela de 21x21
+        for y in range(60 - 10, 60 + 11):
+            for x in range(232 - 10, 232 + 11):
+                grao[(x, y)] = ((x * 7 + y * 13) % 17) - 8
+
+        def imagem(nome, valor):
+            caminho = os.path.join(cls.tmp.name, nome)
+            gravar_png(caminho, 640, 360, valor)
+            return caminho
+
+        def com_ruido(amplitude, semente, com_grao=True):
+            rnd = random.Random(semente)
+
+            def pixel(x, y):
+                v = base + (grao.get((x, y), 0) if com_grao else 0) + rnd.randint(-amplitude, amplitude)
+                return (v, v, v)
+
+            return pixel
+
+        cls.ref = imagem("ref.png", lambda x, y: (base + grao.get((x, y), 0),) * 3)
+        cls.ruidosa = imagem("ruidosa.png", com_ruido(12, 1))
+        cls.limpa = imagem("limpa.png", com_ruido(3, 2))
+        cls.limpa_sem_veio = imagem("sem_veio.png", com_ruido(3, 3, com_grao=False))
+        cls.limpa_mais_clara = imagem("clara.png", lambda x, y: (base + 12,) * 3)
+        cls.limpa_pior = imagem("pior.png", com_ruido(20, 4))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def limpeza(self, limpa):
+        return rodar(CONFERE, "limpeza", "projeto", self.ref, self.ruidosa, limpa)
+
+    def test_limpa_com_64_que_cumpre_os_tres_criterios_passa(self):
+        r = self.limpeza(self.limpa)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os três critérios", r.stdout)
+
+    def test_limpa_que_perde_o_veio_reprova(self):
+        r = self.limpeza(self.limpa_sem_veio)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("o veio sumiu", r.stderr)
+
+    def test_limpa_com_media_que_muda_mais_de_2_por_cento_reprova(self):
+        r = self.limpeza(self.limpa_mais_clara)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a média muda", r.stderr)
+
+    def test_limpa_com_mais_erro_que_a_ruidosa_reprova(self):
+        r = self.limpeza(self.limpa_pior)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a limpa com 64 tem erro maior", r.stderr)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

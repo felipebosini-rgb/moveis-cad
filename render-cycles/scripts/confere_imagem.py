@@ -910,6 +910,98 @@ def projeto(caminho):
     print("ok: as portas e o piso têm a cor e a textura da foto final")
 
 
+# Modo `limpeza` (prova do aceite do OIDN, C4b): a referência (2048 amostras sem limpeza), a ruidosa (256
+# sem limpeza) e a limpa (64 com limpeza), 640x360. Não há leitor de EXR na biblioteca padrão: a comparação
+# é no PNG, convertido para luz linear de exibição pela curva inversa do sRGB (o AgX já foi aplicado).
+LIMPEZA_TAMANHO = (640, 360)
+LIMPEZA_MEIA_JANELA = 10  # janela de 21x21, como nos outros modos
+# Janelas (centro em pixels de 640x360). A porta é a de veio: o critério do desvio-padrão vale só nela.
+LIMPEZA_JANELAS = {
+    "projeto": {"porta": (232, 60), "junta_piso": (205, 330), "borda_movel": (335, 215), "parede_lisa": (520, 100)},
+    # piso_atras_vidro, do noite-pontos (264,284); junta e parede escolhidas na imagem, como no projeto.
+    "noite": {"porta_vidro_piso": (264, 284), "junta_piso": (400, 320), "borda_movel": (335, 215), "parede_lisa": (590, 250)},
+}
+LIMPEZA_VEIO_MINIMO = 0.8  # desvio-padrão da luma da limpa na janela da porta, em relação à referência
+LIMPEZA_TOLERANCIA_MEDIA = 0.02  # média de cada janela da limpa, em relação à referência (2%)
+
+
+def _linear_de_srgb(v):
+    c = v / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _imagem_linear(caminho):
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != LIMPEZA_TAMANHO:
+        raise SystemExit(f"FALHOU: {caminho} tem {w}x{h}; a prova do aceite é em 640x360")
+    tabela = [_linear_de_srgb(v) for v in range(256)]
+    pixels = []
+    for linha in linhas:
+        for x in range(w):
+            pixels.append((tabela[linha[x * 3]], tabela[linha[x * 3 + 1]], tabela[linha[x * 3 + 2]]))
+    return pixels
+
+
+def _janela(pixels, cx, cy, meia=LIMPEZA_MEIA_JANELA):
+    w = LIMPEZA_TAMANHO[0]
+    return [pixels[y * w + x] for y in range(cy - meia, cy + meia + 1) for x in range(cx - meia, cx + meia + 1)]
+
+
+def _erro_quadratico(a, b):
+    """Erro médio quadrático, em luz linear, sobre os três canais."""
+    return sum((p[k] - q[k]) ** 2 for p, q in zip(a, b) for k in range(3)) / (3 * len(a))
+
+
+def _luma_lista(valores):
+    return [0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in valores]
+
+
+def _media_e_desvio(xs):
+    media = sum(xs) / len(xs)
+    return media, (sum((v - media) ** 2 for v in xs) / len(xs)) ** 0.5
+
+
+def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
+    """Os três critérios do aceite. Sai com erro se algum falhar; os números saem sempre."""
+    if cena not in LIMPEZA_JANELAS:
+        raise SystemExit(f"FALHOU: cena desconhecida {cena!r}; use {' ou '.join(LIMPEZA_JANELAS)}")
+    ref = _imagem_linear(caminho_ref)
+    ruidosa = _imagem_linear(caminho_ruidosa)
+    limpa = _imagem_linear(caminho_limpa)
+    falhas = []
+    # 1. Erro médio quadrático: a limpa com 64 não pode ser pior que a ruidosa com 256, na imagem toda e nas janelas.
+    mse_todo_ruidosa = _erro_quadratico(ruidosa, ref)
+    mse_todo_limpa = _erro_quadratico(limpa, ref)
+    print(f"imagem toda: MSE ruidosa256={mse_todo_ruidosa:.6g} limpa64={mse_todo_limpa:.6g}")
+    if mse_todo_limpa > mse_todo_ruidosa:
+        falhas.append("imagem toda: a limpa com 64 tem erro maior que a ruidosa com 256")
+    for nome, (cx, cy) in LIMPEZA_JANELAS[cena].items():
+        if (cx, cy) == (0, 0):
+            raise SystemExit(f"FALHOU: janela {nome} sem coordenada (ver LIMPEZA_JANELAS)")
+        jr, jn, jl = _janela(ref, cx, cy), _janela(ruidosa, cx, cy), _janela(limpa, cx, cy)
+        mse_r, mse_l = _erro_quadratico(jn, jr), _erro_quadratico(jl, jr)
+        print(f"{nome} ({cx},{cy}): MSE ruidosa256={mse_r:.6g} limpa64={mse_l:.6g}")
+        if mse_l > mse_r:
+            falhas.append(f"{nome}: a limpa com 64 tem erro maior que a ruidosa com 256")
+        # 3. Média de cada janela: não pode mudar mais de 2% em relação à referência (luma linear).
+        m_ref, d_ref = _media_e_desvio(_luma_lista(jr))
+        m_limpa, d_limpa = _media_e_desvio(_luma_lista(jl))
+        variacao = abs(m_limpa - m_ref) / m_ref
+        print(f"  média ref={m_ref:.5f} limpa={m_limpa:.5f} (variação {variacao * 100:.2f}%); "
+              f"desvio ref={d_ref:.5f} limpa={d_limpa:.5f}")
+        if variacao > LIMPEZA_TOLERANCIA_MEDIA:
+            falhas.append(f"{nome}: a média muda {variacao * 100:.2f}% (limite de 2%)")
+        # 2. Veio: na janela da porta, o desvio-padrão da luma da limpa tem de ser ao menos 0,8 vez o da referência.
+        if nome in ("porta", "porta_vidro_piso"):
+            razao = d_limpa / d_ref if d_ref > 0 else 0.0
+            print(f"  desvio da limpa / da referência = {razao:.3f} (mínimo {LIMPEZA_VEIO_MINIMO})")
+            if razao < LIMPEZA_VEIO_MINIMO:
+                falhas.append(f"{nome}: o veio sumiu (desvio da limpa é {razao:.2f} vez o da referência)")
+    if falhas:
+        raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
+    print("ok: a limpa com 64 amostras cumpre os três critérios do aceite")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
@@ -927,6 +1019,8 @@ if __name__ == "__main__":
         fotometria_vidro(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":
         fotometria_luzes(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 6 and sys.argv[1] == "limpeza":
+        limpeza(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     elif len(sys.argv) == 4 and sys.argv[1] == "comparar":
         comparar(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 3 and sys.argv[1] in ("lateralidade", "cozinha", "texturas", "projeto"):

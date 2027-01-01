@@ -141,3 +141,24 @@ Cena de noite: `axiordos-cena saida 640 360 64 --noite` (com `--sem-vidro` tira 
 Espelho: além do espelho liso e do piso ao lado, o reflexo da parede clara (455,150 em 640x360) tem de ser pelo menos 3 vezes o da janela escura (505,150). Medido em 31/12/2026 com a regra nova do vidro: 54,46 contra 4,55 (12 vezes). A conta com rugosidade 1 não foi remedida depois dessa regra.
 
 Ruído (31/12/2026, 640x360, 64 amostras, duas sementes, janela de 15x15 px na parede ao lado do espelho): 12,30 com a luz de fundo e 10,19 sem (queda de 17,1%). Abaixo dos 20% da regra, a luz de fundo fica. A opção `--sem-luz-de-fundo` do adaptador só serve para essa medição.
+
+## Limpeza de ruído com o OpenImageDenoise (C4)
+
+`saida.limpar_ruido` (obrigatório na cena, versão 3) liga o denoiser OIDN em CPU, com os passes de albedo e de normal,
+prefiltro ACCURATE e qualidade HIGH. `--limpar 0|1` sobrepõe a cena. Sem OIDN no programa, ou se o render falhar, sai com código 1.
+
+Dependência: OpenImageDenoise 2.3.3 (Apache-2.0), oficial do GitHub da RenderKit. Linux: `oidn-2.3.3.x86_64.linux.tar.gz`,
+sha256 `3c385230d9e6f63527ba72f2229594dbac5051674219d72e0044b5d0b841796f` (calculado do download; o digest publicado não foi
+conferido aqui). Windows: `oidn-2.3.3.x64.windows.zip`, sha256 `30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0`.
+Os scripts conferem o sha256 antes de extrair, numa pasta nova, e param com mensagem se não bater. Do pacote entram só as três
+libs de CPU (OpenImageDenoise, _core e _device_cpu), os cabeçalhos e as licenças (LICENSE e third-party-programs). O TBB do tarball
+não entra: o build usa um TBB só (o do sistema no Linux, conferido com LD_DEBUG; o vcpkg no Windows).
+
+Pacote Linux com o OIDN (`empacotar_linux.sh`, com `OIDN_DIR`): 121 MB (bin 6,5 MB, lib 115 MB). O tamanho de antes não foi medido
+nesta etapa (o build do C3 não está mais disponível); a comparação fica para quando houver o pacote anterior.
+
+Prova do aceite (C4b): ver `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`. Resumo: projeto 640x360 com 64
+amostras limpas passa nos três critérios (erro, veio da porta e média); a janela do piso visto pela porta de vidro na noite (264,284)
+reprova no veio (0,42 vez a referência, com 16 a 128 amostras; o prefiltro NONE sobe para 0,61). Nenhuma combinação testada chega
+a 0,8. O limite não foi alterado. As conferências medidas da noite rodam com `--limpar 0`: a checagem do espelho mede ruído, e na
+imagem limpa ela reprova por ser lisa de fato.

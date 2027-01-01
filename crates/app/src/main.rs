@@ -76,6 +76,9 @@ mod eletro_ui;
 mod eletrodutos_ui;
 #[cfg(test)]
 mod eletrodutos_ui_teste;
+#[cfg(test)]
+mod encaixe_teste;
+mod encaixe_ui;
 mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
@@ -698,7 +701,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     simplificacao_ui::espelhar(app, e);
     // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
     vista_corte_ui::espelhar(app, e);
-    quarentena_ui::espelhar(app, &e.projeto.sessao);
+    encaixe_ui::espelhar_com_quarentena(app, &e.projeto.sessao);
     a_conferir_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
     corte_3d::espelhar(app, e);
@@ -871,6 +874,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         }
     }
     if e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica
+        || e.projeto.sessao.ferramenta() == Ferramenta::Encaixar
         || e.projeto.sessao.editando_livre().is_some()
     {
         e.projeto.sessao.fita_mover(pos.0, pos.1);
@@ -1157,6 +1161,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         e.projeto.sessao.tecla_esc();
     } else if !ctrl
         && eh(&["r", "R"])
+        && e.projeto.sessao.encaixando().is_none()
         && !(e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica
             && !e.projeto.sessao.fita().texto_digitado().is_empty())
     {
@@ -3838,7 +3843,10 @@ fn tratar_tecla(
         };
         let tela = EstadoDaTela {
             dialogo_aberto: dialogo,
-            fita_ativa: e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica,
+            fita_ativa: matches!(
+                e.projeto.sessao.ferramenta(),
+                Ferramenta::FitaMetrica | Ferramenta::Encaixar
+            ),
         };
         rotear(
             foco,

@@ -793,6 +793,7 @@ impl Sessao {
         if !self.malhas_livres.contains_key(&objeto) {
             return Err(ErroEdicaoLivre::Inexistente);
         }
+        self.acabar_o_encaixe_em_curso();
         if self.editando_livre() == Some(objeto) {
             return Ok(());
         }

@@ -348,6 +348,7 @@ dependencies = [
  "objetos",
  "quantitativos",
  "reconhecimento",
+ "render-cena",
  "rfd",
  "serde_json",
  "slint",

@@ -23,7 +23,7 @@ use vista3d::exportacao::png::{FormatoPng, codificar_png};
 use vista3d::realista::texturas::imagem::{Codificacao, decodificar, decodificar_com};
 use vista3d::realista::texturas::{FonteTextura, ImagemDoCatalogo, TexturaCena, fnv1a64, gerar};
 
-use crate::projeto::ErroDaFoto;
+use crate::projeto::{ErroDaFoto, conferir_parada};
 
 /// Lado das texturas geradas, em texels (o máximo da tabela de texturas do Realista).
 pub(crate) const LADO_DAS_GERADAS: u32 = 2048;
@@ -127,15 +127,17 @@ pub(crate) fn gravar_texturas(
     usadas: &HashSet<u32>,
     lado: u32,
     esc: &mut Escritor,
+    parar: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<usize, ArquivosDaTextura>, ErroDaFoto> {
     let mut mapa = BTreeMap::new();
     for (i, uso) in usos_das_texturas(cena, usadas) {
+        conferir_parada(parar)?;
         let t = &cena.texturas[i];
         let arquivos = match &t.fonte {
             FonteTextura::Gerada(padrao) => {
-                gravar_gerada(padrao, t.fonte.chave(), &uso.rugosidades, lado, esc)?
+                gravar_gerada(padrao, t.fonte.chave(), &uso.rugosidades, lado, esc, parar)?
             }
-            FonteTextura::Imagem(_) => gravar_foto(t, &uso.nome, esc)?,
+            FonteTextura::Imagem(_) => gravar_foto(t, &uso.nome, esc, parar)?,
         };
         mapa.insert(i, arquivos);
     }
@@ -149,6 +151,7 @@ fn gravar_gerada(
     rugosidades: &[f32],
     lado: u32,
     esc: &mut Escritor,
+    parar: &dyn Fn() -> bool,
 ) -> Result<ArquivosDaTextura, ErroDaFoto> {
     let nome_cor = nome_cor(chave);
     let nome_relevo = nome_relevo(chave);
@@ -159,16 +162,19 @@ fn gravar_gerada(
     let falta_base = !esc.tem(&nome_cor) || !esc.tem(&nome_relevo);
     let falta_rugosidade = nomes_rugosidade.iter().any(|(_, n)| !esc.tem(n));
     if falta_base || falta_rugosidade {
+        conferir_parada(parar)?;
         let mapas = gerar(padrao, lado);
         let lado = mapas.lado;
         if !esc.tem(&nome_cor) {
             let png = png(lado, lado, &mapas.cor, FormatoPng::Rgb8Srgb, rgb)?;
+            conferir_parada(parar)?;
             esc.gravar(&nome_cor, &png)?;
         }
         if !esc.tem(&nome_relevo) {
             let png = png(lado, lado, &mapas.normal, FormatoPng::Rgb8Dados, |p| {
                 [p[0], g_do_relevo(p[1]), p[2]]
             })?;
+            conferir_parada(parar)?;
             esc.gravar(&nome_relevo, &png)?;
         }
         for (r, (_, nome)) in rugosidades.iter().zip(&nomes_rugosidade) {
@@ -177,6 +183,7 @@ fn gravar_gerada(
                 let png = png(lado, lado, &mapas.cor, FormatoPng::Rgb8Dados, |p| {
                     [255, g_da_rugosidade(p[3], r), 255]
                 })?;
+                conferir_parada(parar)?;
                 esc.gravar(nome, &png)?;
             }
         }
@@ -194,6 +201,7 @@ fn gravar_foto(
     t: &TexturaCena,
     material: &str,
     esc: &mut Escritor,
+    parar: &dyn Fn() -> bool,
 ) -> Result<ArquivosDaTextura, ErroDaFoto> {
     let FonteTextura::Imagem(imagem) = &t.fonte else {
         return Ok(ArquivosDaTextura::default());
@@ -210,6 +218,7 @@ fn gravar_foto(
                     FormatoPng::Rgb8Srgb,
                     rgb,
                 )?;
+                conferir_parada(parar)?;
                 esc.gravar(&nome_cor, &png)?;
             }
             Err(e) => {
@@ -416,7 +425,7 @@ mod testes {
         cena.texturas = vec![TexturaCena::gerada(madeira())];
         let usadas: HashSet<u32> = [1, 2].into_iter().collect();
         let mut esc = Escritor::new(&pasta);
-        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc).unwrap();
+        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc, &|| false).unwrap();
         let da_textura = &arquivos[&0];
         let nomes_rug: HashSet<&String> = da_textura
             .rugosidade_gerada
@@ -442,7 +451,7 @@ mod testes {
         cena.texturas = vec![TexturaCena::gerada(madeira())];
         let usadas: HashSet<u32> = [1].into_iter().collect();
         let mut esc = Escritor::new(&pasta);
-        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc).unwrap();
+        let arquivos = gravar_texturas(&cena, &usadas, 64, &mut esc, &|| false).unwrap();
         let a = &arquivos[&0];
         let mapas = gerar(&madeira(), 64);
 

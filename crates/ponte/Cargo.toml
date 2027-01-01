@@ -1,0 +1,11 @@
+[package]
+name = "ponte"
+description = "Ponte: confere o projeto do arquiteto contra os móveis e lista as diferenças (medida, posição, vão, falta, a mais, sem bloco). Sem tela, sem disco (Rust puro; depende de modelo e sha2)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+sha2.workspace = true

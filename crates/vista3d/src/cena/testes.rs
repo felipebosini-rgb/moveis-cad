@@ -3583,3 +3583,137 @@ fn quina_do_chanfro_na_montagem_mostra_as_cinco_quinas_da_chapa_sem_contorno_liv
     assert_eq!(cena.objetos.len(), 1);
     assert_eq!(arestas_verticais(&cena.objetos[0].malha), 5);
 }
+
+/// Uma textura gerada de teste; a semente distingue uma da outra.
+fn textura_de_teste(semente: usize) -> TexturaCena {
+    TexturaCena::gerada(PadraoMaterial::Concreto {
+        cor: [100; 3],
+        semente: semente as _,
+    })
+}
+
+/// Uma aparência opaca de teste que cita a textura `textura` (posição na lista de texturas).
+fn aparencia_com_textura(nome: &str, textura: Option<u32>) -> Aparencia {
+    Aparencia {
+        textura_cor: textura,
+        ..Aparencia::opaca(nome, [200, 200, 200], 0.5, 0.0)
+    }
+}
+
+#[test]
+fn sem_texturas_soltas_tira_a_do_meio_que_ninguem_usa() {
+    let mut c = cena_de_tres_caixas();
+    c.texturas = vec![
+        textura_de_teste(1),
+        textura_de_teste(2),
+        textura_de_teste(3),
+    ];
+    let a1 = c.adicionar_aparencia(aparencia_com_textura("um", Some(0)));
+    let a2 = c.adicionar_aparencia(aparencia_com_textura("solta", Some(1)));
+    let a3 = c.adicionar_aparencia(aparencia_com_textura("tres", Some(2)));
+    assert_eq!((a1, a2, a3), (1, 2, 3), "ids de aparência na ordem");
+    let n0 = c.objetos[0].malha.triangulos.len();
+    let n2 = c.objetos[2].malha.triangulos.len();
+    c.objetos[0].malha.aparencias = vec![a1; n0];
+    c.objetos[2].malha.aparencias = vec![a3; n2];
+
+    let limpa = c.sem_texturas_soltas();
+
+    assert_eq!(limpa.texturas.len(), 2, "sobram duas texturas");
+    assert_eq!(limpa.texturas[0].fonte, textura_de_teste(1).fonte);
+    assert_eq!(limpa.texturas[1].fonte, textura_de_teste(3).fonte);
+    assert_eq!(
+        limpa.aparencias.len(),
+        3,
+        "a lista de aparências mantém o tamanho"
+    );
+    assert_eq!(limpa.aparencias[0].textura_cor, Some(0));
+    assert_eq!(
+        limpa.aparencias[1].textura_cor, None,
+        "aparência sem uso perde a textura"
+    );
+    assert_eq!(
+        limpa.aparencias[2].textura_cor,
+        Some(1),
+        "a 3ª aponta para a nova posição 1"
+    );
+    assert_eq!(
+        limpa.objetos[2].malha.aparencias,
+        vec![a3; n2],
+        "os ids das malhas não mudam"
+    );
+}
+
+#[test]
+fn textura_usada_so_por_malha_base_fica() {
+    let mut c = CenaVista::vazia();
+    c.texturas = vec![textura_de_teste(1), textura_de_teste(2)];
+    let a_da_base = c.adicionar_aparencia(aparencia_com_textura("base", Some(0)));
+    let _solta = c.adicionar_aparencia(aparencia_com_textura("solta", Some(1)));
+    let mut base = MalhaMundo::caixa_orientada(
+        &Transformacao::identidade(),
+        10.0,
+        10.0,
+        10.0,
+        [1, 2, 3, 255],
+    );
+    base.aparencias = vec![a_da_base; base.triangulos.len()];
+    c.malhas_base.push(base);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao {
+            malha: Id::de_uuid(modelo::Uuid::from_u128(9)),
+        },
+        "copia".to_owned(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::identidade(),
+            10.0,
+            10.0,
+            10.0,
+            [1, 2, 3, 255],
+        ),
+    );
+    if let Some(objeto) = c.objetos.last_mut() {
+        objeto.instancia = Some(InstanciaDeMalha {
+            base: 0,
+            transformacao: Transformacao::identidade(),
+        });
+    }
+
+    let limpa = c.sem_texturas_soltas();
+
+    assert_eq!(
+        limpa.texturas.len(),
+        1,
+        "a textura da malha-base fica, a solta sai"
+    );
+    assert_eq!(limpa.texturas[0].fonte, textura_de_teste(1).fonte);
+    assert_eq!(limpa.aparencias[0].textura_cor, Some(0));
+    assert_eq!(limpa.aparencias[1].textura_cor, None);
+}
+
+#[test]
+fn sem_textura_solta_a_cena_sai_igual() {
+    let mut c = cena_de_tres_caixas();
+    c.texturas = vec![textura_de_teste(1)];
+    let a = c.adicionar_aparencia(aparencia_com_textura("um", Some(0)));
+    let n0 = c.objetos[0].malha.triangulos.len();
+    c.objetos[0].malha.aparencias = vec![a; n0];
+    assert_eq!(c.clone().sem_texturas_soltas(), c);
+}
+
+#[test]
+fn sem_texturas_soltas_cena_vazia_e_id_fora_da_tabela() {
+    let mut vazia = CenaVista::vazia();
+    vazia.texturas = vec![textura_de_teste(1)];
+    assert!(vazia.sem_texturas_soltas().texturas.is_empty());
+
+    let mut c = cena_de_tres_caixas();
+    c.texturas = vec![textura_de_teste(1)];
+    let n0 = c.objetos[0].malha.triangulos.len();
+    c.objetos[0].malha.aparencias = vec![99; n0];
+    let limpa = c.sem_texturas_soltas();
+    assert!(
+        limpa.texturas.is_empty(),
+        "id maior que a tabela é ignorado, sem pânico"
+    );
+}

@@ -55,7 +55,8 @@ impl Sessao {
         }
         let plano = plano_do_corte(&corte)
             .ok_or_else(|| "O plano de corte não tem uma normal válida.".to_owned())?;
-        let malhas = malhas_da_cena(&cena);
+        // A referência do arquiteto fica fora da vista 2D (ela não é peça do corte).
+        let malhas = malhas_da_cena(&cena, &self.projeto.malhas_do_arquiteto());
         Ok(PedidoDeVistaDeCorte {
             malhas: malhas.malhas,
             plano,

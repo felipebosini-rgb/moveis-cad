@@ -403,9 +403,9 @@ def caso_corte_no_meio(binario_render, raiz, falhas):
         print(f"corte no meio: código 3 em {saiu_em:.3f} s, sem imagem nem .parcial")
 
 
-def caso_stdin_aberto(binario_render, raiz, falhas):
-    pasta = os.path.join(raiz, "stdin_aberto")
-    cena, gltf, binario, png = cena_com(256, 256, AMOSTRAS_ANDAMENTO, False)
+def caso_stdin_aberto(binario_render, raiz, falhas, limpar=False):
+    pasta = os.path.join(raiz, "stdin_aberto_limpo" if limpar else "stdin_aberto")
+    cena, gltf, binario, png = cena_com(256, 256, AMOSTRAS_ANDAMENTO, limpar)
     caminho = gravar(pasta, cena, gltf, binario, png)
     saida = os.path.join(pasta, "saida.png")
     with open(os.path.join(pasta, "stdout.txt"), "w", encoding="utf-8") as fo, \
@@ -428,6 +428,8 @@ def caso_stdin_aberto(binario_render, raiz, falhas):
         erros.append("sem imagem")
     if not linhas or linhas[-1] != "andamento 1.000":
         erros.append("não terminou em andamento 1.000")
+    if limpar and (len(linhas) < 2 or linhas[-2] != "limpando"):
+        erros.append("sem 'limpando' logo antes do andamento 1.000 final")
     if erros:
         falhas.append("stdin aberto: " + "; ".join(erros))
         print("stdin aberto: FALHOU (" + "; ".join(erros) + ")")
@@ -444,6 +446,7 @@ def testes_do_andamento(binario_render):
         caso_andamento(binario_render, raiz, falhas, limpar=True)
         caso_corte_no_meio(binario_render, raiz, falhas)
         caso_stdin_aberto(binario_render, raiz, falhas)
+        caso_stdin_aberto(binario_render, raiz, falhas, limpar=True)
     return falhas
 
 

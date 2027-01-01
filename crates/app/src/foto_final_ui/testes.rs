@@ -380,3 +380,109 @@ fn encerrar_sem_foto_em_andamento_nao_espera_nada() {
     assert!(foto.cancelar.load(Ordering::Relaxed));
     assert!(inicio.elapsed() < Duration::from_millis(500));
 }
+
+#[test]
+fn o_aviso_do_ceu_so_aparece_quando_ele_ainda_carrega() {
+    assert_eq!(
+        aviso_para_o_ceu(true),
+        Some(imagem_ui::AVISO_DO_CEU_CARREGANDO)
+    );
+    assert_eq!(aviso_para_o_ceu(false), None);
+}
+
+#[test]
+fn reabrir_com_o_motivo_mantem_as_escolhas_e_explica() {
+    let app = janela();
+    let escolhas = Escolhas {
+        qualidade: Qualidade::Rapida,
+        tamanho: 2,
+        proporcao: true,
+    };
+    reabrir_com(&app, Motivo::SemPrograma, escolhas);
+    let g = app.global::<FotoFinal>();
+    assert!(g.get_dialogo());
+    assert!(g.get_sem_programa());
+    assert_eq!(g.get_qualidade(), 0);
+    assert_eq!(g.get_tamanho(), 2);
+    assert!(g.get_proporcao_vista());
+    reabrir_com(&app, Motivo::Paralela, escolhas);
+    assert!(g.get_dialogo());
+    assert_eq!(g.get_aviso_paralela().as_str(), AVISO_PARALELA);
+}
+
+#[test]
+fn encerrar_espera_a_foto_que_obedece_ao_cancelamento() {
+    let cancelar = Arc::new(AtomicBool::new(false));
+    let do_trabalho = Arc::clone(&cancelar);
+    let acabou = Arc::new(AtomicBool::new(false));
+    let do_acabou = Arc::clone(&acabou);
+    let (thread, terminou) = lancar(
+        Arc::new(AtomicBool::new(true)),
+        move || {
+            while !do_trabalho.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            do_acabou.store(true, Ordering::Relaxed);
+            String::new()
+        },
+        |_| {},
+    )
+    .expect("a thread de teste");
+    let mut foto = EstadoDaFoto {
+        ocupada: Arc::new(AtomicBool::new(false)),
+        cancelar,
+        thread: Some(thread),
+        terminou: Some(terminou),
+    };
+    let inicio = Instant::now();
+    encerrar(&mut foto);
+    assert!(
+        inicio.elapsed() < ESPERA_AO_FECHAR,
+        "{:?}",
+        inicio.elapsed()
+    );
+    assert!(acabou.load(Ordering::Relaxed));
+}
+
+#[test]
+fn encerrar_volta_em_ate_1_5_s_com_a_foto_presa() {
+    let (thread, terminou) = lancar(
+        Arc::new(AtomicBool::new(true)),
+        || {
+            std::thread::sleep(Duration::from_secs(4));
+            String::new()
+        },
+        |_| {},
+    )
+    .expect("a thread de teste");
+    let mut foto = EstadoDaFoto {
+        ocupada: Arc::new(AtomicBool::new(false)),
+        cancelar: Arc::new(AtomicBool::new(false)),
+        thread: Some(thread),
+        terminou: Some(terminou),
+    };
+    let inicio = Instant::now();
+    encerrar(&mut foto);
+    let gasto = inicio.elapsed();
+    assert!(gasto >= Duration::from_millis(900), "{gasto:?}");
+    assert!(gasto < Duration::from_millis(1500), "{gasto:?}");
+}
+
+#[test]
+fn uma_foto_que_entra_em_panico_de_verdade_zera_ocupada_e_entrega_a_mensagem() {
+    let ocupada = Arc::new(AtomicBool::new(true));
+    let (entrega, recebido) = mpsc::channel::<String>();
+    let (thread, _terminou) = lancar(
+        Arc::clone(&ocupada),
+        || -> String { panic!("pânico de teste") },
+        move |texto| {
+            let _ = entrega.send(texto);
+        },
+    )
+    .expect("a thread de teste");
+    thread
+        .join()
+        .expect("a thread não deve cair fora da guarda");
+    assert!(!ocupada.load(Ordering::Relaxed));
+    assert_eq!(recebido.recv().expect("a mensagem"), FALHA_DO_PROGRAMA);
+}

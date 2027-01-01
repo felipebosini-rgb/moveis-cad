@@ -352,6 +352,36 @@ pub fn destino_da_foto(escolhido: &Path) -> PathBuf {
     imagem_ui::caminho_da_imagem(escolhido)
 }
 
+/// Roda `trabalho` numa thread própria e entrega o texto final com `entregar`. `ocupada` volta a falso antes
+/// da entrega, também quando o trabalho cai (pânico): a mesma guarda da exportação de imagem. Devolve a thread
+/// e o canal que sai quando ela acaba (é o que deixa o fechamento esperar com prazo).
+fn lancar(
+    ocupada: Arc<AtomicBool>,
+    trabalho: impl FnOnce() -> String + Send + 'static,
+    entregar: impl FnOnce(String) + Send + 'static,
+) -> std::io::Result<(JoinHandle<()>, Receiver<()>)> {
+    let (terminou_tx, terminou_rx) = mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("foto-final".into())
+        .spawn(move || {
+            // Sai por último: avisa quem espera que a thread acabou.
+            let _terminou = terminou_tx;
+            // Zera `ocupada` por qualquer caminho, inclusive o pânico.
+            let _guarda = GuardaDeOcupada(&ocupada);
+            let texto = std::panic::catch_unwind(std::panic::AssertUnwindSafe(trabalho))
+                .unwrap_or_else(|_| FALHA_DO_PROGRAMA.to_owned());
+            // Antes da entrega: quem clicar logo depois já pode abrir a foto de novo.
+            ocupada.store(false, Ordering::Relaxed);
+            entregar(texto);
+        })?;
+    Ok((thread, terminou_rx))
+}
+
+/// O aviso de que o céu ainda carregava: a foto usa o céu anterior, como na exportação de imagem.
+pub fn aviso_para_o_ceu(carregando: bool) -> Option<&'static str> {
+    carregando.then_some(imagem_ui::AVISO_DO_CEU_CARREGANDO)
+}
+
 /// Começa a foto: copia a cena e a câmera, monta o pedido e roda `tirar_foto` numa thread. Se não
 /// pode começar (paralela, sem programa), reabre o diálogo com a explicação.
 fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas) {
@@ -366,7 +396,7 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     let cena_base = e.projeto.sessao.cena();
     let (cena, suspeitos) = e.projeto.sessao.preparar_cena_para_exportacao(&cena_base);
     let credito = acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto());
-    let aviso_do_ceu = crate::ceu_ui::carregando(e).then_some(imagem_ui::AVISO_DO_CEU_CARREGANDO);
+    let aviso_do_ceu = aviso_para_o_ceu(crate::ceu_ui::carregando(e));
     let entrada = Entrada {
         cena,
         camera,
@@ -402,49 +432,38 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     let ocupada = Arc::clone(&e.foto.ocupada);
     let cancelar = Arc::clone(&e.foto.cancelar);
     let janela = app.as_weak();
-    let (terminou_tx, terminou_rx) = mpsc::channel::<()>();
-    let lancada = std::thread::Builder::new()
-        .name("foto-final".into())
-        .spawn(move || {
-            // Sai por último: avisa quem espera que a thread acabou.
-            let _terminou = terminou_tx;
-            // Zera `ocupada` por qualquer caminho, inclusive o pânico (a mesma guarda da exportação).
-            let _guarda = GuardaDeOcupada(&ocupada);
-            let mut inicio_do_render = None;
-            let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut avisar = |andamento: Andamento| {
-                    let (texto, fracao) =
-                        texto_do_andamento(andamento, largura, altura, &mut inicio_do_render);
-                    let _ = janela
-                        .upgrade_in_event_loop(move |app| andamento_na_faixa(&app, texto, fracao));
-                };
-                processo::tirar_foto(pedido, &mut avisar, &cancelar)
-            }));
-            // Antes da mensagem final: quem clicar logo depois já pode abrir a foto de novo.
-            ocupada.store(false, Ordering::Relaxed);
-            let texto = match resultado {
-                Ok(resultado) => texto_do_resultado(
-                    resultado,
-                    largura,
-                    altura,
-                    suspeitos.as_deref(),
-                    credito,
-                    aviso_do_ceu,
-                ),
-                Err(_) => FALHA_DO_PROGRAMA.to_owned(),
-            };
-            let _ = janela.upgrade_in_event_loop(move |app| {
-                let g = app.global::<FotoFinal>();
-                g.set_exportando(false);
-                g.set_cancelando(false);
-                g.set_ocupada(false);
-                g.set_faixa(texto.into());
-            });
+    let janela_da_entrega = janela.clone();
+    let trabalho = move || {
+        let mut inicio_do_render = None;
+        let mut avisar = |andamento: Andamento| {
+            let (texto, fracao) =
+                texto_do_andamento(andamento, largura, altura, &mut inicio_do_render);
+            let _ =
+                janela.upgrade_in_event_loop(move |app| andamento_na_faixa(&app, texto, fracao));
+        };
+        let resultado = processo::tirar_foto(pedido, &mut avisar, &cancelar);
+        texto_do_resultado(
+            resultado,
+            largura,
+            altura,
+            suspeitos.as_deref(),
+            credito,
+            aviso_do_ceu,
+        )
+    };
+    let entregar = move |texto: String| {
+        let _ = janela_da_entrega.upgrade_in_event_loop(move |app| {
+            let g = app.global::<FotoFinal>();
+            g.set_exportando(false);
+            g.set_cancelando(false);
+            g.set_ocupada(false);
+            g.set_faixa(texto.into());
         });
-    match lancada {
-        Ok(thread) => {
+    };
+    match lancar(ocupada, trabalho, entregar) {
+        Ok((thread, terminou)) => {
             e.foto.thread = Some(thread);
-            e.foto.terminou = Some(terminou_rx);
+            e.foto.terminou = Some(terminou);
         }
         Err(erro) => {
             e.foto.ocupada.store(false, Ordering::Relaxed);

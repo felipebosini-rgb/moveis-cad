@@ -1,8 +1,8 @@
-//! A tela da foto final: o diálogo (qualidade, tamanho e proporção), a conta do pedido, a faixa de
+//! A tela da foto final: o diálogo (tipo, qualidade, tamanho e proporção), a conta do pedido, a faixa de
 //! andamento e o fim. A conta do pedido ([`montar_pedido`]), as mensagens e a regra do andamento com
 //! "Cancelando…" são funções puras, com teste. [`ligar`] liga os callbacks do global `FotoFinal` (em
 //! `foto_final.slint`); [`iniciar`] roda a foto numa thread própria; [`encerrar`] é chamado ao fechar
-//! o programa.
+//! o programa. A foto 360° (o tipo, o plano e o destino do JPG) fica em `foto_final_ui/panorama.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +11,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use modelo::Projecao;
+use editor::foto_360::SemPonto;
+use editor::sessao::Sessao;
+use modelo::{Comodo, Id, Projecao};
 use render_cena::{OpcoesDaFoto, Saida};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vista3d::{CameraVista, CenaVista, OpcoesRealista, ReferenciaObjeto};
 
 use crate::acervo_tela;
@@ -21,6 +23,13 @@ use crate::arquivo_ui::Ctx;
 use crate::foto_final::processo::{self, Andamento, Falha, FotoPronta, PedidoDaFoto};
 use crate::imagem_ui::{self, GuardaDeOcupada};
 use crate::{Estado, FotoFinal, Janela};
+
+mod panorama;
+
+use panorama::{
+    ALTURA_360, LARGURA_360, NOME_SUGERIDO_360, Plano360, Tipo, destino_360,
+    nome_trocado_que_existe, plano_para_a_tela,
+};
 
 /// O aviso quando a vista não está em perspectiva: a foto só sai em perspectiva.
 pub const AVISO_PARALELA: &str =
@@ -32,7 +41,8 @@ const FALHA_DO_PROGRAMA: &str = "A foto final parou por um erro do programa. Ten
 /// Quanto o fechamento do programa espera uma foto que ainda anda.
 const ESPERA_AO_FECHAR: Duration = Duration::from_secs(1);
 
-/// O que a foto guarda enquanto existe: uma por vez, o pedido de cancelar e a thread que a roda.
+/// O que a foto guarda enquanto existe: uma por vez, o pedido de cancelar e a thread que a roda. Guarda
+/// também os cômodos da foto 360° mostrados no diálogo e o escolhido (pelo id, nunca pelo texto).
 #[derive(Default)]
 pub struct EstadoDaFoto {
     pub ocupada: Arc<AtomicBool>,
@@ -41,6 +51,10 @@ pub struct EstadoDaFoto {
     pub thread: Option<JoinHandle<()>>,
     /// Sai (desconectado) quando a thread da foto acaba: é o que permite esperar com prazo.
     pub terminou: Option<Receiver<()>>,
+    /// Os cômodos na ordem da lista da tela (a posição é o índice que a tela manda).
+    pub comodos_360: Vec<Id<Comodo>>,
+    /// O cômodo escolhido para a foto 360°, se houver.
+    pub escolhido_360: Option<Id<Comodo>>,
 }
 
 /// A qualidade da foto: quantas amostras por pixel o programa faz. A Padrão vem marcada.
@@ -86,9 +100,13 @@ impl Qualidade {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Escolhas {
     pub qualidade: Qualidade,
-    /// O índice de "Exportar imagem": 0 HD, 1 Full HD, 2 QHD, 3 4K.
+    /// O índice de "Exportar imagem": 0 HD, 1 Full HD, 2 QHD, 3 4K. Na foto 360°, não vale.
     pub tamanho: i32,
     pub proporcao: bool,
+    /// A foto final ou a 360°.
+    pub tipo: Tipo,
+    /// O cômodo da foto 360° (pelo id); `None` na foto final.
+    pub comodo: Option<Id<Comodo>>,
 }
 
 /// Por que a foto não pode começar com as escolhas dadas. Cada um reabre o diálogo com a explicação.
@@ -104,6 +122,8 @@ pub struct Entrada {
     pub camera: CameraVista,
     pub realista: OpcoesRealista,
     pub sem_sombra: Vec<ReferenciaObjeto>,
+    /// O que só a câmera e os reflexos veem (o piso e o teto da foto 360°); vazio na foto final.
+    pub so_para_a_camera: Vec<ReferenciaObjeto>,
     pub escolhas: Escolhas,
     /// O tamanho da vista na janela, em px (a proporção da vista depende dele).
     pub vista: (u32, u32),
@@ -156,19 +176,33 @@ pub fn texto_da_duracao(duracao: Duration) -> String {
     }
 }
 
-/// A faixa enquanto o render anda: "Foto final 1920 × 1080: 42%, faltam cerca de 3 min".
-pub fn texto_da_faixa(largura: u32, altura: u32, decorrido: Duration, fracao: f32) -> String {
+/// A faixa enquanto o render anda: "Foto final 1920 × 1080: 42%, faltam cerca de 3 min" (ou "Foto 360° 4096 × 2048: …").
+pub fn texto_da_faixa(
+    tipo: Tipo,
+    largura: u32,
+    altura: u32,
+    decorrido: Duration,
+    fracao: f32,
+) -> String {
     format!(
-        "Foto final {largura} × {altura}: {}%, {}",
+        "{} {largura} × {altura}: {}%, {}",
+        tipo.nome(),
         porcentagem(fracao),
         texto_do_tempo(decorrido, fracao)
     )
 }
 
 /// O texto do fim, com o caminho gravado: "Foto final gravada em …/foto.png (1920 × 1080, 2 min 10 s)".
-pub fn texto_do_fim(caminho: &Path, largura: u32, altura: u32, duracao: Duration) -> String {
+pub fn texto_do_fim(
+    tipo: Tipo,
+    caminho: &Path,
+    largura: u32,
+    altura: u32,
+    duracao: Duration,
+) -> String {
     format!(
-        "Foto final gravada em {} ({largura} × {altura}, {}).",
+        "{} gravada em {} ({largura} × {altura}, {}).",
+        tipo.nome(),
         caminho.display(),
         texto_da_duracao(duracao)
     )
@@ -185,26 +219,34 @@ fn vista_da_janela(app: &Janela) -> (u32, u32) {
     )
 }
 
+/// A frase de que o tempo depende da máquina. Sai uma vez só: no resumo da foto e no da 360°.
+const FRASE_DO_TEMPO: &str = "Calculada no processador. O tempo depende do computador e da cena.";
+
 /// O resumo do diálogo: o tamanho em px e a frase de que o tempo depende da máquina.
 pub fn resumo_da_foto(largura: u32, altura: u32) -> String {
-    format!(
-        "{largura} × {altura} px. Calculada no processador. O tempo depende do computador e da cena."
-    )
+    format!("{largura} × {altura} px. {FRASE_DO_TEMPO}")
 }
 
-/// Monta o pedido da foto: as amostras da qualidade, o tamanho de "Exportar imagem", a limpeza ligada, a
-/// semente 1, a exposição do Realista como está e os objetos sem sombra. A vista em paralela e a falta
-/// do programa são recusadas, com o motivo.
+/// Monta o pedido da foto. Na foto final: as amostras da qualidade, o tamanho de "Exportar imagem", a limpeza
+/// ligada, a semente 1, a exposição do Realista como está, os objetos sem sombra, e a vista em paralela e a
+/// falta do programa são recusadas, com o motivo. Na foto 360°: 4096 × 2048, `panorama`, o que só a câmera vê
+/// da entrada, e a paralela é aceita (a projeção da foto 360° não conta).
 pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
-    if !em_perspectiva(entrada.camera.projecao) {
+    let em_360 = entrada.escolhas.tipo == Tipo::Foto360;
+    if !em_360 && !em_perspectiva(entrada.camera.projecao) {
         return Err(Motivo::Paralela);
     }
     let programa = entrada.programa.ok_or(Motivo::SemPrograma)?;
-    let (largura, altura) = imagem_ui::tamanho_escolhido(
-        entrada.escolhas.tamanho,
-        entrada.escolhas.proporcao,
-        entrada.vista,
-    );
+    let (largura, altura, so_para_a_camera, panorama) = if em_360 {
+        (LARGURA_360, ALTURA_360, entrada.so_para_a_camera, true)
+    } else {
+        let (largura, altura) = imagem_ui::tamanho_escolhido(
+            entrada.escolhas.tamanho,
+            entrada.escolhas.proporcao,
+            entrada.vista,
+        );
+        (largura, altura, Vec::new(), false)
+    };
     Ok(PedidoDaFoto {
         cena: entrada.cena,
         opcoes: OpcoesDaFoto {
@@ -219,8 +261,8 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
             camera: entrada.camera,
             realista: entrada.realista,
             sem_sombra: entrada.sem_sombra,
-            so_para_a_camera: Vec::new(),
-            panorama: false,
+            so_para_a_camera,
+            panorama,
         },
         destino: entrada.destino,
         threads: processo::threads_padrao(),
@@ -230,17 +272,25 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
 
 /// O texto da faixa para cada andamento. `inicio` guarda quando o primeiro `Renderizando` chegou.
 pub fn texto_do_andamento(
+    tipo: Tipo,
     andamento: Andamento,
     largura: u32,
     altura: u32,
     inicio: &mut Option<Instant>,
 ) -> (String, f32) {
     match andamento {
-        Andamento::Preparando => ("Preparando a foto final…".to_owned(), 0.0),
+        Andamento::Preparando => (
+            match tipo {
+                Tipo::Foto => "Preparando a foto final…",
+                Tipo::Foto360 => "Preparando a foto 360°…",
+            }
+            .to_owned(),
+            0.0,
+        ),
         Andamento::Renderizando(fracao) => {
             let comeco = *inicio.get_or_insert_with(Instant::now);
             (
-                texto_da_faixa(largura, altura, comeco.elapsed(), fracao),
+                texto_da_faixa(tipo, largura, altura, comeco.elapsed(), fracao),
                 fracao,
             )
         }
@@ -252,6 +302,7 @@ pub fn texto_do_andamento(
 /// O texto do fim: o caminho, os avisos da exportação, o aviso do céu (se ele ainda carregava), os blocos
 /// suspeitos e o crédito CC BY.
 pub fn texto_do_resultado(
+    tipo: Tipo,
     resultado: Result<FotoPronta, Falha>,
     largura: u32,
     altura: u32,
@@ -261,7 +312,7 @@ pub fn texto_do_resultado(
 ) -> String {
     match resultado {
         Ok(foto) => {
-            let mut texto = texto_do_fim(&foto.caminho, largura, altura, foto.duracao);
+            let mut texto = texto_do_fim(tipo, &foto.caminho, largura, altura, foto.duracao);
             acrescentar_avisos(&mut texto, &foto.avisos, aviso_do_ceu, suspeitos);
             acervo_tela::com_aviso_de_credito(texto, credito)
         }
@@ -275,7 +326,7 @@ pub fn texto_do_resultado(
             acrescentar_avisos(&mut texto, &avisos, aviso_do_ceu, suspeitos);
             acervo_tela::com_aviso_de_credito(texto, credito)
         }
-        Err(Falha::Cancelada) => "Foto final cancelada.".to_owned(),
+        Err(Falha::Cancelada) => format!("{} cancelada.", tipo.nome()),
         Err(falha) => falha.to_string(),
     }
 }
@@ -327,19 +378,28 @@ pub fn encerrar(foto: &mut EstadoDaFoto) {
     }
 }
 
-fn atualizar_resumo(app: &Janela, tamanho: i32, proporcao: bool) {
-    let (largura, altura) = imagem_ui::tamanho_escolhido(tamanho, proporcao, vista_da_janela(app));
-    app.global::<FotoFinal>()
-        .set_resumo(resumo_da_foto(largura, altura).into());
+/// O resumo do diálogo para o tipo: a foto final com o tamanho de "Exportar imagem"; a 360° só a frase do
+/// tempo, porque o tamanho 4096 × 2048 já aparece na linha "Tamanho".
+fn atualizar_resumo(app: &Janela, tipo: Tipo, tamanho: i32, proporcao: bool) {
+    let resumo = match tipo {
+        Tipo::Foto => {
+            let (largura, altura) =
+                imagem_ui::tamanho_escolhido(tamanho, proporcao, vista_da_janela(app));
+            resumo_da_foto(largura, altura)
+        }
+        Tipo::Foto360 => FRASE_DO_TEMPO.to_string(),
+    };
+    app.global::<FotoFinal>().set_resumo(resumo.into());
 }
 
-/// Reabre o diálogo com as escolhas de antes e a explicação do motivo.
+/// Reabre o diálogo com as escolhas de antes (o tipo inclusive) e a explicação do motivo.
 fn reabrir_com(app: &Janela, motivo: Motivo, escolhas: Escolhas) {
     let g = app.global::<FotoFinal>();
+    g.set_tipo(escolhas.tipo.indice());
     g.set_qualidade(escolhas.qualidade.indice());
     g.set_tamanho(escolhas.tamanho);
     g.set_proporcao_vista(escolhas.proporcao);
-    atualizar_resumo(app, escolhas.tamanho, escolhas.proporcao);
+    atualizar_resumo(app, escolhas.tipo, escolhas.tamanho, escolhas.proporcao);
     match motivo {
         Motivo::SemPrograma => g.set_sem_programa(true),
         Motivo::Paralela => g.set_aviso_paralela(AVISO_PARALELA.into()),
@@ -354,12 +414,79 @@ fn atualizar_sem_programa(app: &Janela) {
         .set_sem_programa(processo::localizar().is_none());
 }
 
+/// Reabre o diálogo em foto 360° quando não há ponto de vista: a frase do motivo vem do plano da sessão.
+fn reabrir_360(app: &Janela, e: &mut Estado, escolhas: Escolhas) {
+    let g = app.global::<FotoFinal>();
+    g.set_tipo(Tipo::Foto360.indice());
+    g.set_qualidade(escolhas.qualidade.indice());
+    g.set_tamanho(escolhas.tamanho);
+    g.set_proporcao_vista(escolhas.proporcao);
+    mostrar_plano(app, e, escolhas.comodo);
+    atualizar_resumo(app, Tipo::Foto360, escolhas.tamanho, escolhas.proporcao);
+    g.set_dialogo(true);
+}
+
+/// Mostra o plano da foto 360° no diálogo: os cômodos (pelo rótulo, na ordem de `ids`), o cômodo do ponto e a
+/// frase ou o motivo. Guarda os ids e o escolhido no estado, para a troca de cômodo. Copia a cena da obra, por isso só
+/// roda ao escolher a 360° ou trocar de cômodo.
+fn mostrar_plano(app: &Janela, e: &mut Estado, escolhido: Option<Id<Comodo>>) {
+    let plano = e.projeto.sessao.planejar_foto_360(escolhido);
+    let tela: Plano360 = plano_para_a_tela(&plano);
+    let g = app.global::<FotoFinal>();
+    let rotulos: Vec<SharedString> = tela
+        .rotulos
+        .iter()
+        .map(|rotulo| SharedString::from(rotulo.as_str()))
+        .collect();
+    g.set_comodos(ModelRc::new(VecModel::from(rotulos)));
+    g.set_comodo(tela.indice);
+    g.set_ponto_360(tela.ponto.as_str().into());
+    g.set_impedimento_360(tela.impedimento.as_str().into());
+    e.foto.comodos_360 = tela.ids;
+    e.foto.escolhido_360 = escolhido;
+}
+
+/// O id do cômodo na posição `indice` da lista da tela; fora da lista (ou negativo), nenhum.
+pub fn comodo_na_posicao(ids: &[Id<Comodo>], indice: i32) -> Option<Id<Comodo>> {
+    usize::try_from(indice)
+        .ok()
+        .and_then(|posicao| ids.get(posicao).copied())
+}
+
+/// O "tipo" escolhido no diálogo: a foto final volta ao resumo de antes; a 360° mostra o plano do cômodo
+/// guardado (na primeira vez, o do ponto da câmera).
+fn trocar_tipo(app: &Janela, e: &mut Estado, tipo: Tipo) {
+    let g = app.global::<FotoFinal>();
+    g.set_tipo(tipo.indice());
+    if tipo == Tipo::Foto360 {
+        let escolhido = e.foto.escolhido_360;
+        mostrar_plano(app, e, escolhido);
+    }
+    atualizar_resumo(app, tipo, g.get_tamanho(), g.get_proporcao_vista());
+}
+
+/// A troca de cômodo da foto 360°: o id da posição `indice` (fora da lista, nada). Vai pelo plano do cômodo (o
+/// olho, se ele já está nele; senão, o meio).
+fn trocar_comodo(app: &Janela, e: &mut Estado, indice: i32) {
+    if let Some(id) = comodo_na_posicao(&e.foto.comodos_360, indice) {
+        mostrar_plano(app, e, Some(id));
+    }
+}
+
 fn abrir(app: &Janela, e: &mut Estado) {
     if e.foto.ocupada.load(Ordering::Relaxed) {
         return;
     }
+    // Sem planejar a foto 360° aqui: ela copia a cena, e só se faz ao escolher o tipo.
     let camera = e.projeto.sessao.camera_vista();
+    e.foto.escolhido_360 = None;
+    e.foto.comodos_360.clear();
     let g = app.global::<FotoFinal>();
+    g.set_tipo(Tipo::Foto.indice());
+    g.set_comodos(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    g.set_comodo(0);
+    g.set_ponto_360("".into());
+    g.set_impedimento_360("".into());
     g.set_qualidade(Qualidade::Padrao.indice());
     g.set_tamanho(1);
     g.set_proporcao_vista(false);
@@ -369,13 +496,55 @@ fn abrir(app: &Janela, e: &mut Estado) {
     } else {
         AVISO_PARALELA.into()
     });
-    atualizar_resumo(app, 1, false);
+    atualizar_resumo(app, Tipo::Foto, 1, false);
     g.set_dialogo(true);
 }
 
 /// O destino da foto: o que a pessoa escolheu, com `.png` (o mesmo caminho da exportação de imagem).
 pub fn destino_da_foto(escolhido: &Path) -> PathBuf {
     imagem_ui::caminho_da_imagem(escolhido)
+}
+
+/// A entrada da foto a partir da sessão. Na foto final, a cena e a câmera são as da vista. Na foto 360°, são as
+/// de `preparar_foto_360` (o piso e o teto automáticos, a câmera do ponto, e o que só a câmera vê). Sem ponto, o
+/// motivo. Devolve também os blocos suspeitos, que o fim da foto mostra.
+pub fn entrada_da_foto(
+    sessao: &mut Sessao,
+    realista: &OpcoesRealista,
+    escolhas: Escolhas,
+    vista: (u32, u32),
+    destino: PathBuf,
+    programa: Option<PathBuf>,
+) -> Result<(Entrada, Option<String>), SemPonto> {
+    let (cena, camera, so_para_a_camera, suspeitos) = match escolhas.tipo {
+        Tipo::Foto => {
+            let camera = sessao.camera_vista();
+            let cena_base = sessao.cena();
+            let (cena, suspeitos) = sessao.preparar_cena_para_exportacao(&cena_base);
+            (cena, camera, Vec::new(), suspeitos)
+        }
+        Tipo::Foto360 => {
+            let foto = sessao.preparar_foto_360(escolhas.comodo)?;
+            (
+                foto.cena,
+                foto.camera,
+                foto.so_para_a_camera,
+                foto.suspeitos,
+            )
+        }
+    };
+    let entrada = Entrada {
+        cena,
+        camera,
+        realista: realista.clone(),
+        sem_sombra: sessao.blocos_que_nao_fazem_sombra(),
+        so_para_a_camera,
+        escolhas,
+        vista,
+        destino,
+        programa,
+    };
+    Ok((entrada, suspeitos))
 }
 
 /// Roda `trabalho` numa thread própria e entrega o texto final com `entregar`. `ocupada` volta a falso antes
@@ -452,30 +621,72 @@ pub fn andamento_visivel(andamento: &Andamento, limpando: &mut bool) -> bool {
     }
 }
 
-/// Começa a foto: copia a cena e a câmera, monta o pedido e roda `tirar_foto` numa thread. Se não
-/// pode começar (paralela, sem programa), reabre o diálogo com a explicação.
+/// As escolhas do diálogo, com o cômodo da foto 360° já lido do estado no momento da confirmação: o "Salvar como"
+/// deixa a janela principal clicável, e o cômodo não pode mudar no meio do caminho. Na foto final, não há cômodo.
+pub fn escolhas_da_confirmacao(
+    tipo: Tipo,
+    qualidade: Qualidade,
+    tamanho: i32,
+    proporcao: bool,
+    escolhido_360: Option<Id<Comodo>>,
+) -> Escolhas {
+    let comodo = match tipo {
+        Tipo::Foto => None,
+        Tipo::Foto360 => escolhido_360,
+    };
+    Escolhas {
+        qualidade,
+        tamanho,
+        proporcao,
+        tipo,
+        comodo,
+    }
+}
+
+/// Começa a foto: copia a cena e a câmera (ou, na 360°, prepara o ponto), monta o pedido e roda `tirar_foto`
+/// numa thread. Se não pode começar (paralela, sem programa, sem ponto na 360°), reabre o diálogo com a
+/// explicação. Na 360°, recusa o nome trocado que já existe em outro arquivo (com a faixa dizendo isso), antes
+/// de preparar a cena.
 fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas) {
     if e.foto.ocupada.load(Ordering::Relaxed) {
         return;
     }
-    let destino = destino_da_foto(&escolhido);
+    let tipo = escolhas.tipo;
+    let destino = match tipo {
+        Tipo::Foto => destino_da_foto(&escolhido),
+        Tipo::Foto360 => destino_360(&escolhido),
+    };
+    // Antes de preparar a cena e de ligar `ocupada`: o nome trocado que já existe não sai por cima de outro arquivo.
+    if tipo == Tipo::Foto360 && nome_trocado_que_existe(&escolhido, &destino) {
+        app.global::<FotoFinal>().set_faixa(
+            format!(
+                "Já existe um arquivo em «{}»: escolha outro nome.",
+                destino.display()
+            )
+            .into(),
+        );
+        return;
+    }
     let vista = vista_da_janela(app);
-    let (largura, altura) =
-        imagem_ui::tamanho_escolhido(escolhas.tamanho, escolhas.proporcao, vista);
-    let camera = e.projeto.sessao.camera_vista();
-    let cena_base = e.projeto.sessao.cena();
-    let (cena, suspeitos) = e.projeto.sessao.preparar_cena_para_exportacao(&cena_base);
+    let (largura, altura) = match tipo {
+        Tipo::Foto => imagem_ui::tamanho_escolhido(escolhas.tamanho, escolhas.proporcao, vista),
+        Tipo::Foto360 => (LARGURA_360, ALTURA_360),
+    };
     let credito = acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto());
     let aviso_do_ceu = aviso_para_o_ceu(crate::ceu_ui::carregando(e));
-    let entrada = Entrada {
-        cena,
-        camera,
-        realista: e.realista.clone(),
-        sem_sombra: e.projeto.sessao.blocos_que_nao_fazem_sombra(),
+    let (entrada, suspeitos) = match entrada_da_foto(
+        &mut e.projeto.sessao,
+        &e.realista,
         escolhas,
         vista,
         destino,
-        programa: processo::localizar(),
+        processo::localizar(),
+    ) {
+        Ok(preparada) => preparada,
+        Err(_) => {
+            reabrir_360(app, e, escolhas);
+            return;
+        }
     };
     let pedido = match montar_pedido(entrada) {
         Ok(pedido) => pedido,
@@ -491,7 +702,7 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     g.set_exportando(true);
     g.set_cancelando(false);
     g.set_andamento(0.0);
-    let inicio = format!("Foto final {largura} × {altura}: calculando o tempo");
+    let inicio = format!("{} {largura} × {altura}: calculando o tempo", tipo.nome());
     g.set_faixa(com_aviso(inicio, aviso_do_ceu).into());
     let ocupada = Arc::clone(&e.foto.ocupada);
     let cancelar = Arc::clone(&e.foto.cancelar);
@@ -505,13 +716,14 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
                 return;
             }
             let (texto, fracao) =
-                texto_do_andamento(andamento, largura, altura, &mut inicio_do_render);
+                texto_do_andamento(tipo, andamento, largura, altura, &mut inicio_do_render);
             let texto = com_aviso(texto, aviso_do_ceu);
             let _ =
                 janela.upgrade_in_event_loop(move |app| andamento_na_faixa(&app, texto, fracao));
         };
         let resultado = processo::tirar_foto(pedido, &mut avisar, &cancelar);
         texto_do_resultado(
+            tipo,
             resultado,
             largura,
             altura,
@@ -538,23 +750,36 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
             e.foto.ocupada.store(false, Ordering::Relaxed);
             g.set_ocupada(false);
             g.set_exportando(false);
-            g.set_faixa(format!("Não foi possível iniciar a foto final: {erro}").into());
+            let nome = match tipo {
+                Tipo::Foto => "foto final",
+                Tipo::Foto360 => "foto 360°",
+            };
+            g.set_faixa(format!("Não foi possível iniciar a {nome}: {erro}").into());
         }
     }
 }
 
 /// O "Salvar como" do sistema, sem travar a janela. Em compilação de teste, `AXIORDOS_TESTE_FOTO_SAIDA`
-/// dá o caminho sem abrir o diálogo.
-async fn escolher_destino() -> Option<PathBuf> {
+/// dá o caminho sem abrir o diálogo. Na foto 360°, o título, o nome sugerido e o filtro são os do JPG.
+async fn escolher_destino(tipo: Tipo) -> Option<PathBuf> {
     if cfg!(debug_assertions)
         && let Some(c) = std::env::var_os("AXIORDOS_TESTE_FOTO_SAIDA").filter(|v| !v.is_empty())
     {
         return Some(PathBuf::from(c));
     }
+    let (titulo, nome, filtro, extensoes) = match tipo {
+        Tipo::Foto => ("Foto final", NOME_SUGERIDO, "Imagem PNG", &["png"][..]),
+        Tipo::Foto360 => (
+            "Foto 360°",
+            NOME_SUGERIDO_360,
+            "Imagem JPG",
+            &["jpg", "jpeg"][..],
+        ),
+    };
     rfd::AsyncFileDialog::new()
-        .set_title("Foto final")
-        .set_file_name(NOME_SUGERIDO)
-        .add_filter("Imagem PNG", &["png"])
+        .set_title(titulo)
+        .set_file_name(nome)
+        .add_filter(filtro, extensoes)
         .save_file()
         .await
         .map(|a| a.path().to_path_buf())
@@ -564,6 +789,7 @@ async fn escolher_destino() -> Option<PathBuf> {
 /// `abrir` abre o diálogo; `tirar` confirma com a qualidade de `AXIORDOS_TESTE_FOTO_QUALIDADE` (0 a 2,
 /// padrão 1) e o tamanho de `AXIORDOS_TESTE_FOTO_TAMANHO` (0 a 3, padrão 1); `cancelar` faz o mesmo e
 /// pede o cancelamento 3 s depois da confirmação. O destino vem de `AXIORDOS_TESTE_FOTO_SAIDA`.
+/// `AXIORDOS_TESTE_FOTO_TIPO` (0 Foto, 1 Foto 360°, padrão 0) chama `trocar-tipo` antes de confirmar.
 fn agendar_teste_de_ponta_a_ponta(app: &Janela) {
     if !cfg!(debug_assertions) {
         return;
@@ -579,6 +805,7 @@ fn agendar_teste_de_ponta_a_ponta(app: &Janela) {
     };
     let qualidade = numero("AXIORDOS_TESTE_FOTO_QUALIDADE", 1);
     let tamanho = numero("AXIORDOS_TESTE_FOTO_TAMANHO", 1);
+    let tipo = numero("AXIORDOS_TESTE_FOTO_TIPO", 0);
     let janela = app.as_weak();
     slint::Timer::single_shot(Duration::from_millis(500), move || {
         let Some(app) = janela.upgrade() else {
@@ -589,6 +816,7 @@ fn agendar_teste_de_ponta_a_ponta(app: &Janela) {
             "abrir" => g.invoke_abrir(),
             "tirar" | "cancelar" => {
                 g.invoke_abrir();
+                g.invoke_trocar_tipo(tipo);
                 g.invoke_confirmar(qualidade, tamanho, false);
                 if acao == "cancelar" {
                     let janela = app.as_weak();
@@ -617,8 +845,23 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        g.on_trocar_tipo(move |tipo| {
+            ctx.com_estado_e_janela(|app, e| trocar_tipo(app, e, Tipo::do_indice(tipo)));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_trocar_comodo(move |indice| {
+            ctx.com_estado_e_janela(|app, e| trocar_comodo(app, e, indice));
+        });
+    }
+    {
+        let ctx = ctx.clone();
         g.on_escolhas(move |_qualidade, tamanho, proporcao| {
-            ctx.com_estado_e_janela(|app, _| atualizar_resumo(app, tamanho, proporcao));
+            ctx.com_estado_e_janela(|app, _| {
+                let tipo = Tipo::do_indice(app.global::<FotoFinal>().get_tipo());
+                atualizar_resumo(app, tipo, tamanho, proporcao);
+            });
         });
     }
     {
@@ -627,17 +870,26 @@ pub fn ligar(ctx: &Ctx) {
             if ctx.ocupado.replace(true) {
                 return;
             }
-            if let Some(app) = ctx.app.upgrade() {
-                app.global::<FotoFinal>().set_dialogo(false);
-            }
-            let escolhas = Escolhas {
-                qualidade: Qualidade::do_indice(qualidade),
+            // O tipo vem do global (a tela não o escreve). O cômodo da 360° é lido do estado agora, antes do
+            // "Salvar como": depois dele, a janela principal ainda é clicável.
+            let tipo = ctx.app.upgrade().map_or(Tipo::Foto, |app| {
+                let g = app.global::<FotoFinal>();
+                let tipo = Tipo::do_indice(g.get_tipo());
+                g.set_dialogo(false);
+                tipo
+            });
+            let mut escolhido_360 = None;
+            ctx.com_estado_e_janela(|_, e| escolhido_360 = e.foto.escolhido_360);
+            let escolhas = escolhas_da_confirmacao(
+                tipo,
+                Qualidade::do_indice(qualidade),
                 tamanho,
                 proporcao,
-            };
+                escolhido_360,
+            );
             let ctx2 = ctx.clone();
             let lancado = slint::spawn_local(async move {
-                let destino = escolher_destino().await;
+                let destino = escolher_destino(tipo).await;
                 ctx2.ocupado.set(false);
                 if let Some(destino) = destino {
                     ctx2.com_estado_e_janela(|app, e| iniciar(app, e, destino, escolhas));
@@ -673,3 +925,5 @@ pub fn ligar(ctx: &Ctx) {
 
 #[cfg(test)]
 mod testes;
+#[cfg(test)]
+mod testes_360;

@@ -1,7 +1,7 @@
 // Foto final (Cycles): o diálogo de qualidade e tamanho e a faixa do rodapé com o andamento.
 // As propriedades e os callbacks vivem no global `FotoFinal`; o `principal.slint` só importa e posiciona.
 // A ligação com o programa de render fica em `crates/app/src/foto_final_ui.rs`.
-import { Paleta, Botao } from "estilo.slint";
+import { Paleta, Botao, CaixaDeOpcoes } from "estilo.slint";
 import { CheckBox, ScrollView } from "std-widgets.slint";
 
 export global FotoFinal {
@@ -12,7 +12,7 @@ export global FotoFinal {
     // O mesmo índice de "Exportar imagem": 0 HD, 1 Full HD, 2 QHD, 3 4K.
     in-out property <int> tamanho: 1;
     in-out property <bool> proporcao-vista;
-    // Tamanho em px e a frase de que o tempo depende do computador.
+    // No tipo Foto: o tamanho em px e a frase de que o tempo depende do computador. Na 360°: só a frase.
     in property <string> resumo;
     // Vazio se a vista está em perspectiva; senão, a explicação para trocar a projeção.
     in property <string> aviso-paralela;
@@ -25,7 +25,17 @@ export global FotoFinal {
     in property <bool> exportando;
     in property <bool> cancelando;
     in property <float> andamento;
+    // Foto 360° (P2c2): 0 Foto, 1 Foto 360°. O `.slint` não escreve `tipo`: só chama `trocar-tipo`, e o Rust escreve.
+    in property <int> tipo;
+    // Os cômodos da foto 360°, com o do ponto em `comodo` (o índice de `CaixaDeOpcoes`).
+    in property <[string]> comodos;
+    in-out property <int> comodo;
+    // De onde sai a foto 360°; se não dá, o motivo em `impedimento-360` (vazio = dá).
+    in property <string> ponto-360;
+    in property <string> impedimento-360;
 
+    callback trocar-tipo(int);
+    callback trocar-comodo(int);
     callback abrir();
     // (qualidade, tamanho, proporção): o diálogo manda tudo o que a pessoa escolheu.
     callback escolhas(int, int, bool);
@@ -57,6 +67,10 @@ export component CreditosDaFotoFinal inherits VerticalLayout {
 export component DialogoFotoFinal inherits Rectangle {
     background: #15434d99;
     TouchArea { }
+    // "Escolher o arquivo…" só com a foto pronta para sair: na foto final, sem vista paralela; na 360°, sem impedimento.
+    property <bool> pode-tirar: !FotoFinal.sem-programa
+        && ((FotoFinal.tipo == 0 && FotoFinal.aviso-paralela == "")
+            || (FotoFinal.tipo == 1 && FotoFinal.impedimento-360 == ""));
     cartao := Rectangle {
         width: min(560px, parent.width - 40px);
         height: min(miolo.preferred-height, parent.height - 40px);
@@ -81,6 +95,45 @@ export component DialogoFotoFinal inherits Rectangle {
                     color: Paleta.petroleo;
                 }
                 Text {
+                    text: "Tipo";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Botao { altura: 36px; texto: "Foto"; ativo: FotoFinal.tipo == 0; clicado => { FotoFinal.trocar-tipo(0); } }
+                    Botao { altura: 36px; texto: "Foto 360°"; ativo: FotoFinal.tipo == 1; clicado => { FotoFinal.trocar-tipo(1); } }
+                }
+                if FotoFinal.tipo == 1: Text {
+                    text: "Para o cliente girar e olhar o cômodo inteiro no celular.";
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                if FotoFinal.tipo == 1 && FotoFinal.comodos.length > 0: Text {
+                    text: "Cômodo";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                if FotoFinal.tipo == 1 && FotoFinal.comodos.length > 0: CaixaDeOpcoes {
+                    model: FotoFinal.comodos;
+                    current-index <=> FotoFinal.comodo;
+                    selected(texto) => { FotoFinal.trocar-comodo(self.current-index); }
+                }
+                if FotoFinal.tipo == 1 && FotoFinal.impedimento-360 != "": Text {
+                    text: FotoFinal.impedimento-360;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                if FotoFinal.tipo == 1 && FotoFinal.impedimento-360 == "": Text {
+                    text: FotoFinal.ponto-360;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                Text {
                     text: "Qualidade";
                     font-size: 13px;
                     color: Paleta.rotulo;
@@ -97,12 +150,12 @@ export component DialogoFotoFinal inherits Rectangle {
                     font-size: 13px;
                     color: Paleta.texto-suave;
                 }
-                Text {
+                if FotoFinal.tipo == 0: Text {
                     text: "Tamanho";
                     font-size: 13px;
                     color: Paleta.rotulo;
                 }
-                HorizontalLayout {
+                if FotoFinal.tipo == 0: HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
                     Botao { altura: 36px; texto: "HD"; ativo: FotoFinal.tamanho == 0; clicado => { FotoFinal.tamanho = 0; FotoFinal.escolhas(FotoFinal.qualidade, 0, FotoFinal.proporcao-vista); } }
@@ -110,12 +163,17 @@ export component DialogoFotoFinal inherits Rectangle {
                     Botao { altura: 36px; texto: "QHD"; ativo: FotoFinal.tamanho == 2; clicado => { FotoFinal.tamanho = 2; FotoFinal.escolhas(FotoFinal.qualidade, 2, FotoFinal.proporcao-vista); } }
                     Botao { altura: 36px; texto: "4K"; ativo: FotoFinal.tamanho == 3; clicado => { FotoFinal.tamanho = 3; FotoFinal.escolhas(FotoFinal.qualidade, 3, FotoFinal.proporcao-vista); } }
                 }
-                CheckBox {
+                if FotoFinal.tipo == 0: CheckBox {
                     text: "Usar a proporção da vista (em vez de 16:9)";
                     checked <=> FotoFinal.proporcao-vista;
                     toggled => { FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); }
                 }
-                if FotoFinal.aviso-paralela != "": Text {
+                if FotoFinal.tipo == 1: Text {
+                    text: "Tamanho: 4096 × 2048";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                if FotoFinal.tipo == 0 && FotoFinal.aviso-paralela != "": Text {
                     text: FotoFinal.aviso-paralela;
                     font-size: 13px;
                     color: Paleta.texto;
@@ -136,7 +194,7 @@ export component DialogoFotoFinal inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
-                    if !FotoFinal.sem-programa && FotoFinal.aviso-paralela == "": Botao {
+                    if pode-tirar: Botao {
                         altura: 36px;
                         texto: "Escolher o arquivo…";
                         habilitado: !FotoFinal.ocupada;
@@ -145,7 +203,7 @@ export component DialogoFotoFinal inherits Rectangle {
                     Botao {
                         altura: 36px;
                         // Sem escolha a fazer (só a explicação), o botão é "Fechar".
-                        texto: (FotoFinal.sem-programa || FotoFinal.aviso-paralela != "") ? "Fechar" : "Cancelar";
+                        texto: pode-tirar ? "Cancelar" : "Fechar";
                         clicado => { FotoFinal.fechar(); }
                     }
                 }

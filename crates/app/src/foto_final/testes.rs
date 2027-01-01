@@ -400,8 +400,8 @@ fn renomeio_que_falha_no_fim_guarda_a_foto_pelos_bytes() {
             tentativas += 1;
             Err(io::Error::other("renomeio recusado de propósito"))
         },
-        5,
-        Duration::ZERO,
+        (5, Duration::ZERO),
+        "png",
     );
     let caminho = match resultado {
         Err(Falha::Guardada {
@@ -692,17 +692,106 @@ fn a_foto_guardada_nao_sobrescreve_e_tenta_ate_o_cem() {
     let base = PastaDeTeste::nova();
     let segundos = 1_700_000_000;
     assert_eq!(
-        nome_livre_da_guardada(&base.0, segundos),
+        nome_livre_da_guardada(&base.0, segundos, "png"),
         Some(base.0.join("foto-1700000000.png"))
     );
     fs::write(base.0.join("foto-1700000000.png"), b"x").unwrap();
     fs::write(base.0.join("foto-1700000000-2.png"), b"x").unwrap();
     assert_eq!(
-        nome_livre_da_guardada(&base.0, segundos),
+        nome_livre_da_guardada(&base.0, segundos, "png"),
         Some(base.0.join("foto-1700000000-3.png"))
     );
     for n in 3..=100 {
         fs::write(base.0.join(format!("foto-1700000000-{n}.png")), b"x").unwrap();
     }
-    assert_eq!(nome_livre_da_guardada(&base.0, segundos), None);
+    assert_eq!(nome_livre_da_guardada(&base.0, segundos, "png"), None);
+}
+
+/// A largura e a altura de um JPEG, lidas do marcador SOF (o app não tem a crate `image`; a decodificação
+/// completa é provada em `vista3d::exportacao::panorama`).
+fn tamanho_do_jpeg(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let mut pos = 2;
+    while pos + 4 <= jpeg.len() {
+        let marcador = jpeg[pos + 1];
+        if matches!(marcador, 0xC0..=0xC2) {
+            let medidas = jpeg.get(pos + 5..pos + 9)?;
+            let altura = u16::from_be_bytes([medidas[0], medidas[1]]);
+            let largura = u16::from_be_bytes([medidas[2], medidas[3]]);
+            return Some((u32::from(largura), u32::from(altura)));
+        }
+        let tamanho = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
+        pos += 2 + tamanho;
+    }
+    None
+}
+
+#[test]
+fn foto_360_sai_em_jpg_com_a_marca_de_panorama() {
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let destino = saidas.0.join("foto.jpg");
+    let (mut p, _) = pedido(destino.clone(), std::env::current_exe().unwrap());
+    p.opcoes.saida.largura = 128;
+    p.opcoes.saida.altura = 64;
+    p.opcoes.panorama = true;
+    let montar = falso("sucesso", (128, 64));
+    let (resultado, _) = rodar(&base.0, p, &montar);
+    resultado.expect("a foto 360° deve sair");
+    let jpg = fs::read(&destino).unwrap();
+    assert!(jpg.starts_with(&[0xFF, 0xD8]), "o destino é um JPEG");
+    assert!(
+        String::from_utf8_lossy(&jpg).contains("GPano:ProjectionType"),
+        "a marca de foto 360° está no arquivo"
+    );
+    assert_eq!(tamanho_do_jpeg(&jpg), Some((128, 64)));
+    assert!(base.vazia());
+}
+
+#[test]
+fn sem_panorama_o_destino_e_o_png_do_programa_byte_a_byte() {
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let destino = saidas.0.join("foto.png");
+    let (mut p, _) = pedido(destino.clone(), std::env::current_exe().unwrap());
+    p.opcoes.saida.largura = 128;
+    p.opcoes.saida.altura = 64;
+    p.opcoes.panorama = false;
+    let montar = falso("sucesso", (128, 64));
+    let (resultado, _) = rodar(&base.0, p, &montar);
+    resultado.expect("a foto deve sair");
+    let esperado = codificar_png(128, 64, &vec![0u8; 128 * 64 * 3], FormatoPng::Rgb8Srgb, &[])
+        .expect("codificar o PNG esperado");
+    assert_eq!(fs::read(&destino).unwrap(), esperado);
+}
+
+#[test]
+fn renomeio_que_falha_na_foto_360_guarda_como_jpg() {
+    let pasta = PastaDeTeste::nova();
+    let base = pasta.0.join("base");
+    fs::create_dir(&base).unwrap();
+    let saida = pasta.0.join("saida");
+    fs::create_dir(&saida).unwrap();
+    let destino = saida.join("foto.jpg");
+    let guardadas = base.join("guardadas");
+    let resultado = entregar_a_foto(
+        b"jpeg inteiro",
+        &destino,
+        &guardadas,
+        Vec::new(),
+        |_, _| Err(io::Error::other("renomeio recusado de propósito")),
+        (2, Duration::ZERO),
+        "jpg",
+    );
+    let caminho = match resultado {
+        Err(Falha::Guardada { caminho, .. }) => caminho,
+        outro => panic!("{outro:?}"),
+    };
+    assert!(caminho.starts_with(&guardadas), "{}", caminho.display());
+    assert_eq!(caminho.extension().and_then(|e| e.to_str()), Some("jpg"));
+    assert!(
+        caminho
+            .file_name()
+            .is_some_and(|nome| nome.to_string_lossy().starts_with("foto-"))
+    );
+    assert_eq!(fs::read(&caminho).unwrap(), b"jpeg inteiro");
 }

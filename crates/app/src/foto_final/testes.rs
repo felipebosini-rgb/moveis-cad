@@ -381,22 +381,21 @@ fn destino_dentro_de_arquivo_falha_sem_chamar_o_programa() {
 }
 
 #[test]
-fn renomeio_que_falha_no_fim_guarda_a_foto_inteira() {
+fn renomeio_que_falha_no_fim_guarda_a_foto_pelos_bytes() {
     let pasta = PastaDeTeste::nova();
     let base = pasta.0.join("base");
     fs::create_dir(&base).unwrap();
-    let pronta = base.join("foto.png");
-    fs::write(&pronta, b"foto inteira").unwrap();
     let saida = pasta.0.join("saida");
     fs::create_dir(&saida).unwrap();
     let destino = saida.join("foto.png");
     let guardadas = base.join("guardadas");
     let mut tentativas = 0;
+    let avisos = vec!["Luz fora da cena.".to_owned()];
     let resultado = entregar_a_foto(
-        &pronta,
         b"foto inteira",
         &destino,
         &guardadas,
+        avisos.clone(),
         |_, _| {
             tentativas += 1;
             Err(io::Error::other("renomeio recusado de propósito"))
@@ -405,14 +404,19 @@ fn renomeio_que_falha_no_fim_guarda_a_foto_inteira() {
         Duration::ZERO,
     );
     let caminho = match resultado {
-        Err(Falha::Guardada { caminho }) => caminho,
+        Err(Falha::Guardada {
+            caminho,
+            avisos: levados,
+        }) => {
+            assert_eq!(levados, avisos);
+            caminho
+        }
         outro => panic!("{outro:?}"),
     };
     assert!(caminho.starts_with(&guardadas), "{}", caminho.display());
     assert_eq!(fs::read(&caminho).unwrap(), b"foto inteira");
     assert!(!destino.exists());
     assert!(!saida.join("foto.png.parcial").exists());
-    assert!(!pronta.exists());
     assert_eq!(tentativas, 5);
 }
 

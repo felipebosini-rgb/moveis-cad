@@ -89,8 +89,11 @@ pub enum Falha {
     SemImagem,
     /// Não deu para gravar no destino.
     Disco,
-    /// A foto ficou pronta, mas não coube no destino: ela foi guardada em `caminho`.
-    Guardada { caminho: PathBuf },
+    /// A foto ficou pronta, mas não coube no destino: ela foi guardada em `caminho`. `avisos` são os da exportação.
+    Guardada {
+        caminho: PathBuf,
+        avisos: Vec<String>,
+    },
     /// A pessoa cancelou.
     Cancelada,
 }
@@ -118,7 +121,7 @@ impl std::fmt::Display for Falha {
             Self::Disco => f.write_str(
                 "Não foi possível gravar a foto no lugar escolhido. Confira se a pasta existe e se há espaço no disco, ou escolha outro arquivo.",
             ),
-            Self::Guardada { caminho } => write!(
+            Self::Guardada { caminho, .. } => write!(
                 f,
                 "Não foi possível gravar no lugar escolhido. A foto pronta ficou guardada em {}.",
                 caminho.display()
@@ -234,10 +237,10 @@ pub(super) fn tirar_foto_com(
     }
     avisar(Andamento::Gravando);
     entregar_a_foto(
-        &imagem,
         &bytes,
         &pedido.destino,
         &base.join(NOME_DAS_GUARDADAS),
+        exportada.avisos.clone(),
         |de, para| fs::rename(de, para),
         imagem_ui::TENTATIVAS_DO_RENOMEIO,
         imagem_ui::ESPERA_ENTRE_TENTATIVAS,
@@ -275,14 +278,14 @@ fn testar_escrita(destino: &Path) -> Result<(), Falha> {
     Ok(())
 }
 
-/// Grava a foto no destino, com as mesmas tentativas do renomeio da exportação de imagem. Se mesmo assim
-/// não der, o PNG pronto (o da pasta da foto) vai para `guardadas` e a falha diz onde ele ficou: a foto
-/// tirada não se perde.
+/// Grava a foto no destino, com as mesmas tentativas do renomeio da exportação de imagem. Se mesmo assim não
+/// der, os bytes da foto (já em memória) vão para `guardadas`, e a falha diz onde ficaram: a foto não se perde
+/// mesmo que a pasta da rodada seja apagada logo depois.
 pub(super) fn entregar_a_foto(
-    pronta: &Path,
     bytes: &[u8],
     destino: &Path,
     guardadas: &Path,
+    avisos: Vec<String>,
     renomear: impl FnMut(&Path, &Path) -> io::Result<()>,
     tentativas: u32,
     espera: Duration,
@@ -291,8 +294,24 @@ pub(super) fn entregar_a_foto(
     if imagem_ui::gravar_conjunto_com(&arquivos, renomear, tentativas, espera).is_ok() {
         return Ok(());
     }
-    let caminho = guardar_a_foto(pronta, guardadas)?;
-    Err(Falha::Guardada { caminho })
+    let caminho = guardar_a_foto(bytes, guardadas)?;
+    Err(Falha::Guardada { caminho, avisos })
+}
+
+/// Grava os bytes em `guardadas`, com o nome de `nome_livre_da_guardada`. Nunca sobrescreve.
+fn guardar_a_foto(bytes: &[u8], guardadas: &Path) -> Result<PathBuf, Falha> {
+    let segundos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    fs::create_dir_all(guardadas).map_err(|_| Falha::Disco)?;
+    let caminho = nome_livre_da_guardada(guardadas, segundos).ok_or(Falha::Disco)?;
+    let mut arquivo = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&caminho)
+        .map_err(|_| Falha::Disco)?;
+    std::io::Write::write_all(&mut arquivo, bytes).map_err(|_| Falha::Disco)?;
+    Ok(caminho)
 }
 
 /// O nome da foto guardada: `foto-<segundos>.png`; se já existe, `-2`, `-3`… até `-100`. Nunca sobrescreve.
@@ -302,18 +321,6 @@ pub(super) fn nome_livre_da_guardada(guardadas: &Path, segundos: u64) -> Option<
         .chain((2..=100).map(|n| format!("-{n}")))
         .map(|sufixo| guardadas.join(format!("{base}{sufixo}.png")))
         .find(|caminho| !caminho.exists())
-}
-
-/// Leva o PNG pronto para `guardadas`, com o nome `foto-<segundos desde 1970>.png`. Não sobrescreve: se o
-/// nome já existe, falha e o PNG fica na pasta da foto.
-fn guardar_a_foto(pronta: &Path, guardadas: &Path) -> Result<PathBuf, Falha> {
-    let segundos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    fs::create_dir_all(guardadas).map_err(|_| Falha::Disco)?;
-    let caminho = nome_livre_da_guardada(guardadas, segundos).ok_or(Falha::Disco)?;
-    fs::rename(pronta, &caminho).map_err(|_| Falha::Disco)?;
-    Ok(caminho)
 }
 
 /// Os argumentos do programa, na ordem que ele espera.

@@ -52,6 +52,8 @@ fn texto_de_componente_novo(id: &str) -> &'static str {
 /// A linha que explica o extra na tela Local: o crédito do autor aparece no programa.
 pub const AJUDA_EXTRA: &str =
     "O crédito do autor aparece no programa e precisa acompanhar a imagem publicada.";
+pub const AJUDA_CYCLES: &str =
+    "Para gerar a foto final com qualidade de estúdio. Dá para usar o programa sem ele.";
 pub const TEXTO_ABRIR_AGORA: &str = "Abrir o Axiordos Arq agora";
 pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
@@ -90,8 +92,8 @@ pub struct Credito {
     pub licenca: &'static str,
 }
 
-/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Cycles e Open
-/// Image Denoise (render final, opcionais) não vão no pacote: voltam aqui quando o componente for incluído.
+/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Os da foto final
+/// (Cycles, Open Image Denoise etc.) não estão aqui: entram por `creditos_para`, só com o componente `cycles`.
 pub const CREDITOS: [Credito; 15] = [
     Credito {
         nome: "Slint",
@@ -192,8 +194,44 @@ pub const CREDITOS_DO_REVIT: [Credito; 2] = [
     },
 ];
 
-/// Os créditos da aba, na ordem do desenho: os fixos, os do leitor de .rvt, se o programa o leva, e, se os
-/// modelos extras estão no pacote ou na instalação (e no disco), o do extra no fim.
+/// Os créditos da foto final (Cycles e as bibliotecas dele), só com o componente `cycles` no pacote ou na
+/// instalação (`creditos_para`).
+pub const CREDITOS_DA_FOTO_FINAL: [Credito; 6] = [
+    Credito {
+        nome: "Cycles",
+        uso: "Foto final (© Blender Foundation)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "Open Image Denoise",
+        uso: "Limpeza do ruído da foto final (© Intel)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "Embree",
+        uso: "Cálculo dos raios da foto final (© Intel)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "libpng",
+        uso: "Imagens da foto final",
+        licenca: "libpng-2.0",
+    },
+    Credito {
+        nome: "libjpeg-turbo",
+        uso: "Imagens da foto final (Independent JPEG Group)",
+        licenca: "BSD-3-Clause e IJG",
+    },
+    Credito {
+        nome: "libtiff",
+        uso: "Imagens da foto final",
+        licenca: "libtiff",
+    },
+];
+
+/// Os créditos da aba, na ordem do desenho: os fixos, os do leitor de .rvt, se o programa o leva, os da
+/// foto final se o motor (`cycles`) está no pacote ou na instalação, e, se os modelos extras estão no
+/// pacote ou na instalação (e no disco), o do extra no fim.
 pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
     let no_pacote = entrada
         .pacote
@@ -204,9 +242,21 @@ pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
         .instalacao
         .as_ref()
         .is_some_and(|i| i.componentes.iter().any(|c| c == COMPONENTE_EXTRA));
+    let cycles_no_pacote = entrada
+        .pacote
+        .componentes
+        .iter()
+        .any(|c| c.id == COMPONENTE_CYCLES);
+    let cycles_instalado = entrada
+        .instalacao
+        .as_ref()
+        .is_some_and(|i| i.componentes.iter().any(|c| c == COMPONENTE_CYCLES));
     let mut lista = CREDITOS.to_vec();
     if entrada.pacote.leitor_de_revit {
         lista.extend(CREDITOS_DO_REVIT);
+    }
+    if cycles_no_pacote || cycles_instalado {
+        lista.extend(CREDITOS_DA_FOTO_FINAL);
     }
     if no_pacote || instalado {
         lista.push(CREDITO_EXTRA);
@@ -1389,7 +1439,12 @@ impl Fluxo {
                 },
                 ligado: cycles && self.opcoes.cycles,
                 disponivel: cycles,
-                ajuda: String::new(),
+                // Sem o motor no pacote, a explicação não aparece (a opção está apagada).
+                ajuda: if cycles {
+                    AJUDA_CYCLES.into()
+                } else {
+                    String::new()
+                },
             },
         ]
     }
@@ -2128,7 +2183,7 @@ mod testes {
         assert_eq!(CREDITOS[12].licenca, "CC0-1.0");
         assert_eq!(CREDITOS[13].nome, "Physically Based");
         assert_eq!(CREDITOS[13].licenca, "CC0-1.0");
-        // Cycles e Open Image Denoise não vão no pacote, então não creditamos.
+        // Cycles e Open Image Denoise só com o componente (`creditos_da_foto_final_*`): fora da lista fixa.
         assert!(
             CREDITOS
                 .iter()
@@ -2168,6 +2223,51 @@ mod testes {
             "Modelos extras, adaptados (© Amazon.com)"
         );
         assert_eq!(CREDITO_EXTRA.licenca, "CC BY 4.0");
+    }
+
+    #[test]
+    fn creditos_da_foto_final_so_aparecem_com_o_componente_cycles() {
+        // Sem o motor no pacote nem na instalação, nenhum dos seis créditos da foto final aparece.
+        let sem = entrada(10 * GB, None, false);
+        assert!(
+            creditos_para(&sem)
+                .iter()
+                .all(|c| c.nome != "Cycles" && c.nome != "libtiff")
+        );
+
+        // No pacote: os seis entram depois dos fixos.
+        let no_pacote = entrada(10 * GB, None, true);
+        let lista = creditos_para(&no_pacote);
+        assert_eq!(lista.len(), CREDITOS.len() + CREDITOS_DA_FOTO_FINAL.len());
+        assert_eq!(&lista[CREDITOS.len()..], &CREDITOS_DA_FOTO_FINAL);
+
+        // Só na instalação (o pacote novo não traz o motor): aparecem do mesmo jeito.
+        let mut instalado = entrada(10 * GB, Some("1.0.0"), false);
+        instalado.instalacao.as_mut().unwrap().componentes = vec![COMPONENTE_CYCLES.into()];
+        assert_eq!(
+            &creditos_para(&instalado)[CREDITOS.len()..],
+            &CREDITOS_DA_FOTO_FINAL
+        );
+    }
+
+    #[test]
+    fn creditos_da_foto_final_vem_antes_do_extra_e_depois_do_revit() {
+        let mut dados = entrada(10 * GB, None, true);
+        dados.pacote.leitor_de_revit = true;
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_EXTRA.into(),
+            tamanho: 50 * MB,
+            modelos: 75,
+        });
+        let lista = creditos_para(&dados);
+        let fim_fixos = CREDITOS.len() + CREDITOS_DO_REVIT.len();
+        assert_eq!(&lista[CREDITOS.len()..fim_fixos], &CREDITOS_DO_REVIT);
+        assert_eq!(
+            &lista[fim_fixos..fim_fixos + CREDITOS_DA_FOTO_FINAL.len()],
+            &CREDITOS_DA_FOTO_FINAL
+        );
+        assert_eq!(lista.len(), fim_fixos + CREDITOS_DA_FOTO_FINAL.len() + 1);
+        assert_eq!(lista.last(), Some(&CREDITO_EXTRA));
     }
 
     #[test]
@@ -2287,6 +2387,14 @@ mod testes {
         assert_eq!(instalar.map(|b| b.habilitado), Some(false));
         f.definir_espaco_livre(10 * GB);
         assert!(f.requisitos()[2].atende);
+    }
+
+    #[test]
+    fn cycles_mostra_a_ajuda_so_quando_o_componente_existe() {
+        let com = ate_local(10 * GB, true);
+        assert_eq!(opcao(&com, Opcao::Cycles).ajuda, AJUDA_CYCLES);
+        let sem = ate_local(10 * GB, false);
+        assert!(opcao(&sem, Opcao::Cycles).ajuda.is_empty());
     }
 
     #[test]

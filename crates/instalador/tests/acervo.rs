@@ -16,8 +16,8 @@ use std::path::Path;
 
 use comum::{Cenario, sem_andamento};
 use instalador::empacotar::{
-    LICENCAS_ACERVO_OBRIGATORIAS, NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP,
-    NOME_LICENCA_SKETCHCRAFT, NOME_MANIFESTO_ACERVO, OrigemDeComponente,
+    ARQUIVOS_DO_CYCLES_OBRIGATORIOS, LICENCAS_ACERVO_OBRIGATORIAS, NOME_AVISOS_DE_TERCEIROS,
+    NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT, NOME_MANIFESTO_ACERVO, OrigemDeComponente,
     anexar_pacote_em_executavel, empacotar_em_arquivo,
 };
 use instalador::instalacao::Instalacao;
@@ -95,11 +95,13 @@ fn criar_pasta_acervo(dir: &Path, versao_material: &str, extras: &[(&str, &[u8])
 }
 
 fn criar_pasta_cycles(dir: &Path, versao: &str) {
-    gravar(
-        dir,
-        "cycles/motor.dll",
-        format!("CYCLES {versao}").as_bytes(),
-    );
+    for relativo in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+        gravar(
+            dir,
+            relativo.trim_start_matches("cycles/"),
+            format!("CYCLES {versao} {relativo}").as_bytes(),
+        );
+    }
 }
 
 fn empacotar_completo(

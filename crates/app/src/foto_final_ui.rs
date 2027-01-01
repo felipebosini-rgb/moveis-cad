@@ -345,6 +345,13 @@ fn reabrir_com(app: &Janela, motivo: Motivo, escolhas: Escolhas) {
     g.set_dialogo(true);
 }
 
+/// Diz à tela se o programa de render (`cycles/axiordos-render.exe`) está instalado. A tela usa isso
+/// para esconder o que depende dele (o diálogo e os créditos da foto final na tela Sobre).
+fn atualizar_sem_programa(app: &Janela) {
+    app.global::<FotoFinal>()
+        .set_sem_programa(processo::localizar().is_none());
+}
+
 fn abrir(app: &Janela, e: &mut Estado) {
     if e.foto.ocupada.load(Ordering::Relaxed) {
         return;
@@ -354,7 +361,7 @@ fn abrir(app: &Janela, e: &mut Estado) {
     g.set_qualidade(Qualidade::Padrao.indice());
     g.set_tamanho(1);
     g.set_proporcao_vista(false);
-    g.set_sem_programa(processo::localizar().is_none());
+    atualizar_sem_programa(app);
     g.set_aviso_paralela(if em_perspectiva(camera.projecao) {
         "".into()
     } else {
@@ -600,6 +607,7 @@ pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else {
         return;
     };
+    atualizar_sem_programa(&app);
     let g = app.global::<FotoFinal>();
     {
         let ctx = ctx.clone();

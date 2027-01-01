@@ -995,8 +995,9 @@ mod testes {
 
     fn pacote_de_teste(com_acervo: bool, com_cycles: bool) -> Pacote {
         use instalador::empacotar::{
-            LICENCAS_ACERVO_OBRIGATORIAS, NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP,
-            NOME_LICENCA_SKETCHCRAFT, NOME_MANIFESTO_ACERVO, OrigemDeComponente, empacotar,
+            ARQUIVOS_DO_CYCLES_OBRIGATORIOS, LICENCAS_ACERVO_OBRIGATORIAS,
+            NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT,
+            NOME_MANIFESTO_ACERVO, OrigemDeComponente, empacotar,
         };
         let tmp = tempfile::tempdir().unwrap();
         let prog = tmp.path().join("prog");
@@ -1029,8 +1030,11 @@ mod testes {
         }
         if com_cycles {
             let cycles = tmp.path().join("cycles");
-            std::fs::create_dir_all(&cycles).unwrap();
-            std::fs::write(cycles.join("cycles.dll"), b"CYC").unwrap();
+            for relativo in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+                let caminho = cycles.join(relativo.trim_start_matches("cycles/"));
+                std::fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+                std::fs::write(caminho, b"CYC").unwrap();
+            }
             origens.push(OrigemDeComponente {
                 id: COMPONENTE_CYCLES.to_string(),
                 obrigatorio: false,

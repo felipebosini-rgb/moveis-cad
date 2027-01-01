@@ -10,7 +10,7 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
-import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal } from "foto_final.slint";
+import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal, CreditosDaFotoFinal } from "foto_final.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -3172,7 +3172,8 @@ export component Janela inherits Window {
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
         // Com o de .rvt, mais três linhas de crédito; na janela baixa o cartão rola.
         // Cada um dos créditos da manifold-rust e da bin-packing ocupa duas linhas (48px a mais que antes da bin-packing).
-        altura: (root.leitor-skp-presente ? 760px : 720px) + (root.aviso-da-rvt != "" ? 64px : 0px);
+        // Com o programa de render da foto final, os créditos dela (96px) entram no fim dos créditos.
+        altura: (root.leitor-skp-presente ? 760px : 720px) + (root.aviso-da-rvt != "" ? 64px : 0px) + (!FotoFinal.sem-programa ? 96px : 0px);
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -3222,6 +3223,7 @@ export component Janela inherits Window {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
+        if !FotoFinal.sem-programa: CreditosDaFotoFinal { }
         if root.aviso-da-rvt != "": Text {
             text: "Leitura de projetos do Revit (.rvt), em teste, pela biblioteca rvt (Griffin Long), licença Apache-2.0. Limite de memória da leitura pela biblioteca windows-sys (Microsoft), licença MIT ou Apache-2.0.";
             font-size: 13px;

@@ -19,6 +19,11 @@ set_target_properties(axiordos-render PROPERTIES
   BUILD_WITH_INSTALL_RPATH ON
   INSTALL_RPATH "\$ORIGIN/../lib"
   BUILD_RPATH "\$ORIGIN/../lib")
+# Linux: RPATH (e não RUNPATH) vale também para as dependências indiretas (libexpat, libImath...), que de outro
+# modo eram achadas só em /lib. Sem isso, o pacote não roda sozinho.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(axiordos-render PRIVATE "-Wl,--disable-new-dtags")
+endif()
 
 # Windows: caminhos em UTF-8 (argv e arquivos com acento, como C:\\Users\\João). O manifesto liga a
 # página de código UTF-8 do processo; os arquivos são abertos por std::filesystem::u8path.

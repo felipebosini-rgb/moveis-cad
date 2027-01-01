@@ -154,8 +154,7 @@ Os scripts conferem o sha256 antes de extrair, numa pasta nova, e param com mens
 libs de CPU (OpenImageDenoise, _core e _device_cpu), os cabeçalhos e as licenças (LICENSE e third-party-programs). O TBB do tarball
 não entra: o build usa um TBB só (o do sistema no Linux, conferido com LD_DEBUG; o vcpkg no Windows).
 
-Pacote Linux com o OIDN (`empacotar_linux.sh`, com `OIDN_DIR`): 121 MB (bin 6,5 MB, lib 115 MB). O tamanho de antes não foi medido
-nesta etapa (o build do C3 não está mais disponível); a comparação fica para quando houver o pacote anterior.
+Pacote Linux com o OIDN (`empacotar_linux.sh`, com `OIDN_DIR`): 121 MB (bin 6,5 MB, lib 115 MB).
 
 Prova do aceite (C4c), 640x360, referência 2048 amostras sem limpeza (semente 90001), ruidosa 256 (semente 90002), limpas
 16 a 128 (sementes 20016 a 20128). Modo `confere_imagem.py limpeza CENA REFERENCIA RUIDOSA LIMPA`, em luz linear (PNG pela curva
@@ -185,8 +184,7 @@ Resultado com 64 amostras limpas:
   o meio entre a limpa (0,0317) e a ruidosa com as mesmas 64 amostras (1,2356). A ruidosa reprova nessa janela e no
   campo `limpar_ruido`.
 - noite, 640x360: REPROVA. O piso atrás do vidro no ponto (264,284) tem contraste 0,41 ± 0,11, e a junta pelo vidro (240,318),
-  0,78 ± 0,14; os dois estão abaixo do mínimo de 0,8. O modo `limpeza` sai com código 1 e diz as duas janelas. Não há exceção
-  no código: o limite é decisão do Felipe. Com 256 amostras, a junta dá 0,77 e o ponto dá 0,59 (medido pelo coordenador),
+  0,78 ± 0,14; os dois estão abaixo do mínimo de 0,8. O modo `limpeza` sai com código 1 e diz as duas janelas. Limite conhecido, aceito pelo gerente e pelo coordenador em 01/01/2027; ainda não aprovado pelo Felipe. Com 256 amostras, a junta dá 0,77 e o ponto dá 0,59 (medido pelo coordenador),
   então mais amostras não bastam.
 - noite, com a limpeza no CI (`--limpa`, sem o teste de janela lisa): passa nas médias, no vidro (0,463 contra 0,470, −1,5%),
   no espelho e no globo.
@@ -198,7 +196,7 @@ Custo da limpeza no render (noite, 64 amostras, três rodadas alternadas): limpa
 28,5 / 27,5 / 28,0 s. A diferença média é de cerca de 1,2 s (4%), dentro da variação de quase 2 s entre rodadas.
 A ruidosa com 256 amostras leva 106 s. Ou seja, com 64 amostras limpas, o custo é praticamente o de 64 amostras sem limpeza.
 
-Limite conhecido, aceito pelo gerente em 01/01/2027: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8, e o modo `limpeza` continua reprovando a noite. Com
+Limite conhecido, aceito pelo gerente e pelo coordenador em 01/01/2027; ainda não aprovado pelo Felipe: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8, e o modo `limpeza` continua reprovando a noite. Com
 o filtro como está, o prefiltro e a qualidade testados nessa janela não passam (o commitado, accurate com high, tem o menor erro
 total; NONE com HIGH sobe o contraste do ponto para 0,61 com erro total 4% maior).
 

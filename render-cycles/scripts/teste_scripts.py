@@ -1217,6 +1217,34 @@ class LimpezaTest(unittest.TestCase):
 
 
 
+class DesenhoFracoTest(unittest.TestCase):
+    """Desenho positivo de 1 a 2 erros-padrão (cov > 0, mas não o bastante): a janela não mede."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        p = cls.tmp.name
+        # Base 128: com ruído de ±118 e desenho de ±8, os pixels ficam entre 2 e 254.
+        cls.ref = imagem_com_grao(p, "ref.png", [(232, 60)], 0.7, 0, 1, base=128)
+        # Desenho a 0,7 e ruído de ±118 sem covariância com o desenho: a razão desenho/erro-padrão fica perto de 1,5.
+        cls.ruidosa = imagem_com_grao(p, "ruidosa.png", [(232, 60)], 0.7, 118, 2, base=128)
+        cls.limpa = imagem_com_grao(p, "limpa.png", [(232, 60)], 0.7, 3, 3, base=128)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_desenho_de_1_a_2_erros_padrao_reprova_por_sem_desenho(self):
+        import re
+
+        r = rodar(CONFERE, "limpeza", "projeto", self.ref, self.ruidosa, self.limpa)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("janela sem desenho para medir", r.stderr)
+        m = re.search(r"desenho = (\d+\.\d+) erros-padrão", r.stdout)
+        self.assertIsNotNone(m, r.stdout)
+        self.assertTrue(1.0 <= float(m.group(1)) <= 2.0, m.group(1))
+
+
 class FatorDoContrasteTest(unittest.TestCase):
     """Limpa com o desenho multiplicado por 0,75 (reprova, mínimo 0,8) e por 0,85 (passa), em projeto e em noite.
     Cena noite: as duas janelas atrás do vidro (240,318) e (264,284) estão no critério, com mínimo 0,8."""

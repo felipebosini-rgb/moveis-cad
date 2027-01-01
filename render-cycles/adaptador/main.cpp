@@ -450,8 +450,8 @@ bool gravar(const std::string &caminho, const std::vector<unsigned char> &u8,
   if (!saida->open(caminho, spec)) return false;
   const bool ok = f32 ? saida->write_image(OIIO::TypeDesc::FLOAT, f32->data())
                       : saida->write_image(OIIO::TypeDesc::UINT8, u8.data());
-  saida->close();
-  return ok;
+  const bool fechou = saida->close();  // o disco cheio pode aparecer só aqui
+  return ok && fechou;
 }
 
 // Abre cada PNG de textura (uma vez por caminho) com OpenImageIO e confere o que o Cycles precisa:
@@ -609,6 +609,11 @@ int executar(int argc, char **argv)
   // Falha cedo se não der para gravar a saída, em vez de depois do render inteiro.
   for (const std::string *destino : {&opt.saida, &opt.exr, &opt.metricas}) {
     if (destino->empty()) continue;
+    // Destino que já existe (ou é pasta): tem de abrir para gravar. Falha agora, antes do render, sem alterar o arquivo.
+    if (std::filesystem::exists(std::filesystem::u8path(*destino)) &&
+        !std::ofstream(std::filesystem::u8path(*destino), std::ios::binary | std::ios::app)) {
+      falhar("não consigo gravar em " + *destino + " (arquivo travado, sem permissão, ou pasta)");
+    }
     const std::string parcial = parcial_de(*destino);
     if (!std::ofstream(std::filesystem::u8path(parcial), std::ios::binary | std::ios::trunc)) {
       falhar("não consigo gravar em " + *destino);
@@ -1151,7 +1156,9 @@ int executar(int argc, char **argv)
   if (!opt.metricas.empty()) {
     g_saidas.push_back(opt.metricas);
     std::ofstream arq(std::filesystem::u8path(parcial_de(opt.metricas)));
-    if (!(arq << metricas.dump(2) << "\n")) falhar("não consegui gravar " + opt.metricas);
+    arq << metricas.dump(2) << "\n";
+    arq.close();  // o disco cheio aparece no fechamento
+    if (arq.fail()) falhar("não consegui gravar " + opt.metricas);
   }
   // Tudo gravado: só agora os parciais ganham o nome final (um arquivo anterior com o mesmo nome só é trocado aqui).
   for (const std::string &destino : g_saidas) {

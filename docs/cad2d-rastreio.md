@@ -1254,7 +1254,7 @@ revisão do PR 34", mais abaixo, e as frases erradas daqui foram trocadas.
   os blocos (I1 e I2 da revisão do PR 34, abaixo, com os números). O teste antigo
   `cota_ligada_apagar::apagar_muitas_entidades_com_muitas_cotas_nao_e_quadratico` (1 500 linhas, sem
   bloco `*D`, teto de 5 s) não pegava nada disso e fica só como teste de correção; a garantia de
-  tempo é a de `revisao_pr34_tempo.rs` (razão N → 4N).
+  tempo é a de `revisao_pr34_tempo.rs` (razão N → 16N, limite 112x).
 
 ### Contorno de janela
 
@@ -1402,7 +1402,7 @@ Do código:
 A revisão Opus do PR 34 (`revisao-pr34.md`, com sondas em `sondas-pr34/`) achou cinco importantes
 (I1 a I5), sete menores (M1 a M7) e cinco observações. Tudo abaixo foi corrigido em commits locais
 temáticos, um por achado, cada um com teste **permanente que falha antes e passa depois** (os de
-tempo medem N e 4N, exigem razão abaixo de 10x e um teto absoluto folgado, como `indice_tempo.rs`).
+tempo medem N e 4N, exigem razão abaixo de 10x e um teto absoluto folgado, como `indice_tempo.rs`) (desde a issue 470: N e 16N, 112x).
 Nada foi enviado ao GitHub. Os testes novos são 38 (`crates/cad2d/tests/revisao_pr34_*.rs`, 33, e
 `crates/modelo/tests/camada_atual_validacao.rs`, 5).
 

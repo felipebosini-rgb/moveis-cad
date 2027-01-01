@@ -459,7 +459,7 @@ pub(crate) fn sentido_do_eixo_na_tela(
 
 /// Os triângulos (mm, no mundo) do que fica do lado do corte: o que o corte retira some, e o triângulo que ele corta
 /// fica só com a parte que resta (a mesma conta de `corte.rs`).
-fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> {
+pub(super) fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> {
     match corte {
         Some(c) => vista3d::corte::recortar_triangulo_pelo_corte(tri, c),
         None => vec![tri],
@@ -2238,6 +2238,12 @@ impl Sessao {
         // O realce da borda da chapa livre (E2): só aparece quando está posto e vale.
         if let Some(lista) = self.destaques_da_borda() {
             return Arc::new(lista);
+        }
+        // O realce do bloco do arquiteto escolhido (B3a-a3): só sem a edição livre aberta.
+        if self.edicao_livre.is_none()
+            && let Some(lista) = self.destaques_do_bloco()
+        {
+            return lista;
         }
         let puxar = self.face_do_puxar_destacada();
         let pegos = self.pegos_para_mover();

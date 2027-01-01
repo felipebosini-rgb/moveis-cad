@@ -532,6 +532,7 @@ pub(super) fn pecas_dos_trechos(
         .iter()
         .map(|t| PecaDoObjeto {
             nome: nome_da_peca(importada, t.no),
+            no: t.no as u32,
             triangulos: t.triangulos.clone(),
         })
         .collect()

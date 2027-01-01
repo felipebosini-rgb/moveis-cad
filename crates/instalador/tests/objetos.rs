@@ -15,13 +15,14 @@ use std::path::Path;
 
 use comum::{Cenario, sem_andamento};
 use instalador::empacotar::{
-    NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT, OrigemDeComponente,
-    empacotar_em_arquivo,
+    ARQUIVOS_DO_CYCLES_OBRIGATORIOS, NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP,
+    NOME_LICENCA_SKETCHCRAFT, OrigemDeComponente, empacotar_em_arquivo,
 };
 use instalador::instalacao::Instalacao;
 use instalador::local::Escopo;
 use instalador::pacote::{
-    COMPONENTE_EXTRA, COMPONENTE_OBJETOS, COMPONENTE_OBRIGATORIO, NOME_PROGRAMA, Pacote, sha256_hex,
+    COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, COMPONENTE_OBRIGATORIO, NOME_PROGRAMA,
+    Pacote, sha256_hex,
 };
 use instalador::transacao::{
     self, Injecao, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar,
@@ -95,6 +96,40 @@ fn criar_pasta_biblioteca(
     for (caminho, bytes) in &arquivos {
         gravar(dir, caminho, bytes);
     }
+}
+
+/// Uma pasta do motor da foto final (`cycles/`) com os cinco arquivos obrigatórios, na versão dada.
+fn criar_pasta_cycles(dir: &Path, versao: &str) {
+    for relativo in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+        gravar(
+            dir,
+            relativo.trim_start_matches("cycles/"),
+            format!("CYCLES {versao} {relativo}").as_bytes(),
+        );
+    }
+}
+
+/// Empacota o programa e, se `com_cycles`, o motor da foto final, de uma versão.
+fn empacotar_com_cycles(tmp: &Path, versao: &str, com_cycles: bool) -> std::path::PathBuf {
+    let dir_prog = tmp.join(format!("prog-{versao}"));
+    criar_pasta_programa(&dir_prog, versao);
+    let mut origens = vec![OrigemDeComponente {
+        id: COMPONENTE_OBRIGATORIO.to_string(),
+        obrigatorio: true,
+        pasta: dir_prog,
+    }];
+    if com_cycles {
+        let dir_cycles = tmp.join(format!("cycles-{versao}"));
+        criar_pasta_cycles(&dir_cycles, versao);
+        origens.push(OrigemDeComponente {
+            id: COMPONENTE_CYCLES.to_string(),
+            obrigatorio: false,
+            pasta: dir_cycles,
+        });
+    }
+    let saida = tmp.join(format!("pacote-cycles-{versao}.zip"));
+    empacotar_em_arquivo(versao, &origens, &saida).expect("empacotar_em_arquivo");
+    saida
 }
 
 /// Empacota o programa e, se pedidos, os pacotes de biblioteca de uma versão. O conteúdo traz a
@@ -717,4 +752,70 @@ fn falha_em_qualquer_passo_da_atualizacao_sem_o_extra_volta_com_tudo() {
         passos_testados >= 3,
         "poucos passos testados: {passos_testados}"
     );
+}
+
+#[test]
+fn reparar_com_pacote_sem_o_cycles_mantem_o_cycles_e_avisa() {
+    let tmp = TempDir::new().unwrap();
+    let zip_v1 = empacotar_com_cycles(tmp.path(), "1.0.0", true);
+    let zip_sem_cycles = empacotar_com_cycles(tmp.path(), "1.1.0", false);
+
+    let c = Cenario::novo();
+    let mut pacote_v1 = Pacote::abrir_arquivo(&zip_v1).unwrap();
+    let p = pedido(&c.pasta, &[COMPONENTE_CYCLES]);
+    c.rodar(Injecao::default(), None, &mut sem_andamento(), |ctx| {
+        transacao::instalar(ctx, &p, &mut pacote_v1, &c.copia)
+    })
+    .expect("instalar com o cycles");
+    c.colocar_arquivos_do_usuario();
+    let mut sem_cycles = Pacote::abrir_arquivo(&zip_sem_cycles).unwrap();
+    c.rodar(Injecao::default(), None, &mut sem_andamento(), |ctx| {
+        transacao::atualizar(ctx, &atualizacao(&c.pasta), &mut sem_cycles, &c.copia)
+    })
+    .expect("atualizar sem o cycles");
+    assert!(c.existe("cycles/axiordos-render.exe"));
+
+    // Apaga um arquivo do motor guardado: o pacote não traz o motor, então não é reposto.
+    fs::remove_file(c.caminho("cycles/axiordos-render.exe")).unwrap();
+    let mut pacote = Pacote::abrir_arquivo(&zip_sem_cycles).unwrap();
+    let relatorio = c
+        .rodar(Injecao::default(), None, &mut sem_andamento(), |ctx| {
+            transacao::reparar(
+                ctx,
+                &PedidoReparar {
+                    pasta: c.pasta.clone(),
+                },
+                &mut pacote,
+                &c.copia,
+            )
+        })
+        .expect("reparar com pacote sem o cycles");
+    assert!(!c.existe("cycles/axiordos-render.exe"));
+    assert!(
+        relatorio
+            .avisos
+            .iter()
+            .any(|a| a.contains("cycles/axiordos-render.exe")),
+        "{:?}",
+        relatorio.avisos
+    );
+    assert!(
+        !relatorio.mensagem.contains("os arquivos estão íntegros"),
+        "{}",
+        relatorio.mensagem
+    );
+    assert!(
+        relatorio
+            .mensagem
+            .contains("Deixei como está 1 arquivo(s) de componente que ele não traz"),
+        "{}",
+        relatorio.mensagem
+    );
+    let registro = Instalacao::ler(&c.pasta).unwrap().expect("instalacao.json");
+    assert!(
+        registro
+            .componentes
+            .contains(&COMPONENTE_CYCLES.to_string())
+    );
+    c.conferir_arquivos_do_usuario();
 }

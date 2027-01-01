@@ -911,10 +911,12 @@ fn uma_decoracao_acima_do_teto_perde_so_a_peca_mais_pesada() {
     cena_vista.objetos[0].pecas = vec![
         vista3d::PecaDoObjeto {
             nome: "Tampo".into(),
+            no: 0,
             triangulos: 0..2000,
         },
         vista3d::PecaDoObjeto {
             nome: "Gaveta".into(),
+            no: 1,
             triangulos: 2000..4000,
         },
     ]

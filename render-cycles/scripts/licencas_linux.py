@@ -250,8 +250,9 @@ def main():
             pendencia("Cycles", f"{lic} ({n} arquivos)")
     linhas.append(
         "\nAtenção: a varredura SPDX só vê arquivos com cabeçalho SPDX. Entram estáticos no binário sem "
-        "cabeçalho: `third_party/sky` (Hosek-Wilkie, BSD-3), `third_party/atomic` (BSD) e o nlohmann/json (MIT); "
-        "os avisos deles precisam ir no instalador."
+        "cabeçalho: do `third_party/sky` só o `sky_model` (Hosek-Wilkie, BSD-3; o resto do sky não entra), "
+        "o nlohmann/json (MIT) e `render-cycles/sem-gpl` (as operações atômicas, escritas por nós, no lugar do "
+        "`third_party/atomic`). Os avisos do sky_model e do nlohmann precisam ir no instalador."
     )
 
     linhas.append("\n## Resultado\n")

@@ -1451,6 +1451,124 @@ class PatchDaLimpeza(unittest.TestCase):
         self.assertLess(aviso[0], denoise[0], "o status Limpando tem de vir antes do denoise_buffer")
 
 
+# Motor da foto final nos workflows (C6b2): lê o texto dos YAML, sem PyYAML.
+def _job_do_yml(texto, nome):
+    """Texto de um job: do cabeçalho `  nome:` até o próximo job (ou o fim do arquivo)."""
+    m = re.search(r"^  " + re.escape(nome) + r":\n", texto, re.M)
+    if m is None:
+        return ""
+    resto = texto[m.end():]
+    proximo = re.search(r"^  [a-z][a-z-]*:\n", resto, re.M)
+    return resto[:proximo.start()] if proximo else resto
+
+
+def _passos_da_acao(texto):
+    """Cada passo da composite action começa com `    - `."""
+    return re.split(r"(?m)^    - ", texto)[1:]
+
+
+class MotorFotoFinalTest(unittest.TestCase):
+    ACAO = ".github/actions/motor-foto-final/action.yml"
+    USO = "uses: ./.github/actions/motor-foto-final"
+
+    def test_a_acao_e_composta_e_sem_timeout_em_passo(self):
+        acao = ler_do_repo(self.ACAO)
+        self.assertRegex(acao, r"(?m)^  using: composite$")
+        self.assertNotIn("timeout-minutes", acao, "composite não aceita timeout-minutes em passo")
+
+    def test_todo_passo_run_da_acao_tem_shell(self):
+        passos = _passos_da_acao(ler_do_repo(self.ACAO))
+        self.assertGreater(len(passos), 0)
+        for passo in passos:
+            nome = passo.splitlines()[0]
+            if re.search(r"(?m)^      run:", passo):
+                self.assertRegex(passo, r"(?m)^      shell: ", nome)
+
+    def test_passo_de_salvar_o_cache_roda_mesmo_se_a_compilacao_falhar(self):
+        passos = [p for p in _passos_da_acao(ler_do_repo(self.ACAO)) if "actions/cache/save@v4" in p]
+        self.assertEqual(len(passos), 1)
+        self.assertIn("if: always()", passos[0])
+
+    def test_passo_do_montador_confere_o_codigo_de_saida(self):
+        passos = [p for p in _passos_da_acao(ler_do_repo(self.ACAO)) if "montar_componente_windows.py" in p]
+        self.assertEqual(len(passos), 1)
+        self.assertIn("$LASTEXITCODE", passos[0])
+
+    def test_a_acao_e_usada_pelos_dois_fluxos(self):
+        for arquivo in (".github/workflows/cycles.yml", ".github/workflows/release-windows.yml"):
+            self.assertIn(self.USO, ler_do_repo(arquivo), arquivo)
+
+    def test_job_windows_do_cycles_so_renderiza_com_o_componente(self):
+        windows = _job_do_yml(ler_do_repo(".github/workflows/cycles.yml"), "windows")
+        self.assertNotIn("render-cycles/build/cycles/build/bin/axiordos-render.exe", windows)
+        self.assertIn("BIN=componente/axiordos-render.exe", windows)
+        self.assertIn("teste_leitor.py componente/axiordos-render.exe", windows)
+
+    def test_noite_com_limpeza_mede_os_mesmos_pontos_nos_dois_jobs(self):
+        cycles = ler_do_repo(".github/workflows/cycles.yml")
+        for job in ("linux", "windows"):
+            linhas = _job_do_yml(cycles, job).splitlines()
+            sem = [l for l in linhas if "saida/noite.json" in l and "--limpar 0" in l]
+            com = [l for l in linhas if "saida/noite.json" in l and "--limpar 1" in l]
+            self.assertEqual(len(sem), 1, job)
+            self.assertEqual(len(com), 1, job)
+            pontos = sorted(re.findall(r"--medir (\d+,\d+)", sem[0]))
+            self.assertTrue(pontos, job)
+            self.assertEqual(sorted(re.findall(r"--medir (\d+,\d+)", com[0])), pontos, job)
+
+    def test_instalador_so_roda_com_motor_que_deu_certo_ou_foi_pulado(self):
+        release = ler_do_repo(".github/workflows/release-windows.yml")
+        instalador = _job_do_yml(release, "instalador-windows")
+        self.assertIn("    needs: motor-foto-final\n", instalador)
+        self.assertIn(
+            "    if: ${{ !cancelled() && (needs.motor-foto-final.result == 'success' || needs.motor-foto-final.result == 'skipped') }}\n",
+            instalador)
+
+    def test_publicar_so_depois_do_instalador_que_deu_certo(self):
+        publicar = _job_do_yml(ler_do_repo(".github/workflows/release-windows.yml"), "publicar-release")
+        self.assertIn("    if: ${{ !cancelled() && needs.instalador-windows.result == 'success' && ((github.event_name == 'push'", publicar)
+
+
+class TextosDoFluxoDoMotor(unittest.TestCase):
+    """Textos da action, dos workflows e do licencas_linux que o GitHub não roda aqui (C6c, A5, A9, A12)."""
+
+    REPO = os.path.dirname(os.path.dirname(PASTA))
+
+    def _ler(self, *partes):
+        with open(os.path.join(self.REPO, *partes), encoding="utf-8") as f:
+            return f.read()
+
+    def test_action_audita_antes_de_montar(self):
+        acao = self._ler(".github", "actions", "motor-foto-final", "action.yml")
+        montar = acao.index("montar_componente_windows.py")
+        self.assertLess(acao.index("licencas_vcpkg.py"), montar)
+        self.assertLess(acao.index("licencas_fontes.py"), montar)
+
+    def test_cycles_nao_audita_o_windows_no_passo_proprio(self):
+        cycles = self._ler(".github", "workflows", "cycles.yml")
+        self.assertNotIn("licencas_vcpkg.py", cycles)
+        self.assertEqual(cycles.count("scripts/licencas_fontes.py"), 1)
+
+    def test_upload_do_componente_guarda_3_dias_e_so_com_sucesso(self):
+        cycles = self._ler(".github", "workflows", "cycles.yml")
+        passos = [p for p in cycles.split("\n      - ") if "name: foto-final-windows" in p]
+        self.assertEqual(len(passos), 1)
+        self.assertIn("retention-days: 3", passos[0])
+        self.assertNotIn("if: always()", passos[0])
+
+    def test_ci_roda_os_testes_do_motor_no_linux(self):
+        ci = self._ler(".github", "workflows", "ci.yml")
+        for nome in ("teste_scripts.py", "teste_componente.py", "teste_licencas_fontes.py"):
+            self.assertIn(nome, ci)
+
+    def test_licencas_linux_diz_a_verdade_sobre_sky_e_atomic(self):
+        lin = self._ler("render-cycles", "scripts", "licencas_linux.py")
+        self.assertIn("sky_model", lin)
+        self.assertIn("sem-gpl", lin)
+        self.assertNotIn("`third_party/atomic` (BSD)", lin)
+        self.assertNotIn("`third_party/sky` (Hosek-Wilkie, BSD-3)", lin)
+
+
 class TetoTest(unittest.TestCase):
     """`confere_imagem.py teto-360`: o teto só para a câmera não muda a luz e não aparece como céu."""
 

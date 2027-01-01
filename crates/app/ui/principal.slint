@@ -10,7 +10,7 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao, TelaImportarMaquina, TelaImportarPerfil } from "exportacao.slint";
 import { FaixaDosEletrodutos } from "faixa_dos_eletrodutos.slint";
-import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal } from "foto_final.slint";
+import { FotoFinal, DialogoFotoFinal, FaixaFotoFinal, CreditosDaFotoFinal } from "foto_final.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil, NotasDoPerfil, NotasDoDxf, FerramentaDaMaquina, ResumoDaMaquina, ResumoDoPerfil, ColunaDoPerfil, LinhaDaPrevia } from "exportacao.slint";
 import { TelaCaminho, CaminhoUi } from "caminho.slint";
 export { CaminhoUi, PecaCaminhoUi, FerramentaCaminhoUi, MotivoCaminhoUi } from "caminho.slint";
@@ -38,6 +38,9 @@ import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
 import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi } from "decoracao.slint";
+import { ModeloArquitetoUi, PainelModeloDoArquiteto, LinhaBlocoUi, LinhaRemessaUi } from "modelo_arquiteto.slint";
+import { GuiaDoEncaixeNaObra } from "encaixe.slint";
+export { ModeloArquitetoUi, LinhaBlocoUi, LinhaRemessaUi } from "modelo_arquiteto.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
@@ -170,6 +173,9 @@ export component Janela inherits Window {
     // Modelo do arquiteto (menu Exibir): marcado quando aparece; habilitado quando há remessa.
     in property <bool> mostrar-modelo-do-arquiteto;
     in property <bool> tem-modelo-do-arquiteto;
+    in property <bool> tem-remessa-do-arquiteto;
+    // O painel "Modelo do arquiteto" toma o lugar das bandejas e do painel de obra (B3a-b).
+    out property <bool> painel-do-arquiteto: ModeloArquitetoUi.aberto && !root.modo-prancha && !EncaixeUi.encaixando && !root.edicao-ativa && !DecoracaoUi.em-edicao-livre;
     // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432 lógicos.
     // O limiar (1500) tem folga de ~70 px sobre essa medida; abaixo dele a barra fica compacta. O corte 3D não
     // ocupa a barra de cima: ele fica na aba à direita da vista e no botão "Corte" da barra das abas.
@@ -854,6 +860,12 @@ export component Janela inherits Window {
                             marcado: root.mostrar-modelo-do-arquiteto;
                             habilitado: root.tem-modelo-do-arquiteto;
                             ativado => { root.alternar-modelo-do-arquiteto(); }
+                        }
+                        ItemMenu {
+                            texto: "Modelo do arquiteto…";
+                            marcado: ModeloArquitetoUi.aberto;
+                            habilitado: root.tem-remessa-do-arquiteto;
+                            ativado => { ModeloArquitetoUi.alternar(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -2568,15 +2580,23 @@ export component Janela inherits Window {
             }
 
             // Modo Arquitetura: painel de obra (níveis, cômodos, piso e forro; os objetos de obra
-            // entram em B3).
-            if root.modo-trabalho == 1 && !root.modo-prancha: PainelDeObra {
+            // entram em B3). Com o encaixe em curso, o guia do encaixe toma o lugar dele (A1).
+            if root.modo-trabalho == 1 && !root.modo-prancha && !root.painel-do-arquiteto && !EncaixeUi.encaixando: PainelDeObra {
+                width: 320px;
+            }
+            if root.modo-trabalho == 1 && !root.modo-prancha && EncaixeUi.encaixando: GuiaDoEncaixeNaObra {
+                width: 320px;
+            }
+
+            // O painel "Modelo do arquiteto" (B3a-b), no lugar das bandejas.
+            if root.painel-do-arquiteto: PainelModeloDoArquiteto {
                 width: 320px;
             }
 
             // Bandejas.
             Rectangle {
-                visible: !root.modo-prancha && root.modo-trabalho == 0;
-                width: (root.modo-prancha || root.modo-trabalho == 1) ? 0px : 320px;
+                visible: !root.modo-prancha && root.modo-trabalho == 0 && !root.painel-do-arquiteto;
+                width: (root.modo-prancha || root.modo-trabalho == 1 || root.painel-do-arquiteto) ? 0px : 320px;
                 background: Paleta.papel;
                 Rectangle {
                     x: 0px;
@@ -3182,7 +3202,8 @@ export component Janela inherits Window {
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
         // Com o de .rvt, mais três linhas de crédito; na janela baixa o cartão rola.
         // Cada um dos créditos da manifold-rust e da bin-packing ocupa duas linhas (48px a mais que antes da bin-packing).
-        altura: (root.leitor-skp-presente ? 760px : 720px) + (root.aviso-da-rvt != "" ? 64px : 0px);
+        // Com o programa de render da foto final, os créditos dela (96px) entram no fim dos créditos.
+        altura: (root.leitor-skp-presente ? 760px : 720px) + (root.aviso-da-rvt != "" ? 64px : 0px) + (!FotoFinal.sem-programa ? 96px : 0px);
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -3232,6 +3253,7 @@ export component Janela inherits Window {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
+        if !FotoFinal.sem-programa: CreditosDaFotoFinal { }
         if root.aviso-da-rvt != "": Text {
             text: "Leitura de projetos do Revit (.rvt), em teste, pela biblioteca rvt (Griffin Long), licença Apache-2.0. Limite de memória da leitura pela biblioteca windows-sys (Microsoft), licença MIT ou Apache-2.0.";
             font-size: 13px;

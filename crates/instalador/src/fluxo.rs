@@ -43,6 +43,9 @@ fn texto_de_componente_novo(id: &str) -> &'static str {
         COMPONENTE_EXTRA => {
             "Este instalador traz modelos extras que você não tem. Para incluí-los, desinstale e instale de novo; seus projetos não são apagados."
         }
+        COMPONENTE_CYCLES => {
+            "Esta versão traz o motor de render final (Cycles), que não está instalado. Para incluí-lo, desinstale e instale de novo com ele marcado; seus projetos não são apagados."
+        }
         _ => {
             "Este instalador traz o acervo de materiais que você não tem. Para incluí-lo, desinstale e instale de novo; seus projetos não são apagados."
         }
@@ -52,12 +55,16 @@ fn texto_de_componente_novo(id: &str) -> &'static str {
 /// A linha que explica o extra na tela Local: o crédito do autor aparece no programa.
 pub const AJUDA_EXTRA: &str =
     "O crédito do autor aparece no programa e precisa acompanhar a imagem publicada.";
+pub const AJUDA_CYCLES: &str =
+    "Para gerar a foto final com qualidade de estúdio. Dá para usar o programa sem ele.";
 pub const TEXTO_ABRIR_AGORA: &str = "Abrir o Axiordos Arq agora";
 pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
 pub const TEXTO_RODAPE_CREDITOS: &str = "As licenças vêm na pasta do programa (LICENCAS-DE-TERCEIROS.txt e a LICENCAS de cada acervo instalado)";
+/// O rodapé da aba de créditos quando o motor da foto final (`cycles`) está no pacote ou na instalação.
+pub const TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL: &str = "As licenças vêm na pasta do programa (LICENCAS-DE-TERCEIROS.txt e a LICENCAS de cada acervo instalado) e em cycles/licencas (foto final)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -90,8 +97,8 @@ pub struct Credito {
     pub licenca: &'static str,
 }
 
-/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Cycles e Open
-/// Image Denoise (render final, opcionais) não vão no pacote: voltam aqui quando o componente for incluído.
+/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Os da foto final
+/// (Cycles, Open Image Denoise etc.) não estão aqui: entram por `creditos_para`, só com o componente `cycles`.
 pub const CREDITOS: [Credito; 15] = [
     Credito {
         nome: "Slint",
@@ -192,8 +199,58 @@ pub const CREDITOS_DO_REVIT: [Credito; 2] = [
     },
 ];
 
-/// Os créditos da aba, na ordem do desenho: os fixos, os do leitor de .rvt, se o programa o leva, e, se os
-/// modelos extras estão no pacote ou na instalação (e no disco), o do extra no fim.
+/// Os créditos da foto final (Cycles e as bibliotecas dele), só com o componente `cycles` no pacote ou na
+/// instalação (`creditos_para`).
+pub const CREDITOS_DA_FOTO_FINAL: [Credito; 6] = [
+    Credito {
+        nome: "Cycles",
+        uso: "Foto final (© Blender Foundation)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "Open Image Denoise",
+        uso: "Limpeza do ruído da foto final (© Intel)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "Embree",
+        uso: "Cálculo dos raios da foto final (© Intel)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "libpng",
+        uso: "Imagens da foto final",
+        licenca: "libpng-2.0",
+    },
+    Credito {
+        nome: "libjpeg-turbo",
+        uso: "Imagens da foto final (Independent JPEG Group)",
+        licenca: "BSD-3-Clause e IJG",
+    },
+    Credito {
+        nome: "libtiff",
+        uso: "Imagens da foto final",
+        licenca: "libtiff",
+    },
+];
+
+/// Se o motor da foto final (`cycles`) está no pacote ou na instalação: aí entram os créditos dele e o
+/// rodapé da aba cita `cycles/licencas`.
+fn tem_motor_da_foto_final(entrada: &Entrada) -> bool {
+    entrada
+        .pacote
+        .componentes
+        .iter()
+        .any(|c| c.id == COMPONENTE_CYCLES)
+        || entrada
+            .instalacao
+            .as_ref()
+            .is_some_and(|i| i.componentes.iter().any(|c| c == COMPONENTE_CYCLES))
+}
+
+/// Os créditos da aba, na ordem do desenho: os fixos, os do leitor de .rvt, se o programa o leva, os da
+/// foto final se o motor (`cycles`) está no pacote ou na instalação, e, se os modelos extras estão no
+/// pacote ou na instalação (e no disco), o do extra no fim.
 pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
     let no_pacote = entrada
         .pacote
@@ -207,6 +264,9 @@ pub fn creditos_para(entrada: &Entrada) -> Vec<Credito> {
     let mut lista = CREDITOS.to_vec();
     if entrada.pacote.leitor_de_revit {
         lista.extend(CREDITOS_DO_REVIT);
+    }
+    if tem_motor_da_foto_final(entrada) {
+        lista.extend(CREDITOS_DA_FOTO_FINAL);
     }
     if no_pacote || instalado {
         lista.push(CREDITO_EXTRA);
@@ -1122,7 +1182,13 @@ impl Fluxo {
     pub fn rodape(&self) -> String {
         match self.tela {
             Tela::Boasvindas => TEXTO_RODAPE_BOASVINDAS.to_string(),
-            Tela::Licenca if self.aba == Aba::Creditos => TEXTO_RODAPE_CREDITOS.to_string(),
+            Tela::Licenca if self.aba == Aba::Creditos => {
+                if tem_motor_da_foto_final(&self.dados) {
+                    TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL.to_string()
+                } else {
+                    TEXTO_RODAPE_CREDITOS.to_string()
+                }
+            }
             Tela::Local => format!(
                 "Espaço necessário: {} · livre: {}",
                 formatar_tamanho(self.espaco_necessario()),
@@ -1389,7 +1455,12 @@ impl Fluxo {
                 },
                 ligado: cycles && self.opcoes.cycles,
                 disponivel: cycles,
-                ajuda: String::new(),
+                // Sem o motor no pacote, a explicação não aparece (a opção está apagada).
+                ajuda: if cycles {
+                    AJUDA_CYCLES.into()
+                } else {
+                    String::new()
+                },
             },
         ]
     }
@@ -1446,7 +1517,12 @@ impl Fluxo {
             return String::new();
         }
         let mut linhas: Vec<&str> = Vec::new();
-        for id in [COMPONENTE_ACERVO, COMPONENTE_OBJETOS, COMPONENTE_EXTRA] {
+        for id in [
+            COMPONENTE_ACERVO,
+            COMPONENTE_OBJETOS,
+            COMPONENTE_EXTRA,
+            COMPONENTE_CYCLES,
+        ] {
             let no_pacote = self.componente_disponivel(id);
             let na_instalacao = instalada.componentes.iter().any(|c| c == id);
             if na_instalacao && !no_pacote {
@@ -1960,6 +2036,78 @@ mod testes {
     }
 
     #[test]
+    fn rodape_dos_creditos_cita_cycles_licencas_so_com_o_motor() {
+        // Sem o motor, o rodapé é o de sempre.
+        let mut sem = Fluxo::novo(entrada(10 * GB, None, false));
+        sem.acionar(Gesto::Comecar);
+        sem.acionar(Gesto::MostrarCreditos);
+        assert_eq!(sem.rodape(), TEXTO_RODAPE_CREDITOS);
+
+        // No pacote, o rodapé cita a pasta das licenças da foto final.
+        let mut com = Fluxo::novo(entrada(10 * GB, None, true));
+        com.acionar(Gesto::Comecar);
+        com.acionar(Gesto::MostrarCreditos);
+        assert_eq!(com.rodape(), TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL);
+        assert!(com.rodape().contains("cycles/licencas"));
+
+        // Só na instalação (o pacote novo não traz o motor): o motor conta, e os créditos dele saem.
+        let mut dados = entrada(10 * GB, None, false);
+        dados.instalacao = Some(InstalacaoAtual {
+            versao: "1.0.0".into(),
+            pasta: PathBuf::from(INSTALADA),
+            escopo: Escopo::SoParaMim,
+            componentes: vec![COMPONENTE_CYCLES.into()],
+        });
+        assert!(tem_motor_da_foto_final(&dados));
+        assert!(creditos_para(&dados).iter().any(|c| c.nome == "Cycles"));
+    }
+
+    #[test]
+    fn nota_da_atualizacao_conta_o_motor_nos_dois_sentidos() {
+        // O pacote traz o motor e a instalação não tem: a nota manda desinstalar e instalar de novo.
+        let mut dados = entrada(10 * GB, None, true);
+        dados.instalacao = Some(InstalacaoAtual {
+            versao: "1.0.0".into(),
+            pasta: PathBuf::from(INSTALADA),
+            escopo: Escopo::SoParaMim,
+            componentes: vec![COMPONENTE_OBRIGATORIO.into()],
+        });
+        let mut novo = Fluxo::novo(dados);
+        novo.acionar(Gesto::EscolherAcao(Operacao::Atualizar));
+        novo.acionar(Gesto::Continuar);
+        let nota = novo.confirmacao().nota;
+        assert!(
+            nota.contains(texto_de_componente_novo(COMPONENTE_CYCLES)),
+            "{nota}"
+        );
+
+        // A instalação tem o motor e o pacote não traz: ele continua, e a nota diz isso.
+        let mut dados = entrada(10 * GB, None, false);
+        dados.instalacao = Some(InstalacaoAtual {
+            versao: "1.0.0".into(),
+            pasta: PathBuf::from(INSTALADA),
+            escopo: Escopo::SoParaMim,
+            componentes: vec![COMPONENTE_OBRIGATORIO.into(), COMPONENTE_CYCLES.into()],
+        });
+        let mut mantido = Fluxo::novo(dados);
+        mantido.acionar(Gesto::EscolherAcao(Operacao::Atualizar));
+        mantido.acionar(Gesto::Continuar);
+        let nota = mantido.confirmacao().nota;
+        assert!(
+            nota.contains(texto_de_componente_mantido(COMPONENTE_CYCLES)),
+            "{nota}"
+        );
+    }
+
+    #[test]
+    fn aviso_do_motor_novo_tem_o_texto_proprio() {
+        assert_eq!(
+            texto_de_componente_novo(COMPONENTE_CYCLES),
+            "Esta versão traz o motor de render final (Cycles), que não está instalado. Para incluí-lo, desinstale e instale de novo com ele marcado; seus projetos não são apagados."
+        );
+    }
+
+    #[test]
     fn aviso_de_componente_novo_serve_para_qualquer_componente() {
         // O texto vale também para quem recusou o componente na instalação, e para o acervo de materiais.
         for id in [COMPONENTE_OBJETOS, COMPONENTE_EXTRA, COMPONENTE_ACERVO] {
@@ -2086,7 +2234,8 @@ mod testes {
         f.acionar(Gesto::Comecar);
         f.acionar(Gesto::MostrarCreditos);
         assert_eq!(f.aba(), Aba::Creditos);
-        assert_eq!(f.rodape(), TEXTO_RODAPE_CREDITOS);
+        // Esta entrada tem o motor (`cycles`): o rodapé cita a pasta das licenças dele.
+        assert_eq!(f.rodape(), TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL);
         f.acionar(Gesto::MostrarContrato);
         assert_eq!(f.aba(), Aba::Contrato);
         assert_eq!(f.rodape(), "");
@@ -2128,7 +2277,7 @@ mod testes {
         assert_eq!(CREDITOS[12].licenca, "CC0-1.0");
         assert_eq!(CREDITOS[13].nome, "Physically Based");
         assert_eq!(CREDITOS[13].licenca, "CC0-1.0");
-        // Cycles e Open Image Denoise não vão no pacote, então não creditamos.
+        // Cycles e Open Image Denoise só com o componente (`creditos_da_foto_final_*`): fora da lista fixa.
         assert!(
             CREDITOS
                 .iter()
@@ -2168,6 +2317,51 @@ mod testes {
             "Modelos extras, adaptados (© Amazon.com)"
         );
         assert_eq!(CREDITO_EXTRA.licenca, "CC BY 4.0");
+    }
+
+    #[test]
+    fn creditos_da_foto_final_so_aparecem_com_o_componente_cycles() {
+        // Sem o motor no pacote nem na instalação, nenhum dos seis créditos da foto final aparece.
+        let sem = entrada(10 * GB, None, false);
+        assert!(
+            creditos_para(&sem)
+                .iter()
+                .all(|c| c.nome != "Cycles" && c.nome != "libtiff")
+        );
+
+        // No pacote: os seis entram depois dos fixos.
+        let no_pacote = entrada(10 * GB, None, true);
+        let lista = creditos_para(&no_pacote);
+        assert_eq!(lista.len(), CREDITOS.len() + CREDITOS_DA_FOTO_FINAL.len());
+        assert_eq!(&lista[CREDITOS.len()..], &CREDITOS_DA_FOTO_FINAL);
+
+        // Só na instalação (o pacote novo não traz o motor): aparecem do mesmo jeito.
+        let mut instalado = entrada(10 * GB, Some("1.0.0"), false);
+        instalado.instalacao.as_mut().unwrap().componentes = vec![COMPONENTE_CYCLES.into()];
+        assert_eq!(
+            &creditos_para(&instalado)[CREDITOS.len()..],
+            &CREDITOS_DA_FOTO_FINAL
+        );
+    }
+
+    #[test]
+    fn creditos_da_foto_final_vem_antes_do_extra_e_depois_do_revit() {
+        let mut dados = entrada(10 * GB, None, true);
+        dados.pacote.leitor_de_revit = true;
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_EXTRA.into(),
+            tamanho: 50 * MB,
+            modelos: 75,
+        });
+        let lista = creditos_para(&dados);
+        let fim_fixos = CREDITOS.len() + CREDITOS_DO_REVIT.len();
+        assert_eq!(&lista[CREDITOS.len()..fim_fixos], &CREDITOS_DO_REVIT);
+        assert_eq!(
+            &lista[fim_fixos..fim_fixos + CREDITOS_DA_FOTO_FINAL.len()],
+            &CREDITOS_DA_FOTO_FINAL
+        );
+        assert_eq!(lista.len(), fim_fixos + CREDITOS_DA_FOTO_FINAL.len() + 1);
+        assert_eq!(lista.last(), Some(&CREDITO_EXTRA));
     }
 
     #[test]
@@ -2287,6 +2481,14 @@ mod testes {
         assert_eq!(instalar.map(|b| b.habilitado), Some(false));
         f.definir_espaco_livre(10 * GB);
         assert!(f.requisitos()[2].atende);
+    }
+
+    #[test]
+    fn cycles_mostra_a_ajuda_so_quando_o_componente_existe() {
+        let com = ate_local(10 * GB, true);
+        assert_eq!(opcao(&com, Opcao::Cycles).ajuda, AJUDA_CYCLES);
+        let sem = ate_local(10 * GB, false);
+        assert!(opcao(&sem, Opcao::Cycles).ajuda.is_empty());
     }
 
     #[test]

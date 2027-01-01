@@ -146,6 +146,7 @@ mod a_definir;
 mod aparencia;
 pub(crate) mod arquiteto;
 mod atualizar_ferragens;
+pub mod blocos_do_arquiteto;
 mod cabideiro;
 mod codigos_externos;
 mod completar;
@@ -234,6 +235,8 @@ mod gaveteiro;
 #[cfg(feature = "ifc_leitura")]
 mod ifc;
 mod importar;
+mod lista_de_blocos;
+pub use lista_de_blocos::COR_DO_BLOCO_MARCADO;
 mod modelo_livre;
 pub(crate) mod modulos;
 mod movel;
@@ -857,6 +860,11 @@ pub struct Sessao {
     /// B2c2-b: se o modelo do arquiteto aparece no menu Exibir (padrão ligado). Estado da sessão: não vai
     /// ao arquivo nem ao desfazer (ver `vista_da_referencia.rs`).
     mostrar_modelo_do_arquiteto: bool,
+    /// O painel "Modelo do arquiteto" aberto (ver `sessao/blocos_do_arquiteto.rs`). Estado da sessão: não
+    /// vai ao arquivo nem ao desfazer.
+    blocos_abertos: Option<Box<blocos_do_arquiteto::BlocosAbertos>>,
+    /// O realce dos triângulos do bloco escolhido (ver `sessao/lista_de_blocos.rs`). Estado da sessão.
+    destaques_do_bloco: Option<Box<lista_de_blocos::RealceDoBloco>>,
     /// As malhas do modelo do arquiteto que a cena da vista deixou de fora, como foi montada.
     fora_da_cena: BTreeSet<Id<modelo::ObjetoMalha>>,
     /// O aviso "No Realista o modelo do arquiteto não aparece." já saiu nesta sessão.
@@ -873,7 +881,8 @@ pub struct Sessao {
     /// [`Sessao::identidade`]).
     identidade: u64,
     /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
-    camera_antes_da_edicao: Option<Camera>,
+    /// Numa `Box` para a `Sessao` caber no teto da pilha.
+    camera_antes_da_edicao: Option<Box<Camera>>,
     mensagem: String,
     /// Registros aplicados ao projeto (transações, desfazer, refazer) que o programa ainda não
     /// entregou ao arquivo.
@@ -1069,6 +1078,8 @@ impl Sessao {
             tesselacoes_livres: 0,
             mostrar_a_demolir: false,
             mostrar_modelo_do_arquiteto: true,
+            blocos_abertos: None,
+            destaques_do_bloco: None,
             fora_da_cena: BTreeSet::new(),
             aviso_do_realista_dado: false,
             avisos_das_ferragens_3d: Vec::new(),
@@ -1579,8 +1590,8 @@ impl Sessao {
     }
 
     /// Executa uma operação transacional direta no projeto (como a aplicação de uma planta
-    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso. O passo que só muda etiquetas não a
-    /// invalida: ela não as lê, e remontá-la num projeto do Revit leva centenas de milissegundos.
+    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso. O passo que só muda etiquetas, ou só a ponte
+    /// do arquiteto, não a invalida: a cena não lê nenhuma das duas, e remontá-la num projeto do Revit leva centenas de milissegundos.
     pub fn aplicar_no_projeto<R>(
         &mut self,
         f: impl FnOnce(&mut Projeto) -> Result<(R, modelo::Registro), modelo::Erro>,
@@ -1589,10 +1600,11 @@ impl Sessao {
             return Err("projeto aberto em modo somente leitura".to_string());
         }
         let (resultado, registro) = f(&mut self.projeto).map_err(|e| e.to_string())?;
-        let so_etiquetas = a_conferir::so_muda_etiquetas(&registro);
+        let sem_cena =
+            a_conferir::so_muda_etiquetas(&registro) || a_conferir::so_muda_a_ponte(&registro);
         // O passo entra como qualquer outro já aplicado: versão, fila do arquivo e desfazer.
         self.registrar_passo(registro);
-        if so_etiquetas {
+        if sem_cena {
             self.mudou_o_que_a_planta_le();
         } else {
             self.invalidar_cena();
@@ -1899,6 +1911,7 @@ impl Sessao {
         self.mudou_o_que_a_planta_le();
         // Os ids da cena mudam: a próxima leitura da GPU vira a base da conta (M4).
         self.fusivel_render.ultima_leitura = None;
+        self.fechar_blocos_sem_remessa();
     }
 
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {
@@ -2200,6 +2213,9 @@ impl Sessao {
         }
         match self.ferramenta {
             Ferramenta::Selecionar => {
+                if self.clicar_nos_blocos(id, x, y, mods) {
+                    return;
+                }
                 let alvo = self
                     .linha_livre_na_frente((x, y))
                     .or_else(|| self.objeto_do_id(id))
@@ -2241,6 +2257,9 @@ impl Sessao {
     /// Duplo clique no pixel `(x, y)`: uma linha solta do modelo livre ao alcance (e na frente do sólido) vale antes do
     /// id da imagem (B8). Sem isso, é `duplo_clique(id)`.
     pub fn duplo_clique_em(&mut self, id: u32, x: f64, y: f64) {
+        if self.duplo_nos_blocos(id, x, y) {
+            return;
+        }
         if self.edicao_livre.is_none()
             && self.ferramenta == Ferramenta::Selecionar
             && let Some(linha) = self.linha_livre_na_frente((x, y))
@@ -2253,6 +2272,9 @@ impl Sessao {
 
     pub fn duplo_clique(&mut self, id: u32) {
         if self.edicao_livre.is_some() {
+            return;
+        }
+        if self.duplo_sem_pixel_com_painel_fechado(id) {
             return;
         }
         let alvo = self.objeto_do_id(id);
@@ -2329,7 +2351,7 @@ impl Sessao {
             self.mensagem.clear();
         } else if self.edicao_movel.is_some() {
             self.esc_na_edicao_do_movel();
-        } else {
+        } else if !self.esc_nos_blocos() {
             self.selecao.esc();
         }
     }
@@ -2353,7 +2375,7 @@ impl Sessao {
         if self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) != Some(movel) {
             // Só a primeira entrada guarda a câmera (trocar de móvel não sobrescreve a original).
             if self.edicao_movel.is_none() {
-                self.camera_antes_da_edicao = Some(self.camera);
+                self.camera_antes_da_edicao = Some(Box::new(self.camera));
             }
             self.edicao_movel = Some(EdicaoDaElevacao::nova(movel));
             // A cena da vista passa a ser a do móvel: refaz (a versão sobe e a GPU recebe) e
@@ -2447,7 +2469,7 @@ impl Sessao {
         self.vaos_em_cache = None;
         self.erro_dos_vaos = None;
         if let Some(camera) = self.camera_antes_da_edicao.take() {
-            self.camera = camera;
+            self.camera = *camera;
         }
         Some(edicao)
     }
@@ -2697,6 +2719,9 @@ impl Sessao {
         let itens = selecionar_por_caixa(&caixa, fim.0 >= inicio.0, &candidatos);
         self.selecao
             .combinar(itens, ModoSelecao::dos_modificadores(mods));
+        if !self.selecao.e_vazia() {
+            self.sair_do_escolhido();
+        }
     }
 
     fn candidatos_da_caixa(&mut self) -> Vec<Candidato> {
@@ -2708,6 +2733,11 @@ impl Sessao {
         let mut candidatos = Vec::new();
         let corte = self.corte_3d();
         for o in &cena.objetos {
+            // A malha do modelo do arquiteto que a caixa não alcança nem se projeta.
+            if matches!(o.referencia, ReferenciaObjeto::Decoracao { malha } if !self.caixa_alcanca_decoracao(malha))
+            {
+                continue;
+            }
             // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo), sem o que
             // o plano de corte da vista 3D retirou.
             let parte = ParteProjetada::de_malha_visivel(&o.malha, &vp, l, a, corte.as_ref());
@@ -2730,10 +2760,12 @@ impl Sessao {
                     }
                 }
                 (ReferenciaObjeto::Decoracao { malha }, Contexto::Raiz) => {
-                    candidatos.push(Candidato {
-                        item: Item::Decoracao(malha),
-                        partes: parte.into_iter().collect(),
-                    });
+                    if self.caixa_alcanca_decoracao(malha) {
+                        candidatos.push(Candidato {
+                            item: Item::Decoracao(malha),
+                            partes: parte.into_iter().collect(),
+                        });
+                    }
                 }
                 (ReferenciaObjeto::ModeloLivre { objeto }, Contexto::Raiz) => {
                     candidatos.push(Candidato {
@@ -3011,6 +3043,7 @@ impl Sessao {
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linhas_do_encaixe());
+        linhas.extend(self.linhas_dos_blocos_no_desenho());
         linhas.extend(self.linhas_dos_grupos());
         linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
@@ -3746,7 +3779,7 @@ impl Sessao {
         let mut so_etiquetas = false;
         let nome: Option<String> = match resultado {
             Ok(registro) => registro.map(|r| {
-                so_etiquetas = a_conferir::so_muda_etiquetas(&r);
+                so_etiquetas = a_conferir::so_muda_etiquetas(&r) || a_conferir::so_muda_a_ponte(&r);
                 self.registrar_aplicado(&r);
                 r.nome
             }),

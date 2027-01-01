@@ -184,7 +184,7 @@ axiordos-arq-instalador --pacote <zip>                   (abre a janela com o pa
 axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]   (abre a janela)
 axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
+axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--pacote <zip>]
 axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
 axiordos-arq-instalador info [--pacote <zip>]
 ```
@@ -197,8 +197,9 @@ imprimem o resultado no terminal. `--acao` e a janela sem argumentos abrem a jan
 - Em `instalar`, os objetos 3D (`--com-objetos` / `--sem-objetos`) entram por padrão quando o pacote
   os traz. O extra (`--com-extra` / `--sem-extra`) só entra com `--com-extra` ou `--todos`. Dar
   `--com-` e `--sem-` para o mesmo componente é erro de uso.
-- Em `atualizar`, `--com-objetos` e `--com-extra` adicionam só esse componente, e `--sem-objetos` e
-  `--sem-extra` o removem. Os outros instalados ficam.
+- Em `atualizar`, `--com-objetos`, `--com-extra` e `--com-cycles` adicionam só esse componente, e
+  `--sem-objetos` e `--sem-extra` o removem (o motor não tem `--sem-cycles`: ele só sai desinstalando).
+  Os outros instalados ficam.
 - Em `instalar`, se o pacote contiver o componente `acervo`, ele é incluído por padrão (alinhado à
   tela da interface), a menos que `--sem-acervo` seja passado; `--com-acervo` é aceito como alias
   explícito/idempotente.

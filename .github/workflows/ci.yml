@@ -112,6 +112,9 @@ jobs:
           python3 -I -m unittest discover -s scripts/licencas -p "test_*.py"
           python3 -I -m unittest discover -s scripts/acervo -p "test_*.py"
           python3 -I -m unittest discover -s scripts/testar -p "test_*.py"
+          python3 -I render-cycles/scripts/teste_scripts.py
+          python3 -I render-cycles/scripts/teste_componente.py
+          python3 -I render-cycles/scripts/teste_licencas_fontes.py
 
       # Auditoria dos DXF que o `cad2d` grava (R2000), feita pelo ezdxf 1.4.5 (só ferramenta de teste, fora do programa): lê os
       # 47 arquivos de referência do AutoCAD e 4 dos casos da especificação, grava de volta e exige zero erros do `doc.audit()`. Só no Linux, com o Python 3.12 do `actions/setup-python` (o Python do sistema do Ubuntu 24.04 é "externally managed" e recusa `pip install`). `python3 -I` ignora o diretório atual e variáveis de ambiente do Python.

@@ -35,6 +35,23 @@ export global FotoFinal {
     callback dispensar();
 }
 
+// Os créditos da foto final, na tela Sobre (só quando o programa de render está instalado).
+export component CreditosDaFotoFinal inherits VerticalLayout {
+    spacing: 8px;
+    Text {
+        text: "Foto final pelo Cycles (Blender Foundation), com Embree e Open Image Denoise (Intel), licença Apache-2.0.";
+        font-size: 13px;
+        color: Paleta.texto-suave;
+        wrap: word-wrap;
+    }
+    Text {
+        text: "Imagens da foto final pelas bibliotecas libpng, libjpeg-turbo (este programa usa em parte o trabalho do Independent JPEG Group) e libtiff. Os textos das licenças estão na pasta cycles/licencas do programa.";
+        font-size: 13px;
+        color: Paleta.texto-suave;
+        wrap: word-wrap;
+    }
+}
+
 // O diálogo da foto final. A altura é a do conteúdo (sem sobra grande) e nunca passa da janela: se o
 // conteúdo não cabe, ele rola. Mesmo estilo do `Dialogo` do estilo, com a altura pelo conteúdo.
 export component DialogoFotoFinal inherits Rectangle {

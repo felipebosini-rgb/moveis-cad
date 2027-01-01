@@ -613,6 +613,17 @@ fn clicar_no_dialogo_manda_a_escolha_de_cada_botao() {
 }
 
 #[test]
+fn a_tela_sabe_se_o_programa_de_render_esta_instalado_ao_ligar() {
+    // `ligar` chama `atualizar_sem_programa`: a tela fica igual a `processo::localizar`, com ou sem o
+    // motor. Começa trocada, para provar que a função escreve de fato.
+    let app = janela();
+    let g = app.global::<FotoFinal>();
+    g.set_sem_programa(processo::localizar().is_some());
+    atualizar_sem_programa(&app);
+    assert_eq!(g.get_sem_programa(), processo::localizar().is_none());
+}
+
+#[test]
 fn sem_programa_o_dialogo_nao_oferece_escolher_o_arquivo() {
     let app = janela_de_1366();
     let g = app.global::<FotoFinal>();

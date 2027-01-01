@@ -794,6 +794,12 @@ pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
             if p.remover_componentes.iter().any(|c| c == COMPONENTE_EXTRA) {
                 extras.push("--sem-extra".into());
             }
+            if p.adicionar_componentes
+                .iter()
+                .any(|c| c == COMPONENTE_CYCLES)
+            {
+                extras.push("--com-cycles".into());
+            }
         }
         Comando::Desinstalar(p) if p.apagar_config => extras.push("--apagar-config".into()),
         _ => {}
@@ -1912,5 +1918,26 @@ mod testes {
         assert!(args.contains(&"--com-objetos".to_string()), "{args:?}");
         assert!(args.contains(&"--sem-extra".to_string()), "{args:?}");
         assert!(!args.contains(&"--com-extra".to_string()), "{args:?}");
+    }
+
+    #[test]
+    fn opcoes_do_comando_atualizar_leva_com_cycles_so_quando_o_pedido_o_tem() {
+        let com = instalador::transacao::PedidoAtualizar {
+            pasta: PathBuf::from("C:\\Arq"),
+            todos_componentes: false,
+            adicionar_componentes: vec![COMPONENTE_CYCLES.to_string()],
+            remover_componentes: Vec::new(),
+        };
+        let args = opcoes_do_comando(&Comando::Atualizar(com));
+        assert!(args.contains(&"--com-cycles".to_string()), "{args:?}");
+
+        let sem = instalador::transacao::PedidoAtualizar {
+            pasta: PathBuf::from("C:\\Arq"),
+            todos_componentes: false,
+            adicionar_componentes: Vec::new(),
+            remover_componentes: Vec::new(),
+        };
+        let args = opcoes_do_comando(&Comando::Atualizar(sem));
+        assert!(!args.contains(&"--com-cycles".to_string()), "{args:?}");
     }
 }

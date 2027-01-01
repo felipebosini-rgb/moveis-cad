@@ -729,6 +729,28 @@ pub(super) fn so_muda_etiquetas(registro: &Registro) -> bool {
         })
 }
 
+/// O passo só muda a ponte do arquiteto de um jeito que a cena não lê: a marca de uma remessa (só
+/// `blocos_da_marcenaria` muda) ou qualquer troca nos itens e nas justificativas da conferência. A caixa
+/// verde sai de `linhas_dos_blocos_no_desenho`, que lê o projeto a cada quadro; se a cena passar a ler
+/// marcas, esta função muda junto.
+pub(super) fn so_muda_a_ponte(registro: &Registro) -> bool {
+    !registro.e_vazio()
+        && registro.alteracoes.iter().all(|a| match a {
+            Alteracao::Remessas(e) => match (&e.antes, &e.depois) {
+                (Some(antes), Some(depois)) => {
+                    let mut antes = antes.clone();
+                    antes
+                        .blocos_da_marcenaria
+                        .clone_from(&depois.blocos_da_marcenaria);
+                    antes == *depois
+                }
+                _ => false,
+            },
+            Alteracao::ItensDaPonte(_) | Alteracao::JustificativasDaPonte(_) => true,
+            _ => false,
+        })
+}
+
 /// Tira as etiquetas `saem` de `objeto`, na tabela dele.
 fn tirar_etiquetas(
     tx: &mut modelo::Tx<'_>,

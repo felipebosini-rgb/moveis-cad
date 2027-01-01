@@ -78,8 +78,9 @@ usamos a BSD.
   reconhecível ou com menção a GPL vira pendência (a primeira versão deixava passar o `libctf-nobfd`, GPL-3+,
   numa sonda; foi endurecida e testada com `libctf`, `libcdio` e `libjbig`). Biblioteca "compilada por nós" só
   vale se o arquivo estiver nas pastas de `--dir-proprio`. Antes de distribuir, rever o relatório com um humano e
-  incluir os avisos de licença no instalador (Apache-2.0, BSD e MIT exigem manter o aviso; o `third_party/sky`,
-  o `third_party/atomic` e o nlohmann/json não têm cabeçalho SPDX e a varredura não os vê).
+  incluir os avisos de licença no instalador (Apache-2.0, BSD e MIT exigem manter o aviso). Correção: o
+  `third_party/atomic` e o `third_party/sky/source/sky_float3.h` tinham cabeçalho de cópia forte e estavam no executável;
+  saíram pelo patch 0005 (ver `render-cycles/README.md`). O nlohmann/json não tem cabeçalho SPDX e a varredura não o vê.
 
 ## Decisões técnicas (para registrar)
 

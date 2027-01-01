@@ -30,6 +30,11 @@ impl Sessao {
             .any(|(_, r)| r.malha.is_some())
     }
 
+    /// Se há alguma remessa, com ou sem desenho: o item "Modelo do arquiteto…" do menu Exibir fica habilitado com isso.
+    pub fn tem_remessa_do_arquiteto(&self) -> bool {
+        self.projeto.remessas().iter().next().is_some()
+    }
+
     /// Liga ou desliga o modelo do arquiteto. Desligar tira da seleção só as referências do
     /// arquiteto; as outras peças ficam.
     pub fn alternar_modelo_do_arquiteto(&mut self) {

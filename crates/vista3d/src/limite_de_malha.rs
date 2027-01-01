@@ -508,6 +508,7 @@ fn objeto_sem_pecas(o: &ObjetoVista, pecas: &[PecaDoObjeto], fora: &[usize]) -> 
         .filter_map(|(p, n)| {
             n.clone().map(|faixa| PecaDoObjeto {
                 nome: p.nome.clone(),
+                no: p.no,
                 triangulos: faixa,
             })
         })
@@ -754,7 +755,9 @@ mod testes {
         );
         c.objetos[id as usize - 1].pecas = pecas
             .iter()
-            .map(|(n, r)| PecaDoObjeto {
+            .enumerate()
+            .map(|(k, (n, r))| PecaDoObjeto {
+                no: k as u32,
                 nome: n.to_string(),
                 triangulos: r.clone(),
             })
@@ -1078,10 +1081,12 @@ mod testes {
         let pecas: Arc<[PecaDoObjeto]> = vec![
             PecaDoObjeto {
                 nome: "A".into(),
+                no: 0,
                 triangulos: 0..1,
             },
             PecaDoObjeto {
                 nome: "B".into(),
+                no: 1,
                 triangulos: 1..4,
             },
         ]

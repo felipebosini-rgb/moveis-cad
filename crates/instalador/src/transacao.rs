@@ -24,9 +24,9 @@ use crate::local::{self, Ambiente, Escopo};
 use sha2::{Digest, Sha256};
 
 use crate::pacote::{
-    self, COMPONENTE_ACERVO, COMPONENTE_EXTRA, COMPONENTE_OBJETOS, NOME_INSTALACAO,
-    NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote, TAMANHO_BUFFER,
-    caminho_no_disco, e_projeto, resumo_para_hex, sha256_de_arquivo,
+    self, COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote,
+    TAMANHO_BUFFER, caminho_no_disco, e_projeto, resumo_para_hex, sha256_de_arquivo,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
 use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
@@ -1032,12 +1032,17 @@ fn componentes_escolhidos(
 }
 
 /// O componente de biblioteca a que um arquivo do registro pertence, pela pasta de cima (`acervo/`,
-/// `acervo-objetos/`, `acervo-extra/`). Programa e Cycles não têm pasta própria e devolvem `None`.
+/// `acervo-objetos/`, `acervo-extra/`, `cycles/`). Só o programa não tem pasta própria e devolve `None`.
 fn componente_do_arquivo(caminho: &str) -> Option<&'static str> {
     let (pasta, _) = caminho.split_once('/')?;
-    [COMPONENTE_ACERVO, COMPONENTE_OBJETOS, COMPONENTE_EXTRA]
-        .into_iter()
-        .find(|id| *id == pasta)
+    [
+        COMPONENTE_ACERVO,
+        COMPONENTE_OBJETOS,
+        COMPONENTE_EXTRA,
+        COMPONENTE_CYCLES,
+    ]
+    .into_iter()
+    .find(|id| *id == pasta)
 }
 
 /// O aviso da tela e do relatório para um componente que o pacote não traz e que fica instalado.
@@ -1049,14 +1054,17 @@ pub fn texto_de_componente_mantido(id: &str) -> &'static str {
         COMPONENTE_EXTRA => {
             "Este instalador não traz os modelos extras; os que você já tem continuam."
         }
+        COMPONENTE_CYCLES => {
+            "Este instalador não traz o motor de render final; o que você já tem continua."
+        }
         _ => "Este instalador não traz o acervo de materiais; o que você já tem continua.",
     }
 }
 
 /// Os componentes de biblioteca instalados que o pacote novo não traz. Eles ficam no disco e no
 /// registro, com os arquivos que tinham; a desinstalação ainda os apaga. O que foi pedido para sair
-/// (`--sem-extra` etc.) não entra aqui: sai como antes. Cycles fica de fora: os arquivos dele não
-/// têm pasta própria, então não há como guardá-los separado.
+/// (`--sem-extra` etc.) não entra aqui: sai como antes. O Cycles também fica guardado: os arquivos
+/// dele estão na pasta `cycles/`.
 fn componentes_mantidos(
     pacote: &Pacote,
     instalados: &[String],
@@ -1067,7 +1075,7 @@ fn componentes_mantidos(
         .filter(|id| {
             matches!(
                 id.as_str(),
-                COMPONENTE_ACERVO | COMPONENTE_OBJETOS | COMPONENTE_EXTRA
+                COMPONENTE_ACERVO | COMPONENTE_OBJETOS | COMPONENTE_EXTRA | COMPONENTE_CYCLES
             ) && !pacote.componentes().iter().any(|c| c.id == **id)
                 && !removidos.contains(id)
         })

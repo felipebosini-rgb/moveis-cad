@@ -93,6 +93,7 @@ impl Projeto {
             tx.validar_coberturas_do_usuario()?;
             tx.validar_vaos_da_laje_do_usuario()?;
             tx.validar_paredes_do_usuario()?;
+            tx.validar_referencias_do_usuario()?;
         }
         tx.validar(numerar)?;
         Ok((r, tx.concluir(nome)))

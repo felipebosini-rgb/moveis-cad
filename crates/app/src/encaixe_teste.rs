@@ -17,7 +17,7 @@ use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, VecModel};
 use vista3d::exportacao::png::{FormatoPng, codificar_png, textos_padrao};
 
 use crate::encaixe_ui::{SOBRA_ALTA, confirmar_pela_tela, espelhar, ja_encaixada_da};
-use crate::{CampoUi, DecoracaoUi, EncaixeUi, Janela};
+use crate::{CampoUi, DecoracaoUi, Digitacao, EncaixeUi, Janela};
 
 const LARGURA: f32 = 1280.0;
 const ALTURA: f32 = 620.0;
@@ -129,6 +129,14 @@ struct Quadro {
     parado: bool,
     /// Sem decoração selecionada na bandeja: o painel aparece só pelo encaixe.
     sem_decoracao: bool,
+    /// A referência está travada na obra (o painel mostra Destravar e esconde X, Y, altura e giro).
+    travada: bool,
+    /// O quadro de "Tirar da obra" está aberto.
+    confirmando_tirar: bool,
+    /// O nome do arquivo do modelo do arquiteto (o quadro de tirar usa).
+    nome: &'static str,
+    /// O id da remessa selecionada (o quadro de tirar guarda o dele ao abrir).
+    remessa_id: &'static str,
 }
 
 impl Quadro {
@@ -150,6 +158,10 @@ impl Quadro {
         ui.set_aviso_texto(self.aviso.into());
         ui.set_pode_voltar(self.pode_voltar);
         ui.set_parado(self.parado);
+        ui.set_travada(self.travada);
+        ui.set_confirmando_tirar(self.confirmando_tirar);
+        ui.set_nome(self.nome.into());
+        ui.set_remessa_id(self.remessa_id.into());
         ui.set_versao(ui.get_versao().wrapping_add(1));
         assentar(app);
     }
@@ -202,6 +214,26 @@ fn registrar(app: &Janela) -> Rc<RefCell<Vec<&'static str>>> {
     {
         let log = log.clone();
         ui.on_continuar(move || log.borrow_mut().push("continuar"));
+    }
+    {
+        let log = log.clone();
+        ui.on_travar(move || log.borrow_mut().push("travar"));
+    }
+    {
+        let log = log.clone();
+        ui.on_travar_pendente(move || log.borrow_mut().push("travar-pendente"));
+    }
+    {
+        let log = log.clone();
+        ui.on_destravar(move || log.borrow_mut().push("destravar"));
+    }
+    {
+        let log = log.clone();
+        ui.on_tirar_desenho(move |_: SharedString| log.borrow_mut().push("tirar-desenho"));
+    }
+    {
+        let log = log.clone();
+        ui.on_tirar_tudo(move |_: SharedString| log.borrow_mut().push("tirar-tudo"));
     }
     let decoracao = app.global::<DecoracaoUi>();
     {
@@ -730,4 +762,373 @@ fn o_giro_digitado_pendente_nao_grava() {
     assert_eq!(confirmar_pela_tela(&mut s, "270"), Ok(true));
     let r = s.projeto().remessas().obter(remessa).expect("remessa");
     assert!(r.travada && r.encaixe.is_some(), "o segundo clique grava");
+}
+
+/// Travada: os botões Encaixar de novo e Destravar estão ao alcance; digitar não chega a aplicar nada
+/// (X, Y, altura e giro somem) e Travar aqui não aparece.
+#[test]
+fn travada_mostra_os_botoes_e_digitar_nao_chega_a_aplicar() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        travada: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    varrer(&app, Some("9\n"));
+    let chamados = log.borrow();
+    assert!(chamados.contains(&"destravar"), "Destravar ao alcance");
+    assert!(chamados.contains(&"comecar"), "Encaixar de novo ao alcance");
+    assert!(
+        !chamados.contains(&"travar"),
+        "travada não oferece Travar aqui"
+    );
+    assert!(
+        !chamados.contains(&"aplicar") && !chamados.contains(&"aplicar-giro"),
+        "digitar, em travada, não chega a aplicar: {chamados:?}"
+    );
+}
+
+/// O quadro de tirar, aberto sobre uma remessa travada (a tela dos três botões).
+fn quadro_de_tirar() -> Quadro {
+    Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        travada: true,
+        confirmando_tirar: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    }
+}
+
+/// Cada botão do quadro, reaberto: "Só o desenho" chama só o seu callback. As coordenadas são as do quadro na janela
+/// 1280 x 620 (a captura /tmp/trava-tirar.png).
+#[test]
+fn so_o_desenho_chama_so_o_seu_callback() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_de_tirar().aplicar(&app);
+    clique(&app, 1045.0, 420.0);
+    assert_eq!(*log.borrow(), vec!["tirar-desenho"]);
+    assert!(
+        !app.global::<EncaixeUi>().get_confirmando_tirar(),
+        "o quadro fecha"
+    );
+}
+
+#[test]
+fn tudo_chama_so_o_seu_callback() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_de_tirar().aplicar(&app);
+    clique(&app, 1140.0, 420.0);
+    assert_eq!(*log.borrow(), vec!["tirar-tudo"]);
+    assert!(
+        !app.global::<EncaixeUi>().get_confirmando_tirar(),
+        "o quadro fecha"
+    );
+}
+
+#[test]
+fn cancelar_do_quadro_nao_chama_nenhum_callback() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_de_tirar().aplicar(&app);
+    clique(&app, 1030.0, 460.0);
+    assert!(
+        log.borrow().is_empty(),
+        "Cancelar não chama nada: {:?}",
+        log.borrow()
+    );
+    assert!(
+        !app.global::<EncaixeUi>().get_confirmando_tirar(),
+        "o quadro fecha"
+    );
+}
+
+/// Com sessão de verdade: gravar a trava, destravar, desfazer e tirar tudo refletem no painel.
+#[test]
+fn travar_destravar_e_tirar_refletem_no_painel_e_o_desfazer_volta() {
+    let (mut s, remessa) = sessao_com_referencia();
+    s.comecar_a_encaixar(remessa).expect("começa");
+    clicar_no(&mut s, A_NO_ARQUIVO);
+    clicar_no(&mut s, [600.0, 0.0, 0.0]);
+    clicar_no(&mut s, B_NO_ARQUIVO);
+    clicar_no(&mut s, OBRA_B_COM_10_MM);
+    s.confirmar_encaixe(true).expect("grava com 10 mm");
+    let app = janela();
+    espelhar(&app, &s);
+    let ui = app.global::<EncaixeUi>();
+    assert!(ui.get_travada(), "gravado, o painel mostra travada");
+    s.destravar_do_arquiteto(remessa).expect("destrava");
+    espelhar(&app, &s);
+    assert!(
+        !ui.get_travada(),
+        "destravada, o painel deixa de mostrar travada"
+    );
+    s.travar_do_arquiteto(remessa).expect("trava aqui");
+    espelhar(&app, &s);
+    assert!(ui.get_travada(), "Travar aqui reflete no painel");
+    s.desfazer();
+    espelhar(&app, &s);
+    assert!(
+        !ui.get_travada(),
+        "desfazer o Travar aqui volta a destravada"
+    );
+    s.desfazer();
+    espelhar(&app, &s);
+    assert!(ui.get_travada(), "desfazer volta a travada");
+    s.tirar_do_arquiteto(remessa, editor::sessao::TirarDoArquiteto::Tudo)
+        .expect("tira tudo");
+    espelhar(&app, &s);
+    assert!(
+        !ui.get_referencia(),
+        "tirado, a seleção não é mais a referência"
+    );
+}
+
+/// Capturas da trava: os três estados e o quadro de tirar, em /tmp/trava-*.png.
+#[test]
+#[ignore]
+fn captura_os_tres_estados_da_trava_e_o_quadro_de_tirar() {
+    let app = janela();
+    let _log = registrar(&app);
+    let nunca = Quadro {
+        referencia: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    };
+    let destravada = Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    };
+    let travada = Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        travada: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    };
+    let tirar = Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        travada: true,
+        confirmando_tirar: true,
+        nome: "Arquiteto",
+        ..Quadro::default()
+    };
+    nunca.aplicar(&app);
+    gravar_tela(&app, "trava-nunca.png");
+    destravada.aplicar(&app);
+    gravar_tela(&app, "trava-destravada.png");
+    travada.aplicar(&app);
+    gravar_tela(&app, "trava-travada.png");
+    tirar.aplicar(&app);
+    gravar_tela(&app, "trava-tirar.png");
+}
+
+/// Dois arquivos com o mesmo nome: o quadro de tirar só aceita o id da remessa que está selecionada.
+#[test]
+fn o_quadro_de_tirar_compara_o_id_e_nao_o_nome() {
+    let (s_a, remessa_a) = sessao_com_referencia();
+    let (_s_b, remessa_b) = sessao_com_referencia();
+    assert_eq!(
+        crate::encaixe_ui::remessa_do_quadro(&s_a, &remessa_a.to_string()),
+        Ok(remessa_a),
+        "o id da seleção tira"
+    );
+    assert!(
+        crate::encaixe_ui::remessa_do_quadro(&s_a, &remessa_b.to_string()).is_err(),
+        "outro arquivo, com o mesmo nome, é recusado"
+    );
+}
+
+/// Trocar a seleção para outro arquivo de mesmo nome fecha o quadro de tirar.
+#[test]
+fn o_quadro_de_tirar_fecha_quando_o_id_da_selecao_muda() {
+    let (s_a, _) = sessao_com_referencia();
+    let (s_b, _) = sessao_com_referencia();
+    let app = janela();
+    espelhar(&app, &s_a);
+    let ui = app.global::<EncaixeUi>();
+    ui.set_confirmando_tirar(true);
+    espelhar(&app, &s_a);
+    assert!(
+        ui.get_confirmando_tirar(),
+        "mesma seleção, o quadro segue aberto"
+    );
+    espelhar(&app, &s_b);
+    assert!(
+        !ui.get_confirmando_tirar(),
+        "outra remessa, mesmo nome, fecha o quadro"
+    );
+}
+
+/// Excluir o modelo do arquiteto pelo bloco recusa com o texto do editor (a tela não pergunta antes).
+#[test]
+fn excluir_a_referencia_pelo_bloco_recusa_com_o_texto_do_editor() {
+    let (mut s, remessa) = sessao_com_referencia();
+    let malha = s
+        .projeto()
+        .remessas()
+        .obter(remessa)
+        .and_then(|r| r.malha)
+        .expect("a malha da referência");
+    let erro = s
+        .excluir_bloco(malha)
+        .expect_err("a referência não se exclui pelo bloco");
+    assert_eq!(
+        erro.to_string(),
+        "este é o modelo do arquiteto: selecione-o e use \"Tirar da obra\" no painel dele."
+    );
+}
+
+/// Começar o encaixe fecha o quadro de tirar, mesmo com a mesma remessa selecionada.
+#[test]
+fn comecar_o_encaixe_fecha_o_quadro_de_tirar() {
+    let (mut s, remessa) = sessao_com_referencia();
+    let app = janela();
+    espelhar(&app, &s);
+    let ui = app.global::<EncaixeUi>();
+    ui.set_confirmando_tirar(true);
+    s.comecar_a_encaixar(remessa).expect("começa");
+    espelhar(&app, &s);
+    assert!(
+        !ui.get_confirmando_tirar(),
+        "o encaixe em curso fecha o quadro"
+    );
+}
+
+/// Uma remessa destravada e já encaixada (a captura /tmp/trava-destravada.png).
+fn quadro_destravado() -> Quadro {
+    Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        nome: "Arquiteto",
+        remessa_id: "REMESSA-1",
+        ..Quadro::default()
+    }
+}
+
+/// Uma remessa travada (a captura /tmp/trava-travada.png).
+fn quadro_travado() -> Quadro {
+    Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        travada: true,
+        nome: "Arquiteto",
+        remessa_id: "REMESSA-1",
+        ..Quadro::default()
+    }
+}
+
+/// Uma remessa nunca encaixada (a captura /tmp/trava-nunca.png).
+fn quadro_nunca() -> Quadro {
+    Quadro {
+        referencia: true,
+        nome: "Arquiteto",
+        remessa_id: "REMESSA-1",
+        ..Quadro::default()
+    }
+}
+
+/// Nunca encaixada: cada botão chama só o seu callback, e Tirar da obra abre o quadro com o id da remessa.
+#[test]
+fn nunca_encaixada_cada_botao_chama_so_o_seu_callback() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_nunca().aplicar(&app);
+    clique(&app, 1046.0, 358.0);
+    assert_eq!(*log.borrow(), vec!["comecar"], "Encaixar na obra");
+    log.borrow_mut().clear();
+    clique(&app, 1172.0, 358.0);
+    assert_eq!(
+        *log.borrow(),
+        vec!["travar"],
+        "Travar aqui, sem medida pendente"
+    );
+    log.borrow_mut().clear();
+    clique(&app, 1034.0, 398.0);
+    assert!(log.borrow().is_empty(), "Tirar da obra só abre o quadro");
+    let ui = app.global::<EncaixeUi>();
+    assert!(ui.get_confirmando_tirar(), "o quadro abre");
+    assert_eq!(
+        ui.get_tirar_id().as_str(),
+        "REMESSA-1",
+        "com o id da remessa"
+    );
+}
+
+/// Destravada já encaixada: cada botão chama só o seu callback, e Tirar da obra abre o quadro.
+#[test]
+fn destravada_cada_botao_chama_so_o_seu_callback() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_destravado().aplicar(&app);
+    clique(&app, 1030.0, 375.0);
+    assert_eq!(*log.borrow(), vec!["travar"], "Travar aqui");
+    log.borrow_mut().clear();
+    clique(&app, 1156.0, 375.0);
+    assert_eq!(*log.borrow(), vec!["comecar"], "Encaixar de novo");
+    log.borrow_mut().clear();
+    clique(&app, 1034.0, 414.0);
+    assert!(log.borrow().is_empty(), "Tirar da obra só abre o quadro");
+    let ui = app.global::<EncaixeUi>();
+    assert!(ui.get_confirmando_tirar(), "o quadro abre");
+    assert_eq!(
+        ui.get_tirar_id().as_str(),
+        "REMESSA-1",
+        "com o id da remessa"
+    );
+}
+
+/// Travar aqui com medida digitada e não aplicada: o primeiro clique não trava, baixa a medida pendente e pede o
+/// Enter; o segundo clique trava.
+#[test]
+fn travar_aqui_com_medida_pendente_pede_o_enter_e_o_segundo_clique_trava() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_destravado().aplicar(&app);
+    app.global::<Digitacao>().set_pendente(true);
+    clique(&app, 1030.0, 375.0);
+    assert_eq!(
+        *log.borrow(),
+        vec!["travar-pendente"],
+        "o primeiro clique não trava"
+    );
+    assert!(
+        !app.global::<Digitacao>().get_pendente(),
+        "o primeiro clique baixa a medida pendente"
+    );
+    log.borrow_mut().clear();
+    clique(&app, 1030.0, 375.0);
+    assert_eq!(*log.borrow(), vec!["travar"], "o segundo clique trava");
+}
+
+/// Destravar e Encaixar de novo baixam a medida pendente (o clique a descarta).
+#[test]
+fn destravar_e_encaixar_baixam_a_medida_pendente() {
+    let app = janela();
+    let log = registrar(&app);
+    quadro_travado().aplicar(&app);
+    app.global::<Digitacao>().set_pendente(true);
+    clique(&app, 1170.0, 357.0);
+    assert!(
+        !app.global::<Digitacao>().get_pendente(),
+        "Destravar baixa a medida pendente"
+    );
+    assert_eq!(*log.borrow(), vec!["destravar"]);
+    log.borrow_mut().clear();
+    app.global::<Digitacao>().set_pendente(true);
+    clique(&app, 1048.0, 357.0);
+    assert!(
+        !app.global::<Digitacao>().get_pendente(),
+        "Encaixar de novo baixa a medida pendente"
+    );
+    assert_eq!(*log.borrow(), vec!["comecar"]);
 }

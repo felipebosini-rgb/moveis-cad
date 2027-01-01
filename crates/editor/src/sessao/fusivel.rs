@@ -225,6 +225,15 @@ impl Sessao {
                 continue;
             };
             match obj_vista.referencia {
+                ReferenciaObjeto::Decoracao { malha } if self.e_do_arquiteto(malha) => {
+                    // O modelo do arquiteto nunca vira suspeito: a conferência depende dele.
+                    let msg = format!(
+                        "Fusível do render: '{}' (modelo do arquiteto, não decorativo) teve {} inválidas e {} de brilho anômalo em {} amostras (não vira suspeito).",
+                        obj_vista.nome, c.invalidas, c.brilho_anomalo, c.tocadas
+                    );
+                    eprintln!("[fusível do render] {msg}");
+                    self.fusivel_render.diagnostico_nao_decoracao.push(msg);
+                }
                 ReferenciaObjeto::Decoracao { malha } => {
                     let entrada = decoracoes_estouradas.entry(malha).or_default();
                     entrada.invalidas = entrada.invalidas.saturating_add(c.invalidas);

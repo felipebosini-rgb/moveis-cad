@@ -37,7 +37,7 @@ pub struct SituacaoDoEncaixe {
     /// O giro da posição atual da malha, em graus (0 = como veio do arquivo).
     pub giro_atual: f64,
     pub calculado: Option<EncaixeCalculado>,
-    /// A malha já está travada neste mesmo encaixe.
+    /// A remessa já tem encaixe (travada ou não): "Encaixar de novo" avisa que as diferenças mudam.
     pub ja_encaixada: bool,
     /// A ferramenta atual não é `Encaixar` (o encaixe em curso espera ela voltar).
     pub parado: bool,
@@ -292,7 +292,7 @@ impl Sessao {
             passo: e.passo,
             giro_atual,
             calculado: e.calculado,
-            ja_encaixada: r.travada && r.encaixe.is_some(),
+            ja_encaixada: r.encaixe.is_some(),
             parado: self.ferramenta != Ferramenta::Encaixar,
             base_ao_piso_mm: e
                 .calculado
@@ -434,16 +434,21 @@ impl Sessao {
         }
     }
 
-    /// Depois de desfazer, refazer, planta ou prancha: se o projeto mudou e havia encaixe, cancela-o e avisa na mensagem.
-    pub(crate) fn encaixe_cancelado_pela_mudanca(&mut self, versao_antes: u64) {
+    /// Depois de desfazer, refazer, planta ou prancha: se o projeto mudou e havia encaixe, cancela-o e avisa.
+    /// Desfazer e refazer mantêm a mensagem do passo (`Desfeito: ...`); planta, prancha e troca de modo põem só o aviso.
+    pub(crate) fn encaixe_cancelado_pela_mudanca(
+        &mut self,
+        versao_antes: u64,
+        manter_a_mensagem: bool,
+    ) {
         if self.versao_do_projeto == versao_antes {
             return;
         }
-        self.cancelar_encaixe_com_aviso();
+        self.cancelar_encaixe_com_aviso(manter_a_mensagem);
     }
 
     /// Cancela o encaixe em curso, volta a ferramenta para Selecionar e avisa na mensagem. Sem encaixe, não faz nada.
-    pub(crate) fn cancelar_encaixe_com_aviso(&mut self) {
+    pub(crate) fn cancelar_encaixe_com_aviso(&mut self, manter_a_mensagem: bool) {
         if self.encaixe_em_curso.is_none() {
             return;
         }
@@ -451,10 +456,10 @@ impl Sessao {
         self.encaixe_em_curso = None;
         self.definir_ferramenta(Ferramenta::Selecionar);
         const AVISO: &str = "O encaixe em andamento foi cancelado.";
-        self.mensagem = if antes.is_empty() {
-            AVISO.to_owned()
-        } else {
+        self.mensagem = if manter_a_mensagem && !antes.is_empty() {
             format!("{antes} {AVISO}")
+        } else {
+            AVISO.to_owned()
         };
     }
 

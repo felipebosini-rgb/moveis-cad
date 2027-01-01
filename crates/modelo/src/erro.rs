@@ -10,7 +10,7 @@ use crate::chapa::Chapa;
 use crate::desenho2d::Entidade2D;
 use crate::geometria::{COORDENADA_MAXIMA, MAX_PONTOS_CONTORNO};
 use crate::id::Id;
-use crate::malha::Recurso;
+use crate::malha::{ObjetoMalha, Recurso};
 use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
@@ -459,6 +459,10 @@ pub enum Erro {
     /// Parede de comprimento zero (as pontas no mesmo ponto). Recusada na criação e edição do
     /// usuário (`Projeto::transacao`), nunca ao abrir arquivo.
     ParedeSemComprimento { objeto: IdQualquer },
+    /// A transação muda a malha que é o modelo do arquiteto (a referência de uma remessa) num campo
+    /// que a conferência lê: recurso, escala, partes ocultas ou quarentena. Recusada só na mudança
+    /// da pessoa (`Projeto::transacao`), nunca ao desfazer, refazer ou recuperar.
+    ReferenciaDoArquiteto { malha: Id<ObjetoMalha> },
     /// Dois ambientes com o mesmo código fixo.
     CodigoDeAmbienteRepetido { ambiente: Id<Ambiente>, codigo: u32 },
     /// Ambiente com código igual ou maior que o contador `proximo_codigo_ambiente`.
@@ -1106,6 +1110,9 @@ impl fmt::Display for Erro {
             Erro::ParedeSemComprimento { objeto } => write!(
                 f,
                 "{objeto}: a parede tem comprimento zero (as pontas estão no mesmo ponto)"
+            ),
+            Erro::ReferenciaDoArquiteto { .. } => f.write_str(
+                "o modelo do arquiteto não pode ser modificado: a conferência depende dele como chegou",
             ),
             Erro::ContadorDeMoveisZerado => write!(
                 f,

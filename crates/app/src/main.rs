@@ -3059,7 +3059,7 @@ fn main() {
                 .sessao
                 .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
         }
-        sincronizar(&app, e);
+        redesenhar(&app, e);
     });
     caminho_ui::ligar(&ctx);
     exportacao_ui::ligar(&ctx);

@@ -121,7 +121,7 @@ export component PainelDaDecoracao inherits VerticalLayout {
     spacing: 10px;
     // O encaixe da referência do arquiteto, no topo: fora dele, só com a referência selecionada.
     if EncaixeUi.referencia || EncaixeUi.encaixando: PainelDoEncaixe { }
-    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando: GridLayout {
+    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando && !EncaixeUi.travada && !EncaixeUi.confirmando-tirar: GridLayout {
         spacing: 10px;
         Row {
             CampoDaDecoracao { campo: 0; rotulo: "X (mm)"; origem: DecoracaoUi.x; }
@@ -275,7 +275,7 @@ export component PainelDaDecoracao inherits VerticalLayout {
             Rectangle { }
         }
     }
-    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando: HorizontalLayout {
+    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando && !EncaixeUi.travada && !EncaixeUi.confirmando-tirar: HorizontalLayout {
         spacing: 8px;
         Botao {
             texto: "−90°";

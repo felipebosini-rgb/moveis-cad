@@ -8,7 +8,7 @@ use editor::peso::{
     FaixaDePeso, LIMITE_INICIAL_LISTA, PedidoDeReducaoTexturas, PesoDoProjeto, VersaoReduzida,
     formatar_mb, peso_do_projeto,
 };
-use modelo::{Id, Recurso};
+use modelo::{Id, ObjetoMalha, Recurso};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use vista3d::limite_de_malha::triangulos_em_texto;
 
@@ -93,7 +93,13 @@ pub fn ligar(ctx: &Ctx) {
                     let peso = peso_do_projeto(&e.projeto.sessao);
                     if let Some(bloco) = peso.blocos.iter().find(|b| b.recurso == recurso) {
                         let nome = bloco.nome.clone();
-                        match e.projeto.sessao.excluir_blocos(&bloco.objetos) {
+                        let (levar, ficou_a_referencia) =
+                            a_excluir(&e.projeto.sessao, &bloco.objetos);
+                        match e.projeto.sessao.excluir_blocos(&levar) {
+                            Ok(_) if ficou_a_referencia => {
+                                e.peso_projeto.mensagem =
+                                    "Excluído. O modelo do arquiteto ficou no projeto.".to_owned();
+                            }
                             Ok(qtd) => {
                                 e.peso_projeto.mensagem = if qtd == 1 {
                                     format!("Bloco «{nome}» excluído (Ctrl+Z desfaz).")
@@ -118,6 +124,16 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_simplificar_bloco(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
                 if let Some(recurso) = e.peso_projeto.recurso_no_indice(indice) {
+                    // A pergunta vem antes de abrir a tela: com recusa, a tela não abre.
+                    let malhas = malhas_do_bloco(&e.projeto.sessao, recurso);
+                    if let Some(aviso) =
+                        aviso_de_grupo(&e.projeto.sessao, &malhas, "Não foi possível simplificar: ")
+                    {
+                        e.peso_projeto.mensagem = aviso;
+                        e.peso_projeto.ultima_chave = None;
+                        crate::redesenhar(app, e);
+                        return;
+                    }
                     crate::simplificacao_ui::abrir_para_recurso(app, e, recurso);
                 }
             });
@@ -128,6 +144,18 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_reduzir_texturas(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
                 if let Some(recurso) = e.peso_projeto.recurso_no_indice(indice) {
+                    // A pergunta vem antes de começar o trabalho.
+                    let malhas = malhas_do_bloco(&e.projeto.sessao, recurso);
+                    if let Some(aviso) = aviso_de_grupo(
+                        &e.projeto.sessao,
+                        &malhas,
+                        "Não foi possível reduzir texturas: ",
+                    ) {
+                        e.peso_projeto.mensagem = aviso;
+                        e.peso_projeto.ultima_chave = None;
+                        crate::redesenhar(app, e);
+                        return;
+                    }
                     // A redução roda em segundo plano (ver `trabalho_de_bloco`); uma por vez.
                     e.peso_projeto.mensagem =
                         match crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
@@ -144,6 +172,63 @@ pub fn ligar(ctx: &Ctx) {
                 }
             });
         });
+    }
+}
+
+/// As cópias (malhas) do bloco que tem o recurso; vazio se o bloco não existe.
+pub fn malhas_do_bloco(sessao: &editor::Sessao, recurso: Id<Recurso>) -> Vec<Id<ObjetoMalha>> {
+    peso_do_projeto(sessao)
+        .blocos
+        .iter()
+        .find(|b| b.recurso == recurso)
+        .map(|b| b.objetos.clone())
+        .unwrap_or_default()
+}
+
+/// O aviso da recusa do modelo do arquiteto para as malhas dadas, com o prefixo da tela; `None`
+/// se nenhuma é o modelo do arquiteto. Função pura, para o teste chamar sem janela.
+pub fn aviso_de_recusa(
+    sessao: &editor::Sessao,
+    malhas: &[Id<ObjetoMalha>],
+    prefixo: &str,
+) -> Option<String> {
+    sessao
+        .recusa_do_arquiteto(malhas)
+        .map(|texto| format!("{prefixo}{texto}"))
+}
+
+/// O texto de simplificar ou reduzir texturas num bloco em que a referência e cópias comuns dividem o arquivo.
+const TEXTO_DO_GRUPO_MISTO: &str =
+    "este bloco usa o mesmo arquivo do modelo do arquiteto, que não pode mudar.";
+
+/// O aviso de simplificar ou de reduzir texturas num bloco com o modelo do arquiteto. Grupo misto (referência e
+/// cópias comuns): a recusa do grupo. Só referência: a recusa de hoje. Sem referência: nenhum aviso.
+pub(crate) fn aviso_de_grupo(
+    sessao: &editor::Sessao,
+    malhas: &[Id<ObjetoMalha>],
+    prefixo: &str,
+) -> Option<String> {
+    let comuns = sessao.sem_as_do_arquiteto(malhas);
+    if comuns.is_empty() {
+        return aviso_de_recusa(sessao, malhas, prefixo);
+    }
+    if comuns.len() < malhas.len() {
+        return Some(format!("{prefixo}{TEXTO_DO_GRUPO_MISTO}"));
+    }
+    None
+}
+
+/// O que excluir leva de um bloco, e se a referência fica no projeto. Grupo misto: só as cópias comuns (o bool é
+/// verdadeiro). Só comuns ou só referência: tudo o que o bloco tem, e o `excluir_blocos` recusa a referência como antes.
+pub(crate) fn a_excluir(
+    sessao: &editor::Sessao,
+    malhas: &[Id<ObjetoMalha>],
+) -> (Vec<Id<ObjetoMalha>>, bool) {
+    let comuns = sessao.sem_as_do_arquiteto(malhas);
+    if !comuns.is_empty() && comuns.len() < malhas.len() {
+        (comuns, true)
+    } else {
+        (malhas.to_vec(), false)
     }
 }
 
@@ -277,4 +362,206 @@ pub fn concluir_reducao(
     };
     e.peso_projeto.ultima_chave = None;
     crate::redesenhar(app, e);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor::{DadosDaRemessa, Sessao};
+    use importador::recursos::SemRecursos;
+
+    const CUBO: &str = "o Cubo\n\
+        v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+        v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+    const CAIXA: &str = "o Caixa\n\
+        v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 0\n\
+        v 0 0 100\nv 100 0 100\nv 100 100 100\nv 0 100 100\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+    /// Uma sessão com a remessa do arquiteto (a referência) e uma decoração comum. Volta as malhas.
+    fn sessao_com_referencia_e_comum() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
+        let mut s = Sessao::nova();
+        let imp = s
+            .preparar_importacao(CUBO.as_bytes(), "arquiteto.obj", &SemRecursos)
+            .expect("preparar");
+        let feito = s
+            .confirmar_importacao_do_arquiteto(
+                &imp,
+                &DadosDaRemessa {
+                    data: "2026-12-31".into(),
+                    de_quem: "Escritório Exemplo".into(),
+                    observacao: String::new(),
+                },
+            )
+            .expect("importar do arquiteto");
+        let remessa = feito.remessa.expect("remessa criada");
+        let referencia = s
+            .projeto()
+            .remessas()
+            .obter(remessa)
+            .expect("remessa")
+            .malha
+            .expect("malha");
+        let comum = s
+            .importar_decoracao(CAIXA.as_bytes(), "caixa.obj", &SemRecursos)
+            .expect("decoração comum");
+        (s, referencia, comum)
+    }
+
+    const TEXTO: &str = "este é o modelo do arquiteto, e a conferência depende dele como chegou. Peça ao arquiteto um arquivo novo e importe de novo.";
+
+    #[test]
+    fn simplificar_recusa_a_referencia_com_o_texto_inteiro() {
+        let (s, referencia, _) = sessao_com_referencia_e_comum();
+        assert_eq!(
+            aviso_de_recusa(&s, &[referencia], "Não foi possível simplificar: "),
+            Some(format!("Não foi possível simplificar: {TEXTO}"))
+        );
+    }
+
+    #[test]
+    fn reduzir_recusa_a_referencia_com_o_prefixo_da_tela() {
+        let (s, referencia, _) = sessao_com_referencia_e_comum();
+        assert_eq!(
+            aviso_de_recusa(&s, &[referencia], "Não foi possível reduzir texturas: "),
+            Some(format!("Não foi possível reduzir texturas: {TEXTO}"))
+        );
+    }
+
+    #[test]
+    fn decoracao_comum_passa_nas_duas_telas() {
+        let (s, _, comum) = sessao_com_referencia_e_comum();
+        assert_eq!(
+            aviso_de_recusa(&s, &[comum], "Não foi possível simplificar: "),
+            None
+        );
+        assert_eq!(
+            aviso_de_recusa(&s, &[comum], "Não foi possível reduzir texturas: "),
+            None
+        );
+    }
+
+    #[test]
+    fn lista_com_a_referencia_e_uma_comum_recusa() {
+        let (s, referencia, comum) = sessao_com_referencia_e_comum();
+        assert!(
+            aviso_de_recusa(&s, &[comum, referencia], "Não foi possível simplificar: ").is_some()
+        );
+        assert_eq!(
+            aviso_de_recusa(&s, &[comum], "Não foi possível simplificar: "),
+            None
+        );
+    }
+
+    #[test]
+    fn simplificar_pergunta_antes_de_abrir_a_tela() {
+        let fonte = include_str!("peso_projeto_ui.rs");
+        let inicio = fonte.find("ui.on_simplificar_bloco(").expect("callback");
+        let corpo = &fonte[inicio..];
+        let corpo = &corpo[..corpo
+            .find("ui.on_reduzir_texturas(")
+            .expect("o próximo callback")];
+        let pergunta = corpo.find("aviso_de_grupo(").expect("a pergunta");
+        let abre = corpo.find("abrir_para_recurso(").expect("abre a tela");
+        assert!(
+            pergunta < abre,
+            "a pergunta vem antes de abrir a simplificação"
+        );
+    }
+
+    #[test]
+    fn reduzir_pergunta_antes_de_comecar_o_trabalho() {
+        let fonte = include_str!("peso_projeto_ui.rs");
+        let inicio = fonte.find("ui.on_reduzir_texturas(").expect("callback");
+        let corpo = &fonte[inicio..];
+        let corpo = &corpo[..corpo
+            .find("impl EstadoDoPesoProjeto")
+            .expect("fim do callback")];
+        let pergunta = corpo.find("aviso_de_grupo(").expect("a pergunta");
+        let comeca = corpo.find("comecar_reducao(").expect("começa o trabalho");
+        assert!(
+            pergunta < comeca,
+            "a pergunta vem antes de começar a redução"
+        );
+    }
+
+    /// Das duas malhas do helper, a da referência e a comum (o helper não diz a ordem).
+    fn ref_e_comum(
+        s: &Sessao,
+        a: Id<ObjetoMalha>,
+        b: Id<ObjetoMalha>,
+    ) -> (Id<ObjetoMalha>, Id<ObjetoMalha>) {
+        if s.e_do_arquiteto(a) { (a, b) } else { (b, a) }
+    }
+
+    #[test]
+    fn excluir_no_grupo_misto_leva_so_a_comum() {
+        let (s, a, b) = sessao_com_referencia_e_comum();
+        let (r, c) = ref_e_comum(&s, a, b);
+        assert_eq!(a_excluir(&s, &[r, c]), (vec![c], true), "a referência fica");
+    }
+
+    #[test]
+    fn excluir_so_referencia_segue_recusado_pelo_editor() {
+        let (mut s, a, b) = sessao_com_referencia_e_comum();
+        let (r, _c) = ref_e_comum(&s, a, b);
+        let (levar, ficou) = a_excluir(&s, &[r]);
+        assert_eq!((levar.clone(), ficou), (vec![r], false));
+        assert!(
+            s.excluir_blocos(&levar).is_err(),
+            "a referência não se exclui"
+        );
+    }
+
+    #[test]
+    fn excluir_so_comum_leva_tudo_sem_aviso_de_referencia() {
+        let (s, a, b) = sessao_com_referencia_e_comum();
+        let (_r, c) = ref_e_comum(&s, a, b);
+        assert_eq!(a_excluir(&s, &[c]), (vec![c], false));
+    }
+
+    #[test]
+    fn simplificar_e_reduzir_no_grupo_misto_recusam_com_o_texto_do_grupo() {
+        let (s, a, b) = sessao_com_referencia_e_comum();
+        let (r, c) = ref_e_comum(&s, a, b);
+        assert_eq!(
+            aviso_de_grupo(&s, &[r, c], "Não foi possível simplificar: "),
+            Some("Não foi possível simplificar: este bloco usa o mesmo arquivo do modelo do arquiteto, que não pode mudar.".to_owned())
+        );
+        assert_eq!(
+            aviso_de_grupo(&s, &[r, c], "Não foi possível reduzir texturas: "),
+            Some("Não foi possível reduzir texturas: este bloco usa o mesmo arquivo do modelo do arquiteto, que não pode mudar.".to_owned())
+        );
+    }
+
+    #[test]
+    fn simplificar_e_reduzir_so_com_referencia_mantem_o_texto_de_hoje() {
+        let (s, a, b) = sessao_com_referencia_e_comum();
+        let (r, _c) = ref_e_comum(&s, a, b);
+        for prefixo in [
+            "Não foi possível simplificar: ",
+            "Não foi possível reduzir texturas: ",
+        ] {
+            assert_eq!(
+                aviso_de_grupo(&s, &[r], prefixo),
+                aviso_de_recusa(&s, &[r], prefixo)
+            );
+            assert!(aviso_de_grupo(&s, &[r], prefixo).is_some());
+        }
+    }
+
+    #[test]
+    fn simplificar_e_reduzir_so_com_comum_nao_recusam() {
+        let (s, a, b) = sessao_com_referencia_e_comum();
+        let (_r, c) = ref_e_comum(&s, a, b);
+        assert_eq!(
+            aviso_de_grupo(&s, &[c], "Não foi possível simplificar: "),
+            None
+        );
+        assert_eq!(
+            aviso_de_grupo(&s, &[c], "Não foi possível reduzir texturas: "),
+            None
+        );
+    }
 }

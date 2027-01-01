@@ -375,37 +375,13 @@ fn base_depois_da_troca(base: f64, antiga: &ObjetoParametrico, nova: &ObjetoPara
     }
 }
 
-/// Se alguma malha ou imagem (textura, relevo, rugosidade) ainda cita o recurso `recurso`.
-pub(super) fn recurso_citado(
-    projeto: &modelo::VistaProjeto<'_>,
-    recurso: Id<modelo::Recurso>,
-) -> bool {
-    let por_malha = projeto
-        .malhas()
-        .iter()
-        .any(|(_, m)| m.recurso == recurso || m.recurso_original == Some(recurso));
-    let por_imagem = projeto.materiais().iter().any(|(_, m)| {
-        m.textura == Some(recurso)
-            || m.aparencia
-                .as_ref()
-                .and_then(|a| a.mapas.as_ref())
-                .is_some_and(|mapas| {
-                    mapas.relevo == Some(recurso) || mapas.rugosidade == Some(recurso)
-                })
-    });
-    por_malha || por_imagem || super::arquiteto::indice_citado(projeto, recurso)
-}
-
 /// Tira `recurso` da tabela se ele ainda está nela e nenhuma malha nem imagem o cita. Se ainda é
 /// citado, ou se já não está na tabela, não faz nada.
 pub(super) fn remover_recurso_sem_uso(
     tx: &mut modelo::Tx<'_>,
     recurso: Id<modelo::Recurso>,
 ) -> Result<(), modelo::Erro> {
-    let livre = {
-        let projeto = tx.projeto();
-        !recurso_citado(&projeto, recurso) && projeto.recursos().contem(recurso)
-    };
+    let livre = { crate::peso::recurso_sem_uso::recurso_sem_uso(tx.projeto(), recurso) };
     if livre {
         tx.remover(recurso)?;
     }

@@ -554,3 +554,15 @@ fn localizar_e_os_nucleos_do_programa_sao_validos() {
     assert!(localizar().is_none_or(|caminho| caminho.is_file()));
     assert!(threads_padrao() >= 1);
 }
+
+/// O resumo do erro não mostra o caminho da pasta temporária.
+#[test]
+fn o_resumo_do_erro_nao_mostra_a_pasta_da_foto() {
+    let pasta = "/cache/AxiordosArq/foto-final/foto-0123";
+    let linha = format!("falha ao ler {pasta}/cena.json");
+    assert_eq!(
+        super::processo::tirar_pasta(&linha, pasta),
+        "falha ao ler …/cena.json"
+    );
+    assert_eq!(super::processo::tirar_pasta("sem pasta", ""), "sem pasta");
+}

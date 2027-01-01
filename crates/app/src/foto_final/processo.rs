@@ -202,7 +202,7 @@ pub(super) fn tirar_foto_com(
     if status.code() != Some(0) {
         return Err(Falha::Parou {
             codigo: status.code(),
-            resumo: resumo_dos_erros(&pasta.arquivo(NOME_DOS_ERROS)),
+            resumo: resumo_dos_erros(&pasta.arquivo(NOME_DOS_ERROS), pasta.caminho()),
         });
     }
     let bytes = fs::read(&imagem).map_err(|_| Falha::SemImagem)?;
@@ -419,7 +419,7 @@ fn tamanho(caminho: &Path) -> u64 {
 }
 
 /// A primeira linha com texto da saída de erro, cortada. Se não há, uma frase de padrão.
-fn resumo_dos_erros(caminho: &Path) -> String {
+fn resumo_dos_erros(caminho: &Path, pasta: &Path) -> String {
     let mut texto = Vec::new();
     let _ = File::open(caminho).and_then(|a| a.take(ERROS_MAXIMO).read_to_end(&mut texto));
     let texto = String::from_utf8_lossy(&texto);
@@ -428,7 +428,20 @@ fn resumo_dos_erros(caminho: &Path) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("sem detalhe");
-    linha.chars().take(RESUMO_MAXIMO).collect()
+    tirar_pasta(linha, &pasta.to_string_lossy())
+        .chars()
+        .take(RESUMO_MAXIMO)
+        .collect()
+}
+
+/// `linha` com o caminho da pasta da foto trocado por "…": a pasta temporária não aparece para a pessoa.
+/// Pasta vazia não troca nada.
+pub(super) fn tirar_pasta(linha: &str, pasta: &str) -> String {
+    if pasta.is_empty() {
+        linha.to_owned()
+    } else {
+        linha.replace(pasta, "…")
+    }
 }
 
 /// No Windows, o programa não abre janela de console.

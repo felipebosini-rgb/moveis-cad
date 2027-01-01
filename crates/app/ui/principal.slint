@@ -38,6 +38,9 @@ import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
 import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi } from "decoracao.slint";
+import { ModeloArquitetoUi, PainelModeloDoArquiteto, LinhaBlocoUi, LinhaRemessaUi } from "modelo_arquiteto.slint";
+import { GuiaDoEncaixeNaObra } from "encaixe.slint";
+export { ModeloArquitetoUi, LinhaBlocoUi, LinhaRemessaUi } from "modelo_arquiteto.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
@@ -170,6 +173,9 @@ export component Janela inherits Window {
     // Modelo do arquiteto (menu Exibir): marcado quando aparece; habilitado quando há remessa.
     in property <bool> mostrar-modelo-do-arquiteto;
     in property <bool> tem-modelo-do-arquiteto;
+    in property <bool> tem-remessa-do-arquiteto;
+    // O painel "Modelo do arquiteto" toma o lugar das bandejas e do painel de obra (B3a-b).
+    out property <bool> painel-do-arquiteto: ModeloArquitetoUi.aberto && !root.modo-prancha && !EncaixeUi.encaixando && !root.edicao-ativa && !DecoracaoUi.em-edicao-livre;
     // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432 lógicos.
     // O limiar (1500) tem folga de ~70 px sobre essa medida; abaixo dele a barra fica compacta. O corte 3D não
     // ocupa a barra de cima: ele fica na aba à direita da vista e no botão "Corte" da barra das abas.
@@ -854,6 +860,12 @@ export component Janela inherits Window {
                             marcado: root.mostrar-modelo-do-arquiteto;
                             habilitado: root.tem-modelo-do-arquiteto;
                             ativado => { root.alternar-modelo-do-arquiteto(); }
+                        }
+                        ItemMenu {
+                            texto: "Modelo do arquiteto…";
+                            marcado: ModeloArquitetoUi.aberto;
+                            habilitado: root.tem-remessa-do-arquiteto;
+                            ativado => { ModeloArquitetoUi.alternar(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -2568,15 +2580,23 @@ export component Janela inherits Window {
             }
 
             // Modo Arquitetura: painel de obra (níveis, cômodos, piso e forro; os objetos de obra
-            // entram em B3).
-            if root.modo-trabalho == 1 && !root.modo-prancha: PainelDeObra {
+            // entram em B3). Com o encaixe em curso, o guia do encaixe toma o lugar dele (A1).
+            if root.modo-trabalho == 1 && !root.modo-prancha && !root.painel-do-arquiteto && !EncaixeUi.encaixando: PainelDeObra {
+                width: 320px;
+            }
+            if root.modo-trabalho == 1 && !root.modo-prancha && EncaixeUi.encaixando: GuiaDoEncaixeNaObra {
+                width: 320px;
+            }
+
+            // O painel "Modelo do arquiteto" (B3a-b), no lugar das bandejas.
+            if root.painel-do-arquiteto: PainelModeloDoArquiteto {
                 width: 320px;
             }
 
             // Bandejas.
             Rectangle {
-                visible: !root.modo-prancha && root.modo-trabalho == 0;
-                width: (root.modo-prancha || root.modo-trabalho == 1) ? 0px : 320px;
+                visible: !root.modo-prancha && root.modo-trabalho == 0 && !root.painel-do-arquiteto;
+                width: (root.modo-prancha || root.modo-trabalho == 1 || root.painel-do-arquiteto) ? 0px : 320px;
                 background: Paleta.papel;
                 Rectangle {
                     x: 0px;

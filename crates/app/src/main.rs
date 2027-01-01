@@ -106,6 +106,9 @@ mod marcenaria_quadros_teste;
 mod memoria_do_sistema;
 mod miniatura_objeto;
 #[cfg(test)]
+mod modelo_arquiteto_teste;
+mod modelo_arquiteto_ui;
+#[cfg(test)]
 mod modelos_de_canto_teste;
 #[cfg(test)]
 mod modelos_em_l_teste;
@@ -236,6 +239,8 @@ struct Estado {
     dialogo: Option<arquivo_ui::DialogoAtivo>,
     /// Aviso discreto sob as abas (some ao ser dispensado).
     faixa: String,
+    /// O painel "Modelo do arquiteto" (B3a-b): as setas, a busca, a recusa e o último espelho.
+    modelo_arquiteto: modelo_arquiteto_ui::EstadoDoPainel,
     /// O programa abriu pelo processador (sem placa de vídeo usável): o aviso volta a cada troca
     /// de projeto, por último na faixa.
     aviso_sem_placa: bool,
@@ -708,6 +713,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
     vista_corte_ui::espelhar(app, e);
     encaixe_ui::espelhar_com_quarentena(app, &e.projeto.sessao);
+    modelo_arquiteto_ui::espelhar(app, e);
     a_conferir_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
     corte_3d::espelhar(app, e);
@@ -2018,6 +2024,7 @@ fn main() {
     #[cfg(feature = "rvt")]
     app.set_aviso_da_rvt(leitor_rvt::AVISO_DA_RVT.trim_end().into());
     let estado: Compartilhado = Rc::new(RefCell::new(Estado {
+        modelo_arquiteto: Default::default(),
         projeto,
         render: None,
         versao_da_cena: 0,

@@ -131,15 +131,32 @@ def _e_zstd_dupla_do_vcpkg(caminho):
     return len(partes) >= 2 and partes[-1] in ZSTD_DUPLA and partes[-2] == "include"
 
 
+ASSINATURAS_BINARIO = (b"\x7fELF", b"!<arch>\n")
+
+
+def _e_binario(caminho):
+    """Biblioteca ou objeto pronto (ELF, ar, PE): a licença é conferida pelo licencas_linux.py e pelo licencas_vcpkg.py.
+    Decide pelo conteúdo, não pela extensão; MZ só conta se houver byte zero nos 64 primeiros (texto não é PE)."""
+    try:
+        with open(caminho, "rb") as f:
+            inicio = f.read(64)
+    except OSError as erro:
+        raise ErroLicenca(f"não consegui ler {caminho}: {erro.strerror}") from erro
+    if inicio.startswith(ASSINATURAS_BINARIO):
+        return True
+    return inicio.startswith(b"MZ") and b"\x00" in inicio
+
+
 def conferir(pasta_build, raiz_cycles):
     """Devolve (arquivos conferidos, achados). Achado é (arquivo, trecho que casou)."""
     raizes = [raiz_cycles, RENDER_CYCLES]
-    # Fora da pasta do build e os zstd da dupla do vcpkg (ver ZSTD_DUPLA).
+    # Fora da pasta do build, os zstd da dupla do vcpkg (ver ZSTD_DUPLA) e as bibliotecas prontas (ver _e_binario).
     conferidos = sorted(
         a
         for a in arquivos_do_alvo(pasta_build)
         if not dentro_de(a, pasta_build)
         and not _e_zstd_dupla_do_vcpkg(a)
+        and not _e_binario(a)
         and any(dentro_de(a, r) for r in raizes)
     )
     if not conferidos:

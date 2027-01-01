@@ -281,6 +281,41 @@ class TestesLicencasFontes(unittest.TestCase):
         _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, zstd], deps)
         self.assertIn(zstd, [a for a, _ in achados])
 
+    def _binario_abs(self, caminho, dados):
+        os.makedirs(os.path.dirname(caminho), exist_ok=True)
+        with open(caminho, "wb") as f:
+            f.write(dados)
+        return caminho
+
+    def test_biblioteca_e_objeto_prontos_nao_contam(self):
+        # Biblioteca ou objeto pronto (ELF, ar, PE) tem bytes que casam com GPL por acaso. A licença deles é
+        # conferida pelo licencas_linux.py e pelo licencas_vcpkg.py. Decide-se pelo conteúdo, não pela extensão.
+        pasta = os.path.join(self.fonte, "build", "deps", "lib")
+        elf = self._binario_abs(os.path.join(pasta, "libx.so.6"), b"\x7fELF" + b"\x00" * 60 + b"GPL" + b"\x00" * 20)
+        ar = self._binario_abs(os.path.join(pasta, "libx.a"), b"!<arch>\n" + b"\x00" * 30 + b"GPL" + b"\x00" * 10)
+        lib = self._binario_abs(os.path.join(pasta, "x.lib"), b"MZ\x90\x00" + b"\x00" * 40 + b"GPL")
+        dll = self._binario_abs(os.path.join(pasta, "x.dll"), b"MZ\x90\x00" + b"\x00" * 40 + b"GPL")
+        deps = f"{self.arq_ok}: #deps 1, deps mtime 1 (VALID)\n    {self.cab_ok}\n"
+        _, conferidos, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, elf, ar, lib, dll], deps)
+        self.assertEqual(achados, [])
+        for binario in (elf, ar, lib, dll):
+            self.assertNotIn(binario, conferidos)
+        self.assertEqual(len(conferidos), 2)
+
+    def test_texto_com_nome_de_biblioteca_continua_reprovado(self):
+        # Sem a assinatura do formato o conteúdo é texto: GPLv2 reprova, mesmo com nome de .so.6.
+        caminho = self._arquivo_abs(os.path.join(self.fonte, "build", "deps", "lib", "x.so.6"), "/* GPLv2 */\n")
+        deps = f"{self.arq_ok}: #deps 1, deps mtime 1 (VALID)\n    {self.cab_ok}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, caminho], deps)
+        self.assertIn(caminho, [a for a, _ in achados])
+
+    def test_texto_que_comeca_com_mz_sem_byte_zero_continua_reprovado(self):
+        caminho = self._arquivo_abs(os.path.join(self.fonte, "build", "deps", "lib", "nota.dll"),
+                                    "MZ texto com GPLv2 e sem byte zero\n")
+        deps = f"{self.arq_ok}: #deps 1, deps mtime 1 (VALID)\n    {self.cab_ok}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, caminho], deps)
+        self.assertIn(caminho, [a for a, _ in achados])
+
     def test_exececao_so_vale_para_a_pasta_do_vcpkg(self):
         # Mesmo cabeçalho GPL em outra pasta de build continua REPROVADO.
         texto = "/* GPLv2 */\n"

@@ -1,0 +1,733 @@
+//! Testes da tela do encaixe (B2a2-b/e): a janela mínima (1280 x 620) com o `PainelDaDecoracao` e as globais
+//! `EncaixeUi` e `DecoracaoUi`, uma sessão de verdade com um modelo do arquiteto inventado (um cubo de 300 mm
+//! em OBJ), e provas de fonte da ligação com o teclado, o mouse e a sincronização em `main.rs`.
+//!
+//! Os testes de janela varrem a faixa da bandeja (x a partir de 960) numa grade: de 10 px quando digitam, de 20 px
+//! quando só clicam. Cada callback anota o nome do que recebeu, então "ao alcance do clique" é "algum ponto dispara".
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use editor::{DadosDaRemessa, Modificadores, Sessao, TipoProjecao, VistaPronta};
+use importador::recursos::SemRecursos;
+use modelo::{Id, Remessa};
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, VecModel};
+use vista3d::exportacao::png::{FormatoPng, codificar_png, textos_padrao};
+
+use crate::encaixe_ui::{SOBRA_ALTA, confirmar_pela_tela, espelhar, ja_encaixada_da};
+use crate::{CampoUi, DecoracaoUi, EncaixeUi, Janela};
+
+const LARGURA: f32 = 1280.0;
+const ALTURA: f32 = 620.0;
+/// A bandeja direita começa em x = 960 na janela de 1280: a varredura só passa por ela.
+const X_DA_BANDEJA: u32 = 960;
+/// A barra de baixo da janela: os botões do encaixe têm de caber acima dela.
+const BARRA_DE_BAIXO_Y: f32 = 571.0;
+
+thread_local! {
+    /// A coordenada y do último clique de teste (pixels lógicos).
+    static Y_ATUAL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Os botões do encaixe que dispararam, com o y do clique que os disparou.
+    static Y_DOS_BOTOES: RefCell<Vec<(&'static str, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn anotar_y(nome: &'static str) {
+    Y_DOS_BOTOES.with(|v| v.borrow_mut().push((nome, Y_ATUAL.with(|y| y.get()))));
+}
+
+struct Plataforma(std::time::Instant);
+
+impl slint::platform::Platform for Plataforma {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
+
+    fn duration_since_start(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
+}
+
+/// A janela principal de 1280 x 620, com a plataforma de teste da thread.
+fn janela() -> Janela {
+    slint::platform::set_platform(Box::new(Plataforma(std::time::Instant::now())))
+        .expect("plataforma de teste");
+    let app = Janela::new().expect("janela de teste");
+    app.window().set_size(LogicalSize::new(LARGURA, ALTURA));
+    app.show().expect("mostra");
+    assentar(&app);
+    app
+}
+
+/// Deixa o Slint montar o que os `if` pedem e rodar os `init`.
+fn assentar(app: &Janela) {
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(1.0, 1.0),
+        });
+    }
+}
+
+/// Um clique esquerdo no ponto (pixels lógicos).
+fn clique(app: &Janela, x: f32, y: f32) {
+    Y_ATUAL.with(|atual| atual.set(y));
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    app.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    app.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    assentar(app);
+}
+
+/// Uma tecla (o texto da tecla: "\n" é o Enter).
+fn tecla(app: &Janela, texto: &str) {
+    let text = SharedString::from(texto);
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    assentar(app);
+}
+
+/// Varre a faixa da bandeja: de 10 px quando digita (o campo é pequeno), de 20 px quando só clica.
+/// Com `digitar`, digita o texto depois de cada clique.
+fn varrer(app: &Janela, digitar: Option<&str>) {
+    let passo = if digitar.is_some() { 10 } else { 20 };
+    for y in (0..ALTURA as u32).step_by(passo) {
+        for x in (X_DA_BANDEJA..LARGURA as u32).step_by(passo) {
+            clique(app, x as f32, y as f32);
+            if let Some(texto) = digitar {
+                for c in texto.chars() {
+                    tecla(app, &c.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// O que a janela mostra: os textos e as chaves do encaixe. Os padrões são o estado de nada selecionado.
+#[derive(Default, Clone, Copy)]
+struct Quadro {
+    referencia: bool,
+    encaixando: bool,
+    ja_encaixada: bool,
+    passo: &'static str,
+    pode_girar: bool,
+    giro: &'static str,
+    pode_confirmar: bool,
+    confirmar: &'static str,
+    aviso: &'static str,
+    medidas: &'static str,
+    base: &'static str,
+    pode_voltar: bool,
+    parado: bool,
+    /// Sem decoração selecionada na bandeja: o painel aparece só pelo encaixe.
+    sem_decoracao: bool,
+}
+
+impl Quadro {
+    /// Põe o quadro na janela. Com `sem_decoracao` falso, a decoração fica ativa, como com uma selecionada.
+    fn aplicar(self, app: &Janela) {
+        let decoracao = app.global::<DecoracaoUi>();
+        decoracao.set_ativa(!self.sem_decoracao);
+        let ui = app.global::<EncaixeUi>();
+        ui.set_referencia(self.referencia);
+        ui.set_encaixando(self.encaixando);
+        ui.set_ja_encaixada(self.ja_encaixada);
+        ui.set_passo_texto(self.passo.into());
+        ui.set_medidas_texto(self.medidas.into());
+        ui.set_base_texto(self.base.into());
+        ui.set_pode_girar(self.pode_girar);
+        ui.set_giro(self.giro.into());
+        ui.set_pode_confirmar(self.pode_confirmar);
+        ui.set_confirmar_texto(self.confirmar.into());
+        ui.set_aviso_texto(self.aviso.into());
+        ui.set_pode_voltar(self.pode_voltar);
+        ui.set_parado(self.parado);
+        ui.set_versao(ui.get_versao().wrapping_add(1));
+        assentar(app);
+    }
+}
+
+thread_local! {
+    /// O texto do campo Giro no instante em que o Confirmar disparou.
+    static GIRO_NO_CONFIRMAR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Os callbacks que dispararam, pelo nome. Cada um anota o nome e não muda nada; os botões do encaixe anotam também
+/// o y do clique.
+fn registrar(app: &Janela) -> Rc<RefCell<Vec<&'static str>>> {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let ui = app.global::<EncaixeUi>();
+    {
+        let log = log.clone();
+        ui.on_comecar(move || log.borrow_mut().push("comecar"));
+    }
+    {
+        let log = log.clone();
+        ui.on_aplicar_giro(move |_: SharedString| log.borrow_mut().push("aplicar-giro"));
+    }
+    {
+        let log = log.clone();
+        ui.on_voltar(move || {
+            log.borrow_mut().push("voltar");
+            anotar_y("voltar");
+        });
+    }
+    {
+        let log = log.clone();
+        let janela = app.as_weak();
+        ui.on_confirmar(move || {
+            log.borrow_mut().push("confirmar");
+            anotar_y("confirmar");
+            if let Some(app) = janela.upgrade() {
+                let digitado = app.global::<EncaixeUi>().get_giro_digitado().to_string();
+                GIRO_NO_CONFIRMAR.with(|g| *g.borrow_mut() = digitado);
+            }
+        });
+    }
+    {
+        let log = log.clone();
+        ui.on_cancelar(move || {
+            log.borrow_mut().push("cancelar");
+            anotar_y("cancelar");
+        });
+    }
+    {
+        let log = log.clone();
+        ui.on_continuar(move || log.borrow_mut().push("continuar"));
+    }
+    let decoracao = app.global::<DecoracaoUi>();
+    {
+        let log = log.clone();
+        decoracao.on_aplicar(move |_, _: SharedString| log.borrow_mut().push("aplicar"));
+    }
+    {
+        let log = log.clone();
+        decoracao.on_guardar_na_biblioteca(move || log.borrow_mut().push("guardar"));
+    }
+    log
+}
+
+/// Sem referência selecionada, o encaixe não aparece, e "Guardar na biblioteca da empresa" está na bandeja.
+#[test]
+fn sem_referencia_nada_do_encaixe_aparece_e_guardar_esta_la() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro::default().aplicar(&app);
+    varrer(&app, None);
+    let log = log.borrow();
+    assert!(
+        !log.contains(&"comecar"),
+        "sem referência, não há botão de encaixar"
+    );
+    assert!(
+        log.contains(&"guardar"),
+        "a bandeja de uma decoração comum tem Guardar na biblioteca"
+    );
+}
+
+/// Com a referência selecionada, o botão "Encaixar na obra" chama `comecar`, e Guardar não está lá.
+#[test]
+fn com_referencia_o_botao_chama_comecar_e_guardar_nao_esta_la() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    varrer(&app, None);
+    let log = log.borrow();
+    assert!(
+        log.contains(&"comecar"),
+        "o botão precisa estar ao alcance do clique"
+    );
+    assert!(
+        !log.contains(&"guardar"),
+        "o modelo do arquiteto não entra na biblioteca da empresa"
+    );
+}
+
+/// Em Pronto, com o campo Giro, as duas frases, a base e os dois avisos, e com um objeto selecionado na bandeja,
+/// os botões Confirmar, Voltar e Cancelar respondem e ficam acima da barra de baixo. A digitação não chega aos campos
+/// X e Y, que somem com o encaixe.
+#[test]
+fn em_pronto_com_aviso_confirmar_voltar_e_cancelar_estao_ao_alcance() {
+    let app = janela();
+    let log = registrar(&app);
+    selecao_de_teste(&app);
+    quadro_pronto().aplicar(&app);
+    varrer(&app, Some("x\n"));
+    let log = log.borrow();
+    for nome in ["confirmar", "voltar", "cancelar"] {
+        assert!(
+            log.contains(&nome),
+            "{nome} precisa estar ao alcance do clique"
+        );
+    }
+    let ys = Y_DOS_BOTOES.with(|v| v.borrow().clone());
+    assert!(
+        ys.iter().all(|(_, y)| *y < BARRA_DE_BAIXO_Y),
+        "os botões precisam caber acima da barra de baixo (y < {BARRA_DE_BAIXO_Y}): {ys:?}"
+    );
+    assert!(
+        !log.contains(&"aplicar"),
+        "com o encaixe, X e Y somem: a digitação não chega à decoração"
+    );
+    assert!(
+        !log.contains(&"guardar"),
+        "com o encaixe, Guardar na biblioteca some"
+    );
+}
+
+/// No passo 3, o campo Giro com Enter chama `aplicar-giro`.
+#[test]
+fn o_campo_giro_com_enter_chama_aplicar_giro() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        encaixando: true,
+        passo: "3 de 4. Clique em outro canto do modelo, o mais longe que puder. Se já sabe o giro, digite abaixo.",
+        giro: "0",
+        pode_girar: true,
+        pode_voltar: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    varrer(&app, Some("9\n"));
+    assert!(
+        log.borrow().contains(&"aplicar-giro"),
+        "o Enter no campo Giro precisa chamar aplicar-giro"
+    );
+}
+
+/// Com a ferramenta fora de Encaixar (a câmera), o botão Continuar aparece e chama `continuar`.
+#[test]
+fn com_a_ferramenta_parada_o_continuar_chama_continuar() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        encaixando: true,
+        passo: "Escolha \"Continuar\" para voltar aos cliques. 2 de 4. Clique no lugar desse canto na obra.",
+        parado: true,
+        pode_voltar: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    varrer(&app, None);
+    assert!(
+        log.borrow().contains(&"continuar"),
+        "o botão Continuar precisa estar ao alcance do clique"
+    );
+}
+
+/// Fora do encaixe, com a referência já encaixada, o botão diz "Encaixar de novo" e chama `comecar`.
+#[test]
+fn fora_do_encaixe_ja_encaixada_o_botao_diz_encaixar_de_novo() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        ja_encaixada: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    assert!(
+        app.global::<EncaixeUi>().get_ja_encaixada(),
+        "o painel sabe que a referência está encaixada"
+    );
+    varrer(&app, None);
+    assert!(
+        log.borrow().contains(&"comecar"),
+        "Encaixar de novo chama comecar"
+    );
+}
+
+/// Sem decoração selecionada na bandeja, o encaixe em curso continua com o painel: o Cancelar responde.
+#[test]
+fn sem_selecao_com_encaixe_o_cancelar_responde() {
+    let app = janela();
+    let log = registrar(&app);
+    Quadro {
+        referencia: true,
+        encaixando: true,
+        passo: "2 de 4. Clique no lugar desse canto na obra.",
+        pode_voltar: true,
+        sem_decoracao: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    assert!(
+        !app.global::<DecoracaoUi>().get_ativa(),
+        "a seleção está vazia"
+    );
+    varrer(&app, None);
+    assert!(
+        log.borrow().contains(&"cancelar"),
+        "o Cancelar precisa responder com a seleção vazia"
+    );
+}
+
+/// Uma sessão de verdade: a referência do arquiteto (um cubo inventado de 300 mm) e os cliques do encaixe.
+/// O painel acompanha cada passo, o Esc com pontos volta um passo, e a confirmação com 10 mm grava e trava.
+#[test]
+fn a_sessao_e_o_painel_acompanham_os_passos_e_os_10_mm_gravam() {
+    let (mut s, remessa) = sessao_com_referencia();
+    let app = janela();
+    s.comecar_a_encaixar(remessa).expect("começa");
+    espelhar(&app, &s);
+    let ui = app.global::<EncaixeUi>();
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "1 de 4. Clique num canto do modelo do arquiteto."
+    );
+    assert!(ui.get_encaixando());
+
+    clicar_no(&mut s, A_NO_ARQUIVO);
+    espelhar(&app, &s);
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "2 de 4. Clique no lugar desse canto na obra."
+    );
+    clicar_no(&mut s, [600.0, 0.0, 0.0]);
+    espelhar(&app, &s);
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "3 de 4. Clique em outro canto do modelo, o mais longe que puder. Se já sabe o giro, digite abaixo."
+    );
+    assert!(ui.get_pode_girar(), "no passo 3 o campo Giro aparece");
+    clicar_no(&mut s, B_NO_ARQUIVO);
+    espelhar(&app, &s);
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "4 de 4. Clique no lugar desse segundo canto na obra."
+    );
+    clicar_no(&mut s, OBRA_B_COM_10_MM);
+    espelhar(&app, &s);
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "Confira o contorno azul. Se está certo, confirme."
+    );
+    assert!(ui.get_pode_confirmar());
+    assert_eq!(
+        ui.get_confirmar_texto().as_str(),
+        "Confirmar com 10,0 mm de diferença"
+    );
+    assert_eq!(ui.get_aviso_texto().as_str(), SOBRA_ALTA);
+    assert_eq!(
+        ui.get_medidas_texto().as_str(),
+        "Entre os dois pontos: 300,0 mm no modelo e 310,0 mm na obra."
+    );
+
+    // Esc com pontos (o caminho do teclado): volta ao passo 4 e o painel acompanha.
+    s.tecla_esc();
+    espelhar(&app, &s);
+    assert_eq!(
+        ui.get_passo_texto().as_str(),
+        "4 de 4. Clique no lugar desse segundo canto na obra."
+    );
+    assert!(!ui.get_pode_confirmar());
+
+    clicar_no(&mut s, OBRA_B_COM_10_MM);
+    espelhar(&app, &s);
+    assert!(
+        s.confirmar_encaixe(false).is_err(),
+        "com 10 mm de sobra, sem confirmar, a sessão não grava"
+    );
+    let antes = s.projeto().remessas().obter(remessa).expect("remessa");
+    assert!(
+        !ja_encaixada_da(antes),
+        "antes de confirmar, não está encaixada"
+    );
+    s.confirmar_encaixe(true)
+        .expect("confirmar com 10 mm grava");
+    let r = s.projeto().remessas().obter(remessa).expect("remessa");
+    assert!(r.travada, "o encaixe trava a malha");
+    assert!(r.encaixe.is_some(), "o encaixe fica gravado");
+    assert!(
+        ja_encaixada_da(r),
+        "gravado, a referência aparece como encaixada"
+    );
+    espelhar(&app, &s);
+    assert!(
+        !ui.get_encaixando(),
+        "depois de confirmar, o painel sai do encaixe"
+    );
+}
+
+/// O quadro Pronto cheio: o campo Giro, as duas frases, a base, os dois avisos e os três botões.
+fn quadro_pronto() -> Quadro {
+    Quadro {
+        referencia: true,
+        encaixando: true,
+        ja_encaixada: true,
+        passo: "Confira o contorno azul. Se está certo, confirme.",
+        pode_girar: true,
+        giro: "37,13",
+        medidas: "Entre os dois pontos: 3.600,0 mm no modelo e 3.590,0 mm na obra. O segundo ponto ficou 100,0 mm mais alto na obra que no modelo.",
+        base: "A base do modelo fica 150,0 mm acima do piso.",
+        confirmar: "Confirmar com 100,5 mm de diferença",
+        aviso: "Os pontos não batem. Confira os cliques ou confirme assim mesmo. Encaixar de novo muda as diferenças de posição da conferência.",
+        pode_confirmar: true,
+        pode_voltar: true,
+        ..Quadro::default()
+    }
+}
+
+/// Uma seleção como a de um objeto: o título, o tipo e os campos preenchidos (a bandeja mostra o objeto).
+fn selecao_de_teste(app: &Janela) {
+    app.set_sel_tipo(1);
+    app.set_sel_titulo("Armário de teste, com um nome longo".into());
+    app.set_sel_campos(ModelRc::new(VecModel::from(vec![
+        CampoUi {
+            rotulo: "Largura".into(),
+            valor: "600".into(),
+        },
+        CampoUi {
+            rotulo: "Altura".into(),
+            valor: "720".into(),
+        },
+    ])));
+}
+
+/// Grava três telas do painel em /tmp (fora, passo 1 e Pronto cheio, com uma seleção de objeto). Não roda por
+/// padrão: é para ver a tela. Rode com `cargo test -p app --locked --bins captura -- --ignored`.
+#[test]
+#[ignore = "captura para ver a tela: grava /tmp/encaixe-*.png; rode com --ignored"]
+fn captura_a_bandeja_do_encaixe() {
+    let app = janela();
+    Quadro {
+        referencia: true,
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    gravar_tela(&app, "encaixe-fora.png");
+
+    Quadro {
+        referencia: true,
+        encaixando: true,
+        passo: "1 de 4. Clique num canto do modelo do arquiteto.",
+        ..Quadro::default()
+    }
+    .aplicar(&app);
+    gravar_tela(&app, "encaixe-passo1.png");
+
+    selecao_de_teste(&app);
+    quadro_pronto().aplicar(&app);
+    gravar_tela(&app, "encaixe-pronto-aviso.png");
+}
+
+/// Grava a foto da janela em /tmp, como PNG.
+fn gravar_tela(app: &Janela, nome: &str) {
+    for _ in 0..3 {
+        assentar(app);
+        let _ = app.window().take_snapshot();
+    }
+    let foto = app.window().take_snapshot().expect("foto da janela");
+    let rgb: Vec<u8> = foto
+        .as_slice()
+        .iter()
+        .flat_map(|p| [p.r, p.g, p.b])
+        .collect();
+    let png = codificar_png(
+        foto.width(),
+        foto.height(),
+        &rgb,
+        FormatoPng::Rgb8Srgb,
+        &textos_padrao(),
+    )
+    .expect("codificar o PNG");
+    std::fs::write(Path::new("/tmp").join(nome), png).expect("gravar o PNG");
+}
+
+// ---- A sessão de verdade ----
+
+/// Um cubo de 300 mm em OBJ, com a origem no canto de baixo (inventado).
+const CUBO: &str = "o Cubo\n\
+    v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+    v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+    f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+/// Os dois cantos do topo do cubo que servem de pontos do modelo.
+const A_NO_ARQUIVO: [f64; 3] = [0.0, 0.0, 300.0];
+const B_NO_ARQUIVO: [f64; 3] = [300.0, 0.0, 300.0];
+/// Na obra: o canto B 10 mm mais longe que a conta do modelo (A na obra fica em 600 mm; AB no modelo, 300 mm).
+const OBRA_B_COM_10_MM: [f64; 3] = [910.0, 0.0, 0.0];
+
+fn dados() -> DadosDaRemessa {
+    DadosDaRemessa {
+        data: "2026-12-31".into(),
+        de_quem: "Escritório Exemplo".into(),
+        observacao: String::new(),
+    }
+}
+
+/// Importa o cubo como remessa do arquiteto, com a vista de cima e a câmera ortogonal.
+fn sessao_com_referencia() -> (Sessao, Id<Remessa>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1200.0, 800.0);
+    s.definir_projecao(TipoProjecao::Paralela);
+    s.definir_vista(VistaPronta::Topo);
+    let imp = s
+        .preparar_importacao(CUBO.as_bytes(), "arquiteto.obj", &SemRecursos)
+        .expect("preparar");
+    let feito = s
+        .confirmar_importacao_do_arquiteto(&imp, &dados())
+        .expect("importar do arquiteto");
+    (s, feito.remessa.expect("remessa criada"))
+}
+
+/// Pixel de um ponto da obra (mm, Z para cima) na vista da sessão.
+fn pixel(s: &mut Sessao, p: [f64; 3]) -> (f64, f64) {
+    let (w, h) = s.viewport();
+    let (x, y, _) = s
+        .camera_vista()
+        .projetar(p, w, h)
+        .expect("ponto visível na câmera");
+    (x, y)
+}
+
+/// Um clique com a ferramenta de encaixe no ponto (mm).
+fn clicar_no(s: &mut Sessao, p: [f64; 3]) {
+    let (x, y) = pixel(s, p);
+    s.fita_mover(x, y);
+    s.clicar_em(0, x, y, Modificadores::default());
+}
+
+/// O corpo de uma função do código, do `fn` até a função seguinte.
+fn corpo_de<'a>(codigo: &'a str, assinatura: &str) -> &'a str {
+    let inicio = codigo
+        .find(assinatura)
+        .unwrap_or_else(|| panic!("{assinatura} não existe"));
+    let resto = &codigo[inicio..];
+    let fim = resto[1..].find("\nfn ").map_or(resto.len(), |i| i + 1);
+    &resto[..fim]
+}
+
+/// Prova de fonte: `main.rs` deixa a ferramenta Encaixar pela fita (o movimento do ponteiro chega à sessão) e protege
+/// a vista do Delete (a fita passa a valer para o encaixe, então o Delete não apaga objeto).
+#[test]
+fn com_o_encaixe_o_delete_da_vista_nao_apaga_objeto() {
+    let codigo = include_str!("main.rs");
+    assert!(
+        codigo.contains("Ferramenta::FitaMetrica | Ferramenta::Encaixar"),
+        "fita_ativa precisa valer para a ferramenta Encaixar"
+    );
+}
+
+#[test]
+fn o_ponteiro_com_o_encaixe_chega_a_sessao() {
+    let codigo = include_str!("main.rs");
+    assert!(
+        codigo.contains("|| e.projeto.sessao.ferramenta() == Ferramenta::Encaixar"),
+        "ao_mover_o_ponteiro precisa aceitar a ferramenta Encaixar"
+    );
+}
+
+/// Prova de fonte (item 1): o espelho do encaixe roda na sincronização, e não dentro de `sincronizar_bandejas`
+/// (que sai cedo quando a cena e a seleção não mudam, e um clique do encaixe não muda nenhuma das duas).
+#[test]
+fn o_espelho_do_encaixe_roda_na_sincronizacao_e_nao_nas_bandejas() {
+    let main = include_str!("main.rs");
+    assert!(
+        corpo_de(main, "fn sincronizar(").contains("encaixe_ui::espelhar_com_quarentena("),
+        "sincronizar chama o espelho do encaixe"
+    );
+    assert!(
+        !corpo_de(main, "fn sincronizar_bandejas(").contains("encaixe_ui::"),
+        "sincronizar_bandejas não chama o espelho do encaixe"
+    );
+    assert!(
+        !include_str!("decoracao_ui.rs").contains("encaixe_ui::espelhar"),
+        "decoracao_ui não chama o espelho do encaixe"
+    );
+}
+
+/// Prova de fonte (item 4): a tecla R não gira a decoração com o encaixe em curso.
+#[test]
+fn o_r_nao_gira_com_o_encaixe_em_curso() {
+    let main = include_str!("main.rs");
+    let inicio = main
+        .find("eh(&[\"r\", \"R\"])")
+        .expect("o R existe no teclado");
+    let trecho = main.get(inicio..inicio + 120).expect("o trecho do R");
+    assert!(
+        trecho.contains("encaixando().is_none()"),
+        "o R precisa parar com o encaixe em curso: {trecho}"
+    );
+}
+
+/// Prova de fonte (item 3): começar o encaixe leva para a vista 3D quando ela não está na tela.
+#[test]
+fn comecar_leva_para_a_vista_3d() {
+    let codigo = include_str!("encaixe_ui.rs");
+    assert!(
+        codigo.contains("!crate::corte_3d::vista_3d_na_tela(e)")
+            && codigo.contains("crate::trocar_de_aba(app, e, editor::Aba::Vista3d)"),
+        "comecar troca para a vista 3D, e só com sucesso"
+    );
+}
+
+/// Prova de fonte (item 2): o painel da decoração aparece também com a seleção vazia, quando o encaixe está em curso.
+#[test]
+fn o_painel_aparece_sem_selecao_com_encaixe() {
+    assert!(
+        include_str!("../ui/principal.slint")
+            .contains("if DecoracaoUi.ativa || EncaixeUi.encaixando: PainelDaDecoracao"),
+        "a condição do painel precisa aceitar o encaixe em curso"
+    );
+}
+
+/// Giro digitado sem Enter: o texto chega ao Confirmar (o primeiro clique aplica o giro, sem gravar).
+#[test]
+fn o_giro_digitado_sem_enter_chega_ao_confirmar() {
+    let app = janela();
+    let _log = registrar(&app);
+    quadro_pronto().aplicar(&app);
+    clique(&app, 1100.0, 292.0);
+    // O clique põe o cursor no início do campo: Delete (\u{7f}) apaga o "37,13" que já estava.
+    for _ in 0..8 {
+        tecla(&app, "\u{7f}");
+    }
+    for letra in "270".chars() {
+        tecla(&app, &letra.to_string());
+    }
+    clique(&app, 1100.0, 491.0);
+    assert_eq!(GIRO_NO_CONFIRMAR.with(|g| g.borrow().clone()), "270");
+}
+
+/// Com o giro digitado pendente, o Confirmar só aplica o giro: não grava, e a remessa segue destravada.
+#[test]
+fn o_giro_digitado_pendente_nao_grava() {
+    let (mut s, remessa) = sessao_com_referencia();
+    s.comecar_a_encaixar(remessa).expect("começa");
+    clicar_no(&mut s, A_NO_ARQUIVO);
+    clicar_no(&mut s, [600.0, 0.0, 0.0]);
+    clicar_no(&mut s, B_NO_ARQUIVO);
+    clicar_no(&mut s, OBRA_B_COM_10_MM);
+    assert_eq!(
+        confirmar_pela_tela(&mut s, "270"),
+        Ok(false),
+        "o giro digitado só se aplica"
+    );
+    let r = s.projeto().remessas().obter(remessa).expect("remessa");
+    assert!(!r.travada, "sem gravar, a remessa não trava");
+    assert!(
+        s.mensagem()
+            .contains("Giro aplicado. Confira o contorno azul e confirme."),
+        "a barra avisa que o giro foi aplicado"
+    );
+    // O segundo clique, com o giro já aplicado no campo, grava.
+    assert_eq!(confirmar_pela_tela(&mut s, "270"), Ok(true));
+    let r = s.projeto().remessas().obter(remessa).expect("remessa");
+    assert!(r.travada && r.encaixe.is_some(), "o segundo clique grava");
+}

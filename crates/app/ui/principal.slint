@@ -36,7 +36,7 @@ import { PainelDaChapaLivre, ChapaLivreUi, LinhaDeFitaUi } from "chapa_livre.sli
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
-import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi } from "decoracao.slint";
+import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelAConferir, AConferirUi, ItemAConferirUi } from "a_conferir.slint";
@@ -61,7 +61,7 @@ import { PainelDeObra, BlocoDeAmbientes, ObraUi, NivelObraUi, ComodoObraUi, Ambi
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi }
+export { DecoracaoUi, ModeloLivreUi, MaterialDoBaldeUi, EncaixeUi }
 export { Digitacao }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
@@ -2570,7 +2570,7 @@ export component Janela inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 RotuloGrupo {
-                                    text: root.sel-rotulo;
+                                    text: EncaixeUi.encaixando ? "MODELO DO ARQUITETO" : root.sel-rotulo;
                                     letter-spacing: 0.96px;
                                     horizontal-stretch: 1;
                                     overflow: elide;
@@ -2581,7 +2581,7 @@ export component Janela inherits Window {
                                     peso: 600;
                                 }
                             }
-                            Text {
+                            if !EncaixeUi.encaixando: Text {
                                 text: root.sel-titulo;
                                 font-family: Paleta.titulo;
                                 font-weight: 600;
@@ -2589,19 +2589,19 @@ export component Janela inherits Window {
                                 color: Paleta.petroleo;
                                 wrap: word-wrap;
                             }
-                            if root.sel-tipo == 0: Text {
+                            if root.sel-tipo == 0 && !EncaixeUi.encaixando: Text {
                                 text: "Selecione um móvel";
                                 font-size: 14px;
                                 color: Paleta.texto-suave;
                                 wrap: word-wrap;
                             }
-                            if root.sel-tipo == 0: Text {
+                            if root.sel-tipo == 0 && !EncaixeUi.encaixando: Text {
                                 text: "Clique num móvel na vista 3D para ver as medidas, os materiais e as chapas.";
                                 font-size: 13px;
                                 color: Paleta.rotulo;
                                 wrap: word-wrap;
                             }
-                            if root.sel-campos.length > 0 && !MovelUi.ativo: GridLayout {
+                            if root.sel-campos.length > 0 && !MovelUi.ativo && !EncaixeUi.encaixando: GridLayout {
                                 spacing: 10px;
                                 Row {
                                     CampoLeitura {
@@ -2620,7 +2620,7 @@ export component Janela inherits Window {
                                     }
                                 }
                             }
-                            if root.sel-materiais.length > 0: VerticalLayout {
+                            if root.sel-materiais.length > 0 && !EncaixeUi.encaixando: VerticalLayout {
                                 spacing: 8px;
                                 for m in root.sel-materiais: HorizontalLayout {
                                     spacing: 10px;
@@ -2651,7 +2651,7 @@ export component Janela inherits Window {
                                     }
                                 }
                             }
-                            if root.sel-aviso != "": Rectangle {
+                            if root.sel-aviso != "" && !EncaixeUi.encaixando: Rectangle {
                                 background: Paleta.ambar-fundo;
                                 Rectangle {
                                     width: 3px;
@@ -2673,7 +2673,7 @@ export component Janela inherits Window {
                             }
                             // O painel numérico da decoração (X, Y, altura da base e giro), só com uma decoração
                             // com modelo selecionada (decoracao_ui.rs).
-                            if DecoracaoUi.ativa: PainelDaDecoracao { }
+                            if DecoracaoUi.ativa || EncaixeUi.encaixando: PainelDaDecoracao { }
                             // O painel do eletrodoméstico gerado por código (eletro.slint, eletro_ui.rs).
                             if EletroUi.bandeja-ativa: PainelDoEletro { }
                         }

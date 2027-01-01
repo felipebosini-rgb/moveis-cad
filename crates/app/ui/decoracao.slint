@@ -6,6 +6,7 @@ import { Paleta, Botao, Digitacao } from "estilo.slint";
 import { ListView } from "std-widgets.slint";
 import { AcervoUi } from "acervo.slint";
 import { VirarChapaUi } from "virar_chapa.slint";
+import { EncaixeUi, PainelDoEncaixe } from "encaixe.slint";
 
 // Uma linha da lista do Pintar (P9b): "Sem material" (`sem`, sem cor) ou um material do projeto; `ativo` marca o balde.
 export struct MaterialDoBaldeUi {
@@ -118,7 +119,9 @@ component CampoDaDecoracao inherits VerticalLayout {
 
 export component PainelDaDecoracao inherits VerticalLayout {
     spacing: 10px;
-    if !DecoracaoUi.em-edicao-livre: GridLayout {
+    // O encaixe da referência do arquiteto, no topo: fora dele, só com a referência selecionada.
+    if EncaixeUi.referencia || EncaixeUi.encaixando: PainelDoEncaixe { }
+    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando: GridLayout {
         spacing: 10px;
         Row {
             CampoDaDecoracao { campo: 0; rotulo: "X (mm)"; origem: DecoracaoUi.x; }
@@ -272,7 +275,7 @@ export component PainelDaDecoracao inherits VerticalLayout {
             Rectangle { }
         }
     }
-    if !DecoracaoUi.em-edicao-livre: HorizontalLayout {
+    if !DecoracaoUi.em-edicao-livre && !EncaixeUi.encaixando: HorizontalLayout {
         spacing: 8px;
         Botao {
             texto: "−90°";
@@ -301,7 +304,7 @@ export component PainelDaDecoracao inherits VerticalLayout {
         Rectangle { }
     }
     // Modelo livre não entra na biblioteca da empresa (PR 9 m3): o botão não aparece para ele.
-    if !DecoracaoUi.pode-editar-livre && !DecoracaoUi.em-edicao-livre: HorizontalLayout {
+    if !DecoracaoUi.pode-editar-livre && !DecoracaoUi.em-edicao-livre && !EncaixeUi.referencia && !EncaixeUi.encaixando: HorizontalLayout {
         spacing: 8px;
         Botao {
             texto: "Guardar na biblioteca da empresa";
@@ -340,3 +343,6 @@ export component PainelDaDecoracao inherits VerticalLayout {
 export global ModeloLivreUi {
     callback inserir();
 }
+
+// O encaixe da referência do arquiteto (`encaixe.slint`), para a tela ligar a global.
+export { EncaixeUi }

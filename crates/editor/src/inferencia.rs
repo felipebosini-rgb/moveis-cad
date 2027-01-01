@@ -445,7 +445,7 @@ pub(crate) fn candidatos(
                 continue;
             }
             let mut dos_outros = Vec::new();
-            candidatos_do_objeto(snap, proj, raio, o, cursor, &mut dos_outros);
+            candidatos_do_objeto(snap, proj, raio, o, None, cursor, &mut dos_outros);
             for (c, _, verificar) in dos_outros {
                 let tipo = match c.tipo {
                     TipoSnap::PontoFinal => TipoCaptura::Ponta,
@@ -718,7 +718,7 @@ pub(crate) fn escondido_no_modo(ctx: &Contexto, snap: &ContextoSnap, p: V3) -> b
         .objetos
         .iter()
         .filter(|o| o.id != ctx.id_do_objeto)
-        .any(|o| atinge_objeto(snap, &raio, limite, folga, o))
+        .any(|o| atinge_objeto(snap, &raio, limite, folga, o, None))
 }
 
 /// O raio (mundo, mm) atinge um triângulo do objeto em edição antes de `limite`, sem o que o corte retira. A árvore só
@@ -1029,7 +1029,7 @@ mod testes_da_arvore {
             .objetos
             .iter()
             .filter(|o| o.id != ctx.id_do_objeto)
-            .any(|o| atinge_objeto(snap, &raio, limite, folga, o))
+            .any(|o| atinge_objeto(snap, &raio, limite, folga, o, None))
     }
 
     /// Cena de prova: o objeto em edição (de `caixas` caixas de 600 mm) e três caixas de outros objetos, uma delas no

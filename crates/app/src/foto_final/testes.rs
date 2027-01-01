@@ -566,3 +566,25 @@ fn o_resumo_do_erro_nao_mostra_a_pasta_da_foto() {
     );
     assert_eq!(super::processo::tirar_pasta("sem pasta", ""), "sem pasta");
 }
+
+/// Com o programa de verdade, cancelado no meio de uma foto que levaria muito mais tempo. Sem
+/// `AXIORDOS_RENDER`, escreve NÃO RODOU.
+#[test]
+fn cancelar_no_meio_com_o_programa_de_verdade() {
+    let Some(programa) = std::env::var_os("AXIORDOS_RENDER") else {
+        println!("NÃO RODOU: defina AXIORDOS_RENDER com o caminho do axiordos-render para o cancelamento de verdade.");
+        return;
+    };
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let destino = saidas.0.join("foto.png");
+    fs::write(&destino, b"antigo").unwrap();
+    let (mut p, _) = pedido(destino.clone(), PathBuf::from(programa));
+    p.opcoes.saida.amostras = 8192;
+    let (resultado, tempo) = cancelar_depois(&base.0, p, &comando_direto, Duration::from_millis(700));
+    println!("cancelamento no meio, com o programa de verdade: {tempo:?}");
+    assert!(matches!(resultado, Err(Falha::Cancelada)), "{resultado:?}");
+    assert!(tempo < Duration::from_secs(2), "respondeu em {tempo:?}");
+    assert_eq!(fs::read(&destino).unwrap(), b"antigo");
+    assert!(base.vazia());
+}

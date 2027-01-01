@@ -244,6 +244,7 @@ jobs:
             render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
             --dlls render-cycles/build/cycles/build/bin
           python -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build --cycles render-cycles/build/cycles --saida saida/licencas-fontes-windows.md
+          cp -r componente/licencas saida/
           python -c "import pathlib; d=pathlib.Path('componente'); print(sum(f.stat().st_size for f in d.rglob('*') if f.is_file()) / 1e6, 'MB (pasta componente: motor da foto final, com as DLLs e o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
       - uses: actions/upload-artifact@v4
@@ -251,7 +252,7 @@ jobs:
         with:
           name: cycles-windows
           path: |
-            componente/licencas/**
+            saida/licencas/**
             saida/*.png
             !saida/cor_*.png
             !saida/rug_*.png

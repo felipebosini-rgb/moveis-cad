@@ -347,12 +347,18 @@ fn abrir(app: &Janela, e: &mut Estado) {
     g.set_dialogo(true);
 }
 
+/// O destino da foto: o que a pessoa escolheu, com `.png` (o mesmo caminho da exportação de imagem).
+pub fn destino_da_foto(escolhido: &Path) -> PathBuf {
+    imagem_ui::caminho_da_imagem(escolhido)
+}
+
 /// Começa a foto: copia a cena e a câmera, monta o pedido e roda `tirar_foto` numa thread. Se não
 /// pode começar (paralela, sem programa), reabre o diálogo com a explicação.
-fn iniciar(app: &Janela, e: &mut Estado, destino: PathBuf, escolhas: Escolhas) {
+fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas) {
     if e.foto.ocupada.load(Ordering::Relaxed) {
         return;
     }
+    let destino = destino_da_foto(&escolhido);
     let vista = vista_da_janela(app);
     let (largura, altura) =
         imagem_ui::tamanho_escolhido(escolhas.tamanho, escolhas.proporcao, vista);

@@ -357,6 +357,22 @@ fn um_pânico_da_foto_zera_ocupada_e_a_mensagem_e_a_do_contrato() {
 }
 
 #[test]
+fn o_destino_ganha_png_como_na_exportacao_de_imagem() {
+    assert_eq!(
+        destino_da_foto(Path::new("/x/sala")),
+        PathBuf::from("/x/sala.png")
+    );
+    assert_eq!(
+        destino_da_foto(Path::new("/x/sala.jpg")),
+        PathBuf::from("/x/sala.jpg.png")
+    );
+    assert_eq!(
+        destino_da_foto(Path::new("/x/foto-final.png")),
+        PathBuf::from("/x/foto-final.png")
+    );
+}
+
+#[test]
 fn encerrar_sem_foto_em_andamento_nao_espera_nada() {
     let mut foto = EstadoDaFoto::default();
     let inicio = Instant::now();

@@ -3228,6 +3228,7 @@ fn main() {
         if let Ok(mut e) = estado.try_borrow_mut() {
             let _ = e.projeto.encerrar(false);
             e.ifc.encerrar();
+            foto_final_ui::encerrar(&mut e.foto);
         }
         avisar_e_sair("Axiordos Arq", &texto_do_erro_de_video(&erro.to_string()));
     }

@@ -201,6 +201,32 @@ class TestesLicencasFontes(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("3 arquivos conferidos", r.stdout)
 
+    def test_pasta_como_dependencia_de_ordem_nao_conta(self):
+        # CMake novo escreve `|| .` e pastas como dependência de ordem: o `ninja -t inputs` lista a pasta.
+        # A pasta do build (dentro da raiz) e uma pasta da fonte não são arquivos e não entram no relatório.
+        self.build = os.path.join(self.cycles, "build")
+        os.makedirs(self.build)
+        pasta_fonte = os.path.join(self.cycles, "src")
+        self._ninja([self.arq_ok, ".", pasta_fonte])
+        relatorio = os.path.join(self.tmp, "relatorio.md")
+        cmd = [sys.executable, "-I", SCRIPT, "--build", self.build,
+               "--cycles", self.cycles, "--saida", relatorio]
+        r = subprocess.run(cmd, capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("3 arquivos conferidos", r.stdout)
+        with open(relatorio, encoding="utf-8") as f:
+            texto = f.read()
+        # Compara a linha inteira: "- .../src" não pode casar com "- .../src/ok.cpp".
+        self.assertNotIn(f"- {self.build}\n", texto)
+        self.assertNotIn(f"- {pasta_fonte}\n", texto)
+
+    def test_entrada_inexistente_na_raiz_reprova(self):
+        # Arquivo que não existe ou não pode ser lido continua dando erro: não é pulado.
+        self._ninja([self.arq_ok, os.path.join(self.cycles, "src", "sumiu.cpp")])
+        r = self._rodar()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("não consegui ler", r.stderr)
+
     def test_nenhum_arquivo_da_fonte_reprova(self):
         self._ninja([os.path.join(self.tmp, "fora", "x.cpp")], atomico=False)
         r = self._rodar()

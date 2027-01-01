@@ -116,10 +116,13 @@ def conferir(pasta_build, raiz_cycles):
     """Devolve (arquivos conferidos, achados). Achado é (arquivo, trecho que casou)."""
     raizes = [raiz_cycles, RENDER_CYCLES]
     # Fora da pasta do build: o que é gerado lá (arquivos internos do CMake, cabeçalhos gerados) não é fonte.
+    # Pasta não entra: o CMake novo põe "|| ." e pastas como dependência de ordem, e ler uma pasta dá erro.
     conferidos = sorted(
         a
         for a in arquivos_do_alvo(pasta_build)
-        if not dentro_de(a, pasta_build) and any(dentro_de(a, r) for r in raizes)
+        if not dentro_de(a, pasta_build)
+        and any(dentro_de(a, r) for r in raizes)
+        and not os.path.isdir(a)
     )
     if not conferidos:
         raise ErroLicenca(

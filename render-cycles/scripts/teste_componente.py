@@ -451,6 +451,24 @@ class EmbreeEmSubpastas(Base):
         self.assertIn("Embree: embree4/third-party-programs.txt", partes)
         self.assertIn("Avisos do Embree de teste", partes["Embree: embree4/third-party-programs.txt"])
 
+    def test_nota_do_embree_vem_antes_dos_avisos_dele(self):
+        # O TBB do pacote do Embree traz o texto da GPL (biblioteca do GCC): a nota explica, antes dos avisos.
+        texto_exato = ("Estes avisos são os do pacote oficial do Embree, copiados inteiros. Incluem avisos de "
+                       "partes que não vão neste programa: a biblioteca do GCC, citada no arquivo do TBB (o TBB "
+                       "daqui é compilado com o Visual C++, sem ela), e os componentes DPC++, de placa de vídeo.")
+        partes = MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn)
+        titulos = [titulo for titulo, _t in partes]
+        self.assertIn("Embree: nota sobre os avisos", titulos)
+        self.assertLess(titulos.index("Embree: nota sobre os avisos"),
+                        titulos.index("Embree: embree4/third-party-programs.txt"))
+        self.assertEqual(dict(partes)["Embree: nota sobre os avisos"], texto_exato)
+        r = self._rodar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        texto = self._texto_licencas()
+        self.assertIn("Estes avisos são os do pacote oficial do Embree", texto)
+        self.assertLess(texto.index("Estes avisos são os do pacote oficial do Embree"),
+                        texto.index("Avisos do Embree de teste"))
+
     def test_doc_sem_nenhum_aviso_reprova(self):
         os.remove(os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt"))
         with self.assertRaises(MOD.ErroComponente) as erro:

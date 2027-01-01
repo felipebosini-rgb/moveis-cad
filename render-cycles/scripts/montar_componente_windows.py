@@ -39,6 +39,9 @@ FRASE_IJG = "This software is based in part on the work of the Independent JPEG 
 # Texto da nota que vem antes dos avisos do OIDN (A11): o pacote oficial traz avisos de partes que não entram aqui.
 NOTA_OIDN = ("Estes avisos são os do pacote oficial do Open Image Denoise, copiados inteiros. Incluem avisos de "
              "partes que não vão neste programa (o TBB do pacote dele, os dispositivos de placa de vídeo).")
+NOTA_EMBREE = ("Estes avisos são os do pacote oficial do Embree, copiados inteiros. Incluem avisos de partes que não "
+               "vão neste programa: a biblioteca do GCC, citada no arquivo do TBB (o TBB daqui é compilado com o Visual "
+               "C++, sem ela), e os componentes DPC++, de placa de vídeo.")
 # Runtime que sempre vai junto (o OpenImageDenoise_core.dll depende dele).
 RUNTIME_SEMPRE = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 # Qualquer DLL pedida com um destes prefixos sai de --runtime.
@@ -501,7 +504,7 @@ def _avisos_do_embree(pasta_doc):
 def partes_de_embree_e_oidn(pasta_vcpkg, pasta_oidn):
     """Avisos de terceiros do Embree (share/embree/doc e subpastas, como embree4/) e do OIDN (doc/ e LICENSE.txt),
     obrigatórios."""
-    partes = []
+    partes = [("Embree: nota sobre os avisos", NOTA_EMBREE)]
     pasta_embree = os.path.join(pasta_vcpkg, "share", "embree", "doc")
     for rel in _avisos_do_embree(pasta_embree):
         caminho = os.path.join(pasta_embree, *rel.split("/"))

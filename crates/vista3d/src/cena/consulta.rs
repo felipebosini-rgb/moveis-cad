@@ -129,6 +129,7 @@ impl CenaVista {
             instancia: None,
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
+            esmaecido: false,
             grupos_internos: Vec::new(),
             pecas: Arc::default(),
         });
@@ -199,6 +200,7 @@ impl CenaVista {
             }),
             soltas: Vec::new(),
             afastamento_do_desenho_mm: 0.0,
+            esmaecido: false,
             grupos_internos: Vec::new(),
             pecas: Arc::default(),
         });

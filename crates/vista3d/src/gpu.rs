@@ -54,6 +54,8 @@ use crate::realista::render::{ContextoRealista, NiveisParaDesenho, RenderRealist
 use crate::realista::{Capacidades, MemoriaRealista, OpcoesRealista};
 use crate::simplificacao::NiveisDaCena;
 
+mod esmaecer;
+
 /// Formato da textura de cor (a que o Slint mostra). `Unorm` e não `UnormSrgb`: o shader
 /// grava os valores já codificados em sRGB, e o Slint mostra a textura sem converter (com
 /// `UnormSrgb` a imagem aparecia escura demais na tela).
@@ -186,6 +188,8 @@ struct Globais {
     corte: [f32; 4],
     // rgb: cor sólida da tampa; w = 1 liga o corte, 0 desliga.
     corte_tampa: [f32; 4],
+    // Ids (até 16) dos objetos esmaecidos que recuam; zero no resto (ver `shader.wgsl`).
+    recuados: [[u32; 4]; 4],
 }
 
 /// Cor sólida (sRGB) da tampa do corte: a face de trás que aparece pelo plano.
@@ -391,6 +395,10 @@ pub struct Renderizador {
     pipeline_linhas_sobrepostas_instanciadas: wgpu::RenderPipeline,
     pipeline_contorno: wgpu::RenderPipeline,
     pipeline_silhueta: wgpu::RenderPipeline,
+    /// Ids dos esmaecidos tratados (até 16, com malha; ver `esmaecer::tratados`): bit 31 das marcas e recuo.
+    esmaecidos: Vec<u32>,
+    /// Até 16 desses ids, para o uniforme de recuo (ver `esmaecer::ids_recuados`).
+    recuados: [[u32; 4]; 4],
     marcas: wgpu::Texture,
     marcas_linhas: u32,
     /// Grupo de cada objeto (índice = id), para a silhueta do modo Maquete.
@@ -746,7 +754,7 @@ impl Renderizador {
             let buffers_inst = [Some(buffer_l.clone()), Some(buffer_i.clone())];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(nome),
-                layout: Some(&layout_basico),
+                layout: Some(&layout_com_contorno),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(entrada),
@@ -805,7 +813,7 @@ impl Renderizador {
         // Destaques: os mesmos pontos de entrada das linhas, em lista de triângulos, com a profundidade da cena.
         let pipeline_destaques = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("destaques"),
-            layout: Some(&layout_basico),
+            layout: Some(&layout_com_contorno),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_linha"),
@@ -905,6 +913,8 @@ impl Renderizador {
             pipeline_destaques,
             pipeline_contorno,
             pipeline_silhueta,
+            esmaecidos: Vec::new(),
+            recuados: [[0; 4]; 4],
             marcas,
             marcas_linhas: 1,
             grupos: vec![0],
@@ -983,6 +993,8 @@ impl Renderizador {
         let (cena, excesso) = ajustar_ao_teto_de_triangulos(cena, self.teto_total);
         self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
+        self.esmaecidos = esmaecer::tratados(&cena);
+        self.recuados = esmaecer::ids_recuados(&self.esmaecidos);
         // Os níveis de antes só valem para os objetos que não mudaram.
         self.niveis = self
             .niveis_dados
@@ -1403,7 +1415,7 @@ impl Renderizador {
                 }
             })
             .collect();
-        let a = montar_arestas_diretas(cena, diretos, origem);
+        let a = montar_arestas_diretas(cena, diretos, origem, &self.esmaecidos);
         let arestas = cortar_em_intervalos(a.len(), por_bloco_linha)
             .into_iter()
             .map(|r| {
@@ -1573,12 +1585,13 @@ impl Renderizador {
     fn passe_de_triangulos(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        vista_cor: &wgpu::TextureView,
-        vista_prof: &wgpu::TextureView,
+        vistas: (&wgpu::TextureView, &wgpu::TextureView),
         rotulo: &str,
         buf: &wgpu::Buffer,
         n: u32,
+        grupo: &wgpu::BindGroup,
     ) {
+        let (vista_cor, vista_prof) = vistas;
         let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(rotulo),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1600,6 +1613,7 @@ impl Renderizador {
             multiview_mask: None,
         });
         p.set_bind_group(0, &self.grupo_globais, &[]);
+        p.set_bind_group(1, grupo, &[]);
         p.set_pipeline(&self.pipeline_destaques);
         p.set_vertex_buffer(0, buf.slice(..));
         p.draw(0..n, 0..1);
@@ -1744,6 +1758,12 @@ impl Renderizador {
                 corte_d as f32,
             ],
             corte_tampa: cor3(COR_DA_TAMPA, f32::from(corte_rel.is_some())),
+            // O Realista tem shader próprio e não recebe o recuo.
+            recuados: if em_realista {
+                [[0; 4]; 4]
+            } else {
+                self.recuados
+            },
         };
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
@@ -1760,6 +1780,12 @@ impl Renderizador {
         for (id, grupo) in self.grupos.iter().enumerate().skip(1) {
             if let Some(m) = marcas.get_mut(id) {
                 *m = grupo << 1;
+            }
+        }
+        // Bit 31: objeto esmaecido (a silhueta lê; a seleção não usa).
+        for id in &self.esmaecidos {
+            if let Some(m) = marcas.get_mut(*id as usize) {
+                *m |= esmaecer::BIT_ESMAECIDO;
             }
         }
         for id in opcoes.selecionados {
@@ -1905,6 +1931,26 @@ impl Renderizador {
             }
         }
 
+        // A imagem de id e as marcas (seleção, grupos, esmaecidos): os passes de linha e de contorno as leem.
+        let grupo_id_e_marcas = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("contorno"),
+            layout: &self.layout_contorno,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&vista_id),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &self
+                            .marcas
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+            ],
+        });
+
         // 2. Cor (o Realista tem os passes dele, feitos antes do envio, e escreve na mesma textura).
         if em_realista {
             let padrao = OpcoesRealista::default();
@@ -1979,6 +2025,7 @@ impl Renderizador {
                     multiview_mask: None,
                 });
                 p.set_bind_group(0, &self.grupo_globais, &[]);
+                p.set_bind_group(1, &grupo_id_e_marcas, &[]);
                 p.set_pipeline(&self.pipeline_linhas);
                 for (buf, n) in &self.geometria.arestas_soltas {
                     p.set_vertex_buffer(0, buf.slice(..));
@@ -2013,6 +2060,7 @@ impl Renderizador {
                 multiview_mask: None,
             });
             p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_bind_group(1, &grupo_id_e_marcas, &[]);
             let raio_x = opcoes.modo == ModoVista::RaioX;
             if !self.geometria.blocos.is_empty() {
                 p.set_pipeline(if raio_x {
@@ -2066,29 +2114,8 @@ impl Renderizador {
             }
         }
 
-        // Os passes seguintes leem a imagem de id e as marcas (seleção e grupos).
-        let grupo_id_e_marcas = (em_maquete || !opcoes.selecionados.is_empty()).then(|| {
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("contorno"),
-                layout: &self.layout_contorno,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&vista_id),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self
-                                .marcas
-                                .create_view(&wgpu::TextureViewDescriptor::default()),
-                        ),
-                    },
-                ],
-            })
-        });
         // 3. Silhueta do modo Maquete.
-        if let (true, Some(grupo)) = (em_maquete, &grupo_id_e_marcas) {
+        if em_maquete {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("silhueta"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2107,7 +2134,7 @@ impl Renderizador {
             });
             p.set_pipeline(&self.pipeline_silhueta);
             p.set_bind_group(0, &self.grupo_globais, &[]);
-            p.set_bind_group(1, grupo, &[]);
+            p.set_bind_group(1, &grupo_id_e_marcas, &[]);
             p.draw(0..3, 0..1);
         }
 
@@ -2115,11 +2142,11 @@ impl Renderizador {
         if let Some(v) = &self.veu_na_gpu {
             self.passe_de_triangulos(
                 &mut enc,
-                &vista_cor,
-                &vista_prof,
+                (&vista_cor, &vista_prof),
                 "veu",
                 &v.buffer,
                 v.vertices,
+                &grupo_id_e_marcas,
             );
         }
 
@@ -2146,6 +2173,7 @@ impl Renderizador {
                 multiview_mask: None,
             });
             p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_bind_group(1, &grupo_id_e_marcas, &[]);
             p.set_pipeline(&self.pipeline_linhas_sobrepostas);
             p.set_vertex_buffer(0, buf.slice(..));
             p.draw(0..anotacoes.len() as u32, 0..1);
@@ -2155,16 +2183,16 @@ impl Renderizador {
         if let Some(buf) = &buffer_destaques {
             self.passe_de_triangulos(
                 &mut enc,
-                &vista_cor,
-                &vista_prof,
+                (&vista_cor, &vista_prof),
                 "destaques",
                 buf,
                 destaques.len() as u32,
+                &grupo_id_e_marcas,
             );
         }
 
         // 5. Contorno da seleção.
-        if let (false, Some(grupo)) = (opcoes.selecionados.is_empty(), &grupo_id_e_marcas) {
+        if !opcoes.selecionados.is_empty() {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("contorno"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2183,7 +2211,7 @@ impl Renderizador {
             });
             p.set_pipeline(&self.pipeline_contorno);
             p.set_bind_group(0, &self.grupo_globais, &[]);
-            p.set_bind_group(1, grupo, &[]);
+            p.set_bind_group(1, &grupo_id_e_marcas, &[]);
             p.draw(0..3, 0..1);
         }
 

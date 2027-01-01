@@ -40,10 +40,15 @@ impl Sessao {
         match self.importar_remessa(importacao, dados) {
             Ok((resultado, blocos)) => {
                 self.sair_da_edicao_do_movel();
-                self.mensagem = format!(
+                self.mostrar_modelo_do_arquiteto = true;
+                let mut mensagem = format!(
                     "Projeto do arquiteto importado: {nome} ({blocos} {})",
                     if blocos == 1 { "bloco" } else { "blocos" }
                 );
+                if let Some(aviso) = self.aviso_do_realista_na_importacao() {
+                    mensagem = format!("{mensagem}. {aviso}");
+                }
+                self.mensagem = mensagem;
                 Ok(resultado)
             }
             Err(erro) => {

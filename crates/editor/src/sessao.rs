@@ -242,6 +242,7 @@ mod peca;
 mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
+mod vista_da_referencia;
 mod vista_de_corte;
 pub use a_conferir::{LinhaAConferir, PassoConferido, TipoAConferir, objeto_citado};
 pub use a_definir::LinhaADefinir;
@@ -851,6 +852,13 @@ pub struct Sessao {
     /// I7: o que será demolido aparece no 3D só quando pedido (menu Exibir). Estado da sessão: não vai
     /// ao `.axarq` e não passa pelo desfazer.
     mostrar_a_demolir: bool,
+    /// B2c2-b: se o modelo do arquiteto aparece no menu Exibir (padrão ligado). Estado da sessão: não vai
+    /// ao arquivo nem ao desfazer (ver `vista_da_referencia.rs`).
+    mostrar_modelo_do_arquiteto: bool,
+    /// As malhas do modelo do arquiteto que a cena da vista deixou de fora, como foi montada.
+    fora_da_cena: BTreeSet<Id<modelo::ObjetoMalha>>,
+    /// O aviso "No Realista o modelo do arquiteto não aparece." já saiu nesta sessão.
+    aviso_do_realista_dado: bool,
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
@@ -955,9 +963,12 @@ pub struct Sessao {
     arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
     /// O índice de blocos de cada projeto do arquiteto que confere com a remessa, pelo hash do recurso.
     indices_de_blocos: BTreeMap<String, Arc<modelo::IndiceDeBlocos>>,
-    /// Os índices de blocos das malhas grandes da cena, com a versão da cena em que foram montados
-    /// (ver `indices_da_cena`, em `encaixar.rs`).
-    indices_da_malha_em_cache: Option<(u64, Arc<crate::indice_da_malha::IndicesDaCena>)>,
+    /// Os índices de blocos das malhas grandes de até duas cenas, por identidade da cena (ver
+    /// `indices_da_cena`, em `encaixar.rs`).
+    indices_da_malha_em_cache: Vec<(
+        std::sync::Weak<CenaVista>,
+        Arc<crate::indice_da_malha::IndicesDaCena>,
+    )>,
     /// Ligado só em volta da importação do projeto do arquiteto: não reaproveita recurso por geometria.
     importando_do_arquiteto: bool,
 }
@@ -1055,6 +1066,9 @@ impl Sessao {
             falhas_livres: BTreeMap::new(),
             tesselacoes_livres: 0,
             mostrar_a_demolir: false,
+            mostrar_modelo_do_arquiteto: true,
+            fora_da_cena: BTreeSet::new(),
+            aviso_do_realista_dado: false,
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
@@ -1089,7 +1103,7 @@ impl Sessao {
             passo_em_montagem: None,
             troca_de_bloco: None,
             indices_de_blocos: BTreeMap::new(),
-            indices_da_malha_em_cache: None,
+            indices_da_malha_em_cache: Vec::new(),
             importando_do_arquiteto: false,
             geracao_peso_aux: 0,
             geracao_caixas: 0,
@@ -1700,36 +1714,50 @@ impl Sessao {
     /// peça nova, por exemplo) usa [`cena_para_posicionar`](Self::cena_para_posicionar). Exportação para
     /// fabricação e o arquivo nunca usam cena: saem do modelo.
     pub fn cena(&mut self) -> Arc<CenaVista> {
-        if self.cena.is_none() {
-            self.sincronizar_edicao_do_movel();
-            let completa = self.cena_da_obra();
-            let da_vista = match self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) {
-                Some(movel) => {
-                    // As portas de correr abertas ou ocultas na vista (só a cena muda).
-                    let (abertas, ocultas) =
-                        self.edicao_movel.as_ref().map_or((false, false), |e| {
-                            (e.portas_de_correr_abertas(), e.portas_de_correr_ocultas())
-                        });
-                    Arc::new(portas_na_vista::aplicar(
-                        completa.so_do_movel(movel),
-                        &self.projeto,
-                        movel,
-                        abertas,
-                        ocultas,
-                    ))
-                }
-                None => completa,
-            };
-            // Com o corte ligado e a cota ainda sem valor (ligado numa cena vazia), a cota nasce da caixa da cena nova.
-            let caixa = da_vista.caixa();
-            // A cena nova pode mover o centro: a âncora do giro é recalculada no próximo giro.
-            self.corte.soltar_ancora_do_giro();
-            if self.corte.ligado() {
-                self.corte.garantir_cota(&caixa);
-            }
-            self.cena = Some(da_vista);
-            self.versao_cena += 1;
+        // B2c2-b: o modelo do arquiteto que sai da vista muda só a cena da vista. Ela se refaz quando o
+        // conjunto de malhas escondidas muda, e a da obra fica como está.
+        let fora = self.malhas_fora_da_vista();
+        if fora == self.fora_da_cena
+            && let Some(da_vista) = &self.cena
+        {
+            return Arc::clone(da_vista);
         }
+        if self.cena.is_some() {
+            self.fusivel_render.ultima_leitura = None;
+        }
+        self.sincronizar_edicao_do_movel();
+        let completa = self.cena_da_obra();
+        let base = if fora.is_empty() || self.edicao_movel.is_some() {
+            completa
+        } else {
+            Arc::new(completa.sem_decoracoes(&fora))
+        };
+        let da_vista = match self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) {
+            Some(movel) => {
+                // As portas de correr abertas ou ocultas na vista (só a cena muda).
+                let (abertas, ocultas) = self.edicao_movel.as_ref().map_or((false, false), |e| {
+                    (e.portas_de_correr_abertas(), e.portas_de_correr_ocultas())
+                });
+                Arc::new(portas_na_vista::aplicar(
+                    base.so_do_movel(movel),
+                    &self.projeto,
+                    movel,
+                    abertas,
+                    ocultas,
+                ))
+            }
+            None => base,
+        };
+        // Com o corte ligado e a cota ainda sem valor (ligado numa cena vazia), a cota nasce da caixa da cena nova.
+        let caixa = da_vista.caixa();
+        // A cena nova pode mover o centro: a âncora do giro é recalculada no próximo giro.
+        self.corte.soltar_ancora_do_giro();
+        if self.corte.ligado() {
+            self.corte.garantir_cota(&caixa);
+        }
+        self.cena = Some(da_vista);
+        self.fora_da_cena = fora;
+        self.versao_cena += 1;
         Arc::clone(self.cena.as_ref().expect("cena montada acima"))
     }
 
@@ -1851,6 +1879,7 @@ impl Sessao {
         self.avisos_das_ferragens_3d = desenhos.avisos;
         self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
         vista3d::reforma::aplicar_fase_da_reforma(&mut cena, &self.projeto, mostrar_a_demolir);
+        self.marcar_o_arquiteto_travado(&mut cena);
         cena
     }
 
@@ -1921,6 +1950,7 @@ impl Sessao {
     /// Troca o modo da vista. A cena só se refaz quando o detalhe do desenho das ferragens muda
     /// (entrar ou sair da maquete): trocar entre sombreado, raio X e os outros não muda a cena.
     pub fn definir_modo_vista(&mut self, modo: ModoVista) {
+        self.avisar_o_realista(modo);
         let detalhe_antes = detalhe_da_vista(self.modo_vista);
         self.modo_vista = modo;
         if detalhe_da_vista(modo) != detalhe_antes {

@@ -12,7 +12,7 @@ use crate::encaixe_da_referencia::{
 use crate::fita::{ContextoSnap, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap_em};
 use crate::indice_da_malha::{IndiceDaMalha, IndicesDaCena, TRIANGULOS_PARA_INDICE};
 use modelo::{Id, ObjetoMalha, Remessa, Transformacao};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use vista3d::{CenaVista, Linha3d, ObjetoVista, ReferenciaObjeto};
 
 /// Cor das linhas e cruzes do encaixe (a mesma da medida).
@@ -265,6 +265,7 @@ impl Sessao {
         self.sair_do_modo_antes_de_agir();
         self.cancelar_arrasto_decoracao();
         self.sair_da_edicao_do_movel();
+        self.mostrar_modelo_do_arquiteto = true;
         let versao = self.versao_do_projeto;
         let mut em_curso = EncaixeEmCurso::novo(remessa, versao);
         em_curso.caixa_local = self.caixa_local_da_malha(malha);
@@ -373,6 +374,7 @@ impl Sessao {
         self.encaixe_em_curso = None;
         self.definir_ferramenta(Ferramenta::Selecionar);
         self.invalidar_cena();
+        self.mostrar_modelo_do_arquiteto = true;
         self.mensagem = format!("Projeto do arquiteto encaixado e travado: {nome}");
         Ok(())
     }
@@ -477,20 +479,33 @@ impl Sessao {
         }
     }
 
-    /// Se a malha tem objeto na cena (sem ela não há o que atrair).
+    /// Se a malha tem objeto na cena da obra (sem ela não há o que atrair). Usa a da obra: o modelo
+    /// pode estar fora da vista (menu Exibir, Realista ou passo da obra) e mesmo assim se encaixa.
     fn malha_esta_na_cena(&mut self, malha: Id<ObjetoMalha>) -> bool {
-        self.cena().objetos.iter().any(|o| eh_a_malha(o, malha))
+        self.cena_da_obra()
+            .objetos
+            .iter()
+            .any(|o| eh_a_malha(o, malha))
     }
 
-    /// Os índices de blocos dos objetos grandes da cena (mais de `TRIANGULOS_PARA_INDICE` triângulos),
-    /// com a versão atual: só se refazem quando a cena muda. `cena` é a que `cena()` acabou de devolver,
-    /// e a versão é lida depois dela.
-    pub(crate) fn indices_da_cena(&mut self, cena: &CenaVista) -> Arc<IndicesDaCena> {
-        let versao = self.versao_da_cena();
-        if let Some((v, guardado)) = &self.indices_da_malha_em_cache
-            && *v == versao
+    /// Os índices de blocos dos objetos grandes da cena (mais de `TRIANGULOS_PARA_INDICE` triângulos).
+    /// Guarda até duas cenas, pela identidade delas (`Weak::ptr_eq`): esconder e mostrar o modelo não
+    /// refazem o índice da malha grande.
+    pub(crate) fn indices_da_cena(&mut self, cena: &Arc<CenaVista>) -> Arc<IndicesDaCena> {
+        // Cenas já soltas (sem Arc vivo) não valem: saem antes da busca.
+        self.indices_da_malha_em_cache
+            .retain(|(c, _)| c.strong_count() > 0);
+        let quem = Arc::downgrade(cena);
+        if let Some(posicao) = self
+            .indices_da_malha_em_cache
+            .iter()
+            .position(|(c, _)| Weak::ptr_eq(c, &quem))
         {
-            return Arc::clone(guardado);
+            // Acerto: a entrada vai para o fim (a menos usada fica na frente).
+            let entrada = self.indices_da_malha_em_cache.remove(posicao);
+            let indices = Arc::clone(&entrada.1);
+            self.indices_da_malha_em_cache.push(entrada);
+            return indices;
         }
         let indices: IndicesDaCena = cena
             .objetos
@@ -499,7 +514,12 @@ impl Sessao {
             .map(|o| (o.id, Arc::new(IndiceDaMalha::montar(&o.malha))))
             .collect();
         let indices = Arc::new(indices);
-        self.indices_da_malha_em_cache = Some((versao, Arc::clone(&indices)));
+        if self.indices_da_malha_em_cache.len() >= 2 {
+            // Ao passar de duas, sai a primeira: é a menos usada.
+            self.indices_da_malha_em_cache.remove(0);
+        }
+        self.indices_da_malha_em_cache
+            .push((quem, Arc::clone(&indices)));
         indices
     }
 
@@ -754,6 +774,7 @@ impl Sessao {
         }
         if let Some(calculado) = e.calculado.filter(|_| e.passo == PassoDoEncaixe::Pronto) {
             linhas.extend(self.caixa_do_modelo_no_encaixe(e, &calculado.encaixe));
+            linhas.extend(ab_do_modelo_no_encaixe(e, &calculado.encaixe, raio));
         }
         linhas
     }
@@ -780,7 +801,7 @@ impl Sessao {
     fn caixa_local_da_malha(&mut self, malha: Id<ObjetoMalha>) -> Option<([f64; 3], [f64; 3])> {
         let objeto = self.projeto.malhas().obter(malha)?;
         let inversa = self.projeto.posicao_da_malha_na_obra(objeto).inversa();
-        let cena = self.cena();
+        let cena = self.cena_da_obra();
         let visto = cena.objetos.iter().find(|o| eh_a_malha(o, malha))?;
         let mut pontos = visto.malha.posicoes.iter().map(|p| inversa.aplicar(*p));
         let primeiro = pontos.next()?;
@@ -811,6 +832,26 @@ impl Sessao {
     }
 }
 
+/// Em `Pronto`, a linha azul entre os pontos A e B do modelo na posição nova (`encaixe` aplicado a
+/// `no_arquivo`), com uma cruz em cada um. Com o giro digitado (sem par B), só a cruz do A.
+fn ab_do_modelo_no_encaixe(e: &EncaixeEmCurso, encaixe: &Transformacao, raio: f64) -> Vec<Linha3d> {
+    let Some(a) = e.modelo_a else {
+        return Vec::new();
+    };
+    let pa = encaixe.aplicar(a.no_arquivo);
+    let mut linhas = cruz(pa, raio, COR_DO_ENCAIXE);
+    if let Some(b) = e.modelo_b {
+        let pb = encaixe.aplicar(b.no_arquivo);
+        linhas.extend(cruz(pb, raio, COR_DO_ENCAIXE));
+        linhas.push(Linha3d {
+            a: pa,
+            b: pb,
+            cor: AZUL_DA_CAIXA,
+        });
+    }
+    linhas
+}
+
 /// Os oito cantos de uma caixa alinhada aos eixos.
 fn cantos_da_caixa(min: [f64; 3], max: [f64; 3]) -> [[f64; 3]; 8] {
     std::array::from_fn(|i| {
@@ -832,4 +873,47 @@ const AZUL_DA_CAIXA: [u8; 4] = crate::planta::desenho2d::AZUL_DA_SELECAO;
 /// Se o objeto da cena é a malha `malha` (a decoração do arquiteto).
 fn eh_a_malha(o: &ObjetoVista, malha: Id<ObjetoMalha>) -> bool {
     matches!(o.referencia, ReferenciaObjeto::Decoracao { malha: m } if m == malha)
+}
+
+#[cfg(test)]
+mod testes_do_indice {
+    use super::*;
+
+    fn cena() -> Arc<CenaVista> {
+        Arc::new(CenaVista::default())
+    }
+
+    /// A, B (solta), A, C: a cena morta sai, e o índice de A continua o mesmo `Arc`.
+    #[test]
+    fn cena_solta_sai_e_a_acertada_fica() {
+        let mut s = Sessao::nova();
+        let a = cena();
+        let ia = s.indices_da_cena(&a);
+        let b = cena();
+        let _ib = s.indices_da_cena(&b);
+        drop(b);
+        let ia2 = s.indices_da_cena(&a);
+        assert!(Arc::ptr_eq(&ia, &ia2));
+        let c = cena();
+        let _ic = s.indices_da_cena(&c);
+        assert!(Arc::ptr_eq(&ia, &s.indices_da_cena(&a)), "A fica no fim");
+    }
+
+    /// A, B viva, A, C: a menos usada (B) sai; A, que acertou depois, fica.
+    #[test]
+    fn com_b_viva_a_menos_usada_sai_e_a_acertada_fica() {
+        let mut s = Sessao::nova();
+        let a = cena();
+        let ia = s.indices_da_cena(&a);
+        let b = cena();
+        let ib = s.indices_da_cena(&b);
+        assert!(Arc::ptr_eq(&ia, &s.indices_da_cena(&a)));
+        let c = cena();
+        let _ic = s.indices_da_cena(&c);
+        assert!(Arc::ptr_eq(&ia, &s.indices_da_cena(&a)), "A fica");
+        assert!(
+            !Arc::ptr_eq(&ib, &s.indices_da_cena(&b)),
+            "B saiu e foi recalculada"
+        );
+    }
 }

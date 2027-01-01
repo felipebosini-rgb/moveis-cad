@@ -14,7 +14,7 @@ use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, Referenci
 use vista3d::realista::opcoes::OpcoesRealista;
 use vista3d::realista::sol::OrigemDoSol;
 
-use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf};
+use crate::cena::{Camera, CenaRender, ProjecaoDaCamera, Saida, VERSAO_DA_CENA, para_gltf};
 use crate::glb::{MaterialRender, PecaRender};
 use crate::luz::luz_da_cena;
 use crate::projeto::OpcoesDaFoto;
@@ -159,7 +159,9 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
         olho: para_gltf(olho),
         alvo: para_gltf(centro),
         cima: [0.0, 1.0, 0.0],
-        campo_de_visao_graus: 50.0,
+        projecao: ProjecaoDaCamera::Perspectiva {
+            campo_de_visao_graus: 50.0,
+        },
         exposicao_ev: opcoes.exposicao_ev,
     };
     let luz = luz_da_cena(&opcoes);
@@ -212,6 +214,7 @@ pub fn cena_do_projeto_de_exemplo(
     acrescentar_piso(&mut cena);
     let opcoes = OpcoesDaFoto {
         sem_sombra: Vec::new(),
+        panorama: false,
         nome: "projeto".into(),
         saida: Saida {
             limpar_ruido: true,

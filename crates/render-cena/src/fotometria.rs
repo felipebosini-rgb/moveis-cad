@@ -8,7 +8,8 @@
 use vista3d::realista::Luz;
 
 use crate::cena::{
-    Camera, CenaRender, Ceu, LuzCena, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
+    Camera, CenaRender, Ceu, LuzCena, ProjecaoDaCamera, Saida, Sol, VERSAO_DA_CENA, para_gltf,
+    para_gltf_direcao,
 };
 use crate::cozinha::Cozinha;
 use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial};
@@ -52,7 +53,9 @@ pub fn cena_de_fotometria(com_sol: bool, largura: u32, altura: u32, amostras: u3
             olho: para_gltf(olho),
             alvo: para_gltf(alvo),
             cima: [0.0, 1.0, 0.0],
-            campo_de_visao_graus: 40.0,
+            projecao: ProjecaoDaCamera::Perspectiva {
+                campo_de_visao_graus: 40.0,
+            },
             exposicao_ev: 13.0,
         },
         sol: Sol {
@@ -184,7 +187,9 @@ pub fn cena_de_fotometria_luzes(
             alvo: para_gltf([0.0, 0.0, 0.0]),
             // Para cima do programa (+Y) é −Z do glTF: a imagem não fica de cabeça para baixo.
             cima: para_gltf_direcao([0.0, 1.0, 0.0]),
-            campo_de_visao_graus: 40.0,
+            projecao: ProjecaoDaCamera::Perspectiva {
+                campo_de_visao_graus: 40.0,
+            },
             exposicao_ev: 13.0,
         },
         sol: Sol {
@@ -265,7 +270,9 @@ pub fn cena_de_fotometria_vidro(
             olho: para_gltf([0.0, 0.0, 6000.0]),
             alvo: para_gltf([0.0, 0.0, 0.0]),
             cima: para_gltf_direcao([0.0, 1.0, 0.0]),
-            campo_de_visao_graus: 40.0,
+            projecao: ProjecaoDaCamera::Perspectiva {
+                campo_de_visao_graus: 40.0,
+            },
             exposicao_ev: 13.0,
         },
         sol: Sol {

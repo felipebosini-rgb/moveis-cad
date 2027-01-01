@@ -219,6 +219,7 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
             camera: entrada.camera,
             realista: entrada.realista,
             sem_sombra: entrada.sem_sombra,
+            panorama: false,
         },
         destino: entrada.destino,
         threads: processo::threads_padrao(),

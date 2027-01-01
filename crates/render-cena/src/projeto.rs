@@ -14,7 +14,6 @@ use std::fs::File;
 use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use modelo::Projecao;
 use vista3d::montagem::posicao_do_canto_no_desenho;
 use vista3d::realista::materiais::{LIMIAR_ESPELHO, LIMIAR_VIDRO};
 use vista3d::realista::texturas::TexturaCena;
@@ -22,7 +21,10 @@ use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, ReferenciaObjeto, 
 
 use vista3d::realista::opcoes::OpcoesRealista;
 
-use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
+use crate::camera_da_foto::{
+    camera_gltf, conferir_camera, conferir_camera_no_gltf, conferir_saida_do_panorama,
+};
+use crate::cena::{CenaRender, Saida, VERSAO_DA_CENA, para_gltf};
 use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
 use crate::lampadas::luzes_da_foto;
 use crate::luz::luz_da_cena;
@@ -54,6 +56,9 @@ pub struct OpcoesDaFoto {
     /// Objetos que não bloqueiam luz (a lâmpada dentro do globo): sem sombra no Cycles, e
     /// `extras.sem_sombra` no nó do `.glb`.
     pub sem_sombra: Vec<ReferenciaObjeto>,
+    /// Foto 360° (equirretangular), da posição do olho, no giro horizontal da câmera. A projeção e o
+    /// "cima" da vista não contam, e a saída tem de ser 2:1. Com `false`, a foto é a de perspectiva.
+    pub panorama: bool,
 }
 
 /// O que foi gravado.
@@ -156,7 +161,10 @@ fn exportar_com_lado_cancelavel(
 ) -> Result<FotoExportada, ErroDaFoto> {
     conferir_nome(&opcoes.nome)?;
     conferir_opcoes(opcoes)?;
-    let fov = conferir_camera(&opcoes.camera)?;
+    let projecao = conferir_camera(&opcoes.camera, opcoes.panorama)?;
+    if opcoes.panorama {
+        conferir_saida_do_panorama(&opcoes.saida)?;
+    }
     let origem = origem_da_camera(&opcoes.camera);
     conferir_camera_no_gltf(&opcoes.camera, origem)?;
     let (finitos, pulados) = contar_triangulos(cena, origem);
@@ -201,7 +209,12 @@ fn exportar_com_lado_cancelavel(
         versao: VERSAO_DA_CENA,
         modelo: nome_glb,
         saida: opcoes.saida.clone(),
-        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.realista.exposicao_ev),
+        camera: camera_gltf(
+            &opcoes.camera,
+            origem,
+            projecao,
+            opcoes.realista.exposicao_ev,
+        ),
         sol: luz.sol,
         ceu: luz.ceu,
         luzes: lampadas.luzes,
@@ -281,42 +294,6 @@ fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     Ok(())
 }
 
-/// Devolve o ângulo vertical em graus (1 a 170). Paralela, número que não é finito, olho a menos de
-/// 0,01 mm do alvo e vetor de cima de comprimento até 1e-6 são recusados.
-fn conferir_camera(c: &CameraVista) -> Result<f64, ErroDaFoto> {
-    let fov = match c.projecao {
-        Projecao::Perspectiva { campo_de_visao } => campo_de_visao,
-        Projecao::Ortogonal { .. } => return Err(ErroDaFoto::VistaParalela),
-    };
-    let finito = |v: V3| v.iter().all(|x| x.is_finite());
-    if !finito(c.olho) || !finito(c.alvo) || !finito(c.cima) {
-        return Err(ErroDaFoto::CameraInvalida(
-            "há um valor que não é número".into(),
-        ));
-    }
-    let distancia = (0..3)
-        .map(|k| (c.olho[k] - c.alvo[k]).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    if distancia < 0.01 {
-        return Err(ErroDaFoto::CameraInvalida(
-            "o olho está a menos de 0,01 mm do alvo".into(),
-        ));
-    }
-    let comprimento_cima = c.cima.iter().map(|x| x * x).sum::<f64>().sqrt();
-    if comprimento_cima <= 1e-6 {
-        return Err(ErroDaFoto::CameraInvalida(
-            "o vetor de cima tem comprimento quase zero".into(),
-        ));
-    }
-    if !(fov.is_finite() && (1.0..=170.0).contains(&fov)) {
-        return Err(ErroDaFoto::CameraInvalida(format!(
-            "ângulo de {fov} graus fora de 1 a 170"
-        )));
-    }
-    Ok(fov)
-}
-
 /// Apaga o `{nome}.json` de uma foto anterior, se existir, antes de gravar qualquer coisa.
 fn apagar_json_antigo(pasta: &Path, nome: &str) -> Result<(), ErroDaFoto> {
     match std::fs::remove_file(pasta.join(format!("{nome}.json"))) {
@@ -374,19 +351,6 @@ fn uv_exportavel(cena: &CenaVista, id: u32, uv: [[f32; 2]; 3]) -> bool {
         .all(|p| finito(p) && veio.aplica(*p).iter().all(|c| c.is_finite()))
 }
 
-/// O olho e o alvo como saem no JSON (com a origem subtraída e em f32) têm de ser finitos: um número
-/// grande demais para f32 vira infinito e o leitor recusaria a cena depois de gravar a pasta.
-fn conferir_camera_no_gltf(c: &CameraVista, origem: V3) -> Result<(), ErroDaFoto> {
-    for (campo, p) in [("camera.olho", c.olho), ("camera.alvo", c.alvo)] {
-        if !para_gltf(subtrai(p, origem)).iter().all(|x| x.is_finite()) {
-            return Err(ErroDaFoto::OpcaoInvalida(format!(
-                "{campo}: fora da faixa de números que a cena aceita"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// (triângulos exportáveis, triângulos com número não finito).
 fn contar_triangulos(cena: &CenaVista, origem: V3) -> (usize, usize) {
     let (mut finitos, mut pulados) = (0, 0);
@@ -441,18 +405,8 @@ fn origem_da_camera(c: &CameraVista) -> V3 {
     c.alvo.map(|x| (x / 1000.0).round() * 1000.0)
 }
 
-fn subtrai(a: V3, b: V3) -> V3 {
+pub(crate) fn subtrai(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn camera_gltf(c: &CameraVista, origem: V3, fov: f64, exposicao_ev: f32) -> Camera {
-    Camera {
-        olho: para_gltf(subtrai(c.olho, origem)),
-        alvo: para_gltf(subtrai(c.alvo, origem)),
-        cima: para_gltf_direcao(c.cima),
-        campo_de_visao_graus: fov as f32,
-        exposicao_ev,
-    }
 }
 
 /// Aparência fora da tabela (ou 0) vira 0: "só a cor do triângulo".

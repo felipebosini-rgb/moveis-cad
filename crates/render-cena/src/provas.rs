@@ -1,5 +1,5 @@
-//! As cenas de prova do `axiordos-cena`: a fotometria (sol, céu, luzes e vidro), o céu, a cozinha e a
-//! lateralidade. Todas gravam pelo mesmo caminho, [`gravar_cena`]: o `.glb`, o `.json` e os arquivos
+//! As cenas de prova do `axiordos-cena`: a fotometria (sol, céu, luzes e vidro), o céu, a cozinha, a
+//! lateralidade e as seis direções (360°). Todas gravam pelo mesmo caminho, [`gravar_cena`]: o `.glb`, o `.json` e os arquivos
 //! ao lado (PNG e `.hdr`), com o nome da cena.
 
 use std::io;
@@ -7,9 +7,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use render_cena::{
-    CenaRender, LuzDeProva, PecaRender, VarianteDoVidro, cena_de_ceu, cena_de_fotometria,
-    cena_de_fotometria_luzes, cena_de_fotometria_vidro, cena_de_lateralidade, cozinha_de_teste,
-    escrever_glb,
+    CenaRender, LuzDeProva, PecaRender, VarianteDoVidro, cena_das_seis_direcoes, cena_de_ceu,
+    cena_de_fotometria, cena_de_fotometria_luzes, cena_de_fotometria_vidro, cena_de_lateralidade,
+    cozinha_de_teste, escrever_glb,
 };
 
 /// Grava uma cena numa pasta: `<nome>.glb`, `<nome>.json` e os `arquivos` ao lado.
@@ -86,6 +86,18 @@ pub fn ceu(pasta: &Path) -> ExitCode {
             let mut cena = c.cena;
             cena.modelo = format!("{nome}.glb");
             gravar_cena(pasta, nome, &c.pecas, &cena, &c.arquivos)
+        });
+    resultado(pasta, r)
+}
+
+/// `--seis-direcoes`: duas cenas de 360°, com o alvo em +Y (`seis_direcoes_y`) e com o alvo em +X
+/// (`seis_direcoes_x`), cada uma com o tamanho e as amostras dados.
+pub fn seis_direcoes(pasta: &Path, largura: u32, altura: u32, amostras: u32) -> ExitCode {
+    let r = [("seis_direcoes_y", false), ("seis_direcoes_x", true)]
+        .into_iter()
+        .try_for_each(|(nome, para_x)| {
+            let c = cena_das_seis_direcoes(para_x, largura, altura, amostras);
+            gravar_cena(pasta, nome, &c.pecas, &c.cena, &c.arquivos)
         });
     resultado(pasta, r)
 }

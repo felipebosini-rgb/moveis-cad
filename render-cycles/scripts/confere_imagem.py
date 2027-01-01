@@ -8,9 +8,11 @@ Uso:
   confere_imagem.py comparar a.png b.png      # Linux x Windows: média, pixels e blocos 16x16 dentro dos limites
   confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo, rugosidade e valores medidos
   confere_imagem.py projeto imagem.png        # foto final do projeto (1280x720): portas e piso com textura visível
+  confere_imagem.py seis-direcoes imagem.png y|x  # foto 360° (2:1) da cena --seis-direcoes: cores no lugar, sem espelho, sem emenda
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
+import colorsys
 import struct
 import math
 import sys
@@ -294,7 +296,7 @@ def _pixel_da_camera(cena, ponto, largura, altura, dentro=True):
     z = _produto_escalar(d, f)
     if z <= 0:
         return None
-    tg = math.tan(math.radians(cam["campo_de_visao_graus"]) / 2)
+    tg = math.tan(math.radians(cam["projecao"]["campo_de_visao_graus"]) / 2)
     x = _produto_escalar(d, r) / (z * tg * largura / altura)
     y = _produto_escalar(d, u) / (z * tg)
     if not dentro:
@@ -1051,8 +1053,119 @@ def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
     print("ok: a limpa com 64 amostras cumpre os critérios do aceite")
 
 
+# Foto 360° (`seis-direcoes`): seis cubos de 400 mm, centro a 1000 mm do olho, um em cada direção.
+# Cores: +X vermelho, -X azul, +Y verde, -Y amarelo, +Z magenta, -Z ciano. Fundo cinza, luz uniforme.
+# Câmera virada para `y` (+Y) ou `x` (+X), nivelada. Um cubo de 400 mm a 1000 mm ocupa
+# 2·atan(200/800) = 28,07° de 360° na horizontal (0,07798 da largura) e 28,07° de 180° na vertical.
+SEIS_MATIZES = {0: "vermelho", 60: "amarelo", 120: "verde", 180: "ciano", 240: "azul", 300: "magenta"}
+SEIS_FRACAO_DA_LARGURA = {
+    "y": {120: 0.50, 0: 0.75, 240: 0.25, 60: 0.00},  # verde à frente; vermelho à direita; azul à esquerda; amarelo na emenda
+    "x": {0: 0.50, 60: 0.75, 120: 0.25, 240: 0.00},  # vermelho à frente; amarelo à direita; verde à esquerda; azul na emenda
+}
+SEIS_EMENDA = {"y": 60, "x": 240}  # a cor da emenda (0,00): atrás da câmera, cortada ao meio pela borda
+# Emenda: média de |coluna 0 - última| (níveis 0 a 255, todos os canais e linhas), no máximo 0,25 nível.
+# Medido no P1b, com a sobra: cena de seis direções 0,07 (y) e 0,06 a 0,07 (x); cozinha 0,23. Sem a sobra (margem 0):
+# 0,41 a 0,49 na cena de seis direções e 0,74 na cozinha. Um nível a mais numa coluna já reprova.
+LIMITE_EMENDA = 0.25
+SEIS_ALTURA_ESPERADA = 2 * math.atan(200 / 800) / math.pi  # fração da altura (28,07° de 180°)
+SEIS_LARGURA_ESPERADA = 2 * math.atan(200 / 800) / (2 * math.pi)  # fração da largura (0,07798)
+
+
+def _distancia_de_matiz(a, b):
+    return min(abs(a - b), 360 - abs(a - b))
+
+
+def _cor_do_pixel(linha, x):
+    """Matiz (0, 60, ..., 300) de um pixel saturado (saturação HSV >= 0,35, até 25° do matiz), ou None."""
+    r, g, b = linha[x * 3 : x * 3 + 3]
+    matiz, saturacao, _ = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+    if saturacao < 0.35:
+        return None
+    graus = matiz * 360
+    for alvo in SEIS_MATIZES:
+        if _distancia_de_matiz(graus, alvo) <= 25:
+            return alvo
+    return None
+
+
+def seis_direcoes(caminho, direcao):
+    """Foto 360° 2:1 da cena de seis cubos, com a câmera virada para `y` (+Y) ou `x` (+X).
+
+    Confere: as quatro cores da linha do meio (frente, laterais e emenda) estão no lugar (centro a até 1% da
+    largura); cada faixa tem 0,07798 da largura (tolerância 5%); na coluna do centro, frente e laterais têm
+    28,07/180 da altura (tolerância 5%) com o centro no horizonte (a até 1% da altura); a linha a 3% do topo é
+    magenta e a 97% é ciano (95% ou mais); a emenda (coluna 0 contra a última) tem diferença média de no máximo
+    LIMITE_EMENDA níveis. Reprova espelhado, de cabeça para baixo, girado e emenda ou lateral fora do lugar.
+    """
+    if direcao not in SEIS_FRACAO_DA_LARGURA:
+        raise SystemExit(f"FALHOU: direção {direcao!r}; use y ou x")
+    w, h, linhas = ler_png(caminho)
+    if w != 2 * h:
+        raise SystemExit(f"FALHOU: imagem {w}x{h}; a foto 360° é 2:1")
+    falhas = []
+    esperado = SEIS_FRACAO_DA_LARGURA[direcao]
+    meio = linhas[h // 2]
+    # As quatro cores na linha do meio: o centro (média circular) a até 1% da largura de cada uma.
+    # Centro e largura na horizontal: as quatro cores da linha do meio, a da emenda também.
+    # Altura e horizonte: só nas três que não são da emenda (frente e laterais).
+    for matiz, fracao_esperada in esperado.items():
+        nome = SEIS_MATIZES[matiz]
+        xs = [x for x in range(w) if _cor_do_pixel(meio, x) == matiz]
+        if not xs:
+            falhas.append(f"{nome}: não aparece na linha do meio")
+            continue
+        seno = sum(math.sin(2 * math.pi * (x + 0.5) / w) for x in xs)
+        cosseno = sum(math.cos(2 * math.pi * (x + 0.5) / w) for x in xs)
+        centro = (math.atan2(seno, cosseno) / (2 * math.pi)) % 1.0
+        erro_centro = (centro - fracao_esperada + 0.5) % 1.0 - 0.5
+        fracao = len(xs) / w
+        print(f"{nome}: centro {centro:.4f} (esperado {fracao_esperada:.2f}), largura {fracao:.5f} (esperada {SEIS_LARGURA_ESPERADA:.5f})")
+        if abs(erro_centro) > 0.01:
+            falhas.append(f"{nome}: centro em {centro:.4f}, esperado {fracao_esperada:.2f} (a até 1% da largura)")
+        if abs(fracao - SEIS_LARGURA_ESPERADA) > 0.05 * SEIS_LARGURA_ESPERADA:
+            falhas.append(f"{nome}: largura {fracao:.5f}, esperada {SEIS_LARGURA_ESPERADA:.5f} (tolerância 5%)")
+        if matiz == SEIS_EMENDA[direcao]:
+            continue  # a emenda não tem coluna de altura para conferir: a borda a corta ao meio
+        # Coluna do centro da faixa: a altura da faixa e o horizonte (o centro na metade da altura).
+        coluna = int(round(centro * w)) % w
+        ys = [y for y in range(h) if _cor_do_pixel(linhas[y], coluna) == matiz]
+        if not ys:
+            falhas.append(f"{nome}: não aparece na coluna {coluna}")
+            continue
+        altura_frac = len(ys) / h
+        centro_y = (sum(y + 0.5 for y in ys) / len(ys)) / h
+        print(f"{nome}: altura {altura_frac:.5f} (esperada {SEIS_ALTURA_ESPERADA:.5f}), centro y {centro_y:.4f}")
+        if abs(altura_frac - SEIS_ALTURA_ESPERADA) > 0.05 * SEIS_ALTURA_ESPERADA:
+            falhas.append(f"{nome}: altura {altura_frac:.5f}, esperada {SEIS_ALTURA_ESPERADA:.5f} (tolerância 5%)")
+        if abs(centro_y - 0.5) > 0.01:
+            falhas.append(f"{nome}: centro da faixa em {centro_y:.4f} da altura, não no horizonte (a até 1%)")
+    # Polos: 3% do topo é +Z (magenta); 97% é -Z (ciano).
+    for fracao_y, matiz in ((0.03, 300), (0.97, 180)):
+        y = min(h - 1, int(fracao_y * h))
+        linha = linhas[y]
+        proporcao = sum(1 for x in range(w) if _cor_do_pixel(linha, x) == matiz) / w
+        print(f"linha {y} ({fracao_y:.0%} do topo): {SEIS_MATIZES[matiz]} em {proporcao:.1%}")
+        if proporcao < 0.95:
+            falhas.append(f"linha {fracao_y:.0%} do topo: {SEIS_MATIZES[matiz]} em {proporcao:.1%} (95% ou mais)")
+    # Emenda: a coluna 0 e a última são o mesmo lugar (atrás da câmera).
+    soma_emenda = 0
+    for linha in linhas:
+        for c in range(3):
+            soma_emenda += abs(linha[c] - linha[(w - 1) * 3 + c])
+    n = h * 3
+    emenda = soma_emenda / n
+    print(f"emenda: média |col 0 - última| {emenda:.2f} (limite {LIMITE_EMENDA})")
+    if emenda > LIMITE_EMENDA:
+        falhas.append(f"emenda: média |col 0 - última| {emenda:.2f} (limite {LIMITE_EMENDA})")
+    if falhas:
+        raise SystemExit("FALHOU: " + "; ".join(falhas))
+    print(f"ok: foto 360° {w}x{h} com a câmera em {direcao}: cores no lugar, sem espelho, nivelada e sem emenda")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "ceu":
+    if len(sys.argv) == 4 and sys.argv[1] == "seis-direcoes":
+        seis_direcoes(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "ceu":
         ceu(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "agx":
         agx_confere(sys.argv[2], sys.argv[3], sys.argv[4])

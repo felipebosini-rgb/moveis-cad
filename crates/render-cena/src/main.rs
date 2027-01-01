@@ -1,6 +1,6 @@
 //! `axiordos-cena`: grava a cena de teste do render (JSON + .glb) numa pasta.
 //!
-//! Uso: `axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo]`
+//! Uso: `axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo | --seis-direcoes]`
 //! (padrão 1280 720 64).
 //!
 //! Sem opção, grava `cozinha.json` e `cozinha.glb`; com `--lateralidade`, a cena de prova de
@@ -8,6 +8,9 @@
 //! céu (`ceu_para_o_sol.*` e `ceu_oposto.*`). Com `--texturas`, a prova da orientação das texturas
 //! (`texturas.json`, `texturas.glb` e os PNG ao lado). Com `--projeto-exemplo`, a foto final da
 //! cozinha do editor com obra (`projeto.*` e os PNG ao lado), com o tamanho e as amostras dados.
+//! Com `--seis-direcoes`, as duas cenas de 360° das seis direções (`seis_direcoes_y.*` e
+//! `seis_direcoes_x.*`). Com `--panorama`, junto de `--projeto-exemplo`, a foto 360° do projeto
+//! (`projeto_360.*`), da altura do olho de 1600 mm; o tamanho tem de ser 2:1.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +29,8 @@ fn main() -> ExitCode {
     let texturas = args.iter().any(|a| a == "--texturas");
     let fotometria = args.iter().any(|a| a == "--fotometria");
     let projeto_exemplo = args.iter().any(|a| a == "--projeto-exemplo");
+    let seis = args.iter().any(|a| a == "--seis-direcoes");
+    let panorama = args.iter().any(|a| a == "--panorama");
     // `--fotometria-luzes pontual|spot|fita`: uma luz de cada vez, para medir a fotometria.
     // `--fotometria-vidro liso|textura`: a placa de vidro da prova (sol e piso fosco).
     let mut prova_do_vidro = None;
@@ -59,11 +64,13 @@ fn main() -> ExitCode {
             && a != "--ceu"
             && a != "--texturas"
             && a != "--projeto-exemplo"
+            && a != "--seis-direcoes"
+            && a != "--panorama"
             && a != "--fotometria"
     });
     let Some(pasta) = args.first() else {
         eprintln!(
-            "uso: axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo]"
+            "uso: axiordos-cena <pasta> [largura altura amostras] [--lateralidade | --ceu | --texturas | --projeto-exemplo [--panorama] | --seis-direcoes]"
         );
         return ExitCode::from(2);
     };
@@ -88,13 +95,24 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if panorama && !projeto_exemplo {
+        eprintln!("--panorama só vale junto com --projeto-exemplo");
+        return ExitCode::from(2);
+    }
     let pasta = PathBuf::from(pasta);
     if texturas {
         let (cena, opcoes) = cena_de_texturas();
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }
     if projeto_exemplo {
-        let (cena, opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
+        let (cena, mut opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
+        if panorama {
+            // Foto 360°: o olho na altura de 1600 mm, com o alvo também nessa altura (X e Y de antes).
+            opcoes.panorama = true;
+            opcoes.nome = "projeto_360".into();
+            opcoes.camera.olho[2] = 1600.0;
+            opcoes.camera.alvo[2] = 1600.0;
+        }
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }
     // `--noite`: a cena de noite (`--sem-vidro` tira a porta; `--globo-com-sombra` põe sombra no globo).
@@ -131,6 +149,13 @@ fn main() -> ExitCode {
     }
     if ceu {
         return provas::ceu(&pasta);
+    }
+    if seis {
+        if altura.checked_mul(2) != Some(largura) {
+            eprintln!("--seis-direcoes é foto 360°: a largura tem de ser o dobro da altura");
+            return ExitCode::from(2);
+        }
+        return provas::seis_direcoes(&pasta, largura, altura, amostras);
     }
     provas::cozinha(&pasta, lateralidade, largura, altura, amostras)
 }

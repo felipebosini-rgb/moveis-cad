@@ -195,7 +195,7 @@ struct Trabalho {
 }
 
 /// O aviso de que o céu escolhido ainda não tinha chegado quando a exportação começou.
-const AVISO_DO_CEU_CARREGANDO: &str =
+pub(crate) const AVISO_DO_CEU_CARREGANDO: &str =
     "O céu escolhido ainda está carregando; a imagem usa o céu anterior.";
 
 /// Roda a exportação (na thread própria) e grava os arquivos. Devolve a mensagem final.
@@ -406,7 +406,7 @@ fn gravar_conjunto_com(
 }
 
 /// Zera `ocupada` ao sair do escopo, por qualquer caminho (inclusive o pânico).
-struct GuardaDeOcupada<'a>(&'a AtomicBool);
+pub(crate) struct GuardaDeOcupada<'a>(pub(crate) &'a AtomicBool);
 
 impl Drop for GuardaDeOcupada<'_> {
     fn drop(&mut self) {

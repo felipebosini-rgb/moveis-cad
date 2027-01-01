@@ -3237,6 +3237,8 @@ fn main() {
         let _ = e.projeto.encerrar(false);
         // Uma leitura do Revit em curso: mata o processo dela e apaga a pasta temporária.
         e.ifc.encerrar();
+        // A foto final em andamento: pede o cancelamento e espera até 1 s.
+        foto_final_ui::encerrar(&mut e.foto);
     }
     drop(tique);
     drop(tique_da_importacao);

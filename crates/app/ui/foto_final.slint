@@ -166,14 +166,21 @@ export component FaixaFotoFinal inherits Rectangle {
             wrap: word-wrap;
             horizontal-stretch: 1;
         }
-        if FotoFinal.exportando: Botao {
-            altura: 26px;
-            texto: FotoFinal.cancelando ? "Cancelando…" : "Cancelar";
-            habilitado: !FotoFinal.cancelando;
-            clicado => { FotoFinal.cancelar(); }
+        // Os botões da faixa ficam centralizados na altura (o VerticalLayout centra o que tem dentro).
+        if FotoFinal.exportando: VerticalLayout {
+            alignment: center;
+            Botao {
+                altura: 26px;
+                texto: FotoFinal.cancelando ? "Cancelando…" : "Cancelar";
+                habilitado: !FotoFinal.cancelando;
+                clicado => { FotoFinal.cancelar(); }
+            }
         }
-        if !FotoFinal.exportando: Rectangle {
+        if !FotoFinal.exportando: VerticalLayout {
+          alignment: center;
+          Rectangle {
             width: 28px;
+            height: 26px;
             Text {
                 text: "×";
                 font-size: 18px;
@@ -187,6 +194,7 @@ export component FaixaFotoFinal inherits Rectangle {
                 mouse-cursor: MouseCursor.pointer;
                 clicked => { FotoFinal.dispensar(); }
             }
+          }
         }
     }
 }

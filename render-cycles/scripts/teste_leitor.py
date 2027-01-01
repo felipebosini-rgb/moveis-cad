@@ -8,15 +8,20 @@ Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido
 que o leitor dá para ele (o trecho fica em ESTRAGOS). Sem passar de 60 s. O caso certo tem de dar 0.
 
 Uso: teste_leitor.py CAMINHO_DO_BINARIO
+Também confere o --andamento (linhas de progresso, crescentes, até 1,000, 5 por segundo no máximo, e
+"limpando" uma vez) e o --sair-com-o-pai (stdin fechado no meio do render sai com 3 em menos de 2 s, sem
+imagem nem .parcial; com o stdin aberto, termina com 0).
 Sai com 1 se algum caso falhar.
 """
 import copy
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 TEMPO_LIMITE = 60  # segundos por caso
@@ -260,6 +265,188 @@ def gravar(pasta, cena, gltf, binario, png, hdr=None):
     return os.path.join(pasta, "cena.json")
 
 
+# C5a: --andamento (progresso no stdout) e --sair-com-o-pai (o stdin fechado cancela o programa).
+# A cena é a de cena_minima, com o tamanho, as amostras e a limpeza pedidos.
+PRAZO_DO_CORTE = 2.0  # segundos entre fechar o stdin e o programa sair
+AMOSTRAS_ANDAMENTO = 300  # render de alguns segundos, com linhas de andamento
+AMOSTRAS_CORTE = 20000  # render longo (alguns segundos): o corte tem de cair no meio
+
+
+def cena_com(largura, altura, amostras, limpar):
+    cena, gltf, binario, png = cena_minima()
+    cena["saida"] = {"largura": largura, "altura": altura, "amostras": amostras,
+                     "semente": 1, "limpar_ruido": limpar}
+    return cena, gltf, binario, png
+
+
+def eventos_de_andamento(linhas):
+    """Cada linha é 'andamento d.ddd' ou 'limpando'. Devolve [(tipo, milésimos ou None)]. Erro se a forma estiver errada."""
+    eventos = []
+    for linha in linhas:
+        if linha == "limpando":
+            eventos.append(("limpando", None))
+        elif re.fullmatch(r"andamento [01]\.\d{3}", linha):
+            eventos.append(("andamento", int(linha[len("andamento "):].replace(".", ""))))
+        else:
+            raise ValueError(linha)
+    return eventos
+
+
+def caso_sem_opcao(binario_render, raiz, falhas):
+    pasta = os.path.join(raiz, "sem_opcao")
+    cena, gltf, binario, png = cena_com(8, 8, 4, False)
+    caminho = gravar(pasta, cena, gltf, binario, png)
+    r = subprocess.run([binario_render, caminho, "--saida", os.path.join(pasta, "saida.png"), "--silencioso"],
+                       stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+                       timeout=TEMPO_LIMITE)
+    if r.returncode != 0 or r.stdout != "":
+        falhas.append(f"sem a opção: código {r.returncode}, stdout {r.stdout[:80]!r}")
+        print("sem a opção: FALHOU")
+    else:
+        print("sem a opção: código 0, stdout vazio")
+
+
+def caso_andamento(binario_render, raiz, falhas, limpar):
+    nome = "andamento com limpeza" if limpar else "andamento"
+    pasta = os.path.join(raiz, "andamento_limpo" if limpar else "andamento")
+    cena, gltf, binario, png = cena_com(256, 256, AMOSTRAS_ANDAMENTO, limpar)
+    caminho = gravar(pasta, cena, gltf, binario, png)
+    saida = os.path.join(pasta, "saida.png")
+    inicio = time.monotonic()
+    r = subprocess.run([binario_render, caminho, "--saida", saida, "--andamento", "--silencioso"],
+                       stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+                       timeout=TEMPO_LIMITE)
+    duracao = time.monotonic() - inicio
+    if r.returncode != 0:
+        falhas.append(f"{nome}: código {r.returncode}: {ultima_linha(r.stderr)}")
+        print(f"{nome}: FALHOU (código {r.returncode})")
+        return
+    try:
+        eventos = eventos_de_andamento(r.stdout.splitlines())
+    except ValueError as e:
+        falhas.append(f"{nome}: linha de andamento fora da forma: {e!r}")
+        print(f"{nome}: FALHOU (forma da linha)")
+        return
+    valores = [v for t, v in eventos if t == "andamento"]
+    erros = []
+    if not valores or valores[0] != 0:
+        erros.append("não começa em andamento 0.000")
+    if not valores or valores[-1] != 1000:
+        erros.append("não termina em andamento 1.000")
+    if any(b <= a for a, b in zip(valores, valores[1:])):
+        erros.append("o andamento não cresce sempre")
+    if len(valores) > 5 * duracao + 2:
+        erros.append(f"{len(valores)} linhas em {duracao:.1f} s (mais de 5 por segundo)")
+    tipos = [t for t, _ in eventos]
+    if limpar:
+        if tipos.count("limpando") != 1 or tipos[-2:] != ["limpando", "andamento"] or eventos[-1] != ("andamento", 1000) or ("andamento", 1000) in eventos[:-1]:
+            erros.append("'limpando' tem de vir uma vez, entre o andamento abaixo de 1 e o andamento 1.000 final")
+    elif "limpando" in tipos:
+        erros.append("'limpando' sem limpeza pedida")
+    if not os.path.exists(saida):
+        erros.append("sem imagem")
+    if erros:
+        falhas.append(f"{nome}: " + "; ".join(erros))
+        print(f"{nome}: FALHOU ({'; '.join(erros)})")
+    else:
+        print(f"{nome}: {len(valores)} linhas em {duracao:.1f} s, cresce até 1.000"
+              + (", 'limpando' uma vez no fim" if limpar else ""))
+
+
+def caso_corte_no_meio(binario_render, raiz, falhas):
+    pasta = os.path.join(raiz, "corte_no_meio")
+    cena, gltf, binario, png = cena_com(512, 512, AMOSTRAS_CORTE, False)
+    caminho = gravar(pasta, cena, gltf, binario, png)
+    saida = os.path.join(pasta, "saida.png")
+    parcial = os.path.join(pasta, "saida.parcial.png")
+    with open(os.path.join(pasta, "stderr.txt"), "w", encoding="utf-8") as err:
+        p = subprocess.Popen([binario_render, caminho, "--saida", saida, "--andamento", "--sair-com-o-pai",
+                              "--silencioso"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                             encoding="utf-8", errors="replace")
+    lidas = []
+    chegou = False
+    for linha in p.stdout:
+        linha = linha.rstrip("\n")
+        lidas.append(linha)
+        if linha.startswith("andamento ") and 0 < float(linha[len("andamento "):]) < 1.0:
+            chegou = True
+            break
+    if not chegou or p.poll() is not None:
+        p.kill()
+        p.wait()
+        falhas.append("corte: o programa não estava no meio do render (aumente AMOSTRAS_CORTE)")
+        print("corte no meio: FALHOU (o render acabou antes do corte)")
+        return
+    inicio = time.monotonic()
+    p.stdin.close()
+    try:
+        codigo = p.wait(timeout=TEMPO_LIMITE)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        codigo = None
+    saiu_em = time.monotonic() - inicio
+    resto = p.stdout.read()
+    erros = []
+    if codigo != 3:
+        erros.append(f"código {codigo}, esperado 3")
+    if saiu_em >= PRAZO_DO_CORTE:
+        erros.append(f"saiu em {saiu_em:.2f} s (prazo {PRAZO_DO_CORTE} s)")
+    if os.path.exists(saida) or os.path.exists(parcial):
+        erros.append("ficou imagem ou .parcial")
+    if "andamento 1.000" in lidas + resto.splitlines():
+        erros.append("o render terminou antes do corte")
+    if erros:
+        falhas.append("corte no meio: " + "; ".join(erros))
+        print("corte no meio: FALHOU (" + "; ".join(erros) + ")")
+    else:
+        print(f"corte no meio: código 3 em {saiu_em:.3f} s, sem imagem nem .parcial")
+
+
+def caso_stdin_aberto(binario_render, raiz, falhas):
+    pasta = os.path.join(raiz, "stdin_aberto")
+    cena, gltf, binario, png = cena_com(256, 256, AMOSTRAS_ANDAMENTO, False)
+    caminho = gravar(pasta, cena, gltf, binario, png)
+    saida = os.path.join(pasta, "saida.png")
+    with open(os.path.join(pasta, "stdout.txt"), "w", encoding="utf-8") as fo, \
+            open(os.path.join(pasta, "stderr.txt"), "w", encoding="utf-8") as fe:
+        p = subprocess.Popen([binario_render, caminho, "--saida", saida, "--andamento", "--sair-com-o-pai",
+                              "--silencioso"], stdin=subprocess.PIPE, stdout=fo, stderr=fe)
+        try:
+            codigo = p.wait(timeout=TEMPO_LIMITE)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            codigo = None
+    p.stdin.close()
+    with open(os.path.join(pasta, "stdout.txt"), encoding="utf-8") as f:
+        linhas = f.read().splitlines()
+    erros = []
+    if codigo != 0:
+        erros.append(f"código {codigo}, esperado 0 com o stdin aberto")
+    if not os.path.exists(saida):
+        erros.append("sem imagem")
+    if not linhas or linhas[-1] != "andamento 1.000":
+        erros.append("não terminou em andamento 1.000")
+    if erros:
+        falhas.append("stdin aberto: " + "; ".join(erros))
+        print("stdin aberto: FALHOU (" + "; ".join(erros) + ")")
+    else:
+        print("stdin aberto: código 0, imagem gravada, termina em andamento 1.000")
+
+
+def testes_do_andamento(binario_render):
+    """Os casos de --andamento e --sair-com-o-pai. Devolve a lista de falhas."""
+    falhas = []
+    with tempfile.TemporaryDirectory(prefix="teste_andamento_") as raiz:
+        caso_sem_opcao(binario_render, raiz, falhas)
+        caso_andamento(binario_render, raiz, falhas, limpar=False)
+        caso_andamento(binario_render, raiz, falhas, limpar=True)
+        caso_corte_no_meio(binario_render, raiz, falhas)
+        caso_stdin_aberto(binario_render, raiz, falhas)
+    return falhas
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -303,6 +490,7 @@ def main():
                 print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
             else:
                 print(f"{nome}: código 1 | {trecho}")
+    falhas += testes_do_andamento(binario_render)
     if falhas:
         print("FALHOU:")
         for f in falhas:

@@ -1,0 +1,13 @@
+diff --git a/src/integrator/path_trace.cpp b/src/integrator/path_trace.cpp
+index cd86792..5004c37 100644
+--- a/src/integrator/path_trace.cpp
++++ b/src/integrator/path_trace.cpp
+@@ -623,6 +623,8 @@ void PathTrace::denoise(const RenderWork &render_work)
+     buffer_to_denoise = path_trace_works_.front()->get_render_buffers();
+   }
+ 
++  /* Axiordos Arq: o adaptador avisa o início da limpeza pelo status (set_update_callback). */
++  progress_set_status("Limpando", "");
+   if (denoiser_->denoise_buffer(render_state_.effective_big_tile_params,
+                                 buffer_to_denoise,
+                                 get_num_samples_in_buffer(),

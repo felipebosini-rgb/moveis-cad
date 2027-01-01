@@ -1298,5 +1298,21 @@ class FatorDoContrasteTest(unittest.TestCase):
         self.assertIn("porta_vidro_piso: contraste achatado", r.stderr)
 
 
+class PatchDaLimpeza(unittest.TestCase):
+    """O patch 0004 põe o status "Limpando" logo antes do denoise em memória (o adaptador lê esse aviso)."""
+
+    CAMINHO = os.path.normpath(os.path.join(PASTA, "..", "patches", "0004-avisar-a-limpeza.patch"))
+
+    def test_poe_o_status_antes_do_denoise(self):
+        # Sem o arquivo, a leitura falha: o teste quebra se o patch sumir.
+        with open(self.CAMINHO, encoding="utf-8") as f:
+            linhas = f.read().splitlines()
+        aviso = [i for i, l in enumerate(linhas) if l.startswith("+") and 'progress_set_status("Limpando", "");' in l]
+        denoise = [i for i, l in enumerate(linhas) if "denoiser_->denoise_buffer(" in l]
+        self.assertTrue(aviso, "o patch não põe o status Limpando")
+        self.assertTrue(denoise, "o patch não mexe perto do denoise_buffer")
+        self.assertLess(aviso[0], denoise[0], "o status Limpando tem de vir antes do denoise_buffer")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

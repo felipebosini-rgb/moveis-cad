@@ -45,6 +45,21 @@ tempos, luminância e `pontos`), `--threads`, `--amostras`, `--exposicao` (EV de
 conferir: `--mapa-do-fundo N` (resolução do mapa de MIS da luz de fundo; o padrão é o do Cycles) e
 `--sem-texturas` (a mesma cena sem os mapas, só com a cor dos materiais: o controle lisa das conferências).
 
+## Andamento e cancelamento pelo stdin (C5a)
+
+`--andamento` escreve no stdout as linhas de progresso: `andamento 0.000` até `andamento 1.000` (três casas, com ponto),
+uma por mudança, no máximo 5 por segundo, sem nunca diminuir. Quando a cena pede limpeza de ruído e ela começa (o Cycles põe o status
+`Limpando`, patch 0004), escreve `limpando` uma vez, entre o último andamento abaixo de 1,000 e o `andamento 1.000`; depois dele, o andamento não escreve mais até o 1.000 final. O stdout é esvaziado a cada linha. Sem a opção, o stdout não muda.
+
+`--sair-com-o-pai` faz o programa acompanhar quem o chamou: uma thread lê o stdin, e quando ele fecha (fim do arquivo),
+o programa apaga os `.parcial` de todas as saídas pedidas e sai na hora com código 3 (`std::_Exit`), mesmo no meio do
+render. Se o stdin já estiver fechado ao começar, sai com 3 logo no começo: quem usa a opção mantém o stdin aberto.
+Depois que a gravação das saídas começa, o fechamento do stdin não cancela mais: a imagem pronta fica. Com o stdin
+aberto, o programa termina normalmente com 0. Sem a opção, nada disso acontece.
+
+`teste_leitor.py` confere as duas opções (sem opção, andamento até 1,000, `limpando`, corte no meio com código 3 em menos
+de 2 s sem imagem nem `.parcial`, e stdin aberto com código 0).
+
 ## Formato da cena (versão 3)
 
 Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
@@ -101,6 +116,8 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
 - `0002-adicionar-axiordos-render.patch`: 3 linhas em `src/app/CMakeLists.txt` que incluem
   `adaptador/` no build quando se passa `-DAXIORDOS_ADAPTADOR_DIR=...`. Assim o adaptador usa as mesmas
   bibliotecas e opções do Cycles, sem copiar a lista de dependências.
+
+- `0004-avisar-a-limpeza.patch`: em `PathTrace::denoise`, logo antes do OIDN, põe o status `Limpando`. Sem isso o adaptador não sabe quando a limpeza começa: na cena pequena o progresso só sobe depois dela (a amostragem adaptativa encerra o render e limpa).
 
 ## Licenças
 

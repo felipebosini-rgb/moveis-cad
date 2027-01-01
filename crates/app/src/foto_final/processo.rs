@@ -6,31 +6,36 @@
 //! sai com 3. Saída 0 é foto pronta. A saída padrão traz `andamento 0.ddd` e `limpando`; o resto é ignorado.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use render_cena::{ErroDaFoto, OpcoesDaFoto, exportar_para_pasta};
 use vista3d::CenaVista;
 
 use super::pasta::{self, PastaDaFoto};
-use crate::tabelas_disco;
+use crate::imagem_ui;
 
 /// Nome da imagem dentro da pasta da rodada.
 const NOME_DA_IMAGEM: &str = "foto.png";
 /// Nome da saída de erro dentro da pasta da rodada.
 const NOME_DOS_ERROS: &str = "erros";
+/// Pasta, dentro da base, onde fica a foto pronta que não coube no destino.
+const NOME_DAS_GUARDADAS: &str = "guardadas";
 /// Código de saída do programa quando a entrada padrão fecha.
 const STDIN_FECHADA: i32 = 3;
 /// Quanto a saída de erro pode crescer: passou disso, o programa está desgovernado.
 const ERROS_MAXIMO: u64 = 64 * 1024;
 /// Quanto se espera o programa sair depois de fechada a entrada, antes de matá-lo.
 const ESPERA_PARA_SAIR: Duration = Duration::from_millis(500);
+/// Quanto se espera o leitor da saída padrão depois que o programa sai. Passou disso, um neto do programa
+/// ainda segura a saída: o leitor fica solto e o andamento que faltar se perde.
+const ESPERA_DO_LEITOR: Duration = Duration::from_secs(1);
 /// De quanto em quanto tempo se confere o cancelamento, o andamento e a saída do programa.
 const INTERVALO: Duration = Duration::from_millis(20);
 /// Tamanho máximo de uma linha da saída padrão; o resto da linha é descartado sem crescer a memória.
@@ -83,6 +88,8 @@ pub enum Falha {
     SemImagem,
     /// Não deu para gravar no destino.
     Disco,
+    /// A foto ficou pronta, mas não coube no destino: ela foi guardada em `caminho`.
+    Guardada { caminho: PathBuf },
     /// A pessoa cancelou.
     Cancelada,
 }
@@ -109,6 +116,11 @@ impl std::fmt::Display for Falha {
             ),
             Self::Disco => f.write_str(
                 "Não foi possível gravar a foto no lugar escolhido. Confira se a pasta existe e se há espaço no disco, ou escolha outro arquivo.",
+            ),
+            Self::Guardada { caminho } => write!(
+                f,
+                "Não foi possível gravar no lugar escolhido. A foto pronta ficou guardada em {}.",
+                caminho.display()
             ),
             Self::Cancelada => f.write_str("Foto final cancelada."),
         }
@@ -179,10 +191,7 @@ pub(super) fn tirar_foto_com(
     if !pedido.programa.is_file() {
         return Err(Falha::SemPrograma);
     }
-    let pasta_do_destino = pedido.destino.parent().unwrap_or(Path::new("."));
-    if !pasta_do_destino.is_dir() {
-        return Err(Falha::Disco);
-    }
+    testar_escrita(&pedido.destino)?;
     let base = base.ok_or(Falha::NaoComecou)?;
     pasta::limpar_sobras_em(base);
     avisar(Andamento::Preparando);
@@ -199,7 +208,7 @@ pub(super) fn tirar_foto_com(
     let argumentos = linha_de_comando(&exportada.cena_json, &imagem, pedido.threads);
     let mut filho = Filho::iniciar(montar, &pedido.programa, &argumentos, &pasta)?;
     let status = filho.acompanhar(avisar, cancelar, &pasta)?;
-    if status.code() == Some(STDIN_FECHADA) {
+    if status.code() == Some(STDIN_FECHADA) && cancelar.load(Ordering::SeqCst) {
         return Err(Falha::Cancelada);
     }
     if status.code() != Some(0) {
@@ -217,12 +226,81 @@ pub(super) fn tirar_foto_com(
         return Err(Falha::Cancelada);
     }
     avisar(Andamento::Gravando);
-    tabelas_disco::gravar_atomico(&pedido.destino, &bytes).map_err(|_| Falha::Disco)?;
+    entregar_a_foto(
+        &imagem,
+        &bytes,
+        &pedido.destino,
+        &base.join(NOME_DAS_GUARDADAS),
+        |de, para| fs::rename(de, para),
+        imagem_ui::TENTATIVAS_DO_RENOMEIO,
+        imagem_ui::ESPERA_ENTRE_TENTATIVAS,
+    )?;
     Ok(FotoPronta {
         caminho: pedido.destino,
         avisos: exportada.avisos,
         duracao: inicio.elapsed(),
     })
+}
+
+/// Antes de o programa começar: o destino não pode ser uma pasta, e a pasta dele tem que aceitar um arquivo
+/// novo (criado e apagado logo). Assim a falha aparece antes de a foto ser tirada, não depois.
+fn testar_escrita(destino: &Path) -> Result<(), Falha> {
+    if destino.is_dir() {
+        return Err(Falha::Disco);
+    }
+    let pasta = destino
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let instante = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let teste = pasta.join(format!(
+        ".axiordos-teste-de-escrita-{}-{instante}",
+        std::process::id()
+    ));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&teste)
+        .map_err(|_| Falha::Disco)?;
+    let _ = fs::remove_file(&teste);
+    Ok(())
+}
+
+/// Grava a foto no destino, com as mesmas tentativas do renomeio da exportação de imagem. Se mesmo assim
+/// não der, o PNG pronto (o da pasta da foto) vai para `guardadas` e a falha diz onde ele ficou: a foto
+/// tirada não se perde.
+pub(super) fn entregar_a_foto(
+    pronta: &Path,
+    bytes: &[u8],
+    destino: &Path,
+    guardadas: &Path,
+    renomear: impl FnMut(&Path, &Path) -> io::Result<()>,
+    tentativas: u32,
+    espera: Duration,
+) -> Result<(), Falha> {
+    let arquivos = [(destino.to_path_buf(), bytes.to_vec())];
+    if imagem_ui::gravar_conjunto_com(&arquivos, renomear, tentativas, espera).is_ok() {
+        return Ok(());
+    }
+    let caminho = guardar_a_foto(pronta, guardadas)?;
+    Err(Falha::Guardada { caminho })
+}
+
+/// Leva o PNG pronto para `guardadas`, com o nome `foto-<segundos desde 1970>.png`. Não sobrescreve: se o
+/// nome já existe, falha e o PNG fica na pasta da foto.
+fn guardar_a_foto(pronta: &Path, guardadas: &Path) -> Result<PathBuf, Falha> {
+    let segundos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    fs::create_dir_all(guardadas).map_err(|_| Falha::Disco)?;
+    let caminho = guardadas.join(format!("foto-{segundos}.png"));
+    if caminho.exists() {
+        return Err(Falha::Disco);
+    }
+    fs::rename(pronta, &caminho).map_err(|_| Falha::Disco)?;
+    Ok(caminho)
 }
 
 /// Os argumentos do programa, na ordem que ele espera.
@@ -254,6 +332,8 @@ struct Filho {
     processo: Child,
     andamentos: Receiver<Andamento>,
     leitor: Option<JoinHandle<()>>,
+    /// Sai (desconectado) quando o leitor acaba: é o que permite esperar com prazo.
+    leitor_acabou: Receiver<()>,
 }
 
 impl Filho {
@@ -274,11 +354,17 @@ impl Filho {
         let mut processo = comando.spawn().map_err(|_| Falha::NaoComecou)?;
         let saida = processo.stdout.take().ok_or(Falha::NaoComecou)?;
         let (enviar, andamentos) = mpsc::channel();
-        let leitor = thread::spawn(move || ler_andamento(saida, enviar));
+        let (acabou, leitor_acabou) = mpsc::channel::<()>();
+        let leitor = thread::spawn(move || {
+            // Quando o leitor acaba, este `Sender` cai e quem espera vê o fim.
+            let _acabou = acabou;
+            ler_andamento(saida, enviar)
+        });
         Ok(Self {
             processo,
             andamentos,
             leitor: Some(leitor),
+            leitor_acabou,
         })
     }
 
@@ -341,8 +427,10 @@ impl Filho {
         let _ = self.processo.wait();
     }
 
+    /// Espera o leitor até `ESPERA_DO_LEITOR`. Se ele não acaba nesse prazo, o leitor fica solto.
     fn esperar_leitor(&mut self) {
-        if let Some(leitor) = self.leitor.take() {
+        let _ = self.leitor_acabou.recv_timeout(ESPERA_DO_LEITOR);
+        if let Some(leitor) = self.leitor.take().filter(JoinHandle::is_finished) {
             let _ = leitor.join();
         }
     }

@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,8 +17,9 @@ use vista3d::exportacao::png::{FormatoPng, codificar_png};
 
 use super::pasta::{self, PastaDaFoto};
 use super::processo::{
-    Andamento, Falha, FotoPronta, PedidoDaFoto, comando_direto, interpretar, ler_andamento,
-    localizar, tamanho_do_png, threads_padrao, threads_para, tirar_foto, tirar_foto_com,
+    Andamento, Falha, FotoPronta, PedidoDaFoto, comando_direto, entregar_a_foto, interpretar,
+    ler_andamento, localizar, tamanho_do_png, threads_padrao, threads_para, tirar_foto,
+    tirar_foto_com,
 };
 
 const VAR_PAPEL: &str = "AXIORDOS_TESTE_PAPEL_FOTO";
@@ -167,6 +168,7 @@ fn papel_do_filho() {
             exit(3);
         }
         "ignora_stdin" => thread::sleep(VIDA_DO_FILHO),
+        "sai_com_3" => exit(3),
         outro => panic!("papel desconhecido: {outro}"),
     }
 }
@@ -238,6 +240,21 @@ fn codigo_de_erro_vira_parou_com_o_resumo_e_nao_grava() {
             assert_eq!(codigo, Some(2));
             assert!(resumo.contains("nao abriu"), "{resumo}");
         }
+        outro => panic!("{outro:?}"),
+    }
+    assert!(!destino.exists());
+    assert!(base.vazia());
+}
+
+#[test]
+fn codigo_3_sem_cancelar_vira_parou() {
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let destino = saidas.0.join("foto.png");
+    let (p, tamanho) = pedido(destino.clone(), std::env::current_exe().unwrap());
+    let (resultado, _) = rodar(&base.0, p, &falso("sai_com_3", tamanho));
+    match resultado {
+        Err(Falha::Parou { codigo, .. }) => assert_eq!(codigo, Some(3)),
         outro => panic!("{outro:?}"),
     }
     assert!(!destino.exists());
@@ -334,6 +351,79 @@ fn destino_em_pasta_que_nao_existe_falha_sem_chamar_o_programa() {
     assert!(matches!(resultado, Err(Falha::Disco)), "{resultado:?}");
     assert!(!pasta_que_falta.exists());
     assert!(base.vazia());
+}
+
+#[test]
+fn destino_que_e_pasta_falha_sem_chamar_o_programa() {
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let destino = saidas.0.join("uma-pasta.png");
+    fs::create_dir(&destino).unwrap();
+    let (p, _) = pedido(destino.clone(), std::env::current_exe().unwrap());
+    let (resultado, _) = rodar(&base.0, p, &nao_chama);
+    assert!(matches!(resultado, Err(Falha::Disco)), "{resultado:?}");
+    assert!(destino.is_dir());
+    assert!(base.vazia());
+}
+
+#[test]
+fn destino_dentro_de_arquivo_falha_sem_chamar_o_programa() {
+    let base = PastaDeTeste::nova();
+    let saidas = PastaDeTeste::nova();
+    let arquivo = saidas.0.join("nao-e-pasta");
+    fs::write(&arquivo, b"x").unwrap();
+    let destino = arquivo.join("foto.png");
+    let (p, _) = pedido(destino.clone(), std::env::current_exe().unwrap());
+    let (resultado, _) = rodar(&base.0, p, &nao_chama);
+    assert!(matches!(resultado, Err(Falha::Disco)), "{resultado:?}");
+    assert!(!destino.exists());
+    assert!(base.vazia());
+}
+
+#[test]
+fn renomeio_que_falha_no_fim_guarda_a_foto_inteira() {
+    let pasta = PastaDeTeste::nova();
+    let base = pasta.0.join("base");
+    fs::create_dir(&base).unwrap();
+    let pronta = base.join("foto.png");
+    fs::write(&pronta, b"foto inteira").unwrap();
+    let saida = pasta.0.join("saida");
+    fs::create_dir(&saida).unwrap();
+    let destino = saida.join("foto.png");
+    let guardadas = base.join("guardadas");
+    let mut tentativas = 0;
+    let resultado = entregar_a_foto(
+        &pronta,
+        b"foto inteira",
+        &destino,
+        &guardadas,
+        |_, _| {
+            tentativas += 1;
+            Err(io::Error::other("renomeio recusado de propósito"))
+        },
+        5,
+        Duration::ZERO,
+    );
+    let caminho = match resultado {
+        Err(Falha::Guardada { caminho }) => caminho,
+        outro => panic!("{outro:?}"),
+    };
+    assert!(caminho.starts_with(&guardadas), "{}", caminho.display());
+    assert_eq!(fs::read(&caminho).unwrap(), b"foto inteira");
+    assert!(!destino.exists());
+    assert!(!saida.join("foto.png.parcial").exists());
+    assert!(!pronta.exists());
+    assert_eq!(tentativas, 5);
+}
+
+#[test]
+fn a_limpeza_nao_toca_nas_fotos_guardadas() {
+    let base = PastaDeTeste::nova();
+    let guardadas = base.0.join("guardadas");
+    fs::create_dir(&guardadas).unwrap();
+    fs::write(guardadas.join("foto-1700000000.png"), b"x").unwrap();
+    assert_eq!(pasta::limpar_sobras_em(&base.0), 0);
+    assert!(guardadas.join("foto-1700000000.png").exists());
 }
 
 #[test]

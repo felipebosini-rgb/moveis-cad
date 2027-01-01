@@ -12,6 +12,14 @@ target_include_directories(axiordos-render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} $
 target_link_libraries(axiordos-render PRIVATE ${LIB} nlohmann_json::nlohmann_json)
 target_compile_features(axiordos-render PRIVATE cxx_std_17)
 
+# RUNPATH relativo: o binário da pasta distribuível (bin/) acha as bibliotecas em lib/, ao lado, sem o caminho
+# da árvore de build. A árvore de build acha as mesmas bibliotecas por cycles/build/lib (links criados por
+# construir_linux.sh). Sem isso o pacote depende de render-cycles/build, e a prova de pasta não seria prova.
+set_target_properties(axiordos-render PROPERTIES
+  BUILD_WITH_INSTALL_RPATH ON
+  INSTALL_RPATH "\$ORIGIN/../lib"
+  BUILD_RPATH "\$ORIGIN/../lib")
+
 # Windows: caminhos em UTF-8 (argv e arquivos com acento, como C:\\Users\\João). O manifesto liga a
 # página de código UTF-8 do processo; os arquivos são abertos por std::filesystem::u8path.
 if(MSVC)

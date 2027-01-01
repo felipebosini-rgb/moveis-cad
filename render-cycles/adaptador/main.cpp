@@ -83,9 +83,24 @@ double segundos_desde(Relogio::time_point t)
   return std::chrono::duration<double>(Relogio::now() - t).count();
 }
 
+// Arquivo parcial de uma saída: "<pasta>/<nome>.parcial<extensão>". A saída é gravada nele e só ganha o
+// nome final no fim, para que uma falha não deixe arquivo (nem de 0 byte) nem troque o arquivo anterior.
+std::string parcial_de(const std::string &destino)
+{
+  const std::filesystem::path p = std::filesystem::u8path(destino);
+  return (p.parent_path() / (p.stem().u8string() + ".parcial" + p.extension().u8string())).u8string();
+}
+
+// Saídas que já foram pedidas: falha apaga os parciais delas.
+std::vector<std::string> g_saidas;
+
 [[noreturn]] void falhar(const std::string &mensagem)
 {
   std::fprintf(stderr, "axiordos-render: erro: %s\n", mensagem.c_str());
+  for (const std::string &destino : g_saidas) {
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::u8path(parcial_de(destino)), ec);
+  }
   std::exit(1);
 }
 
@@ -593,9 +608,13 @@ int executar(int argc, char **argv)
   }
   // Falha cedo se não der para gravar a saída, em vez de depois do render inteiro.
   for (const std::string *destino : {&opt.saida, &opt.exr, &opt.metricas}) {
-    if (!destino->empty() && !std::ofstream(std::filesystem::u8path(*destino), std::ios::binary | std::ios::app)) {
+    if (destino->empty()) continue;
+    const std::string parcial = parcial_de(*destino);
+    if (!std::ofstream(std::filesystem::u8path(parcial), std::ios::binary | std::ios::trunc)) {
       falhar("não consigo gravar em " + *destino);
     }
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::u8path(parcial), ec);
   }
 
   // --- Cycles: dispositivo (só CPU nesta prova) e sessão ------------------------------
@@ -1078,9 +1097,11 @@ int executar(int argc, char **argv)
       lumas.push_back(luma);
     }
   }
-  if (!gravar(opt.saida, u8, nullptr, w, h, 3)) falhar("não consegui gravar " + opt.saida);
-  if (!opt.exr.empty() && !gravar(opt.exr, {}, &linear, w, h, 3)) {
-    falhar("não consegui gravar " + opt.exr);
+  g_saidas.push_back(opt.saida);
+  if (!gravar(parcial_de(opt.saida), u8, nullptr, w, h, 3)) falhar("não consegui gravar " + opt.saida);
+  if (!opt.exr.empty()) {
+    g_saidas.push_back(opt.exr);
+    if (!gravar(parcial_de(opt.exr), {}, &linear, w, h, 3)) falhar("não consegui gravar " + opt.exr);
   }
 
   auto percentil = [&](double q) {
@@ -1128,9 +1149,15 @@ int executar(int argc, char **argv)
       {"memoria_pico_kb", memoria_pico_kb()},
   };
   if (!opt.metricas.empty()) {
-    std::ofstream arq(std::filesystem::u8path(opt.metricas));
-    arq << metricas.dump(2) << "\n";
-    if (!arq) falhar("não consegui gravar " + opt.metricas);
+    g_saidas.push_back(opt.metricas);
+    std::ofstream arq(std::filesystem::u8path(parcial_de(opt.metricas)));
+    if (!(arq << metricas.dump(2) << "\n")) falhar("não consegui gravar " + opt.metricas);
+  }
+  // Tudo gravado: só agora os parciais ganham o nome final (um arquivo anterior com o mesmo nome só é trocado aqui).
+  for (const std::string &destino : g_saidas) {
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(parcial_de(destino)), std::filesystem::u8path(destino), ec);
+    if (ec) falhar("não consegui trocar para o arquivo final " + destino);
   }
   if (!opt.silencioso) std::fprintf(stderr, "axiordos-render: %s\n", metricas.dump().c_str());
   return 0;

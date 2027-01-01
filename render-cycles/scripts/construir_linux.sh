@@ -136,6 +136,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DWITH_CYCLES_OPENIMAGEDENOISE=ON -DOPENIMAGEDENOISE_ROOT_DIR="$OIDN" -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF \
   -DWITH_CYCLES_DEVICE_HIP=OFF -DAXIORDOS_ADAPTADOR_DIR="$RAIZ/adaptador"
 cmake --build build --target axiordos-render -j"$JOBS"
+# A árvore de build acha as bibliotecas por $ORIGIN/../lib, como a pasta distribuível: links para as do deps.
+mkdir -p build/lib
+for f in "$DEPS"/lib/*.so* "$OIDN"/lib/*.so*; do ln -sfn "$f" build/lib/; done
 
 echo
 echo "pronto: $TRABALHO/cycles/build/bin/axiordos-render"

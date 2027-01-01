@@ -198,7 +198,7 @@ Custo da limpeza no render (noite, 64 amostras, três rodadas alternadas): limpa
 28,5 / 27,5 / 28,0 s. A diferença média é de cerca de 1,2 s (4%), dentro da variação de quase 2 s entre rodadas.
 A ruidosa com 256 amostras leva 106 s. Ou seja, com 64 amostras limpas, o custo é praticamente o de 64 amostras sem limpeza.
 
-Limite conhecido, sem enfeitar: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8. Com
+Limite conhecido, aceito pelo gerente em 01/01/2027: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8, e o modo `limpeza` continua reprovando a noite. Com
 o filtro como está, o prefiltro e a qualidade testados nessa janela não passam (o commitado, accurate com high, tem o menor erro
 total; NONE com HIGH sobe o contraste do ponto para 0,61 com erro total 4% maior).
 

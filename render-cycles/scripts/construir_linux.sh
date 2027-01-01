@@ -83,7 +83,7 @@ set(PACKAGE_VERSION $OCIO_VERSAO)
 set(PACKAGE_VERSION_COMPATIBLE TRUE)
 CMAKE
 
-# 4. Cycles na versão fixada, com os dois patches nossos.
+# 4. Cycles na versão fixada, com os patches nossos.
 clonar https://github.com/blender/cycles.git "$CYCLES_TAG" "$TRABALHO/cycles"
 cd "$TRABALHO/cycles"
 for p in "$RAIZ"/patches/*.patch; do

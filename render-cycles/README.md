@@ -102,6 +102,8 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
   `adaptador/` no build quando se passa `-DAXIORDOS_ADAPTADOR_DIR=...`. Assim o adaptador usa as mesmas
   bibliotecas e opções do Cycles, sem copiar a lista de dependências.
 
+- `0003-ordem-da-arvore-de-luzes.patch`: em `LightTree::recursive_build`, troca `std::nth_element` por `std::sort` com desempate pela identidade do emissor (objeto e primitiva). O `nth_element` deixa a ordem de cada metade à biblioteca padrão, e ela muda entre Windows e Linux, o que dava grão diferente na cena de noite.
+
 ## Licenças
 
 `scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)

@@ -1,6 +1,6 @@
 //! Os testes da tela da foto final: a conta do pedido, as mensagens, os callbacks e o encerramento.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use modelo::Id;
@@ -586,14 +586,16 @@ fn clicar_no_dialogo_manda_a_escolha_de_cada_botao() {
     // O cartão fica no centro da janela de 1366 × 768: a varredura cobre o miolo dele.
     varrer(&app, (400.0, 966.0), (120.0, 650.0), 6.0);
     let chamadas = chamadas.borrow();
-    for qualidade in [0, 1, 2] {
-        assert!(
-            chamadas
-                .iter()
-                .any(|c| c.starts_with(&format!("escolhas {qualidade} "))),
-            "a qualidade {qualidade} não chegou: {chamadas:?}"
-        );
+    // Varrendo de cima para a esquerda, a primeira vez que cada qualidade aparece segue a ordem 0, 1, 2.
+    let mut qualidades: Vec<&str> = Vec::new();
+    for c in chamadas.iter().filter(|c| c.starts_with("escolhas ")) {
+        let q = c.split_whitespace().nth(1).expect("a qualidade");
+        if !qualidades.contains(&q) {
+            qualidades.push(q);
+        }
     }
+    assert_eq!(qualidades, ["0", "1", "2"], "{chamadas:?}");
+    // Os tamanhos 0 a 3 chegam todos (o 1 também vem do valor inicial).
     for tamanho in 0..4 {
         let tamanho = tamanho.to_string();
         assert!(
@@ -641,4 +643,80 @@ fn o_botao_foto_final_da_barra_so_abre_sem_foto_ocupada() {
         antes_do_clique.contains("habilitado: !FotoFinal.ocupada"),
         "{antes_do_clique}"
     );
+}
+
+#[test]
+fn vista_paralela_nao_oferece_escolher_o_arquivo() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let chamadas = gravar_chamadas(&app);
+    g.set_dialogo(true);
+    g.set_sem_programa(false);
+    g.set_aviso_paralela("A foto final usa a vista em perspectiva.".into());
+    varrer(&app, (400.0, 966.0), (120.0, 650.0), 6.0);
+    let chamadas = chamadas.borrow();
+    assert!(
+        !chamadas.iter().any(|c| c.starts_with("confirmar ")),
+        "na vista paralela, o Escolher não devia existir: {chamadas:?}"
+    );
+    assert!(chamadas.iter().any(|c| c == "fechar"), "{chamadas:?}");
+}
+
+#[test]
+fn o_cancelar_da_faixa_chama_cancelar() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let cancelou = Rc::new(Cell::new(0));
+    {
+        let cancelou = Rc::clone(&cancelou);
+        g.on_cancelar(move || cancelou.set(cancelou.get() + 1));
+    }
+    g.set_faixa("Foto final 1280 × 720: 42%, faltam cerca de 3 min.".into());
+    g.set_exportando(true);
+    g.set_cancelando(false);
+    // A posição da faixa vem do principal.slint: a varredura cobre a janela inteira.
+    varrer(&app, (0.0, 1365.0), (0.0, 767.0), 8.0);
+    assert!(cancelou.get() > 0, "o Cancelar da faixa não respondeu");
+}
+
+#[test]
+fn o_aviso_entra_depois_de_um_ponto_quando_o_texto_nao_fecha_a_frase() {
+    let texto = com_aviso(
+        "Foto final 1280 × 720: 42%, faltam cerca de 3 min".to_owned(),
+        Some("O céu escolhido ainda está carregando."),
+    );
+    assert_eq!(
+        texto,
+        "Foto final 1280 × 720: 42%, faltam cerca de 3 min. O céu escolhido ainda está carregando."
+    );
+    assert_eq!(
+        com_aviso("Gravando…".to_owned(), Some("O céu.")),
+        "Gravando… O céu."
+    );
+}
+
+#[test]
+fn a_foto_guardada_leva_os_avisos_e_o_credito_como_o_sucesso() {
+    let texto = texto_do_resultado(
+        Err(Falha::Guardada {
+            caminho: PathBuf::from("/x/guardadas/foto-1.png"),
+            avisos: vec!["luz fora da cena".to_owned()],
+        }),
+        640,
+        360,
+        Some("Bloco suspeito."),
+        Some("Crédito de teste."),
+        Some("O céu ainda carrega."),
+    );
+    // O crédito sai na frente, como no sucesso; a mensagem da guarda vem com o caminho.
+    assert!(
+        texto.contains(
+            "Não foi possível gravar no lugar escolhido. A foto pronta ficou guardada em /x/guardadas/foto-1.png."
+        ),
+        "{texto}"
+    );
+    assert!(texto.contains("Luz fora da cena."), "{texto}");
+    assert!(texto.contains("O céu ainda carrega."), "{texto}");
+    assert!(texto.contains("Bloco suspeito."), "{texto}");
+    assert!(texto.contains("Crédito de teste"), "{texto}");
 }

@@ -260,18 +260,37 @@ pub fn texto_do_resultado(
     match resultado {
         Ok(foto) => {
             let mut texto = texto_do_fim(&foto.caminho, largura, altura, foto.duracao);
-            // Cada aviso é uma frase: maiúscula e ponto. O do céu já vem pronto.
-            let mut frases: Vec<String> = foto.avisos.iter().map(|a| frase(a)).collect();
-            frases.extend(aviso_do_ceu.map(str::to_owned));
-            frases.extend(suspeitos.map(frase));
-            for aviso in frases {
-                texto.push(' ');
-                texto.push_str(&aviso);
+            acrescentar_avisos(&mut texto, &foto.avisos, aviso_do_ceu, suspeitos);
+            acervo_tela::com_aviso_de_credito(texto, credito)
+        }
+        // A foto ficou guardada: a mensagem diz onde, e leva os mesmos avisos e o crédito do sucesso.
+        Err(Falha::Guardada { caminho, avisos }) => {
+            let mut texto = Falha::Guardada {
+                caminho,
+                avisos: Vec::new(),
             }
+            .to_string();
+            acrescentar_avisos(&mut texto, &avisos, aviso_do_ceu, suspeitos);
             acervo_tela::com_aviso_de_credito(texto, credito)
         }
         Err(Falha::Cancelada) => "Foto final cancelada.".to_owned(),
         Err(falha) => falha.to_string(),
+    }
+}
+
+/// Acrescenta os avisos ao texto, cada um como frase: maiúscula e ponto. O do céu já vem pronto.
+fn acrescentar_avisos(
+    texto: &mut String,
+    avisos: &[String],
+    aviso_do_ceu: Option<&str>,
+    suspeitos: Option<&str>,
+) {
+    let mut frases: Vec<String> = avisos.iter().map(|a| frase(a)).collect();
+    frases.extend(aviso_do_ceu.map(str::to_owned));
+    frases.extend(suspeitos.map(frase));
+    for aviso in frases {
+        texto.push(' ');
+        texto.push_str(&aviso);
     }
 }
 
@@ -384,7 +403,15 @@ pub fn aviso_para_o_ceu(carregando: bool) -> Option<&'static str> {
 /// quando a faixa troca para "Preparando…" ou para o andamento do render.
 pub fn com_aviso(texto: String, aviso: Option<&str>) -> String {
     match aviso {
-        Some(aviso) => format!("{texto} {aviso}"),
+        Some(aviso) => {
+            // O texto ganha um ponto antes do aviso, se ainda não termina a frase.
+            let texto = if texto.ends_with(['.', '…', '!', '?']) {
+                texto
+            } else {
+                format!("{texto}.")
+            };
+            format!("{texto} {aviso}")
+        }
         None => texto,
     }
 }
@@ -456,13 +483,7 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     g.set_cancelando(false);
     g.set_andamento(0.0);
     let inicio = format!("Foto final {largura} × {altura}: calculando o tempo");
-    g.set_faixa(
-        match aviso_do_ceu {
-            Some(aviso) => format!("{inicio} {aviso}"),
-            None => inicio,
-        }
-        .into(),
-    );
+    g.set_faixa(com_aviso(inicio, aviso_do_ceu).into());
     let ocupada = Arc::clone(&e.foto.ocupada);
     let cancelar = Arc::clone(&e.foto.cancelar);
     let janela = app.as_weak();

@@ -1297,6 +1297,21 @@ class FatorDoContrasteTest(unittest.TestCase):
         self.assertIn("junta_pelo_vidro: contraste achatado", r.stderr)
         self.assertIn("porta_vidro_piso: contraste achatado", r.stderr)
 
+class PatchDaArvoreDeLuzes(unittest.TestCase):
+    """O patch 0003 troca o nth_element da árvore de luzes por ordenação com desempate (ordem completa)."""
+
+    CAMINHO = os.path.normpath(os.path.join(PASTA, "..", "patches", "0003-ordem-da-arvore-de-luzes.patch"))
+
+    def test_troca_nth_element_por_ordenacao_com_desempate(self):
+        # Sem o arquivo, a leitura falha: o teste quebra se o patch sumir.
+        with open(self.CAMINHO, encoding="utf-8") as f:
+            linhas = f.read().splitlines()
+        tiradas = [l for l in linhas if l.startswith("-") and not l.startswith("---")]
+        postas = [l for l in linhas if l.startswith("+") and not l.startswith("+++")]
+        self.assertTrue(any("std::nth_element" in l for l in tiradas), "o patch não tira o std::nth_element")
+        self.assertTrue(any("std::sort" in l for l in postas), "o patch não põe o std::sort")
+        self.assertTrue(any("emissor_antes(l, r)" in l for l in postas), "o patch não tem o desempate")
+
 
 class PatchDaLimpeza(unittest.TestCase):
     """O patch 0004 põe o status "Limpando" logo antes do denoise em memória (o adaptador lê esse aviso)."""

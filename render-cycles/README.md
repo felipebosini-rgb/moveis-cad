@@ -9,7 +9,7 @@ Especificação, medições e decisões: [`docs/especificacoes/2026-12-05-cycles
 crates/render-cena/        Rust: gera cena.json + modelo.glb (cozinha de teste, prova de lateralidade)
 render-cycles/
   adaptador/               C++: main.cpp (cena -> Cycles -> PNG/EXR) e glb.cpp (leitor de .glb)
-  patches/                 2 patches sobre o Cycles v4.5.0 (ver abaixo)
+  patches/                 patches sobre o Cycles v4.5.0 (ver abaixo)
   scripts/                 construir_linux.sh, construir_windows.ps1, empacotar_linux.sh,
                            confere_imagem.py, licencas_linux.py, licencas_vcpkg.py,
                            teste_scripts.py (testes dos dois scripts de conferência e licença do Windows)
@@ -118,6 +118,7 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
   bibliotecas e opções do Cycles, sem copiar a lista de dependências.
 
 - `0004-avisar-a-limpeza.patch`: em `PathTrace::denoise`, logo antes do OIDN, põe o status `Limpando`. Sem isso o adaptador não sabe quando a limpeza começa: na cena pequena o progresso só sobe depois dela (a amostragem adaptativa encerra o render e limpa).
+- `0003-ordem-da-arvore-de-luzes.patch`: em `LightTree::recursive_build`, troca `std::nth_element` por `std::sort` com desempate pela identidade do emissor (objeto e primitiva). O `nth_element` deixa a ordem de cada metade à biblioteca padrão, e ela muda entre Windows e Linux, o que dava grão diferente na cena de noite.
 
 ## Licenças
 

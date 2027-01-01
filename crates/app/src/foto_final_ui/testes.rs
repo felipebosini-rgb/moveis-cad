@@ -520,3 +520,109 @@ fn depois_da_limpeza_um_andamento_de_render_atrasado_nao_volta() {
     ));
     assert!(andamento_visivel(&Andamento::Gravando, &mut limpando));
 }
+
+/// Um clique de mouse no ponto (x, y) da janela, como a mão de quem usa.
+fn clicar(app: &Janela, x: f32, y: f32) {
+    let position = slint::LogicalPosition::new(x, y);
+    let button = slint::platform::PointerEventButton::Left;
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    slint::platform::update_timers_and_animations();
+}
+
+/// Varre a área (x0 a x1, y0 a y1) com cliques a cada `passo` px. Os botões que ela acerta respondem.
+fn varrer(app: &Janela, (x0, x1): (f32, f32), (y0, y1): (f32, f32), passo: f32) {
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            clicar(app, x, y);
+            x += passo;
+        }
+        y += passo;
+    }
+}
+
+/// Uma janela de 1366 × 768, como a da varredura dos avisos da elétrica.
+fn janela_de_1366() -> Janela {
+    let app = janela();
+    app.window()
+        .set_size(slint::LogicalSize::new(1366.0, 768.0));
+    app.show().expect("mostrar a janela de teste");
+    app
+}
+
+/// Grava, em texto e na ordem, o que os callbacks do diálogo devolvem.
+fn gravar_chamadas(app: &Janela) -> Rc<RefCell<Vec<String>>> {
+    let chamadas = Rc::new(RefCell::new(Vec::new()));
+    let g = app.global::<FotoFinal>();
+    {
+        let c = Rc::clone(&chamadas);
+        g.on_escolhas(move |q, t, p| c.borrow_mut().push(format!("escolhas {q} {t} {p}")));
+    }
+    {
+        let c = Rc::clone(&chamadas);
+        g.on_confirmar(move |q, t, p| c.borrow_mut().push(format!("confirmar {q} {t} {p}")));
+    }
+    {
+        let c = Rc::clone(&chamadas);
+        g.on_fechar(move || c.borrow_mut().push("fechar".to_owned()));
+    }
+    chamadas
+}
+
+#[test]
+fn clicar_no_dialogo_manda_a_escolha_de_cada_botao() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let chamadas = gravar_chamadas(&app);
+    g.set_dialogo(true);
+    g.set_sem_programa(false);
+    g.set_aviso_paralela("".into());
+    // O cartão fica no centro da janela de 1366 × 768: a varredura cobre o miolo dele.
+    varrer(&app, (400.0, 966.0), (120.0, 650.0), 6.0);
+    let chamadas = chamadas.borrow();
+    for qualidade in [0, 1, 2] {
+        assert!(
+            chamadas
+                .iter()
+                .any(|c| c.starts_with(&format!("escolhas {qualidade} "))),
+            "a qualidade {qualidade} não chegou: {chamadas:?}"
+        );
+    }
+    for tamanho in 0..4 {
+        let tamanho = tamanho.to_string();
+        assert!(
+            chamadas
+                .iter()
+                .any(|c| c.split_whitespace().nth(2) == Some(tamanho.as_str())),
+            "o tamanho {tamanho} não chegou: {chamadas:?}"
+        );
+    }
+    assert!(
+        chamadas.iter().any(|c| c.starts_with("confirmar ")),
+        "{chamadas:?}"
+    );
+    assert!(chamadas.iter().any(|c| c == "fechar"), "{chamadas:?}");
+}
+
+#[test]
+fn sem_programa_o_dialogo_nao_oferece_escolher_o_arquivo() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let chamadas = gravar_chamadas(&app);
+    g.set_dialogo(true);
+    g.set_sem_programa(true);
+    g.set_aviso_paralela("".into());
+    varrer(&app, (400.0, 966.0), (120.0, 650.0), 6.0);
+    let chamadas = chamadas.borrow();
+    assert!(
+        !chamadas.iter().any(|c| c.starts_with("confirmar ")),
+        "sem programa, o Escolher não devia existir: {chamadas:?}"
+    );
+    assert!(chamadas.iter().any(|c| c == "fechar"), "{chamadas:?}");
+}

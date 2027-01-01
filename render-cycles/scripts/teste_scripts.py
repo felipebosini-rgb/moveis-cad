@@ -6,6 +6,7 @@ Uso: python3 render-cycles/scripts/teste_scripts.py
 """
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -784,6 +785,29 @@ class FotometriaTest(unittest.TestCase):
         r = self._rodar(6891.6 * 0.91, 500.0)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("sol, canal R", r.stderr)
+
+
+class AdaptadorTest(unittest.TestCase):
+    # fmaxf/fminf sem std:: ou ccl:: (o Linux aceita; no Windows, o UCRT e o ccl::fmaxf são ambíguos).
+    PADRAO = re.compile(r"(?<![\w:.>])(fmaxf|fminf)\s*\(")
+
+    def test_fmaxf_e_fminf_sem_qualificacao_nao_aparecem_no_adaptador(self):
+        pasta = os.path.join(os.path.dirname(PASTA), "adaptador")
+        achados = []
+        for nome in sorted(os.listdir(pasta)):
+            if not nome.endswith(".cpp"):
+                continue
+            with open(os.path.join(pasta, nome), encoding="utf-8") as f:
+                for n, linha in enumerate(f, 1):
+                    if self.PADRAO.search(linha):
+                        achados.append(f"{nome}:{n}")
+        self.assertEqual(achados, [], "use std::max/std::min no lugar de fmaxf/fminf")
+
+    def test_o_padrao_pega_a_chamada_sem_qualificacao(self):
+        self.assertIsNotNone(self.PADRAO.search("x = fmaxf(1e-4f, y);"))
+        self.assertIsNotNone(self.PADRAO.search("x = fminf (1.0f, y);"))
+        self.assertIsNone(self.PADRAO.search("x = std::max(1e-4f, y);"))
+        self.assertIsNone(self.PADRAO.search("x = ccl::fmaxf(1.0f, y);"))
 
 
 class PortaNoEspelhoTest(unittest.TestCase):

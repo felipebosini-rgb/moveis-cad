@@ -222,3 +222,39 @@ total; NONE com HIGH sobe o contraste do ponto para 0,61 com erro total 4% maior
 
 As conferências medidas da noite rodam com `--limpar 0` (como o CI); a conferência com limpeza usa `--limpa`.
 Detalhes e números em `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`.
+
+## Componente do Windows para o instalador (C6b)
+
+`render-cycles/scripts/montar_componente_windows.py` monta a pasta `componente/`, que o instalador leva em `cycles/`: o
+`axiordos-render.exe`, as DLLs de que ele depende, o runtime do Visual C++ e `licencas/LICENCAS-DA-FOTO-FINAL.txt`.
+Só biblioteca padrão; rode com `python3 -I`:
+
+```
+python3 -I render-cycles/scripts/montar_componente_windows.py \
+  --bin render-cycles/build/cycles/build/bin \
+  --vcpkg render-cycles/build/vcpkg_installed/x64-windows-release \
+  --cycles render-cycles/build/cycles \
+  --oidn render-cycles/build/oidn \
+  --runtime "<pasta Microsoft.VC143.CRT do Visual Studio>" \
+  --build render-cycles/build/cycles/build \
+  --saida componente
+```
+
+- `--saida` tem de ser uma pasta nova (ou vazia). O script recusa pasta com conteúdo e não grava nada se alguma conferência falhar.
+- Regra das DLLs: parte do `axiordos-render.exe` e do `OpenImageDenoise_device_cpu.dll`, que é carregada por nome e não
+  aparece nas importações. O script lê a tabela de importação e a atrasada de cada PE, direta e indiretamente, e copia só
+  o que achar em `--bin`. DLL do próprio Windows (`api-ms-win-*`, `ext-ms-*` e a lista `DO_WINDOWS` do script) não é copiada.
+  Qualquer outra DLL sem origem dá erro, com todos os nomes numa mensagem só.
+- Por que o runtime vai junto: o `OpenImageDenoise_core.dll` depende de `vcruntime140*.dll` e `msvcp140.dll`, e o computador
+  do cliente pode não ter o runtime instalado. O runtime sai de `--runtime` (a pasta `Microsoft.VC143.CRT` do Visual Studio),
+  nunca de `System32`; se faltar ali, é erro.
+- Como o GitHub tem tudo instalado e o computador do cliente não, a conferência não depende de um Windows limpo: a falta
+  de uma DLL aparece como erro no próprio build.
+
+No CI, a ação `.github/actions/motor-foto-final` compila o `axiordos-render` com o vcpkg (com cache) e monta `componente/`.
+Ela acha o runtime com `vswhere` (a maior versão de `VC\Redist\MSVC` que tem `x64\Microsoft.VC143.CRT`). Quem a usa:
+- `cycles.yml`, job Windows: todas as renderizações usam `componente/axiordos-render.exe`, para a prova valer para o que o
+  cliente recebe. A pasta vai no artefato `foto-final-windows`.
+- `release-windows.yml`, job `motor-foto-final`: publica `foto-final-windows` por 1 dia; o job `instalador-windows` baixa essa
+  pasta para `dist/cycles` e passa `--cycles` ao `empacotar`. Sem a opção `incluir_foto_final` (e fora da tag), o motor fica
+  de fora e o instalador sai sem ele.

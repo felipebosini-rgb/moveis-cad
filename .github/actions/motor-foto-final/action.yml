@@ -1,0 +1,78 @@
+# Motor da foto final (Cycles) no Windows: compila o axiordos-render com o vcpkg (com cache) e monta a pasta
+# componente/ (o exe, as DLLs de que ele depende e o runtime do Visual C++) para o instalador.
+# Usada pelo cycles.yml (job windows) e pelo release-windows.yml (job motor-foto-final). Quem chama faz o
+# checkout antes; a pasta componente/ fica na raiz do checkout. Ver render-cycles/README.md.
+name: Motor da foto final (Windows)
+description: Compila o axiordos-render com o vcpkg (com cache) e monta a pasta componente/ para o instalador.
+
+runs:
+  using: composite
+  steps:
+    # Só o binário do vcpkg fica em cache. O actions/cache comum só salva quando o job passa, e refazer
+    # as bibliotecas custa muito tempo: por isso o cache é restaurado aqui e salvo no fim, mesmo se a
+    # compilação falhar. A chave tem o run_id, então cada run salva um cache novo; o restore-keys pega o último.
+    - name: Preparar a pasta do cache do vcpkg
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
+        $caminho = (Resolve-Path vcpkg-cache).Path
+        Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=$caminho"
+
+    - name: Restaurar o cache do vcpkg
+      uses: actions/cache/restore@v4
+      with:
+        path: vcpkg-cache
+        key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: vcpkg-windows-2022-v1-
+
+    - name: Compilar o axiordos-render
+      shell: pwsh
+      # A primeira vez compila o Embree, que é lento no MSVC (168 de 272 arquivos em 27 min, sem erro); depois
+      # o binário vem do cache. O passo de salvar o cache roda mesmo se este passo falhar.
+      run: |
+        # Ambiente do MSVC (x64) para o CMake/Ninja.
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+        }
+        render-cycles/scripts/construir_windows.ps1
+
+    # Acha o runtime do Visual C++ (a maior versão do Redist que tem a pasta x64\Microsoft.VC143.CRT) e monta
+    # componente/. O pwsh não para em código de saída de programa externo: por isso o $LASTEXITCODE.
+    - name: Montar a pasta componente (exe, DLLs e runtime)
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        if (-not $vs) { throw "o vswhere não achou o Visual Studio" }
+        $redist = Join-Path $vs "VC\Redist\MSVC"
+        $versao = Get-ChildItem -Path $redist -Directory |
+          Where-Object { $_.Name -match '^\d+(\.\d+)+$' -and (Test-Path (Join-Path $_.FullName "x64\Microsoft.VC143.CRT")) } |
+          Sort-Object { [version]$_.Name } | Select-Object -Last 1
+        if (-not $versao) { throw "não achei x64\Microsoft.VC143.CRT em $redist" }
+        $runtime = Join-Path $versao.FullName "x64\Microsoft.VC143.CRT"
+        Write-Host "Runtime do Visual C++: $runtime"
+        python -I render-cycles/scripts/montar_componente_windows.py `
+          --bin render-cycles/build/cycles/build/bin `
+          --vcpkg render-cycles/build/vcpkg_installed/x64-windows-release `
+          --cycles render-cycles/build/cycles `
+          --oidn render-cycles/build/oidn `
+          --runtime "$runtime" `
+          --build render-cycles/build/cycles/build `
+          --saida componente
+        if ($LASTEXITCODE -ne 0) { throw "montar_componente_windows.py falhou com código $LASTEXITCODE" }
+
+    - name: Salvar o cache do vcpkg
+      if: always()
+      uses: actions/cache/save@v4
+      with:
+        path: vcpkg-cache
+        key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    # O vcpkg não mostra o andamento da compilação: o log diz em que arquivo ela estava quando parou ou foi cancelada.
+    - name: Guardar os logs do vcpkg se falhar
+      if: failure() || cancelled()
+      uses: actions/upload-artifact@v4
+      with:
+        name: cycles-windows-logs
+        path: render-cycles/build/vcpkg/buildtrees/*/*.log
+        if-no-files-found: ignore

@@ -77,6 +77,7 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
 
     let opcoes = OpcoesDaFoto {
         sem_sombra: Vec::new(),
+        panorama: false,
         nome: "texturas".into(),
         saida: Saida {
             limpar_ruido: false,

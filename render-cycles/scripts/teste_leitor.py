@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Testa o leitor do axiordos-render com arquivos estragados, só com a biblioteca padrão.
 
-Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 26 jeitos (13 no .glb e no PNG, 13 na cena e no .hdr do céu)
+Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 33 jeitos (13 no .glb e no PNG, 20 na cena e no .hdr do céu)
 (uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
 diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
 Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem
@@ -92,11 +92,11 @@ def cena_minima():
         "buffers": [{"byteLength": len(binario)}],
     }
     cena = {
-        "versao": 3,
+        "versao": 4,
         "modelo": "cena.glb",
         "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1, "limpar_ruido": False},
         "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
-                   "campo_de_visao_graus": 40.0, "exposicao_ev": 13.0},
+                   "projecao": {"tipo": "perspectiva", "campo_de_visao_graus": 40.0}, "exposicao_ev": 13.0},
         "sol": {"direcao": [0.5, 0.5, 0.7], "lux": [1000.0, 1000.0, 1000.0], "tamanho_graus": 0.8},
         "ceu": {"tipo": "imagem", "arquivo": NOME_CEU},
     }
@@ -178,6 +178,13 @@ ESTRAGOS_CEU = [
     ("ceu_cortado", "arquivo cortado ou corrompido"),
     ("ceu_nome_de_pasta", "sem pasta"),
     ("versao_2", "versão da cena ausente ou não suportada"),
+    ("versao_3", "versão da cena ausente ou não suportada"),
+    ("projecao_desconhecida", "tipo de projeção desconhecido"),
+    ("projecao_ausente", "'projecao' ausente ou não é objeto"),
+    ("360_com_8x8", "a foto 360° precisa de largura igual ao dobro da altura"),
+    ("360_32x16", "mínimo 64"),
+    ("360_mesmo_prumo", "precisam estar afastados na horizontal"),
+    ("projecao_sem_tipo", "'projecao' sem 'tipo' de texto"),
     ("lux_negativo", "'lux' fora de 0 a 1000000"),
     ("luz_tipo_desconhecido", "tipo de luz desconhecido"),
     ("spot_corte_maior", "'cos_corte' precisa ser menor que 'cos_interno'"),
@@ -201,6 +208,26 @@ def estragar_ceu(nome, cena):
         c["ceu"]["arquivo"] = "sub/" + NOME_CEU
     elif nome == "versao_2":
         c["versao"] = 2
+    elif nome == "versao_3":
+        c["versao"] = 3
+    elif nome == "projecao_desconhecida":
+        c["camera"]["projecao"] = {"tipo": "fisheye"}
+    elif nome == "projecao_ausente":
+        del c["camera"]["projecao"]
+    elif nome == "360_com_8x8":
+        c["camera"]["projecao"] = {"tipo": "equirretangular"}
+    elif nome == "360_32x16":
+        # 2:1, mas com 32 colunas: abaixo do mínimo de 64.
+        c["saida"].update(largura=32, altura=16)
+        c["camera"]["projecao"] = {"tipo": "equirretangular"}
+    elif nome == "360_mesmo_prumo":
+        # Olho e alvo na mesma vertical (mesmo X e Z no glTF, Y diferente): não há direção horizontal.
+        c["saida"].update(largura=64, altura=32)
+        c["camera"]["olho"] = [0.0, 2.0, 0.0]
+        c["camera"]["alvo"] = [0.0, 0.0, 0.0]
+        c["camera"]["projecao"] = {"tipo": "equirretangular"}
+    elif nome == "projecao_sem_tipo":
+        c["camera"]["projecao"] = {"campo_de_visao_graus": 40.0}
     elif nome == "lux_negativo":
         c["sol"]["lux"][0] = -1.0
     elif nome == "luz_tipo_desconhecido":

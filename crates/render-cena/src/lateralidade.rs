@@ -3,18 +3,19 @@
 //! É a prova que pega erro de conversão de eixos entre o programa (Z para cima) e o glTF/Cycles.
 
 use crate::cena::{
-    Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
+    Camera, CenaRender, Ceu, ProjecaoDaCamera, Saida, Sol, VERSAO_DA_CENA, para_gltf,
+    para_gltf_direcao,
 };
 use crate::cozinha::{Cozinha, realista_de_teste, sol_manual_de};
 use crate::luz::luz_da_cena;
 
 /// EV da cena de lateralidade: o brilho de antes (sol de intensidade 4 e cor 1, EV −1,5 antigo)
 /// pela conta 9,70243 − (−1,5), com 9,70243 = log2(1000 / 1,2).
-const EV_LATERALIDADE: f32 = 11.202_43;
+pub(crate) const EV_LATERALIDADE: f32 = 11.202_43;
 use crate::glb::{MaterialRender, PecaRender};
 
 /// Os 12 triângulos de uma caixa `[min, max]` (mm, Z para cima), já em espaço glTF.
-fn caixa(min: [f64; 3], max: [f64; 3]) -> Vec<[[f32; 3]; 3]> {
+pub(crate) fn caixa(min: [f64; 3], max: [f64; 3]) -> Vec<[[f32; 3]; 3]> {
     let c = |x: usize, y: usize, z: usize| {
         para_gltf([
             [min[0], max[0]][x],
@@ -80,7 +81,9 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
             olho: para_gltf([0.0, -4000.0, 1000.0]),
             alvo: para_gltf([0.0, 0.0, 450.0]),
             cima: [0.0, 1.0, 0.0],
-            campo_de_visao_graus: 50.0,
+            projecao: ProjecaoDaCamera::Perspectiva {
+                campo_de_visao_graus: 50.0,
+            },
             // EV equivalente ao de antes (−1,5 com o sol de intensidade 4): 9,70243 − (−1,5).
             exposicao_ev: EV_LATERALIDADE,
         },
@@ -140,7 +143,9 @@ pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
             olho: [0.0, 0.0, 0.0],
             alvo: para_gltf(alvo),
             cima: [0.0, 1.0, 0.0],
-            campo_de_visao_graus: 60.0,
+            projecao: ProjecaoDaCamera::Perspectiva {
+                campo_de_visao_graus: 60.0,
+            },
             exposicao_ev: opcoes.exposicao_ev,
         },
         // Sem luz direta: o sol só marca a direção; o céu é o da foto.

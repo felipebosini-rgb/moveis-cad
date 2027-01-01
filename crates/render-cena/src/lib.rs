@@ -23,9 +23,12 @@
 //!   duas paredes), usada na prova de conceito e nos testes.
 //! - [`projeto`]: a foto final do projeto aberto (um `CenaVista`): `.glb`, JSON e texturas.
 //! - [`prova_textura`]: a cena de prova da orientação das texturas.
+//! - [`seis_direcoes`]: a cena de prova de 360° com um cubo em cada direção (+X, -X, +Y, -Y, +Z, -Z).
+//! - `camera_da_foto` (interno): confere a câmera da foto, com o modo de foto 360° (`panorama`).
 //! - `texturas` (interno): os PNG de cor, rugosidade e relevo de cada textura.
 #![forbid(unsafe_code)]
 
+mod camera_da_foto;
 pub mod cena;
 pub mod cozinha;
 pub mod fotometria;
@@ -36,9 +39,13 @@ pub mod luz;
 pub mod noite;
 pub mod projeto;
 pub mod prova_textura;
+pub mod seis_direcoes;
 mod texturas;
 
-pub use cena::{Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
+pub use cena::{
+    Camera, CenaRender, Ceu, ProjecaoDaCamera, Saida, Sol, VERSAO_DA_CENA, para_gltf,
+    para_gltf_direcao,
+};
 pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
 pub use fotometria::{
     LuzDeProva, VarianteDoVidro, cena_de_fotometria, cena_de_fotometria_luzes,
@@ -52,3 +59,4 @@ pub use projeto::{
     exportar_para_pasta,
 };
 pub use prova_textura::cena_de_texturas;
+pub use seis_direcoes::cena_das_seis_direcoes;

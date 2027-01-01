@@ -231,13 +231,14 @@ struct Leitor {
     return bin + vista_ini + acessor_ini;
   }
 
-  void ler_primitiva(const json &prim, const std::string &nome, const Mat4 &m)
+  void ler_primitiva(const json &prim, const std::string &nome, const Mat4 &m, bool sem_sombra)
   {
     if (prim.value("mode", 4) != 4) {
       throw std::runtime_error("só triângulos (mode 4) são suportados");
     }
     MalhaGlb malha;
     malha.nome = nome;
+    malha.sem_sombra = sem_sombra;
     if (prim.contains("material")) {
       malha.material = static_cast<int>(indice(prim, "material", saida->materiais.size()));
     }
@@ -357,8 +358,9 @@ struct Leitor {
     if (no.contains("mesh")) {
       const json &lista = raiz.at("meshes");
       const json &malha = lista.at(indice(no, "mesh", lista.size()));
+      const bool sem_sombra = no.contains("extras") && no["extras"].value("sem_sombra", false);
       for (const json &prim : malha.at("primitives")) {
-        ler_primitiva(prim, no.value("name", malha.value("name", std::string("malha"))), m);
+        ler_primitiva(prim, no.value("name", malha.value("name", std::string("malha"))), m, sem_sombra);
       }
     }
     if (no.contains("children")) {
@@ -424,6 +426,16 @@ bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
       erro = "o .glb exige extensões do glTF, que não são suportadas";
       return false;
     }
+    // Só as duas extensões que o Axiordos Arq usa; qualquer outra é erro explícito.
+    if (l.raiz.contains("extensionsUsed")) {
+      for (const json &e : l.raiz["extensionsUsed"]) {
+        const std::string nome = e.get<std::string>();
+        if (nome != "KHR_materials_emissive_strength" && nome != "KHR_materials_transmission") {
+          erro = "extensão do glTF não suportada: " + nome;
+          return false;
+        }
+      }
+    }
     if (l.bin == nullptr && l.raiz.contains("accessors")) {
       erro = "o .glb não tem trecho BIN";
       return false;
@@ -463,6 +475,33 @@ bool ler_glb(const std::string &caminho, CenaGlb &saida, std::string &erro)
           if (p.contains("baseColorFactor")) mat.cor_linear = numeros<4>(p, "baseColorFactor");
           if (p.contains("metallicFactor")) mat.metalico = numero(p, "metallicFactor");
           if (p.contains("roughnessFactor")) mat.rugosidade = numero(p, "roughnessFactor");
+        }
+        if (m.contains("emissiveFactor")) {
+          mat.emissao = numeros<3>(m, "emissiveFactor");
+          for (float c : mat.emissao) {
+            if (c < 0.0f || c > 1.0f) throw std::runtime_error("'emissiveFactor' fora de 0 a 1");
+          }
+          if (!m.contains("extensions") || !m["extensions"].contains("KHR_materials_emissive_strength")) {
+            throw std::runtime_error("'emissiveFactor' sem KHR_materials_emissive_strength");
+          }
+        }
+        if (m.contains("extensions")) {
+          const json &ext = m["extensions"];
+          if (ext.contains("KHR_materials_emissive_strength")) {
+            const float s = numero(ext["KHR_materials_emissive_strength"], "emissiveStrength");
+            if (s < 0.0f || s > 1.0e7f) throw std::runtime_error("'emissiveStrength' fora de 0 a 1e7");
+            mat.intensidade_emissao = s;
+          }
+          if (ext.contains("KHR_materials_transmission")) {
+            const float t = numero(ext["KHR_materials_transmission"], "transmissionFactor");
+            if (t < 0.0f || t > 1.0f) throw std::runtime_error("'transmissionFactor' fora de 0 a 1");
+            mat.transmissao = t;
+          }
+          for (const auto &item : ext.items()) {
+            if (item.key() != "KHR_materials_emissive_strength" && item.key() != "KHR_materials_transmission") {
+              throw std::runtime_error("extensão de material desconhecida: " + item.key());
+            }
+          }
         }
         saida.materiais.push_back(mat);
       }

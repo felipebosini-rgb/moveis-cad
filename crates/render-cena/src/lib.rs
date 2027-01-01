@@ -28,16 +28,25 @@
 
 pub mod cena;
 pub mod cozinha;
+pub mod fotometria;
 pub mod glb;
+pub mod lampadas;
 pub mod lateralidade;
+pub mod luz;
+pub mod noite;
 pub mod projeto;
 pub mod prova_textura;
 mod texturas;
 
 pub use cena::{Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
+pub use fotometria::{
+    LuzDeProva, VarianteDoVidro, cena_de_fotometria, cena_de_fotometria_luzes,
+    cena_de_fotometria_vidro,
+};
 pub use glb::{MaterialRender, PecaRender, TexturasDoMaterial, escrever_glb, gravar_glb};
 pub use lateralidade::{cena_de_ceu, cena_de_lateralidade};
+pub use noite::cena_de_noite;
 pub use projeto::{
     ErroDaFoto, FotoExportada, LIMITE_DE_PECAS, LIMITE_DE_TRIANGULOS, OpcoesDaFoto,
     exportar_para_pasta,

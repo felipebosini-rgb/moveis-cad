@@ -614,6 +614,7 @@ fn erros_nao_criam_a_pasta() {
             "paralela",
             cena_ok.clone(),
             OpcoesDaFoto {
+                sem_sombra: Vec::new(),
                 camera: CameraVista {
                     projecao: Projecao::Ortogonal { altura: 1000.0 },
                     ..base.camera
@@ -672,6 +673,7 @@ fn erros_nao_criam_a_pasta() {
     for (i, nome) in nomes.iter().enumerate() {
         let pasta = pasta_de(&format!("nome_{i}"));
         let o = OpcoesDaFoto {
+            sem_sombra: Vec::new(),
             nome: (*nome).into(),
             ..base.clone()
         };
@@ -683,6 +685,7 @@ fn erros_nao_criam_a_pasta() {
 
 fn camera_com(base: &OpcoesDaFoto, olho: [f64; 3], alvo: [f64; 3], fov: f64) -> OpcoesDaFoto {
     OpcoesDaFoto {
+        sem_sombra: Vec::new(),
         camera: CameraVista {
             olho,
             alvo,
@@ -709,16 +712,9 @@ fn opcao_invalida_diz_o_campo_e_nao_cria_a_pasta() {
         }),
         ("saida.amostras", |o| o.saida.amostras = 0),
         ("saida.amostras", |o| o.saida.amostras = 1_000_001),
-        ("exposicao_ev", |o| o.exposicao_ev = f32::NAN),
-        ("exposicao_ev", |o| o.exposicao_ev = 21.0),
-        ("sol.direcao", |o| o.sol.direcao = [0.0; 3]),
-        ("sol.direcao", |o| o.sol.direcao = [f32::NAN, 0.0, 1.0]),
-        ("sol.intensidade", |o| o.sol.intensidade = -1.0),
-        ("sol.tamanho_graus", |o| o.sol.tamanho_graus = 20.5),
-        ("sol.cor", |o| o.sol.cor = [-0.1, 0.0, 0.0]),
-        ("ceu.tipo", |o| o.ceu.tipo = "outro".into()),
-        ("ceu.intensidade", |o| o.ceu.intensidade = 1.0e7),
-        ("ceu.cor", |o| o.ceu.cor = [f32::INFINITY, 0.0, 0.0]),
+        ("exposicao_ev", |o| o.realista.exposicao_ev = f32::NAN),
+        ("exposicao_ev", |o| o.realista.exposicao_ev = 26.0),
+        ("exposicao_ev", |o| o.realista.exposicao_ev = -10.5),
         ("camera.alvo", |o| o.camera.alvo = [0.001, -2000.0, 0.0]),
         ("camera.cima", |o| o.camera.cima = [1e-7, 0.0, 0.0]),
     ];

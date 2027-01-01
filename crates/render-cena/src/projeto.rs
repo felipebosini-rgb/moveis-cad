@@ -16,13 +16,16 @@ use std::path::{Path, PathBuf};
 
 use modelo::Projecao;
 use vista3d::montagem::posicao_do_canto_no_desenho;
+use vista3d::realista::materiais::{LIMIAR_ESPELHO, LIMIAR_VIDRO};
 use vista3d::realista::texturas::TexturaCena;
-use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, V3};
+use vista3d::{Aparencia, CameraVista, CenaVista, ObjetoVista, ReferenciaObjeto, V3};
 
-use crate::cena::{
-    Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
-};
+use vista3d::realista::opcoes::OpcoesRealista;
+
+use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf, para_gltf_direcao};
 use crate::glb::{MaterialRender, PecaRender, TexturasDoMaterial, gravar_glb};
+use crate::lampadas::luzes_da_foto;
+use crate::luz::luz_da_cena;
 use crate::texturas::{ArquivosDaTextura, Escritor, LADO_DAS_GERADAS, gravar_texturas};
 
 /// Limite de triângulos da cena. Cada triângulo ocupa 60 bytes nas peças (3 vértices de posição,
@@ -39,17 +42,18 @@ const NOMES_RESERVADOS: [&str; 24] = [
 ];
 
 /// O que a foto precisa além da cena.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct OpcoesDaFoto {
     /// Nome dos arquivos: 1 a 64 caracteres de `[a-z0-9_-]`, sem nome reservado do Windows.
     pub nome: String,
     pub saida: Saida,
     /// Câmera em mm, com Z para cima (a conversão para glTF é feita aqui).
     pub camera: CameraVista,
-    pub exposicao_ev: f32,
-    /// Sol e céu já no espaço glTF (direção como o JSON grava).
-    pub sol: Sol,
-    pub ceu: Ceu,
+    /// Sol, céu e exposição, pelas mesmas opções do Realista da vista (luz em lux e cd/m²).
+    pub realista: OpcoesRealista,
+    /// Objetos que não bloqueiam luz (a lâmpada dentro do globo): sem sombra no Cycles, e
+    /// `extras.sem_sombra` no nó do `.glb`.
+    pub sem_sombra: Vec<ReferenciaObjeto>,
 }
 
 /// O que foi gravado.
@@ -150,7 +154,17 @@ pub(crate) fn exportar_com_lado(
     let mut esc = Escritor::new(pasta);
     let usadas = aparencias_usadas(cena, origem);
     let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
-    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem);
+    let luz = luz_da_cena(&opcoes.realista);
+    for (nome, bytes) in &luz.arquivos {
+        std::fs::write(pasta.join(nome), bytes).map_err(ErroDaFoto::Disco)?;
+    }
+    let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
+    let sem_sombra: HashSet<ReferenciaObjeto> = opcoes.sem_sombra.iter().copied().collect();
+    let sem_sombra_sem_objeto = sem_sombra
+        .iter()
+        .filter(|r| !cena.objetos.iter().any(|o| o.referencia == **r))
+        .count();
+    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra);
 
     let nome_glb = format!("{}.glb", opcoes.nome);
     gravar_arquivo_glb(&pecas, &pasta.join(&nome_glb))?;
@@ -158,14 +172,21 @@ pub(crate) fn exportar_com_lado(
         versao: VERSAO_DA_CENA,
         modelo: nome_glb,
         saida: opcoes.saida.clone(),
-        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.exposicao_ev),
-        sol: opcoes.sol.clone(),
-        ceu: opcoes.ceu.clone(),
+        camera: camera_gltf(&opcoes.camera, origem, fov, opcoes.realista.exposicao_ev),
+        sol: luz.sol,
+        ceu: luz.ceu,
+        luzes: lampadas.luzes,
     };
     let cena_json = pasta.join(format!("{}.json", opcoes.nome));
     std::fs::write(&cena_json, json.para_json()).map_err(ErroDaFoto::Disco)?;
 
     let mut avisos = esc.avisos;
+    avisos.extend(lampadas.avisos);
+    if sem_sombra_sem_objeto > 0 {
+        avisos.push(format!(
+            "{sem_sombra_sem_objeto} referência(s) de sem_sombra não estão na cena e ficaram de fora"
+        ));
+    }
     if pulados > 0 {
         avisos.push(format!(
             "{pulados} triângulo(s) com coordenada não finita ficaram de fora"
@@ -201,11 +222,6 @@ fn no_intervalo(v: f32, a: f32, b: f32) -> bool {
     v.is_finite() && (a..=b).contains(&v)
 }
 
-/// Três números finitos e não negativos (uma cor).
-fn cor_valida(c: [f32; 3]) -> bool {
-    c.iter().all(|x| x.is_finite() && *x >= 0.0)
-}
-
 /// As faixas do adaptador (`render-cycles/adaptador/main.cpp`). Erro diz o campo.
 fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     let invalida =
@@ -229,34 +245,8 @@ fn conferir_opcoes(o: &OpcoesDaFoto) -> Result<(), ErroDaFoto> {
     if s.semente > 4_000_000_000 {
         return invalida("saida.semente", "use de 0 a 4000000000");
     }
-    if !no_intervalo(o.exposicao_ev, -20.0, 20.0) {
-        return invalida("exposicao_ev", "use de -20 a 20");
-    }
-    let d = o.sol.direcao;
-    let comprimento = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if !d.iter().all(|x| x.is_finite()) || comprimento.is_nan() || comprimento <= 1e-6 {
-        return invalida(
-            "sol.direcao",
-            "precisa ser finita e ter comprimento maior que 1e-6",
-        );
-    }
-    if !no_intervalo(o.sol.intensidade, 0.0, 1e6) {
-        return invalida("sol.intensidade", "use de 0 a 1000000");
-    }
-    if !no_intervalo(o.sol.tamanho_graus, 0.0, 20.0) {
-        return invalida("sol.tamanho_graus", "use de 0 a 20 graus");
-    }
-    if !cor_valida(o.sol.cor) {
-        return invalida("sol.cor", "precisa ser finita e não negativa");
-    }
-    if o.ceu.tipo != "nishita" && o.ceu.tipo != "cor" {
-        return invalida("ceu.tipo", "use \"nishita\" ou \"cor\"");
-    }
-    if !no_intervalo(o.ceu.intensidade, 0.0, 1e6) {
-        return invalida("ceu.intensidade", "use de 0 a 1000000");
-    }
-    if !cor_valida(o.ceu.cor) {
-        return invalida("ceu.cor", "precisa ser finita e não negativa");
+    if !no_intervalo(o.realista.exposicao_ev, -10.0, 25.0) {
+        return invalida("exposicao_ev", "use de -10 a 25 (EV100)");
     }
     Ok(())
 }
@@ -489,11 +479,13 @@ fn montar_pecas(
     cena: &CenaVista,
     arquivos: &BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
+    sem_sombra: HashSet<ReferenciaObjeto>,
 ) -> (Vec<PecaRender>, usize) {
     let mut m = Montagem {
         cena,
         arquivos,
         origem,
+        sem_sombra,
         pecas: Vec::new(),
         triangulos: 0,
     };
@@ -507,6 +499,7 @@ struct Montagem<'a> {
     cena: &'a CenaVista,
     arquivos: &'a BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
+    sem_sombra: HashSet<ReferenciaObjeto>,
     pecas: Vec<PecaRender>,
     triangulos: usize,
 }
@@ -558,6 +551,7 @@ impl Montagem<'_> {
             material,
             triangulos: Vec::new(),
             uvs: Vec::new(),
+            sem_sombra: self.sem_sombra.contains(&o.referencia),
         }
     }
 
@@ -566,30 +560,49 @@ impl Montagem<'_> {
     fn material_da_aparencia(&self, id: u32) -> MaterialRender {
         let a = &self.cena.aparencias[id as usize - 1];
         let nome = format!("{} [{id}]", a.nome);
-        match self.arquivos_da_aparencia(id) {
-            Some((arq, _)) => {
-                let rugosidade = arq.rugosidade_para(a.rugosidade);
-                MaterialRender {
-                    nome,
-                    cor_linear: [1.0; 4],
-                    rugosidade: if rugosidade.is_some() {
-                        1.0
-                    } else {
-                        a.rugosidade
-                    },
-                    metalico: a.metalico,
-                    texturas: TexturasDoMaterial {
-                        cor: arq.cor.clone(),
-                        rugosidade,
-                        relevo: arq.relevo.clone(),
-                    },
+        // Espelho (como o Realista): metal, rugosidade 0, cor base e nenhum mapa.
+        let mut m = if a.reflexo > LIMIAR_ESPELHO {
+            let c = a.cor_base;
+            MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], 0.0, 1.0)
+        } else {
+            match self.arquivos_da_aparencia(id) {
+                Some((arq, _)) => {
+                    let rugosidade = arq.rugosidade_para(a.rugosidade);
+                    MaterialRender {
+                        nome,
+                        cor_linear: [1.0; 4],
+                        rugosidade: if rugosidade.is_some() {
+                            1.0
+                        } else {
+                            a.rugosidade
+                        },
+                        metalico: a.metalico,
+                        texturas: TexturasDoMaterial {
+                            cor: arq.cor.clone(),
+                            rugosidade,
+                            relevo: arq.relevo.clone(),
+                        },
+                        emissao: [0.0; 3],
+                        intensidade_emissao: 0.0,
+                        transmissao: 0.0,
+                    }
+                }
+                None => {
+                    let c = a.cor_base;
+                    MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], a.rugosidade, a.metalico)
                 }
             }
-            None => {
-                let c = a.cor_base;
-                MaterialRender::de_srgb(nome, [c[0], c[1], c[2], 255], a.rugosidade, a.metalico)
-            }
-        }
+        };
+        // Emissão por canal em 0..1, intensidade em 0..1e7, transmissão em 0..1: o que não é finito vira 0.
+        m.emissao = a.emissao.map(|c| limitado(c, 1.0));
+        m.intensidade_emissao = limitado(a.intensidade_emissao, 1.0e7);
+        // Vidro: a transparência do Realista passa acima do limiar (abaixo, é opaco).
+        m.transmissao = if a.transparencia > LIMIAR_VIDRO {
+            limitado(a.transparencia, 1.0)
+        } else {
+            0.0
+        };
+        m
     }
 
     /// Os arquivos da textura da aparência `id`, se ela tem cor que abriu.
@@ -606,6 +619,15 @@ impl Montagem<'_> {
         let (_, i) = self.arquivos_da_aparencia(id)?;
         let a = &self.cena.aparencias[id as usize - 1];
         Some(Veio::de(a, &self.cena.texturas[i]))
+    }
+}
+
+/// `x` limitado a `0..=maximo`; o que não é finito vira 0.
+fn limitado(x: f32, maximo: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, maximo)
+    } else {
+        0.0
     }
 }
 

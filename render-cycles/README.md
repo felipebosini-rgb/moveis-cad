@@ -9,7 +9,7 @@ Especificação, medições e decisões: [`docs/especificacoes/2026-12-05-cycles
 crates/render-cena/        Rust: gera cena.json + modelo.glb (cozinha de teste, prova de lateralidade)
 render-cycles/
   adaptador/               C++: main.cpp (cena -> Cycles -> PNG/EXR) e glb.cpp (leitor de .glb)
-  patches/                 2 patches sobre o Cycles v4.5.0 (ver abaixo)
+  patches/                 patches sobre o Cycles v4.5.0 (ver abaixo)
   scripts/                 construir_linux.sh, construir_windows.ps1, empacotar_linux.sh,
                            confere_imagem.py, licencas_linux.py, licencas_vcpkg.py,
                            teste_scripts.py (testes dos dois scripts de conferência e licença do Windows)
@@ -39,18 +39,29 @@ python3 -I render-cycles/scripts/confere_imagem.py comparar cycles-linux/cozinha
 python3 render-cycles/scripts/teste_scripts.py
 ```
 
-Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear), `--metricas` (JSON com
-tempos e luminância), `--threads`, `--amostras`, `--exposicao` (EV, sobrepõe a da câmera), `--silencioso`.
+Opções do `axiordos-render`: `--saida` (PNG, obrigatória), `--exr` (linear, em cd/m²), `--metricas` (JSON com
+tempos, luminância e `pontos`), `--threads`, `--amostras`, `--exposicao` (EV de −10 a 25, sobrepõe a da câmera),
+`--medir X,Y` (até 64 pontos: média 11 x 11 em cd/m², cortada na borda), `--silencioso`. Para medir e
+conferir: `--mapa-do-fundo N` (resolução do mapa de MIS da luz de fundo; o padrão é o do Cycles) e
+`--sem-texturas` (a mesma cena sem os mapas, só com a cor dos materiais: o controle lisa das conferências).
 
-## Formato da cena (versão 2)
+## Formato da cena (versão 3)
 
 Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
 espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
 para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` (caminho do `.glb`,
 relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
-`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `intensidade`
-em W/m², `tamanho_graus`, `cor`), `ceu` (`tipo` `"nishita"` ou `"cor"`, `intensidade`, `cor`).
-Versão diferente de 2 é recusada: a versão 1 de antes não abre mais.
+`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `lux`
+por canal num plano perpendicular (0 a 1000000), `tamanho_graus`), `ceu` (`{"tipo":"cor","nits":[r,g,b]}`
+em cd/m², ou `{"tipo":"imagem","arquivo":"ceu_xxx.hdr"}`, o `.hdr` ao lado do JSON, em cd/m² por pixel: float,
+3 canais, de 8 a 4096 de largura e de 4 a 2048 de altura, todo valor finito, não negativo e no máximo 1e6 cd/m² por pixel; o arquivo se chama `ceu_xxx.hdr`, sem pasta).
+`camera.exposicao_ev` é o EV100 absoluto, de −10 a 25. Versão diferente de 3 é recusada (a 2 não abre mais).
+
+Todas as fontes (sol e céu) entram multiplicadas pelo **fator de exposição** `1 / (1,2 · 2^EV)` antes do render,
+porque o Cycles corta os raios indiretos acima de 10 (`sample_clamp_indirect`): em cd/m² crus, a luz indireta
+apagaria. A luz de fundo (`LIGHT_BACKGROUND`, com MIS) sorteia as partes claras do céu. Saída: o EXR e as
+métricas em cd/m² (pixel ÷ fator); o PNG pela curva AgX (a mesma de `tom::agx`), com sRGB. As métricas trazem
+`fator_de_exposicao` (para conferir o EV contra o da cena) e `pontos` (com `--medir`).
 
 O `.glb` leva triângulos com material PBR (cor base linear, metal, rugosidade). Com textura, leva também
 `TEXCOORD_0` (VEC2 de float, um por vértice) e os PNG na pasta do `.glb`: cor (`baseColorTexture`, sRGB,
@@ -65,13 +76,14 @@ Todo número do arquivo (offsets, strides, contagens, índices) passa por limite
 ## Cena de texturas
 
 `axiordos-cena saida --texturas` grava `texturas.json` e `texturas.glb` (com as PNG `cor_*` e `rel_*`):
-três placas, câmera a 2 m, 40 graus, 640x360, exposição −3 EV. As placas 1 e 2 são de 400 mm: a 1 tem
+três placas, câmera a 2 m, 40 graus, 640x360, exposição 17 EV (medida: nenhum ponto da placa passa de 245 por canal;
+na grade de 0,25 EV, 247,9 em 16,5 e 242,4 em 17,0). As placas 1 e 2 são de 400 mm: a 1 tem
 quatro cores puras (vermelha, verde, azul, amarela); a 2 é cinza, com relevo de 35 graus e sol da direita e de
 cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosidade 0,3 na metade esquerda e 0,9
 na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
-A foto final do projeto sai em −2,0 EV e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
-`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de dez jeitos e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
+A foto final do projeto sai com EV 13 e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
+`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
 
 ```bash
 render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png
@@ -90,6 +102,8 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
   `adaptador/` no build quando se passa `-DAXIORDOS_ADAPTADOR_DIR=...`. Assim o adaptador usa as mesmas
   bibliotecas e opções do Cycles, sem copiar a lista de dependências.
 
+- `0003-ordem-da-arvore-de-luzes.patch`: em `LightTree::recursive_build`, troca `std::nth_element` por `std::sort` com desempate pela identidade do emissor (objeto e primitiva). O `nth_element` deixa a ordem de cada metade à biblioteca padrão, e ela muda entre Windows e Linux, o que dava grão diferente na cena de noite.
+
 ## Licenças
 
 `scripts/licencas_linux.py` (Linux; precisa de `--dir-proprio` com a pasta das bibliotecas compiladas por nós)
@@ -100,3 +114,32 @@ Duas exceções, cada uma pela frase do texto: `zstd` (licença dupla: usamos a 
 (JBIG-KIT, GPL-2+). Por isso o script de build compila o próprio libtiff (sem JBIG, LZMA, ZSTD, WebP,
 LERC) e uma OpenImageIO mínima (o pacote do Ubuntu puxa 262 bibliotecas, entre elas ffmpeg e GDAL).
 Nunca distribuir o binário feito com o `libopenimageio-dev` do Ubuntu.
+
+## Fotometria e conferências da curva de tons
+
+`axiordos-cena saida 640 360 64 --fotometria` grava `fotometria_sol` (50.000 lux a 60 graus, céu apagado) e
+`fotometria_ceu` (céu de cor de 1000 cd/m², sol apagado), sobre um piso de cor linear 0,5 e rugosidade 1. O centro
+do piso tem de sair em 50.000 · sen 60° · 0,5 / π = 6.891,6 cd/m² (sol) e 500 cd/m² (céu), ±8%. Medido em
+31/12/2026: 6.891,6 e 500,0 (erro de 0,00%). `confere_imagem.py fotometria` faz essa conta. `axiordos-cena saida 640 360 64 --fotometria-vidro liso` (ou `textura`) grava a prova do vidro: uma placa de 600 × 600 × 6 mm, a 1000 mm do piso fosco (cor linear 0,5, rugosidade 1), com sol a 60 graus, transmissão 0,8 e cor sRGB 200, 120, 60; a textura usa um PNG 4 × 4 com UV. `confere_imagem.py fotometria-vidro liso.json textura.json` confere, nos pixels (420,180) piso livre, (320,180) piso pela placa e (320,228) mancha da luz que passou: mancha/livre = (1 − F(30°))² ±2% nos três canais, e pela placa/livre = (1 − F(0°))² · (cor linear · 0,8)² ±3% por canal (IOR 1,5). Medido em 31/12/2026, liso e textura iguais: mancha/livre 0,9197 contra 0,9187 (+0,1%); pela placa/livre 0,19409 / 0,02051 / 0,00119 contra 0,19676 / 0,02081 / 0,00120 (−1,4% por canal). `confere_imagem.py agx`
+compara os pixels do PNG com a curva AgX calculada a partir de `pontos` (±2 níveis), com o fator lido do EV da cena.
+
+Medição do MIS (31/12/2026, `projeto` a 640x360, 64 amostras, duas sementes): o padrão do Cycles para a luz de
+fundo levou 15,3 s; mapa de 1024, 14,1 s; mapa de 512, 13,1 a 14,1 s. A luminância média mudou só 0,0001%: o mapa
+não é a causa do custo. Sem céu (só o sol), o mesmo render leva 10,4 s: o céu, com a amostragem da textura de
+2048 x 1024, responde por cerca de um terço do tempo. Por isso o padrão do Cycles é mantido.
+
+## Luzes, vidro, emissão e a cena de noite (C3b)
+
+Formato da cena v3: `luzes` é sempre gravado, e cada luz tem `tipo`. `pontual`: `posicao`, `lumens`, `cor`. `spot`: `posicao`, `direcao`, `candelas`, `cos_interno`, `cos_corte`, `cor`. `fita`: `inicio`, `fim`, `emissao` (perpendicular à fita), `lumens`, `cor`. Lista de até 1024 luzes; no excesso ficam as de maior `candelas`.
+
+Fator único: `fator = 1 / (1,2 · 2^EV)` (o EV da cena), aplicado à força de cada luz e à emissão. Força no Cycles: pontual `lumens · cor · fator`; spot `4π · candelas · cor · fator` (a intensidade fica `candelas · cor · fator`); fita (LIGHT_AREA de comprimento × 0,010 m) `lumens · cor · fator`. Pontual e spot precisam de um shader de emissão unitário (sem ele a luz fica apagada: medido zero).
+
+Conferência das luzes: `confere_imagem.py fotometria-luzes` com as cenas `--fotometria-luzes pontual|spot|fita` (640x360, 64 amostras, medição em (320,180) e (415,180)). Valores esperados: pontual 3,1663 e 2,0566 cd/m²; spot 47,267 e 15,350; fita 12,165. Tolerância ±5% no centro e ±10% fora do eixo.
+
+Vidro e espelho: `Aparencia` com `transparencia > 0,02` vira `KHR_materials_transmission`, com a cor da porta nas duas faces. No adaptador, o vidro é tingido (cor × transmissão) para a câmera e para a reflexão perfeita (`Is Camera Ray` ou `Is Singular Ray`, pelo MAXIMUM); para a luz (sombra e caminhos difusos) a cor é branca e só entra a perda do Fresnel (IOR 1,5 de frente; do verso a conta se inverte, pelo `Backfacing`). Com `reflexo > 0,5` o material é espelho: metal 1, rugosidade 0, sem mapas. Emissão (`emissao`, `intensidade_emissao`) sai como `emissiveFactor` com `KHR_materials_emissive_strength` só quando a intensidade é maior que zero, e a intensidade recebe o `fator`. O `sem_sombra` (objetos que não bloqueiam luz, como o globo) vira `extras.sem_sombra` no nó e tira o raio de sombra. Referências de `sem_sombra` que não estão na cena viram aviso com a contagem.
+
+Cena de noite: `axiordos-cena saida 640 360 64 --noite` (com `--sem-vidro` tira a porta e com `--globo-com-sombra` põe sombra no globo). É a cena de `cena_do_projeto_de_exemplo`, com teto, painel emissor de 3000 cd/m², spot 800 lm 3000 K, globo de 160 mm com pontual 800 lm 3000 K, fita 1000 lm/m 4000 K, porta de vidro e espelho. Pontos fixos da conferência: `noite-pontos` (origem do modelo subtraída). Valores medidos em 31/12/2026 com a regra nova do vidro (commit 78cfcd8; 640x360, 64 amostras, EV 7, vidro [204, 226, 235]): parede da fita RGB 82,967 / 78,676 / 48,655 cd/m² (±10%); piso do globo 37,1 (±10%); razão do piso atrás da porta com e sem vidro 0,470 (±10%, entre 0,30 e 0,95); diferença do globo com e sem sombra 5,050 cd/m² (±15%, e no mínimo 0,8 vez a luz direta de 1,849 cd/m²). A luz direta sozinha não basta: tirar a sombra também tira os rebatimentos nas paredes claras (ganho 1/(1−ρ)), por isso o valor medido é a referência.
+
+Espelho: além do espelho liso e do piso ao lado, o reflexo da parede clara (455,150 em 640x360) tem de ser pelo menos 3 vezes o da janela escura (505,150). Medido em 31/12/2026 com a regra nova do vidro: 54,46 contra 4,55 (12 vezes). A conta com rugosidade 1 não foi remedida depois dessa regra.
+
+Ruído (31/12/2026, 640x360, 64 amostras, duas sementes, janela de 15x15 px na parede ao lado do espelho): 12,30 com a luz de fundo e 10,19 sem (queda de 17,1%). Abaixo dos 20% da regra, a luz de fundo fica. A opção `--sem-luz-de-fundo` do adaptador só serve para essa medição.

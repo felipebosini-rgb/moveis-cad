@@ -13,18 +13,53 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use render_cena::{
-    ErroDaFoto, FotoExportada, cena_de_ceu, cena_de_lateralidade, cena_de_texturas,
-    cena_do_projeto_de_exemplo, cozinha_de_teste, escrever_glb, exportar_para_pasta,
+    ErroDaFoto, FotoExportada, LuzDeProva, VarianteDoVidro, cena_de_noite, cena_de_texturas,
+    cena_do_projeto_de_exemplo, exportar_para_pasta,
 };
+
+mod provas;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let lateralidade = args.iter().any(|a| a == "--lateralidade");
     let ceu = args.iter().any(|a| a == "--ceu");
     let texturas = args.iter().any(|a| a == "--texturas");
+    let fotometria = args.iter().any(|a| a == "--fotometria");
     let projeto_exemplo = args.iter().any(|a| a == "--projeto-exemplo");
+    // `--fotometria-luzes pontual|spot|fita`: uma luz de cada vez, para medir a fotometria.
+    // `--fotometria-vidro liso|textura`: a placa de vidro da prova (sol e piso fosco).
+    let mut prova_do_vidro = None;
+    if let Some(i) = args.iter().position(|a| a == "--fotometria-vidro") {
+        let nome = args.get(i + 1).cloned().unwrap_or_default();
+        let fim = (i + 2).min(args.len());
+        args.drain(i..fim);
+        match VarianteDoVidro::de_nome(&nome) {
+            Some(variante) => prova_do_vidro = Some(variante),
+            None => {
+                eprintln!("--fotometria-vidro aceita liso ou textura");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut prova_de_luz = None;
+    if let Some(i) = args.iter().position(|a| a == "--fotometria-luzes") {
+        let nome = args.get(i + 1).cloned().unwrap_or_default();
+        let fim = (i + 2).min(args.len());
+        args.drain(i..fim);
+        match LuzDeProva::de_nome(&nome) {
+            Some(luz) => prova_de_luz = Some(luz),
+            None => {
+                eprintln!("--fotometria-luzes aceita pontual, spot ou fita");
+                return ExitCode::from(2);
+            }
+        }
+    }
     args.retain(|a| {
-        a != "--lateralidade" && a != "--ceu" && a != "--texturas" && a != "--projeto-exemplo"
+        a != "--lateralidade"
+            && a != "--ceu"
+            && a != "--texturas"
+            && a != "--projeto-exemplo"
+            && a != "--fotometria"
     });
     let Some(pasta) = args.first() else {
         eprintln!(
@@ -62,57 +97,42 @@ fn main() -> ExitCode {
         let (cena, opcoes) = cena_do_projeto_de_exemplo(largura, altura, amostras);
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }
+    // `--noite`: a cena de noite (`--sem-vidro` tira a porta; `--globo-com-sombra` põe sombra no globo).
+    let noite = args.iter().any(|a| a == "--noite");
+    let noite_sem_vidro = args.iter().any(|a| a == "--sem-vidro");
+    let noite_globo_sombra = args.iter().any(|a| a == "--globo-com-sombra");
+    args.retain(|a| a != "--noite" && a != "--sem-vidro" && a != "--globo-com-sombra");
+    if noite {
+        let mut nome = "noite".to_string();
+        if noite_sem_vidro {
+            nome.push_str("_sem_vidro");
+        }
+        if noite_globo_sombra {
+            nome.push_str("_globo_sombra");
+        }
+        let (cena, mut opcoes) = cena_de_noite(
+            largura,
+            altura,
+            amostras,
+            !noite_sem_vidro,
+            !noite_globo_sombra,
+        );
+        opcoes.nome = nome;
+        return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
+    }
+    if let Some(variante) = prova_do_vidro {
+        return provas::vidro(&pasta, variante, largura, altura, amostras);
+    }
+    if let Some(luz) = prova_de_luz {
+        return provas::luz(&pasta, luz, largura, altura, amostras);
+    }
+    if fotometria {
+        return provas::fotometria(&pasta, largura, altura, amostras);
+    }
     if ceu {
-        // Duas cenas: câmera para o sol e câmera para o lado oposto.
-        let r = std::fs::create_dir_all(&pasta).and_then(|()| {
-            for (nome, para_o_sol) in [("ceu_para_o_sol", true), ("ceu_oposto", false)] {
-                let c = cena_de_ceu(para_o_sol);
-                let mut cena = c.cena;
-                cena.modelo = format!("{nome}.glb");
-                std::fs::write(pasta.join(format!("{nome}.glb")), escrever_glb(&c.pecas))?;
-                std::fs::write(pasta.join(format!("{nome}.json")), cena.para_json())?;
-            }
-            Ok(())
-        });
-        return match r {
-            Ok(()) => {
-                println!("gravado em {}", pasta.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("erro ao gravar: {e}");
-                ExitCode::FAILURE
-            }
-        };
+        return provas::ceu(&pasta);
     }
-    let (nome, cozinha) = if lateralidade {
-        (
-            "lateralidade",
-            cena_de_lateralidade(largura, altura, amostras),
-        )
-    } else {
-        ("cozinha", cozinha_de_teste(largura, altura, amostras))
-    };
-    let resultado = std::fs::create_dir_all(&pasta)
-        .and_then(|()| {
-            std::fs::write(
-                pasta.join(format!("{nome}.glb")),
-                escrever_glb(&cozinha.pecas),
-            )
-        })
-        .and_then(|()| {
-            std::fs::write(pasta.join(format!("{nome}.json")), cozinha.cena.para_json())
-        });
-    match resultado {
-        Ok(()) => {
-            println!("gravado em {}", pasta.display());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("erro ao gravar: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    provas::cozinha(&pasta, lateralidade, largura, altura, amostras)
 }
 
 /// Imprime o resumo da foto (triângulos, peças, texturas e avisos) e devolve o código de saída.

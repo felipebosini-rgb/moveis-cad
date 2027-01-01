@@ -11,7 +11,14 @@ use vista3d::matematica::{cruz, escalar, normalizar, somar, subtrair};
 use vista3d::realista::texturas::{ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena};
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, ReferenciaObjeto, V3};
 
-use crate::cena::{Ceu, Saida, Sol, para_gltf_direcao};
+use std::sync::Arc;
+
+use vista3d::realista::ceu::Ceu;
+use vista3d::realista::hdr::ImagemHdr;
+use vista3d::realista::opcoes::OpcoesRealista;
+
+use crate::cena::Saida;
+use crate::cozinha::sol_manual_de;
 use crate::projeto::OpcoesDaFoto;
 
 const LADO: u32 = 64;
@@ -69,6 +76,7 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
     );
 
     let opcoes = OpcoesDaFoto {
+        sem_sombra: Vec::new(),
         nome: "texturas".into(),
         saida: Saida {
             largura: 640,
@@ -87,20 +95,25 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
             perto: 1.0,
             longe: 100_000.0,
         },
-        exposicao_ev: -3.0,
-        sol: Sol {
-            direcao: para_gltf_direcao(normalizar([0.5, -0.7, 0.5])),
-            intensidade: 3.0,
-            tamanho_graus: 0.8,
-            cor: [1.0, 1.0, 1.0],
-        },
-        ceu: Ceu {
-            tipo: "cor".into(),
-            intensidade: 1.0,
-            cor: [0.3, 0.3, 0.3],
-        },
+        realista: texturas_realista(),
     };
     (cena, opcoes)
+}
+
+/// Luz da prova: sol manual na direção de antes e céu de 300 cd/m² (0,3 · 1000 de antes), como um
+/// HDR 8 x 4 com 300 / 5000 em cada pixel. EV 17,0, medido em 31/12/2026 pelo critério do C2c:
+/// nenhum ponto medido (janela da placa) com canal acima de 245. Na grade de 0,25 EV, o maior canal
+/// é 247,9 em 16,5 e 242,4 em 17,0 (o ponto mais claro é a placa metálica, à esquerda).
+fn texturas_realista() -> OpcoesRealista {
+    let mut opcoes = OpcoesRealista::default();
+    opcoes.sol.origem = sol_manual_de(normalizar([0.5, -0.7, 0.5]));
+    opcoes.ceu = Ceu::Hdr(Arc::new(ImagemHdr {
+        largura: 8,
+        altura: 4,
+        pixels: vec![[0.06; 3]; 32],
+    }));
+    opcoes.exposicao_ev = 17.0;
+    opcoes
 }
 
 /// Uma placa de 400 mm centrada em `(cx, 0)`, com duas faces (dois triângulos), de frente para −Y.

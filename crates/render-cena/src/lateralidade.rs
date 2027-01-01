@@ -5,7 +5,12 @@
 use crate::cena::{
     Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
 };
-use crate::cozinha::Cozinha;
+use crate::cozinha::{Cozinha, realista_de_teste, sol_manual_de};
+use crate::luz::luz_da_cena;
+
+/// EV da cena de lateralidade: o brilho de antes (sol de intensidade 4 e cor 1, EV −1,5 antigo)
+/// pela conta 9,70243 − (−1,5), com 9,70243 = log2(1000 / 1,2).
+const EV_LATERALIDADE: f32 = 11.202_43;
 use crate::glb::{MaterialRender, PecaRender};
 
 /// Os 12 triângulos de uma caixa `[min, max]` (mm, Z para cima), já em espaço glTF.
@@ -40,18 +45,21 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
     let material = |nome: &str, cor: [u8; 4]| MaterialRender::de_srgb(nome, cor, 0.6, 0.0);
     let pecas = vec![
         PecaRender {
+            sem_sombra: false,
             nome: "Vermelha (+X)".into(),
             material: material("vermelho", [220, 30, 30, 255]),
             triangulos: caixa([500.0, 0.0, 0.0], [1300.0, 600.0, 900.0]),
             uvs: Vec::new(),
         },
         PecaRender {
+            sem_sombra: false,
             nome: "Azul (-X)".into(),
             material: material("azul", [30, 30, 220, 255]),
             triangulos: caixa([-1300.0, 0.0, 0.0], [-500.0, 600.0, 900.0]),
             uvs: Vec::new(),
         },
         PecaRender {
+            sem_sombra: false,
             nome: "Piso".into(),
             material: material("piso", [200, 200, 200, 255]),
             triangulos: caixa([-4000.0, -1000.0, -30.0], [4000.0, 3000.0, 0.0]),
@@ -72,22 +80,26 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
             alvo: para_gltf([0.0, 0.0, 450.0]),
             cima: [0.0, 1.0, 0.0],
             campo_de_visao_graus: 50.0,
-            exposicao_ev: -1.5,
+            // EV equivalente ao de antes (−1,5 com o sol de intensidade 4): 9,70243 − (−1,5).
+            exposicao_ev: EV_LATERALIDADE,
         },
         sol: Sol {
-            // Sol alto, de trás da câmera.
+            // Sol alto, de trás da câmera. Lux = intensidade (4) · cor (1) · 1000.
             direcao: para_gltf_direcao([0.0, -0.4, 0.9165]),
-            intensidade: 4.0,
+            lux: [4000.0, 4000.0, 4000.0],
             tamanho_graus: 0.8,
-            cor: [1.0, 1.0, 1.0],
         },
-        ceu: Ceu {
-            tipo: "cor".into(),
-            intensidade: 1.0,
-            cor: [0.35, 0.35, 0.35],
+        // Céu de cor: nits = cor (0,35) · intensidade (1) · 1000.
+        ceu: Ceu::Cor {
+            nits: [350.0, 350.0, 350.0],
         },
+        luzes: Vec::new(),
     };
-    Cozinha { cena, pecas }
+    Cozinha {
+        cena,
+        pecas,
+        arquivos: Vec::new(),
+    }
 }
 
 /// Cena de prova do céu: nenhuma geometria, sol sem luz direta (`intensidade` 0) a 8 graus de
@@ -109,6 +121,10 @@ pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
         sinal * sol[1] * 1000.0,
         sol[2] * 1000.0,
     ];
+    // Sol manual na direção de antes (sem luz direta: lux zero abaixo); céu procedural padrão.
+    let mut opcoes = realista_de_teste();
+    opcoes.sol.origem = sol_manual_de(sol);
+    let luz = luz_da_cena(&opcoes);
     let cena = CenaRender {
         versao: VERSAO_DA_CENA,
         modelo: "ceu.glb".into(),
@@ -123,21 +139,19 @@ pub fn cena_de_ceu(para_o_sol: bool) -> Cozinha {
             alvo: para_gltf(alvo),
             cima: [0.0, 1.0, 0.0],
             campo_de_visao_graus: 60.0,
-            exposicao_ev: 0.0,
+            exposicao_ev: opcoes.exposicao_ev,
         },
+        // Sem luz direta: o sol só marca a direção; o céu é o da foto.
         sol: Sol {
-            direcao: para_gltf_direcao(sol),
-            intensidade: 0.0,
+            direcao: luz.sol.direcao,
+            lux: [0.0; 3],
             tamanho_graus: 0.5,
-            cor: [1.0, 1.0, 1.0],
         },
-        ceu: Ceu {
-            tipo: "nishita".into(),
-            intensidade: 1.0,
-            cor: [0.0, 0.0, 0.0],
-        },
+        ceu: luz.ceu,
+        luzes: Vec::new(),
     };
     Cozinha {
+        arquivos: luz.arquivos,
         cena,
         pecas: Vec::new(),
     }

@@ -11,22 +11,26 @@ use modelo::{Id, Movel, PadraoMaterial, Projeto, Transformacao};
 use vista3d::realista::texturas::TexturaCena;
 use vista3d::{Aparencia, CameraVista, CenaVista, MalhaMundo, Projecao, ReferenciaObjeto, V3};
 
-use crate::cena::{
-    Camera, CenaRender, Ceu, Saida, Sol, VERSAO_DA_CENA, para_gltf, para_gltf_direcao,
-};
+use vista3d::realista::opcoes::OpcoesRealista;
+use vista3d::realista::sol::OrigemDoSol;
+
+use crate::cena::{Camera, CenaRender, Saida, VERSAO_DA_CENA, para_gltf};
 use crate::glb::{MaterialRender, PecaRender};
+use crate::luz::luz_da_cena;
 use crate::projeto::OpcoesDaFoto;
 
 /// O que a cozinha de teste produz: o arquivo de cena e as peças do `.glb`.
 pub struct Cozinha {
     pub cena: CenaRender,
     pub pecas: Vec<PecaRender>,
+    /// Arquivos de luz (o `.hdr` do céu) a gravar na pasta junto com o JSON e o `.glb`.
+    pub arquivos: Vec<(String, Vec<u8>)>,
 }
 
-const COR_PISO: [u8; 4] = [150, 118, 86, 255];
+pub(crate) const COR_PISO: [u8; 4] = [150, 118, 86, 255];
 const COR_PAREDE: [u8; 4] = [226, 222, 214, 255];
 
-fn caixa_axial(min: V3, max: V3, cor: [u8; 4]) -> MalhaMundo {
+pub(crate) fn caixa_axial(min: V3, max: V3, cor: [u8; 4]) -> MalhaMundo {
     use modelo::Transformacao;
     MalhaMundo::caixa_orientada(
         &Transformacao::translacao(min[0], min[1], min[2]),
@@ -54,7 +58,7 @@ fn triangulos_gltf(m: &MalhaMundo, cor: [u8; 4]) -> Vec<[[f32; 3]; 3]> {
 }
 
 /// Peças de uma malha: uma por cor distinta (o `.glb` tem um material por peça).
-fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender> {
+pub(crate) fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender> {
     let mut cores: Vec<[u8; 4]> = Vec::new();
     for c in &m.cores {
         if !cores.contains(c) {
@@ -64,6 +68,7 @@ fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec<PecaRender
     cores
         .into_iter()
         .map(|cor| PecaRender {
+            sem_sombra: false,
             nome: nome.to_string(),
             material: MaterialRender::de_srgb(
                 format!("{nome} #{:02x}{:02x}{:02x}", cor[0], cor[1], cor[2]),
@@ -82,23 +87,24 @@ fn normalizar(v: V3) -> V3 {
     [v[0] / n, v[1] / n, v[2] / n]
 }
 
-/// Sol da cozinha de teste: de fim de manhã, vindo da frente e da direita (alto), entrando pelo
-/// lado aberto. Direção já no espaço glTF.
-pub(crate) fn sol_de_teste() -> Sol {
-    Sol {
-        direcao: para_gltf_direcao(normalizar([0.45, 0.65, 0.62])),
-        intensidade: 4.0,
-        tamanho_graus: 0.8,
-        cor: [1.0, 0.95, 0.86],
-    }
+/// Luz da cozinha de teste e do projeto de exemplo: sol manual de fim de manhã, vindo da frente e
+/// da direita (alto), entrando pelo lado aberto; céu procedural padrão; EV 13 (o padrão do Realista
+/// para dia visto por janela). A direção é a de hoje, em vetor do programa (Z para cima).
+pub(crate) fn realista_de_teste() -> OpcoesRealista {
+    let mut opcoes = OpcoesRealista::default();
+    opcoes.sol.origem = sol_manual_de(normalizar([0.45, 0.65, 0.62]));
+    opcoes.exposicao_ev = 13.0;
+    opcoes
 }
 
-/// Céu da cozinha de teste (céu físico do Cycles, com a intensidade padrão).
-pub(crate) fn ceu_de_teste() -> Ceu {
-    Ceu {
-        tipo: "nishita".into(),
-        intensidade: 1.0,
-        cor: [0.5, 0.6, 0.8],
+/// O sol manual que aponta para `direcao` (vetor do programa, Z para cima): azimute a partir do
+/// +Y, no sentido horário, com o norte do projeto em 0, e altura acima do horizonte. É a conta
+/// inversa de `direcao_do_azimute` do Realista.
+pub(crate) fn sol_manual_de(direcao: V3) -> OrigemDoSol {
+    let comprimento = direcao.iter().map(|v| v * v).sum::<f64>().sqrt();
+    OrigemDoSol::Manual {
+        azimute_graus: direcao[0].atan2(direcao[1]).to_degrees().rem_euclid(360.0),
+        altura_graus: (direcao[2] / comprimento).asin().to_degrees(),
     }
 }
 
@@ -148,15 +154,15 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
     // Câmera na altura dos olhos, de frente e um pouco de lado, olhando o meio dos armários.
     let centro = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, 1000.0];
     let olho = [centro[0] + 1400.0, centro[1] + 3000.0, 1550.0];
+    let opcoes = realista_de_teste();
     let camera = Camera {
         olho: para_gltf(olho),
         alvo: para_gltf(centro),
         cima: [0.0, 1.0, 0.0],
         campo_de_visao_graus: 50.0,
-        exposicao_ev: -2.5,
+        exposicao_ev: opcoes.exposicao_ev,
     };
-    let sol = sol_de_teste();
-    let ceu = ceu_de_teste();
+    let luz = luz_da_cena(&opcoes);
     let cena = CenaRender {
         versao: VERSAO_DA_CENA,
         modelo: "cozinha.glb".into(),
@@ -167,10 +173,15 @@ pub fn cozinha_de_teste(largura: u32, altura: u32, amostras: u32) -> Cozinha {
             semente: 1,
         },
         camera,
-        sol,
-        ceu,
+        sol: luz.sol,
+        ceu: luz.ceu,
+        luzes: Vec::new(),
     };
-    Cozinha { cena, pecas }
+    Cozinha {
+        cena,
+        pecas,
+        arquivos: luz.arquivos,
+    }
 }
 
 /// O projeto de exemplo do editor com obra, como a foto final o vê: os móveis viram para a sala (as
@@ -199,6 +210,7 @@ pub fn cena_do_projeto_de_exemplo(
     let mut cena = (*sessao.cena()).clone();
     acrescentar_piso(&mut cena);
     let opcoes = OpcoesDaFoto {
+        sem_sombra: Vec::new(),
         nome: "projeto".into(),
         saida: Saida {
             largura,
@@ -217,9 +229,7 @@ pub fn cena_do_projeto_de_exemplo(
             perto: 1.0,
             longe: 100_000.0,
         },
-        exposicao_ev: -2.0,
-        sol: sol_de_teste(),
-        ceu: ceu_de_teste(),
+        realista: realista_de_teste(),
     };
     (Arc::new(cena), opcoes)
 }

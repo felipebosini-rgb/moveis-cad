@@ -6,6 +6,7 @@ Uso: python3 render-cycles/scripts/teste_scripts.py
 """
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -376,20 +377,20 @@ class LicencasTest(unittest.TestCase):
 # Modo `texturas`: imagens sintéticas 640x360 com as janelas 21x21 de confere_imagem.py nos mesmos pontos.
 # Valores medidos da cena --texturas (ver confere_imagem.py): a imagem "certa" tem que passar.
 PLACA_1_CERTA = [
-    ((221, 155), (77, 1, 1)),  # cima-esquerda: vermelha
-    ((271, 155), (1, 52, 1)),  # cima-direita: verde
-    ((221, 205), (1, 1, 77)),  # baixo-esquerda: azul
-    ((271, 205), (77, 64, 1)),  # baixo-direita: amarela
+    ((221, 155), (95, 2, 2)),  # cima-esquerda: vermelha
+    ((271, 155), (2, 63, 1)),  # cima-direita: verde
+    ((221, 205), (3, 2, 70)),  # baixo-esquerda: azul
+    ((271, 205), (91, 73, 5)),  # baixo-direita: amarela
 ]
 PLACA_2_CERTA = [
-    ((369, 155), (50, 50, 50)),  # cima-esquerda: mais clara (relevo para a direita)
-    ((419, 155), (26, 26, 26)),
-    ((369, 205), (50, 50, 50)),  # baixo-esquerda: mais clara
-    ((419, 205), (26, 26, 26)),
+    ((369, 155), (63, 63, 63)),  # cima-esquerda: mais clara (relevo para a direita)
+    ((419, 155), (27, 27, 27)),
+    ((369, 205), (63, 63, 63)),  # baixo-esquerda: mais clara
+    ((419, 205), (27, 27, 27)),
 ]
 PLACA_3_CERTA = [
-    ((302, 292), (245, 218, 80)),  # metade esquerda: lisa (rugosidade 0,3), mais clara
-    ((338, 290), (65, 18, 1)),  # metade direita: fosca (rugosidade 0,9)
+    ((302, 292), (242, 201, 135)),  # metade esquerda: lisa (rugosidade 0,3), mais clara
+    ((338, 290), (86, 27, 2)),  # metade direita: fosca (rugosidade 0,9)
 ]
 CENA_CERTA = PLACA_1_CERTA + PLACA_2_CERTA + PLACA_3_CERTA
 FUNDO_TEXTURAS = (128, 128, 128)
@@ -429,9 +430,9 @@ class TexturasTest(unittest.TestCase):
     def test_certa_passa_e_imprime_as_medidas(self):
         r = self.conferir(cenario(CENA_CERTA))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("placa 1 cima-esquerda (221,155): R=77.0 G=1.0 B=1.0", r.stdout)
-        self.assertIn("placa 2 baixo-direita (419,205): luma=26.0", r.stdout)
-        self.assertIn("placa 3 esquerda (302,292): R=245.0 G=218.0 B=80.0", r.stdout)
+        self.assertIn("placa 1 cima-esquerda (221,155): R=95.0 G=2.0 B=2.0", r.stdout)
+        self.assertIn("placa 2 baixo-direita (419,205): luma=27.0", r.stdout)
+        self.assertIn("placa 3 esquerda (302,292): R=242.0 G=201.0 B=135.0", r.stdout)
 
     def test_espelhada_na_horizontal_reprova(self):
         r = self.conferir(espelhado_na_horizontal(cenario(CENA_CERTA)))
@@ -445,10 +446,10 @@ class TexturasTest(unittest.TestCase):
 
     def test_relevo_trocado_reprova(self):
         trocado = [
-            ((369, 155), (26, 26, 26)),
-            ((419, 155), (50, 50, 50)),
-            ((369, 205), (26, 26, 26)),
-            ((419, 205), (50, 50, 50)),
+            ((369, 155), (27, 27, 27)),
+            ((419, 155), (63, 63, 63)),
+            ((369, 205), (27, 27, 27)),
+            ((419, 205), (63, 63, 63)),
         ]
         r = self.conferir(cenario(PLACA_1_CERTA + trocado + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
@@ -457,10 +458,10 @@ class TexturasTest(unittest.TestCase):
 
     def test_cores_da_placa_1_trocadas_reprova(self):
         trocadas = [
-            ((221, 155), (1, 52, 1)),  # verde no lugar do vermelho
-            ((271, 155), (77, 1, 1)),
-            ((221, 205), (1, 1, 77)),
-            ((271, 205), (77, 64, 1)),
+            ((221, 155), (2, 63, 1)),  # verde no lugar do vermelho
+            ((271, 155), (95, 2, 2)),
+            ((221, 205), (3, 2, 70)),
+            ((271, 205), (91, 73, 5)),
         ]
         r = self.conferir(cenario(trocadas + PLACA_2_CERTA + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
@@ -472,7 +473,7 @@ class TexturasTest(unittest.TestCase):
         self.assertIn("tamanho 640x359", r.stderr)
 
     def test_relevo_lido_como_srgb_reprova_pelos_valores_medidos(self):
-        # Relevo lido como sRGB sai mais escuro nesta exposição (−3 EV): 24 e 7 no lugar de 50 e 26.
+        # Relevo lido como sRGB sai mais escuro nesta exposição (17 EV): 24 e 7 no lugar de 63 e 27.
         lido = [
             ((369, 155), (24, 24, 24)),
             ((419, 155), (7, 7, 7)),
@@ -481,12 +482,12 @@ class TexturasTest(unittest.TestCase):
         ]
         r = self.conferir(cenario(PLACA_1_CERTA + lido + PLACA_3_CERTA))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("placa 2 cima-esquerda fora de luma 50", r.stderr)
+        self.assertIn("placa 2 cima-esquerda fora de luma 63", r.stderr)
 
     def test_placa_3_com_as_metades_iguais_reprova(self):
         iguais = [
-            ((302, 292), (245, 218, 80)),
-            ((338, 290), (245, 218, 80)),
+            ((302, 292), (242, 201, 135)),
+            ((338, 290), (242, 201, 135)),
         ]
         r = self.conferir(cenario(CENA_CERTA[:8] + iguais))
         self.assertNotEqual(r.returncode, 0)
@@ -532,9 +533,9 @@ def com_juntas(media):
 PORTA_AEREO = ((465, 120), 10)
 PORTA_BALCAO = ((735, 480), 10)
 PISO = ((410, 660), 20)
-MEDIA_AEREO = (189, 156, 108)
-MEDIA_BALCAO = (169, 130, 80)
-MEDIA_PISO = (131, 134, 138)
+MEDIA_AEREO = (217, 193, 159)
+MEDIA_BALCAO = (216, 191, 153)
+MEDIA_PISO = (171, 167, 163)
 
 
 def cena_certa():
@@ -561,7 +562,7 @@ class ProjetoTest(unittest.TestCase):
     def test_certa_passa_e_imprime_as_medidas(self):
         r = self.conferir(pixel_do_projeto(cena_certa()))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("porta do aéreo (465,120): R=188.5 G=155.5 B=107.5", r.stdout)
+        self.assertIn("porta do aéreo (465,120): R=216.5 G=192.5 B=158.5", r.stdout)
         self.assertIn("piso (410,660) 41x41", r.stdout)
 
     def test_piso_preto_reprova(self):
@@ -592,6 +593,368 @@ class ProjetoTest(unittest.TestCase):
         r = self.conferir(pixel_do_projeto(cena_certa()), tamanho=(1280, 719))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("tamanho 1280x719", r.stderr)
+
+
+# Modo `fotometria-luzes`: três métricas sintéticas com os valores das contas (cd/m², cor neutra).
+# Pontual: centro 3,1663 e 30° 2,0566; spot: centro 47,267 e 30° 15,350; fita: centro 12,165.
+class FotometriaLuzesTest(unittest.TestCase):
+    def _metricas(self, pasta, nome, valores):
+        caminho = os.path.join(pasta, nome + ".json")
+        pontos = [{"x": 320 + 95 * i, "y": 180, "cd_m2": [v, v, v]} for i, v in enumerate(valores)]
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"pontos": pontos}, f)
+        return caminho
+
+    def _rodar(self, pontual, spot, fita):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = [
+                self._metricas(pasta, "pontual", pontual),
+                self._metricas(pasta, "spot", spot),
+                self._metricas(pasta, "fita", fita),
+            ]
+            return subprocess.run(
+                [sys.executable, "-I", CONFERE, "fotometria-luzes", *caminhos],
+                capture_output=True, encoding="utf-8",
+            )
+
+    def test_valores_das_contas_passam(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350], [12.165])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: cada luz sai com a fotometria das contas", r.stdout)
+
+    def test_fator_dois_no_spot_reprova(self):
+        r = self._rodar([3.1663, 2.0566], [94.534, 30.700], [12.165])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FALHOU", r.stderr + r.stdout)
+
+    def test_spot_fora_do_eixo_a_11_por_cento_reprova_e_a_9_passa(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350 * 1.11], [12.165])
+        self.assertNotEqual(r.returncode, 0)
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350 * 1.09], [12.165])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fita_a_6_por_cento_reprova(self):
+        r = self._rodar([3.1663, 2.0566], [47.267, 15.350], [12.165 * 1.06])
+        self.assertNotEqual(r.returncode, 0)
+
+
+# Modo `noite`: métricas e PNG sintéticos com os pontos de `noite-pontos` (640x360).
+def _parede_refletida(verde):
+    # A parede refletida em RGB, com a proporção medida (77,38 / 54,46 / 37,56) e o verde dado.
+    return [verde * 77.38 / 54.46, verde, verde * 37.56 / 54.46]
+
+
+class NoiteTest(unittest.TestCase):
+    PONTOS = {
+        "parede_fita": [261, 177],
+        "espelho": [471, 159],
+        "parede_espelho": [574, 163],
+        "piso_globo": [327, 351],
+        "piso_atras_vidro": [264, 284],
+        "reflexo_parede": [455, 150],
+        "reflexo_janela": [505, 150],
+        "porta_no_espelho": [485, 130],
+    }
+    DIRETA_PISO_GLOBO = 1.849
+
+    def _metricas(self, pasta, nome, valores):
+        caminho = os.path.join(pasta, nome + ".json")
+        pontos = [{"x": x, "y": y, "cd_m2": list(v) if isinstance(v, list) else [v, v, v]}
+                  for (x, y), v in zip(self.PONTOS.values(), valores)]
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"pontos": pontos}, f)
+        return caminho
+
+    def _rodar(self, base, sem_vidro, globo, espelho_liso=False, sem_porta=False):
+        with tempfile.TemporaryDirectory() as pasta:
+            pontos = os.path.join(pasta, "pontos.json")
+            dados = dict(self.PONTOS, direta_piso_globo=self.DIRETA_PISO_GLOBO)
+            if sem_porta:
+                del dados["porta_no_espelho"]
+            with open(pontos, "w", encoding="utf-8") as f:
+                json.dump(dados, f)
+            m_base = self._metricas(pasta, "base", base)
+            m_sv = self._metricas(pasta, "sem_vidro", sem_vidro)
+            m_gs = self._metricas(pasta, "globo", globo)
+            png = os.path.join(pasta, "base.png")
+            cor = (120, 120, 120) if espelho_liso else None
+
+            def pixel(x, y):
+                if cor is not None:
+                    return cor
+                return (200, 200, 200) if (x // 3 + y // 3) % 2 == 0 else (40, 40, 40)
+
+            gravar_png(png, 640, 360, pixel)
+            return subprocess.run(
+                [sys.executable, "-I", CONFERE, "noite", pontos, m_base, m_sv, m_gs, png],
+                capture_output=True, encoding="utf-8",
+            )
+
+    # Valores medidos na cena de noite (31/12/2026, adaptador de 78cfcd8, vidro [204, 226, 235]): parede da
+    # fita em RGB 82,97 / 78,68 / 48,66; espelho 50,37 contra parede 32,50; piso do globo 37,10 (com sombra
+    # 32,05); piso atrás da porta 21,64 com o vidro e 46,04 sem (razão 0,470); reflexo da parede 54,46 e da
+    # janela 4,55. A diferença do globo é 5,05.
+    # A porta refletida no espelho (485,130): azul/vermelho 1,946 contra a parede refletida (sem a cor, 1,0).
+    BOM = dict(base=[[82.967, 78.676, 48.655], 50.37, 32.5, 37.1, 21.64, [77.38, 54.46, 37.56], 4.55, [27.6, 29.72, 26.06]],
+               sem_vidro=[[291.39, 177.34, 91.98], 51.32, 32.53, 37.42, 46.04, 53.74, 4.55],
+               globo=[[76.69, 74.73, 47.45], 42.99, 22.48, 32.05, 19.06, 46.5, 4.1])
+
+    def test_cena_boa_passa(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: vidro, espelho e globo conferem", r.stdout)
+
+    def test_vidro_sem_perda_reprova(self):
+        base = list(self.BOM["base"])
+        base[4] = self.BOM["sem_vidro"][4] * 0.98
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("vidro", r.stderr)
+
+    def test_vidro_fora_de_10_por_cento_do_medido_reprova(self):
+        base = list(self.BOM["base"])
+        base[4] = self.BOM["sem_vidro"][4] * 0.38
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("±10% do valor medido", r.stderr)
+
+    def test_espelho_abaixo_de_5_por_cento_reprova(self):
+        base = list(self.BOM["base"])
+        base[1] = 0.04 * base[2]
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("espelho", r.stderr)
+
+    def test_reflexo_da_parede_abaixo_de_3_vezes_a_janela_reprova(self):
+        base = list(self.BOM["base"])
+        base[5] = _parede_refletida(2.0 * base[6])  # rugosidade 1: a parede e a janela refletidas quase se igualam
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("3 vezes o da janela", r.stderr)
+
+    def test_reflexo_da_parede_com_3_vezes_a_janela_passa(self):
+        base = list(self.BOM["base"])
+        base[5] = _parede_refletida(3.0 * base[6] + 0.01)  # acima do limite, logo passa
+        r = self._rodar(base, self.BOM["sem_vidro"], self.BOM["globo"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_espelho_liso_reprova(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"], espelho_liso=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("lisa", r.stderr)
+
+    def test_globo_abaixo_de_0_8_da_direta_reprova(self):
+        globo = list(self.BOM["globo"])
+        globo[3] = self.BOM["base"][3] - 1.0  # diferença 1,0 < 0,8 × 1,849
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("0,8 vez a luz direta", r.stderr)
+
+    def test_globo_fora_de_15_por_cento_do_medido_reprova(self):
+        globo = list(self.BOM["globo"])
+        globo[3] = self.BOM["base"][3] - 2.5  # diferença 2,5: passa de 0,8 × direta, mas não é 4,86 ±15%
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], globo)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("±15% do valor medido", r.stderr)
+
+    def test_ponto_da_porta_no_espelho_ausente_reprova(self):
+        r = self._rodar(self.BOM["base"], self.BOM["sem_vidro"], self.BOM["globo"], sem_porta=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("falta o ponto da porta refletida", r.stderr)
+
+
+class FotometriaTest(unittest.TestCase):
+    # O centro do piso fosco: 6.891,6 cd/m² no sol e 500 cd/m² no céu, nos três canais.
+    def _rodar(self, sol, ceu):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = []
+            for nome, valor in (("sol", sol), ("ceu", ceu)):
+                caminho = os.path.join(pasta, nome + ".json")
+                with open(caminho, "w", encoding="utf-8") as f:
+                    json.dump({"pontos": [{"x": 320, "y": 180, "cd_m2": [valor] * 3}]}, f)
+                caminhos.append(caminho)
+            return subprocess.run([sys.executable, "-I", CONFERE, "fotometria", *caminhos],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_sol_e_ceu_com_as_contas_passam(self):
+        r = self._rodar(6891.6, 500.0)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: o piso fosco sai com a luminância das contas, sol e céu", r.stdout)
+
+    def test_sol_9_por_cento_abaixo_reprova(self):
+        r = self._rodar(6891.6 * 0.91, 500.0)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sol, canal R", r.stderr)
+
+
+class AdaptadorTest(unittest.TestCase):
+    # fmaxf/fminf sem std:: ou ccl:: (o Linux aceita; no Windows, o UCRT e o ccl::fmaxf são ambíguos).
+    PADRAO = re.compile(r"(?<![\w:.>])(fmaxf|fminf)\s*\(")
+
+    def test_fmaxf_e_fminf_sem_qualificacao_nao_aparecem_no_adaptador(self):
+        pasta = os.path.join(os.path.dirname(PASTA), "adaptador")
+        achados = []
+        for nome in sorted(os.listdir(pasta)):
+            if not nome.endswith(".cpp"):
+                continue
+            with open(os.path.join(pasta, nome), encoding="utf-8") as f:
+                for n, linha in enumerate(f, 1):
+                    if self.PADRAO.search(linha):
+                        achados.append(f"{nome}:{n}")
+        self.assertEqual(achados, [], "use std::max/std::min no lugar de fmaxf/fminf")
+
+    def test_o_padrao_pega_a_chamada_sem_qualificacao(self):
+        self.assertIsNotNone(self.PADRAO.search("x = fmaxf(1e-4f, y);"))
+        self.assertIsNotNone(self.PADRAO.search("x = fminf (1.0f, y);"))
+        self.assertIsNone(self.PADRAO.search("x = std::max(1e-4f, y);"))
+        self.assertIsNone(self.PADRAO.search("x = ccl::fmaxf(1.0f, y);"))
+
+
+class PortaNoEspelhoTest(unittest.TestCase):
+    def _rodar(self, porta):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("confere_imagem", CONFERE)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        with tempfile.TemporaryDirectory() as pasta:
+            pontos = os.path.join(pasta, "pontos.json")
+            with open(pontos, "w", encoding="utf-8") as f:
+                json.dump({"porta_no_espelho": [485, 130], "reflexo_parede": [455, 150]}, f)
+            base = os.path.join(pasta, "base.json")
+            with open(base, "w", encoding="utf-8") as f:
+                json.dump({"pontos": [
+                    {"x": 485, "y": 130, "cd_m2": porta},
+                    {"x": 455, "y": 150, "cd_m2": [77.38, 54.46, 37.56]},
+                ]}, f)
+            return modulo.porta_no_espelho(pontos, base)
+
+    def test_faixa_azul_da_porta_passa(self):
+        # Razão 1,946, dentro de ±10% de 1,909.
+        self.assertEqual(self._rodar([27.6, 29.72, 26.06]), [])
+
+    def test_porta_sem_tinta_azul_reprova(self):
+        # Razão 1,045: a porta refletida sem a cor do vidro (o caso sem "Is Singular Ray").
+        self.assertNotEqual(self._rodar([27.6, 29.72, 14.0]), [])
+
+
+class FotometriaVidroTest(unittest.TestCase):
+    # Valores das contas de Fresnel (IOR 1,5, sRGB 200, 120, 60, transmissão 0,8): livre 6.895 cd/m²;
+    # mancha/livre 0,91868 nos três canais; pela placa/livre 0,19676, 0,02081 e 0,00120.
+    LIVRE = [6895.0, 6895.0, 6895.0]
+
+    def _rodar(self, mancha, placa, nome):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminhos = []
+            for variante in ("liso", "textura"):
+                caminho = os.path.join(pasta, f"{variante}.json")
+                pontos = [{"x": 420, "y": 180, "cd_m2": self.LIVRE},
+                          {"x": 320, "y": 180, "cd_m2": placa},
+                          {"x": 320, "y": 228, "cd_m2": mancha}]
+                with open(caminho, "w", encoding="utf-8") as f:
+                    json.dump({"pontos": pontos}, f)
+                caminhos.append(caminho)
+            return subprocess.run([sys.executable, "-I", CONFERE, "fotometria-vidro", *caminhos],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_contas_de_fresnel_passam(self):
+        r = self._rodar([6334.4, 6334.4, 6334.4], [1356.8, 143.5, 8.27], "passa")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a placa de vidro sai com as contas de Fresnel", r.stdout)
+
+    def test_mancha_5_por_cento_abaixo_reprova(self):
+        r = self._rodar([6334.4 * 0.95] * 3, [1356.8, 143.5, 8.27], "mancha")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mancha", r.stderr)
+
+    def test_placa_com_canal_azul_trocado_reprova(self):
+        r = self._rodar([6334.4, 6334.4, 6334.4], [1356.8, 143.5, 1356.8], "placa")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pela placa, canal B", r.stderr)
+
+
+class AgxTest(unittest.TestCase):
+    # Pixels de AgX para EV 13 (fator 1/(1,2 · 2^13)): 1000 cd/m² em cinza vira (101, 101, 101) e
+    # (300, 120, 40) vira (53, 23, 5).
+    def _rodar(self, pixel_de_40):
+        with tempfile.TemporaryDirectory() as pasta:
+            cena = os.path.join(pasta, "cena.json")
+            with open(cena, "w", encoding="utf-8") as f:
+                json.dump({"camera": {"exposicao_ev": 13.0}}, f)
+            metricas = os.path.join(pasta, "m.json")
+            with open(metricas, "w", encoding="utf-8") as f:
+                json.dump({"fator_de_exposicao": 1.0 / (1.2 * 2.0 ** 13), "pontos": [
+                    {"x": 10, "y": 5, "cd_m2": [1000.0, 1000.0, 1000.0]},
+                    {"x": 20, "y": 6, "cd_m2": [300.0, 120.0, 40.0]},
+                ]}, f)
+            png = os.path.join(pasta, "img.png")
+
+            def pixel(x, y):
+                if (x, y) == (10, 5):
+                    return (101, 101, 101)
+                if (x, y) == (20, 6):
+                    return pixel_de_40
+                return (0, 0, 0)
+
+            gravar_png(png, 32, 16, pixel)
+            return subprocess.run([sys.executable, "-I", CONFERE, "agx", png, metricas, cena],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_pixels_da_curva_passam(self):
+        r = self._rodar((53, 23, 5))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a curva AgX do adaptador bate", r.stdout)
+
+    def test_pixel_10_niveis_acima_reprova(self):
+        r = self._rodar((63, 33, 15))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ponto (20,6)", r.stderr)
+
+
+class NoitePontosTest(unittest.TestCase):
+    # A câmera da cena de noite (640x360, 60 graus), com as luzes da cena real para a direta.
+    CAMERA = {"olho": [2.3, 0.55, -2.7], "alvo": [-0.3, 0.15, -0.3], "cima": [0.0, 1.0, -0.0],
+              "campo_de_visao_graus": 60.0, "exposicao_ev": 7.0}
+
+    def _rodar(self, camera):
+        with tempfile.TemporaryDirectory() as pasta:
+            cena = os.path.join(pasta, "noite.json")
+            with open(cena, "w", encoding="utf-8") as f:
+                json.dump({"saida": {"largura": 640, "altura": 360, "amostras": 64, "semente": 1},
+                           "camera": camera, "luzes": [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0],
+                                                        "lumens": 800.0, "cor": [1.0, 1.0, 1.0]}]}, f)
+            return subprocess.run([sys.executable, "-I", CONFERE, "noite-pontos", cena],
+                                  capture_output=True, encoding="utf-8")
+
+    def test_camera_da_noite_acha_os_pontos(self):
+        r = self._rodar(self.CAMERA)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pontos = json.loads(r.stdout)
+        self.assertEqual(pontos["espelho"], [471, 159])
+        self.assertEqual(pontos["parede_fita"], [261, 177])
+        self.assertIn("direta_piso_globo", pontos)
+
+    def test_camera_virada_para_fora_reprova(self):
+        virada = dict(self.CAMERA, alvo=[-0.3, 0.15, 0.7])  # olha para fora da sala, de costas para os pontos
+        r = self._rodar(virada)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("fora do quadro", r.stderr)
+
+
+class PatchDaArvoreDeLuzes(unittest.TestCase):
+    """O patch 0003 troca o nth_element da árvore de luzes por ordenação com desempate (ordem completa)."""
+
+    CAMINHO = os.path.normpath(os.path.join(PASTA, "..", "patches", "0003-ordem-da-arvore-de-luzes.patch"))
+
+    def test_troca_nth_element_por_ordenacao_com_desempate(self):
+        # Sem o arquivo, a leitura falha: o teste quebra se o patch sumir.
+        with open(self.CAMINHO, encoding="utf-8") as f:
+            linhas = f.read().splitlines()
+        tiradas = [l for l in linhas if l.startswith("-") and not l.startswith("---")]
+        postas = [l for l in linhas if l.startswith("+") and not l.startswith("+++")]
+        self.assertTrue(any("std::nth_element" in l for l in tiradas), "o patch não tira o std::nth_element")
+        self.assertTrue(any("std::sort" in l for l in postas), "o patch não põe o std::sort")
+        self.assertTrue(any("emissor_antes(l, r)" in l for l in postas), "o patch não tem o desempate")
 
 
 if __name__ == "__main__":

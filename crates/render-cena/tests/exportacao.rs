@@ -228,7 +228,7 @@ fn cenas_de_ceu_so_diferem_no_alvo_e_o_glb_vazio_e_valido() {
     let dir = a.cena.sol.direcao;
     let dot = |v: [f32; 3]| v[0] * dir[0] + v[2] * dir[2];
     assert!(dot(a.cena.camera.alvo) > 0.0 && dot(b.cena.camera.alvo) < 0.0);
-    assert_eq!(a.cena.sol.intensidade, 0.0, "só a luz do céu");
+    assert_eq!(a.cena.sol.lux, [0.0; 3], "só a luz do céu");
     let glb = escrever_glb(&a.pecas);
     let (json, bin) = abrir_glb(&glb);
     assert_eq!(json["nodes"].as_array().unwrap().len(), 0);

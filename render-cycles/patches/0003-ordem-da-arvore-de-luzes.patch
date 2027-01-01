@@ -1,0 +1,54 @@
+diff --git a/src/scene/light_tree.cpp b/src/scene/light_tree.cpp
+index 4541caf..51dd758 100644
+--- a/src/scene/light_tree.cpp
++++ b/src/scene/light_tree.cpp
+@@ -247,6 +247,16 @@ LightTreeEmitter::LightTreeEmitter(Scene *scene,
+   }
+ }
+ 
++/* Desempate pela identidade do emissor. Sem ele, a ordem de emissores com a mesma chave fica a
++ * cargo da biblioteca padrão, e o ruído da imagem muda entre Windows e Linux. */
++static bool emissor_antes(const LightTreeEmitter &a, const LightTreeEmitter &b)
++{
++  if (a.object_id != b.object_id) {
++    return a.object_id < b.object_id;
++  }
++  return a.prim_id < b.prim_id;
++}
++
+ static void sort_leaf(const int start, const int end, LightTreeEmitter *emitters)
+ {
+   /* Sort primitive by light link mask so that specialized trees can use a subset of these. */
+@@ -254,7 +264,10 @@ static void sort_leaf(const int start, const int end, LightTreeEmitter *emitters
+     std::sort(emitters + start,
+               emitters + end,
+               [](const LightTreeEmitter &a, const LightTreeEmitter &b) {
+-                return a.light_set_membership < b.light_set_membership;
++                if (a.light_set_membership != b.light_set_membership) {
++                  return a.light_set_membership < b.light_set_membership;
++                }
++                return emissor_antes(a, b);
+               });
+   }
+ }
+@@ -483,12 +496,14 @@ void LightTree::recursive_build(const Child child,
+ 
+     if (split_dim != -1) {
+       /* Partition the emitters between start and end based on the centroids. */
+-      std::nth_element(emitters + start,
+-                       emitters + middle,
+-                       emitters + end,
+-                       [split_dim](const LightTreeEmitter &l, const LightTreeEmitter &r) {
+-                         return l.centroid[split_dim] < r.centroid[split_dim];
+-                       });
++      std::sort(emitters + start,
++                emitters + end,
++                [split_dim](const LightTreeEmitter &l, const LightTreeEmitter &r) {
++                  if (l.centroid[split_dim] != r.centroid[split_dim]) {
++                    return l.centroid[split_dim] < r.centroid[split_dim];
++                  }
++                  return emissor_antes(l, r);
++                });
+     }
+ 
+     /* Recursively build the left branch. */

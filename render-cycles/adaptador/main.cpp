@@ -12,6 +12,7 @@
 // o espaço do Cycles (Z para cima) por `para_cycles`, a única conversão do programa.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -54,7 +55,7 @@ using Relogio = std::chrono::steady_clock;
 
 namespace {
 
-constexpr unsigned VERSAO_DA_CENA = 2;
+constexpr unsigned VERSAO_DA_CENA = 3;
 
 double segundos_desde(Relogio::time_point t)
 {
@@ -110,6 +111,139 @@ ccl::float3 direcao_unitaria(const json &j, const char *campo)
   return c / n;
 }
 
+using namespace ccl;
+
+// --- Luzes artificiais (campo "luzes" da cena v3) ------------------------------------------
+// Cada luz vira um Light do Cycles, com a normalização ligada e a força já multiplicada pelo
+// fator de exposição, para a intensidade bater com a conta do programa:
+//   pontual: LIGHT_POINT de raio 0,025 m; força = lumens · cor · fator (I = lumens/4π).
+//   spot: LIGHT_SPOT de raio 0,025 m; força = 4π · candelas · cor · fator (I = candelas · cor · fator).
+//   fita: LIGHT_AREA de comprimento × 0,010 m; força = lumens · cor · fator (emite Lambert).
+// Spot e fita emitem para −Z do objeto: o eixo Z do objeto é o oposto da direção de emissão.
+const float RAIO_DA_LUZ_PONTUAL = 0.025f;  // m
+const float LARGURA_DA_FITA = 0.010f;      // m
+const size_t MAXIMO_DE_LUZES = 1024;
+
+// Base ortonormal com Z = `z_objeto` (unitário) e X ao longo de `x_objeto`, na `origem` (Cycles).
+Transform transformacao_da_luz(const float3 &origem, const float3 &z_objeto, const float3 &x_objeto)
+{
+  const float3 z = normalize(z_objeto);
+  const float3 x = normalize(x_objeto - dot(x_objeto, z) * z);
+  const float3 y = cross(z, x);
+  return make_transform(x.x, y.x, z.x, origem.x, x.y, y.y, z.y, origem.y, x.z, y.z, z.z, origem.z);
+}
+
+// Emissão 1 em todas as cores: a fita usa isso como shader (a força vem do Light).
+Shader *emissao_unitaria(Scene *scene)
+{
+  Shader *emissao = scene->create_node<Shader>();
+  auto grafo = std::make_unique<ShaderGraph>();
+  EmissionNode *no = grafo->create_node<EmissionNode>();
+  no->set_color(one_float3());
+  no->set_strength(1.0f);
+  grafo->connect(no->output("Emission"), grafo->output()->input("Surface"));
+  emissao->set_graph(std::move(grafo));
+  emissao->tag_update(scene);
+  return emissao;
+}
+
+// Cor da luz: três números não negativos e finitos (a luminância 1 já vem do programa).
+ccl::float3 cor_da_luz(const json &l)
+{
+  const ccl::float3 cor = vetor3(l, "cor");
+  if (cor.x < 0.0f || cor.y < 0.0f || cor.z < 0.0f) falhar("luz: 'cor' não pode ser negativa");
+  if (cor.x > 100.0f || cor.y > 100.0f || cor.z > 100.0f) falhar("luz: 'cor' acima de 100");
+  return cor;
+}
+
+void criar_luzes_artificiais(Scene *scene, const json &cena, float fator)
+{
+  if (!cena.contains("luzes")) return;
+  const json &lista = cena["luzes"];
+  if (!lista.is_array()) falhar("campo 'luzes' precisa ser uma lista");
+  if (lista.size() > MAXIMO_DE_LUZES) falhar("campo 'luzes' passa de 1024 luzes");
+  for (const json &l : lista) {
+    if (!l.is_object() || !l.contains("tipo") || !l["tipo"].is_string()) falhar("luz sem 'tipo' de texto");
+    const std::string tipo = l["tipo"].get<std::string>();
+    const ccl::float3 cor = cor_da_luz(l);
+    if (tipo == "pontual") {
+      const float3 g = vetor3(l, "posicao");
+      const float3 p = para_cycles(g.x, g.y, g.z);
+      const float lumens = numero(l, "lumens", 0.0f, 1.0e9f);
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_POINT);
+      luz->set_size(RAIO_DA_LUZ_PONTUAL);
+      luz->set_strength(cor * (lumens * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      // Sem shader de emissão a luz de ponto fica apagada no Cycles (zero medido).
+      array<Node *> usados_no_ponto;
+      usados_no_ponto.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados_no_ponto);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      objeto->set_tfm(make_transform(1.0f, 0.0f, 0.0f, p.x, 0.0f, 1.0f, 0.0f, p.y, 0.0f, 0.0f, 1.0f, p.z));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else if (tipo == "spot") {
+      const float3 g = vetor3(l, "posicao");
+      const float3 p = para_cycles(g.x, g.y, g.z);
+      const float3 para_onde = direcao_unitaria(l, "direcao");
+      const float candelas = numero(l, "candelas", 0.0f, 1.0e9f);
+      const float cos_interno = numero(l, "cos_interno", -1.0f, 1.0f);
+      const float cos_corte = numero(l, "cos_corte", -1.0f, 1.0f);
+      if (!(cos_corte < cos_interno)) falhar("spot: 'cos_corte' precisa ser menor que 'cos_interno'");
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_SPOT);
+      luz->set_size(RAIO_DA_LUZ_PONTUAL);
+      luz->set_strength(cor * (4.0f * M_PI_F * candelas * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      luz->set_spot_angle(2.0f * acosf(cos_corte));
+      // std::max e não fmaxf: no Windows, fmaxf sem qualificação é ambíguo (UCRT x ccl::fmaxf).
+      luz->set_spot_smooth(std::max(1e-4f, (cos_interno - cos_corte) / (1.0f - cos_corte)));
+      array<Node *> usados_no_spot;
+      usados_no_spot.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados_no_spot);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      const float3 ajuda = fabsf(para_onde.z) < 0.99f ? make_float3(0, 0, 1) : make_float3(1, 0, 0);
+      objeto->set_tfm(transformacao_da_luz(p, -para_onde, ajuda));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else if (tipo == "fita") {
+      const float3 ga = vetor3(l, "inicio");
+      const float3 gb = vetor3(l, "fim");
+      const float3 a = para_cycles(ga.x, ga.y, ga.z);
+      const float3 b = para_cycles(gb.x, gb.y, gb.z);
+      const float comprimento = len(b - a);
+      if (!(comprimento > 1e-4f)) falhar("fita: 'inicio' e 'fim' são o mesmo ponto");
+      const float3 eixo = (b - a) / comprimento;
+      const float3 emissao = direcao_unitaria(l, "emissao");
+      if (fabsf(dot(emissao, eixo)) > 1e-3f) falhar("fita: 'emissao' precisa ser perpendicular à fita");
+      const float lumens = numero(l, "lumens", 0.0f, 1.0e9f);
+      Light *luz = scene->create_node<Light>();
+      luz->set_light_type(LIGHT_AREA);
+      luz->set_size(1.0f);
+      luz->set_sizeu(comprimento);
+      luz->set_sizev(LARGURA_DA_FITA);
+      luz->set_strength(cor * (lumens * fator));
+      luz->set_normalize(true);
+      luz->set_use_mis(true);
+      array<Node *> usados;
+      usados.push_back_slow(emissao_unitaria(scene));
+      luz->set_used_shaders(usados);
+      Object *objeto = scene->create_node<Object>();
+      objeto->set_geometry(luz);
+      objeto->set_tfm(transformacao_da_luz((a + b) * 0.5f, -emissao, eixo));
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_CAMERA);
+    }
+    else {
+      falhar("tipo de luz desconhecido: " + tipo);
+    }
+  }
+}
+
 int inteiro_arg(const std::string &opcao, const std::string &texto, int minimo, int maximo)
 {
   char *fim = nullptr;
@@ -124,10 +258,20 @@ float ev_arg(const std::string &texto)
 {
   char *fim = nullptr;
   const float v = std::strtof(texto.c_str(), &fim);
-  if (texto.empty() || *fim != '\0' || !std::isfinite(v) || v < -20.0f || v > 20.0f) {
-    falhar("--exposicao precisa de um número entre -20 e 20 (passos de EV)");
+  if (texto.empty() || *fim != '\0' || !std::isfinite(v) || v < -10.0f || v > 25.0f) {
+    falhar("--exposicao precisa de um número entre -10 e 25 (EV100)");
   }
   return v;
+}
+
+// --medir X,Y: um pixel da imagem (X da esquerda, Y de cima).
+std::pair<int, int> ponto_arg(const std::string &texto)
+{
+  const size_t virgula = texto.find(',');
+  if (virgula == std::string::npos) falhar("--medir precisa de X,Y em pixels");
+  const int x = inteiro_arg("--medir", texto.substr(0, virgula), 0, 16383);
+  const int y = inteiro_arg("--medir", texto.substr(virgula + 1), 0, 16383);
+  return {x, y};
 }
 
 struct Opcoes {
@@ -136,6 +280,10 @@ struct Opcoes {
   bool tem_exposicao = false;
   float exposicao_ev = 0.0f;
   bool silencioso = false;
+  std::vector<std::pair<int, int>> medir;
+  int mapa_do_fundo = 0;  // 0: o padrão do Cycles para a luz de fundo
+  bool sem_luz_de_fundo = false;  // medição do ruído: sem a luz de fundo do céu
+  bool sem_texturas = false;  // controle lisa: a mesma cena sem os mapas (só a cor do material)
 };
 
 Opcoes ler_argumentos(int argc, char **argv)
@@ -157,6 +305,13 @@ Opcoes ler_argumentos(int argc, char **argv)
       o.tem_exposicao = true;
     }
     else if (a == "--silencioso") o.silencioso = true;
+    else if (a == "--mapa-do-fundo") o.mapa_do_fundo = inteiro_arg(a, valor(), 0, 8192);
+    else if (a == "--sem-luz-de-fundo") o.sem_luz_de_fundo = true;
+    else if (a == "--sem-texturas") o.sem_texturas = true;
+    else if (a == "--medir") {
+      if (o.medir.size() >= 64) falhar("--medir: no máximo 64 pontos");
+      o.medir.push_back(ponto_arg(valor()));
+    }
     else if (!a.empty() && a[0] == '-') falhar("opção desconhecida: " + a);
     else if (o.cena.empty()) o.cena = a;
     else falhar("mais de um arquivo de cena");
@@ -188,17 +343,59 @@ class MemoriaDriver : public ccl::OutputDriver {
   }
 };
 
-// Curva de tons provisória (ACES de Narkowicz) + sRGB. A fase de produção troca isto pela
-// transformação de vista do OpenColorIO (AgX), como a vista 3D.
-float tom_aces(float x)
+// Curva de tons AgX: cópia de `tom::agx` (vista/realista/tom.rs), com as mesmas constantes e a
+// mesma sequência. Entra o pixel já multiplicado pelo fator de exposição; sai o linear de exibição.
+using Rgb = std::array<float, 3>;
+
+constexpr float AGX_INSET[3][3] = {
+    {0.842479062f, 0.078433600f, 0.079223745f},
+    {0.042328242f, 0.878468640f, 0.079166130f},
+    {0.042375654f, 0.078433600f, 0.879143000f}};
+constexpr float AGX_OUTSET[3][3] = {
+    {1.196879000f, -0.098020880f, -0.099029740f},
+    {-0.052896850f, 1.151903100f, -0.098961180f},
+    {-0.052971635f, -0.098043450f, 1.151073700f}};
+constexpr float AGX_EV_MINIMO = -12.473930f;
+constexpr float AGX_EV_MAXIMO = 4.026069f;
+
+Rgb mat_vec(const float m[3][3], const Rgb &v)
 {
-  const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
-  return std::clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0f, 1.0f);
+  return {m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+          m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+          m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]};
 }
 
-float para_srgb(float l)
+// Polinômio de grau 6 que aproxima a sigmoide do AgX (entrada em 0..1).
+float contraste_agx(float x)
 {
-  return l <= 0.0031308f ? 12.92f * l : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
+  const float x2 = x * x;
+  const float x4 = x2 * x2;
+  return 15.5f * x4 * x2 - 40.14f * x4 * x + 31.96f * x4 - 6.868f * x2 * x + 0.4298f * x2 +
+         0.1191f * x - 0.00232f;
+}
+
+Rgb agx(const Rgb &rgb)
+{
+  const Rgb v = mat_vec(AGX_INSET, rgb);
+  Rgb c{};
+  for (int k = 0; k < 3; k++) {
+    float x = std::log2(std::max(v[k], 1e-10f));
+    x = std::clamp(x, AGX_EV_MINIMO, AGX_EV_MAXIMO);
+    x = (x - AGX_EV_MINIMO) / (AGX_EV_MAXIMO - AGX_EV_MINIMO);
+    c[k] = contraste_agx(x);
+  }
+  const Rgb o = mat_vec(AGX_OUTSET, c);
+  // A sigmoide do AgX entrega valores com gama 2,2; volta ao linear.
+  return {std::min(std::pow(std::max(o[0], 0.0f), 2.2f), 1.0f),
+          std::min(std::pow(std::max(o[1], 0.0f), 2.2f), 1.0f),
+          std::min(std::pow(std::max(o[2], 0.0f), 2.2f), 1.0f)};
+}
+
+// Codificação sRGB (cópia de `tom::codificar_srgb`).
+float para_srgb(float x)
+{
+  x = std::clamp(x, 0.0f, 1.0f);
+  return x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
 }
 
 bool gravar(const std::string &caminho, const std::vector<unsigned char> &u8,
@@ -246,6 +443,43 @@ void conferir_texturas(const axiordos::CenaGlb &modelo)
   }
 }
 
+// O `.hdr` do céu: abre, 3 canais, float, largura de 8 a 8192 e altura de 4 a 4096; lê tudo, e todo
+// valor tem de ser finito e não negativo. Sem isso, um céu quebrado iluminaria a cena em silêncio.
+void conferir_ceu(const std::string &caminho)
+{
+  auto entrada = OIIO::ImageInput::open(caminho);
+  if (!entrada) falhar("não consegui abrir o céu " + caminho);
+  const OIIO::ImageSpec spec = entrada->spec();  // cópia: o close() invalida a referência
+  if (spec.width < 8 || spec.width > 4096 || spec.height < 4 || spec.height > 2048) {
+    falhar("céu " + caminho + ": tamanho " + std::to_string(spec.width) + "x" +
+           std::to_string(spec.height) + " fora de 8 a 4096 por 4 a 2048");
+  }
+  if (spec.nchannels != 3 || spec.format != OIIO::TypeDesc::FLOAT) {
+    falhar("céu " + caminho + ": precisa de 3 canais em float");
+  }
+  std::vector<float> pixels(static_cast<size_t>(spec.width) * spec.height * 3);
+  const bool lido = entrada->read_image(0, 0, 0, 3, OIIO::TypeDesc::FLOAT, pixels.data());
+  entrada->close();
+  if (!lido) falhar("céu " + caminho + ": arquivo cortado ou corrompido");
+  for (const float v : pixels) {
+    if (!std::isfinite(v) || v < 0.0f || v > 1.0e6f) {
+      falhar("céu " + caminho + ": valor não finito, negativo ou acima de 1e6");
+    }
+  }
+}
+
+// O nome do `.hdr` do céu: ceu_ e 16 hex, em letras minúsculas, números e `_`, com `.hdr`. Sem pasta,
+// para o arquivo ficar ao lado do JSON (as mesmas regras de nome das texturas).
+bool nome_de_ceu_valido(const std::string &nome)
+{
+  const std::string extensao = ".hdr";
+  if (nome.size() <= extensao.size() || nome.size() > 64) return false;
+  if (nome.compare(nome.size() - extensao.size(), extensao.size(), extensao) != 0) return false;
+  if (nome.compare(0, 4, "ceu_") != 0) return false;
+  return std::all_of(nome.begin(), nome.end() - static_cast<std::ptrdiff_t>(extensao.size()),
+                     [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+}
+
 }  // namespace
 
 int executar(int argc, char **argv)
@@ -283,6 +517,14 @@ int executar(int argc, char **argv)
     if (!axiordos::ler_glb(caminho_glb, modelo, erro)) falhar(erro);
   }
   conferir_texturas(modelo);
+  if (opt.sem_texturas) {
+    // Controle lisa (medição): sem os mapas, cada material sai só com a cor dele.
+    for (axiordos::MaterialGlb &m : modelo.materiais) {
+      m.textura_cor.clear();
+      m.textura_metal_rugosidade.clear();
+      m.textura_relevo.clear();
+    }
+  }
 
   int largura = 0, altura = 0, amostras = 0;
   unsigned semente = 0;
@@ -343,16 +585,78 @@ int executar(int argc, char **argv)
   };
   // Material sem textura: cor, metal e rugosidade constantes, como antes. Com textura, a imagem liga
   // na entrada do Principled (o valor constante fica ali, sem efeito).
+  // Vidro fino sem refração (como o Realista): mistura, pelo Fresnel, de um transparente tingido e de
+  // um brilho branco com a rugosidade do material. O Fresnel usa IOR 1,5 de frente; no verso, o nó
+  // inverte o IOR (1,5 + verso·(1/1,5 − 1,5)), senão daria reflexão total.
+  // A cor do transparente é uma mistura, pelo caminho da luz: na câmera e no reflexo perfeito (vista = 1)
+  // o vidro sai tingido, como hoje; na sombra e no raio difuso (vista = 0) passa branco, só com a perda
+  // do Fresnel. O Realista não dá sombra ao vidro; a cor é de aparência, não medida.
+  // As saídas da cor, da rugosidade e da normal vêm de `criar_shader` (nada é criado de novo aqui).
+  auto vidro_fino = [](ShaderGraph *grafo, const axiordos::MaterialGlb &m, ShaderOutput *saida_cor,
+                       ShaderOutput *saida_rugosidade, ShaderOutput *saida_normal) -> ShaderOutput * {
+    GeometryNode *geometria = grafo->create_node<GeometryNode>();
+    MathNode *no_verso = grafo->create_node<MathNode>();
+    no_verso->set_math_type(NODE_MATH_MULTIPLY);
+    no_verso->set_value2(1.0f / 1.5f - 1.5f);
+    grafo->connect(geometria->output("Backfacing"), no_verso->input("Value1"));
+    MathNode *no_ior = grafo->create_node<MathNode>();
+    no_ior->set_math_type(NODE_MATH_ADD);
+    no_ior->set_value2(1.5f);
+    grafo->connect(no_verso->output("Value"), no_ior->input("Value1"));
+    LightPathNode *caminho = grafo->create_node<LightPathNode>();
+    MathNode *vista = grafo->create_node<MathNode>();
+    vista->set_math_type(NODE_MATH_MAXIMUM);
+    grafo->connect(caminho->output("Is Camera Ray"), vista->input("Value1"));
+    grafo->connect(caminho->output("Is Singular Ray"), vista->input("Value2"));
+    // Cor do transparente: branco na luz (vista = 0), cor × transmissão na câmera (vista = 1).
+    MixNode *cor_do_vidro = grafo->create_node<MixNode>();
+    cor_do_vidro->set_color1(one_float3());
+    grafo->connect(vista->output("Value"), cor_do_vidro->input("Fac"));
+    if (saida_cor) {
+      MixNode *tingida = grafo->create_node<MixNode>();
+      tingida->set_mix_type(NODE_MIX_MUL);
+      tingida->set_fac(1.0f);
+      tingida->set_color2(make_float3(m.transmissao, m.transmissao, m.transmissao));
+      grafo->connect(saida_cor, tingida->input("Color1"));
+      grafo->connect(tingida->output("Color"), cor_do_vidro->input("Color2"));
+    }
+    else {
+      cor_do_vidro->set_color2(make_float3(m.cor_linear[0] * m.transmissao, m.cor_linear[1] * m.transmissao,
+                                           m.cor_linear[2] * m.transmissao));
+    }
+    FresnelNode *fresnel = grafo->create_node<FresnelNode>();
+    grafo->connect(no_ior->output("Value"), fresnel->input("IOR"));
+    TransparentBsdfNode *transparente = grafo->create_node<TransparentBsdfNode>();
+    grafo->connect(cor_do_vidro->output("Color"), transparente->input("Color"));
+    GlossyBsdfNode *brilho = grafo->create_node<GlossyBsdfNode>();
+    brilho->set_color(one_float3());
+    brilho->set_roughness(m.rugosidade);
+    if (saida_rugosidade) grafo->connect(saida_rugosidade, brilho->input("Roughness"));
+    if (saida_normal) {
+      grafo->connect(saida_normal, fresnel->input("Normal"));
+      grafo->connect(saida_normal, brilho->input("Normal"));
+    }
+    MixClosureNode *mistura = grafo->create_node<MixClosureNode>();
+    grafo->connect(fresnel->output("Fac"), mistura->input("Fac"));
+    grafo->connect(transparente->output("BSDF"), mistura->input("Closure1"));
+    grafo->connect(brilho->output("BSDF"), mistura->input("Closure2"));
+    return mistura->output("Closure");
+  };
+  // Emissão: a força (nits · fator) só se conhece depois da câmera; guardam-se as luzes para ajustar.
+  struct EmissaoPendente {
+    Shader *sombra;
+    EmissionNode *no;
+    float intensidade;
+  };
+  std::vector<EmissaoPendente> emissoes_pendentes;
   std::vector<Shader *> shaders;
   auto criar_shader = [&](const axiordos::MaterialGlb &m) {
     Shader *shader = scene->create_node<Shader>();
     auto grafo = std::make_unique<ShaderGraph>();
-    PrincipledBsdfNode *bsdf = grafo->create_node<PrincipledBsdfNode>();
-    if (m.textura_cor.empty()) {
-      bsdf->set_base_color(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
-    }
-    else {
-      ShaderOutput *saida_cor = imagem_de_textura(grafo.get(), m.textura_cor, true)->output("Color");
+    // Cor, rugosidade e normal: cada saída de textura é criada uma vez e usada pelo vidro ou pelo Principled.
+    ShaderOutput *saida_cor = nullptr;  // com textura: imagem × fator de cor do glTF
+    if (!m.textura_cor.empty()) {
+      saida_cor = imagem_de_textura(grafo.get(), m.textura_cor, true)->output("Color");
       if (m.cor_linear[0] != 1.0f || m.cor_linear[1] != 1.0f || m.cor_linear[2] != 1.0f) {
         // Fator de cor do glTF: a imagem vezes o fator (mistura de multiplicação, fac 1).
         MixNode *mistura = grafo->create_node<MixNode>();
@@ -362,37 +666,68 @@ int executar(int argc, char **argv)
         grafo->connect(saida_cor, mistura->input("Color1"));
         saida_cor = mistura->output("Color");
       }
-      grafo->connect(saida_cor, bsdf->input("Base Color"));
     }
-    bsdf->set_metallic(m.metalico);
-    bsdf->set_roughness(m.rugosidade);
+    SeparateColorNode *canais = nullptr;
+    ShaderOutput *saida_rugosidade = nullptr;  // verde × fator (glTF)
     if (!m.textura_metal_rugosidade.empty()) {
       // glTF: verde = rugosidade, azul = metal; cada canal vezes o fator correspondente.
       ImageTextureNode *mr = imagem_de_textura(grafo.get(), m.textura_metal_rugosidade, false);
-      SeparateColorNode *canais = grafo->create_node<SeparateColorNode>();
+      canais = grafo->create_node<SeparateColorNode>();
       canais->set_color_type(NODE_COMBSEP_COLOR_RGB);
       grafo->connect(mr->output("Color"), canais->input("Color"));
       MathNode *no_rugosidade = grafo->create_node<MathNode>();
       no_rugosidade->set_math_type(NODE_MATH_MULTIPLY);
       no_rugosidade->set_value2(m.rugosidade);
       grafo->connect(canais->output("Green"), no_rugosidade->input("Value1"));
-      grafo->connect(no_rugosidade->output("Value"), bsdf->input("Roughness"));
-      MathNode *no_metal = grafo->create_node<MathNode>();
-      no_metal->set_math_type(NODE_MATH_MULTIPLY);
-      no_metal->set_value2(m.metalico);
-      grafo->connect(canais->output("Blue"), no_metal->input("Value1"));
-      grafo->connect(no_metal->output("Value"), bsdf->input("Metallic"));
+      saida_rugosidade = no_rugosidade->output("Value");
     }
+    ShaderOutput *saida_normal = nullptr;  // normal map no espaço tangente (o Cycles calcula as tangentes pelo UV), força 1
     if (!m.textura_relevo.empty()) {
-      // Normal map no espaço tangente (o Cycles calcula as tangentes pelo UV), força 1.
       ImageTextureNode *relevo = imagem_de_textura(grafo.get(), m.textura_relevo, false);
       NormalMapNode *normal = grafo->create_node<NormalMapNode>();
       normal->set_space(NODE_NORMAL_MAP_TANGENT);
       normal->set_strength(1.0f);
       grafo->connect(relevo->output("Color"), normal->input("Color"));
-      grafo->connect(normal->output("Normal"), bsdf->input("Normal"));
+      saida_normal = normal->output("Normal");
     }
-    grafo->connect(bsdf->output("BSDF"), grafo->output()->input("Surface"));
+    ShaderOutput *superficie = nullptr;
+    if (m.transmissao > 0.0f) {
+      // Vidro: o Principled não entra no grafo.
+      superficie = vidro_fino(grafo.get(), m, saida_cor, saida_rugosidade, saida_normal);
+    }
+    else {
+      PrincipledBsdfNode *bsdf = grafo->create_node<PrincipledBsdfNode>();
+      // Material sem textura: cor, metal e rugosidade constantes. Com textura, a imagem liga na entrada.
+      if (saida_cor) {
+        grafo->connect(saida_cor, bsdf->input("Base Color"));
+      }
+      else {
+        bsdf->set_base_color(make_float3(m.cor_linear[0], m.cor_linear[1], m.cor_linear[2]));
+      }
+      bsdf->set_metallic(m.metalico);
+      bsdf->set_roughness(m.rugosidade);
+      if (saida_rugosidade) grafo->connect(saida_rugosidade, bsdf->input("Roughness"));
+      if (canais) {
+        MathNode *no_metal = grafo->create_node<MathNode>();
+        no_metal->set_math_type(NODE_MATH_MULTIPLY);
+        no_metal->set_value2(m.metalico);
+        grafo->connect(canais->output("Blue"), no_metal->input("Value1"));
+        grafo->connect(no_metal->output("Value"), bsdf->input("Metallic"));
+      }
+      if (saida_normal) grafo->connect(saida_normal, bsdf->input("Normal"));
+      superficie = bsdf->output("BSDF");
+    }
+    if (m.intensidade_emissao > 0.0f) {
+      EmissionNode *emite = grafo->create_node<EmissionNode>();
+      emite->set_color(make_float3(m.emissao[0], m.emissao[1], m.emissao[2]));
+      emite->set_strength(m.intensidade_emissao);
+      AddClosureNode *soma = grafo->create_node<AddClosureNode>();
+      grafo->connect(superficie, soma->input("Closure1"));
+      grafo->connect(emite->output("Emission"), soma->input("Closure2"));
+      superficie = soma->output("Closure");
+      emissoes_pendentes.push_back({shader, emite, m.intensidade_emissao});
+    }
+    grafo->connect(superficie, grafo->output()->input("Surface"));
     shader->set_graph(std::move(grafo));
     shader->tag_update(scene);
     return shader;
@@ -449,6 +784,8 @@ int executar(int argc, char **argv)
     Object *objeto = scene->create_node<Object>();
     objeto->set_geometry(mesh);
     objeto->set_tfm(transform_identity());
+    // Nó com extras.sem_sombra: a geometria não bloqueia luz (a lâmpada dentro do globo).
+    if (m.sem_sombra) objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_SHADOW);
   }
   // As malhas já estão no Cycles: libera a cópia lida do .glb antes do render.
   modelo.malhas.clear();
@@ -484,7 +821,7 @@ int executar(int argc, char **argv)
     const float aspecto = static_cast<float>(largura) / static_cast<float>(altura);
     const float fov = largura >= altura ? fov_v : 2.0f * atanf(aspecto * tanf(fov_v / 2.0f));
     camera->set_fov(fov);
-    exposicao_ev = c.contains("exposicao_ev") ? numero(c, "exposicao_ev", -20.0f, 20.0f) : 0.0f;
+    exposicao_ev = numero(c, "exposicao_ev", -10.0f, 25.0f);
     camera->set_full_width(largura);
     camera->set_full_height(altura);
     camera->compute_auto_viewplane();
@@ -494,18 +831,27 @@ int executar(int argc, char **argv)
   }
 
   // --- Sol (luz direcional) e céu -----------------------------------------------------
+  // Todas as fontes entram multiplicadas pelo mesmo fator, 1 / (1,2 · 2^EV): o Cycles corta os raios
+  // indiretos acima de 10, então as fontes não podem vir em cd/m² crus (ver o README).
+  const float ev = opt.tem_exposicao ? opt.exposicao_ev : exposicao_ev;
+  const float fator = 1.0f / (1.2f * std::pow(2.0f, ev));
+  for (const EmissaoPendente &e : emissoes_pendentes) {
+    e.no->set_strength(e.intensidade * fator);
+    e.sombra->tag_update(scene);
+  }
   float3 para_o_sol = make_float3(0.0f, 0.0f, 1.0f);
   try {
     const json &s = cena.at("sol");
     para_o_sol = direcao_unitaria(s, "direcao");
-    const float intensidade = numero(s, "intensidade", 0.0f, 1.0e6f);
-    const float3 cor = vetor3(s, "cor");
-    if (cor.x < 0.0f || cor.y < 0.0f || cor.z < 0.0f) falhar("sol: 'cor' não pode ser negativa");
+    const float3 lux = vetor3(s, "lux");
+    for (const float v : {lux.x, lux.y, lux.z}) {
+      if (v < 0.0f || v > 1.0e6f) falhar("sol: 'lux' fora de 0 a 1000000");
+    }
 
     Light *luz = scene->create_node<Light>();
     luz->set_light_type(LIGHT_DISTANT);
     luz->set_angle(numero(s, "tamanho_graus", 0.0f, 20.0f) * M_PI_F / 180.0f);
-    luz->set_strength(cor * intensidade);
+    luz->set_strength(lux * fator);
     luz->set_use_mis(true);
     // O `default_light` do Cycles tem emissão zero: a luz precisa de um shader de emissão 1.
     Shader *emissao = scene->create_node<Shader>();
@@ -536,27 +882,39 @@ int executar(int argc, char **argv)
   }
 
   try {
+    criar_luzes_artificiais(scene, cena, fator);
+  }
+  catch (const std::exception &e) {
+    falhar(std::string("campo 'luzes' inválido: ") + e.what());
+  }
+
+  try {
     const json &c = cena.at("ceu");
     if (!c.contains("tipo") || !c["tipo"].is_string()) falhar("ceu: 'tipo' ausente ou não é texto");
     const std::string tipo = c["tipo"].get<std::string>();
-    const float forca = numero(c, "intensidade", 0.0f, 1.0e6f);
     Shader *mundo = scene->default_background;
     auto grafo = std::make_unique<ShaderGraph>();
     BackgroundNode *fundo = grafo->create_node<BackgroundNode>();
-    fundo->set_strength(forca);
-    if (tipo == "nishita") {
-      SkyTextureNode *ceu = grafo->create_node<SkyTextureNode>();
-      ceu->set_sky_type(NODE_SKY_NISHITA);
-      // O disco do sol já vem da luz direcional acima; o céu só dá a luz difusa.
-      ceu->set_sun_disc(false);
-      ceu->set_sun_elevation(asinf(std::clamp(para_o_sol.z, -1.0f, 1.0f)));
-      // O céu Nishita mede o azimute a partir de +Y e no sentido de +X (testado: com atan2(y, x) o brilho
-      // do céu saía 180 graus fora da luz direcional); por isso atan2(x, y).
-      ceu->set_sun_rotation(atan2f(para_o_sol.x, para_o_sol.y));
-      grafo->connect(ceu->output("Color"), fundo->input("Color"));
+    // O céu vem em cd/m² (pixel ou nits); o fator de exposição entra na força do fundo.
+    fundo->set_strength(fator);
+    if (tipo == "cor") {
+      const float3 nits = vetor3(c, "nits");
+      if (nits.x < 0.0f || nits.y < 0.0f || nits.z < 0.0f) falhar("ceu: 'nits' não pode ser negativo");
+      if (nits.x > 1.0e6f || nits.y > 1.0e6f || nits.z > 1.0e6f) falhar("ceu: 'nits' fora de 0 a 1e6");
+      fundo->set_color(nits);
     }
-    else if (tipo == "cor") {
-      fundo->set_color(vetor3(c, "cor"));
+    else if (tipo == "imagem") {
+      if (!c.contains("arquivo") || !c["arquivo"].is_string()) falhar("ceu: 'arquivo' ausente ou não é texto");
+      const std::string arquivo = c["arquivo"].get<std::string>();
+      if (!nome_de_ceu_valido(arquivo)) falhar("ceu: 'arquivo' precisa ser ceu_xxx.hdr, sem pasta");
+      const std::string caminho_ceu = pasta + "/" + arquivo;
+      conferir_ceu(caminho_ceu);
+      EnvironmentTextureNode *ceu = grafo->create_node<EnvironmentTextureNode>();
+      ceu->set_filename(ustring(caminho_ceu));
+      ceu->set_colorspace(u_colorspace_raw);  // o pixel já está em cd/m², sem curva de cor
+      ceu->set_projection(NODE_ENVIRONMENT_EQUIRECTANGULAR);
+      ceu->set_interpolation(INTERPOLATION_LINEAR);
+      grafo->connect(ceu->output("Color"), fundo->input("Color"));
     }
     else {
       falhar("tipo de céu desconhecido: " + tipo);
@@ -564,6 +922,21 @@ int executar(int argc, char **argv)
     grafo->connect(fundo->output("Background"), grafo->output()->input("Surface"));
     mundo->set_graph(std::move(grafo));
     mundo->tag_update(scene);
+
+    // Luz de fundo: o Cycles sorteia as partes claras do céu por ela (MIS, com o shader do mundo).
+    // `--sem-luz-de-fundo` só existe para medir o ruído com e sem ela; o céu continua visível.
+    if (!opt.sem_luz_de_fundo) {
+      Light *luz_do_fundo = scene->create_node<Light>();
+      luz_do_fundo->set_light_type(LIGHT_BACKGROUND);
+      luz_do_fundo->set_use_mis(true);
+      if (opt.mapa_do_fundo > 0) luz_do_fundo->set_map_resolution(opt.mapa_do_fundo);
+      array<Node *> usados_no_fundo;
+      usados_no_fundo.push_back_slow(mundo);
+      luz_do_fundo->set_used_shaders(usados_no_fundo);
+      Object *objeto_do_fundo = scene->create_node<Object>();
+      objeto_do_fundo->set_geometry(luz_do_fundo);
+      objeto_do_fundo->set_tfm(transform_identity());
+    }
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'ceu' inválido: ") + e.what());
@@ -571,6 +944,8 @@ int executar(int argc, char **argv)
 
   // --- Integrador, passe e execução ---------------------------------------------------
   scene->integrator->set_seed(static_cast<int>(semente));
+  // Vidros em sequência (o C3b usa): 32 rebatimentos transparentes.
+  scene->integrator->set_transparent_max_bounce(32);
   scene->integrator->set_use_denoise(false);  // sem OIDN nesta prova de conceito
   Pass *passe = scene->create_node<Pass>();
   passe->set_name(ustring("combined"));
@@ -594,9 +969,22 @@ int executar(int argc, char **argv)
   const double s_render = segundos_desde(t_render);
   if (!memoria->recebeu) falhar("o Cycles não devolveu a imagem");
 
+  // Pixel não finito: até 0,1% dos pixels vira 0 com aviso; acima disso o render é recusado.
+  size_t nao_finitos = 0;
+  for (size_t i = 0; i < static_cast<size_t>(memoria->largura) * memoria->altura; i++) {
+    const float *p = &memoria->pixels[i * 4];
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) nao_finitos++;
+  }
+  const size_t total_de_pixels = static_cast<size_t>(memoria->largura) * memoria->altura;
+  if (nao_finitos * 1000 > total_de_pixels) {
+    falhar("o render tem " + std::to_string(nao_finitos) + " pixel(s) não finitos (mais de 0,1%)");
+  }
+  if (nao_finitos > 0) {
+    std::fprintf(stderr, "axiordos-render: aviso: %zu pixel(s) não finitos viraram 0\n", nao_finitos);
+  }
+
   // --- Saída: linear (EXR) e com curva de tons (PNG) ----------------------------------
   const int w = memoria->largura, h = memoria->altura;
-  const float exposicao = std::pow(2.0f, opt.tem_exposicao ? opt.exposicao_ev : exposicao_ev);
   std::vector<unsigned char> u8(static_cast<size_t>(w) * h * 3);
   std::vector<float> linear(static_cast<size_t>(w) * h * 3);
   double soma_luma = 0.0;
@@ -606,12 +994,16 @@ int executar(int argc, char **argv)
     const int origem = h - 1 - y;  // o Cycles entrega de baixo para cima
     for (int x = 0; x < w; x++) {
       const float *p = &memoria->pixels[(static_cast<size_t>(origem) * w + x) * 4];
+      Rgb exposto{};
       for (int k = 0; k < 3; k++) {
         const float v = std::isfinite(p[k]) ? std::max(p[k], 0.0f) : 0.0f;
-        linear[(static_cast<size_t>(y) * w + x) * 3 + k] = v;
-        const float tom = para_srgb(tom_aces(v * exposicao));
+        exposto[k] = v;                                      // já com o fator
+        linear[(static_cast<size_t>(y) * w + x) * 3 + k] = v / fator;  // cd/m²
+      }
+      const Rgb tom = agx(exposto);
+      for (int k = 0; k < 3; k++) {
         u8[(static_cast<size_t>(y) * w + x) * 3 + k] =
-            static_cast<unsigned char>(std::lround(tom * 255.0f));
+            static_cast<unsigned char>(std::lround(para_srgb(tom[k]) * 255.0f));
       }
       const float luma = 0.2126f * linear[(static_cast<size_t>(y) * w + x) * 3] +
                          0.7152f * linear[(static_cast<size_t>(y) * w + x) * 3 + 1] +
@@ -632,6 +1024,26 @@ int executar(int argc, char **argv)
   };
   const double luma_p05 = percentil(0.05), luma_p50 = percentil(0.50), luma_p95 = percentil(0.95);
   const double s_total = segundos_desde(t_inicio);
+  // --medir: média da janela 11 x 11 em torno de cada pixel, cortada na borda, em cd/m².
+  json pontos = json::array();
+  for (const auto &[x, y] : opt.medir) {
+    if (x >= w || y >= h) {
+      falhar("--medir " + std::to_string(x) + "," + std::to_string(y) + " está fora da imagem de " +
+             std::to_string(w) + "x" + std::to_string(h));
+    }
+    double soma[3] = {0.0, 0.0, 0.0};
+    int n = 0;
+    for (int yy = std::max(0, y - 5); yy <= std::min(h - 1, y + 5); yy++) {
+      for (int xx = std::max(0, x - 5); xx <= std::min(w - 1, x + 5); xx++) {
+        const size_t i = (static_cast<size_t>(yy) * w + xx) * 3;
+        for (int k = 0; k < 3; k++) soma[k] += linear[i + k];
+        n++;
+      }
+    }
+    pontos.push_back({{"x", x},
+                      {"y", y},
+                      {"cd_m2", {soma[0] / n, soma[1] / n, soma[2] / n}}});
+  }
   json metricas = {
       {"largura", w},
       {"altura", h},
@@ -644,6 +1056,8 @@ int executar(int argc, char **argv)
       {"segundos_preparo", t_preparo},
       {"segundos_render", s_render},
       {"segundos_total", s_total},
+      {"pontos", pontos},
+      {"fator_de_exposicao", fator},
   };
   if (!opt.metricas.empty()) {
     std::ofstream arq(std::filesystem::u8path(opt.metricas));

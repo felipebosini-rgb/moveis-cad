@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Testa o leitor do axiordos-render com arquivos estragados, só com a biblioteca padrão.
 
-Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de dez jeitos
+Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu)
 (uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
 diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
 Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem
@@ -20,6 +20,11 @@ import tempfile
 import zlib
 
 TEMPO_LIMITE = 60  # segundos por caso
+
+NOME_CEU = "ceu_0123456789abcdef.hdr"
+# .hdr plano de 8 x 4 (RGBE, sem compressão), com 1,0 em cada canal de cada pixel.
+HDR_VALIDO_CABECALHO = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n"
+HDR_VALIDO = HDR_VALIDO_CABECALHO + b"\x80\x80\x80\x81" * 32
 
 
 def png_rgb(largura, altura, pixel):
@@ -82,13 +87,13 @@ def cena_minima():
         "buffers": [{"byteLength": len(binario)}],
     }
     cena = {
-        "versao": 2,
+        "versao": 3,
         "modelo": "cena.glb",
         "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1},
         "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
-                   "campo_de_visao_graus": 40.0, "exposicao_ev": 0.0},
-        "sol": {"direcao": [0.5, 0.5, 0.7], "intensidade": 1.0, "tamanho_graus": 0.8, "cor": [1.0, 1.0, 1.0]},
-        "ceu": {"tipo": "cor", "intensidade": 1.0, "cor": [0.3, 0.3, 0.3]},
+                   "campo_de_visao_graus": 40.0, "exposicao_ev": 13.0},
+        "sol": {"direcao": [0.5, 0.5, 0.7], "lux": [1000.0, 1000.0, 1000.0], "tamanho_graus": 0.8},
+        "ceu": {"tipo": "imagem", "arquivo": NOME_CEU},
     }
     png = png_rgb(8, 8, lambda x, y: (200, 30, 30) if x < 4 else (30, 200, 30))
     return cena, gltf, binario, png
@@ -119,6 +124,8 @@ def estragar(nome, gltf, binario, png):
         g["images"][0]["uri"] = "data:image/png;base64,iVBORw0KGgo="
     elif nome == "arquivo_que_falta":
         g["images"][0]["uri"] = "nao_existe.png"
+    elif nome == "extensao_de_material_desconhecida":
+        g["materials"][0]["extensions"] = {"KHR_materials_inventado": {}}
     elif nome == "png_cortado":
         png = png[: len(png) // 3]
     elif nome == "texcoord_contagem":
@@ -131,6 +138,13 @@ def estragar(nome, gltf, binario, png):
         g["textures"][0]["source"] = 99
     elif nome == "wrap_diferente":
         g["samplers"][0]["wrapS"] = 33071
+    elif nome == "transmissao_1_5":
+        g["extensionsUsed"] = ["KHR_materials_transmission"]
+        g["materials"][0]["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 1.5}}
+    elif nome == "emissao_negativa":
+        g["extensionsUsed"] = ["KHR_materials_emissive_strength"]
+        g["materials"][0]["emissiveFactor"] = [-0.1, 0.0, 0.0]
+        g["materials"][0]["extensions"] = {"KHR_materials_emissive_strength": {"emissiveStrength": 100.0}}
     else:
         raise SystemExit("caso desconhecido: " + nome)
     return g, b, png
@@ -148,7 +162,63 @@ ESTRAGOS = [
     ("indice_textura_fora", "'index' aponta para fora da lista"),
     ("source_fora", "'source' aponta para fora da lista"),
     ("wrap_diferente", "sampler com wrap diferente de repetir"),
+    ("transmissao_1_5", "'transmissionFactor' fora de 0 a 1"),
+    ("emissao_negativa", "'emissiveFactor' fora de 0 a 1"),
+    ("extensao_de_material_desconhecida", "extensão de material desconhecida"),
 ]
+
+
+# Estragos do céu em .hdr (a cena tem o céu de imagem; a parte do glTF fica certa).
+ESTRAGOS_CEU = [
+    ("ceu_cortado", "arquivo cortado ou corrompido"),
+    ("ceu_nome_de_pasta", "sem pasta"),
+    ("versao_2", "versão da cena ausente ou não suportada"),
+    ("lux_negativo", "'lux' fora de 0 a 1000000"),
+    ("luz_tipo_desconhecido", "tipo de luz desconhecido"),
+    ("spot_corte_maior", "'cos_corte' precisa ser menor que 'cos_interno'"),
+    ("luzes_1025", "passa de 1024 luzes"),
+    ("nits_acima_de_1e6", "'nits' fora de 0 a 1e6"),
+    ("cor_da_luz_acima_de_100", "'cor' acima de 100"),
+    ("pixel_do_ceu_acima_de_1e6", "acima de 1e6"),
+    ("ceu_maior_que_4096", "fora de 8 a 4096 por 4 a 2048"),
+    ("ceu_sem_prefixo", "precisa ser ceu_xxx.hdr"),
+]
+
+
+def estragar_ceu(nome, cena):
+    """Devolve (cena, bytes do .hdr) estragados do jeito `nome`."""
+    c = copy.deepcopy(cena)
+    h = HDR_VALIDO
+    if nome == "ceu_cortado":
+        h = HDR_VALIDO[: len(HDR_VALIDO) - 40]
+    elif nome == "ceu_nome_de_pasta":
+        c["ceu"]["arquivo"] = "sub/" + NOME_CEU
+    elif nome == "versao_2":
+        c["versao"] = 2
+    elif nome == "lux_negativo":
+        c["sol"]["lux"][0] = -1.0
+    elif nome == "luz_tipo_desconhecido":
+        c["luzes"] = [{"tipo": "laser", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0, "cor": [1.0, 1.0, 1.0]}]
+    elif nome == "spot_corte_maior":
+        c["luzes"] = [{"tipo": "spot", "posicao": [0.0, 1.0, 0.0], "direcao": [0.0, -1.0, 0.0],
+                       "candelas": 10.0, "cos_interno": 0.5, "cos_corte": 0.8, "cor": [1.0, 1.0, 1.0]}]
+    elif nome == "nits_acima_de_1e6":
+        c["ceu"] = {"tipo": "cor", "nits": [1.0e6 + 1.0, 1.0, 1.0]}
+    elif nome == "cor_da_luz_acima_de_100":
+        c["luzes"] = [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0,
+                       "cor": [101.0, 1.0, 1.0]}]
+    elif nome == "pixel_do_ceu_acima_de_1e6":
+        h = HDR_VALIDO_CABECALHO + b"\x80\x80\x80\x96" * 32  # expoente 150: 2^22 vezes 0,5 em todo o céu
+    elif nome == "ceu_maior_que_4096":
+        h = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2050 +X 4100\n"
+    elif nome == "ceu_sem_prefixo":
+        c["ceu"]["arquivo"] = "fundo_" + NOME_CEU[len("ceu_"):]
+    elif nome == "luzes_1025":
+        c["luzes"] = [{"tipo": "pontual", "posicao": [0.0, 1.0, 0.0], "lumens": 10.0,
+                       "cor": [1.0, 1.0, 1.0]}] * 1025
+    else:
+        raise SystemExit("caso desconhecido: " + nome)
+    return c, h
 
 
 def rodar(binario_render, pasta, cena_json):
@@ -174,8 +244,10 @@ def ultima_linha(stderr):
     return linhas[-1] if linhas else "(sem stderr)"
 
 
-def gravar(pasta, cena, gltf, binario, png):
+def gravar(pasta, cena, gltf, binario, png, hdr=None):
     os.makedirs(pasta, exist_ok=True)
+    with open(os.path.join(pasta, NOME_CEU), "wb") as f:
+        f.write(HDR_VALIDO if hdr is None else hdr)
     with open(os.path.join(pasta, "cena.json"), "w", encoding="utf-8") as f:
         json.dump(cena, f)
     with open(os.path.join(pasta, "cena.glb"), "wb") as f:
@@ -215,12 +287,26 @@ def main():
                 print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
             else:
                 print(f"{nome}: código 1 | {trecho}")
+        for nome, trecho in ESTRAGOS_CEU:
+            pasta = os.path.join(raiz, nome)
+            c, h = estragar_ceu(nome, cena)
+            caminho = gravar(pasta, c, gltf, binario, png, h)
+            resultado = rodar(binario_render, pasta, caminho)
+            if resultado is None:
+                falhas.append(f"{nome}: travou (mais de {TEMPO_LIMITE} s)")
+                print(f"{nome}: TRAVOU")
+            elif not a_mensagem_certa(resultado, trecho):
+                falhas.append(f"{nome}: esperado código 1 com {trecho!r}; veio código {resultado[0]}: {ultima_linha(resultado[1])}")
+                print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
+            else:
+                print(f"{nome}: código 1 | {trecho}")
     if falhas:
         print("FALHOU:")
         for f in falhas:
             print("  " + f)
         sys.exit(1)
-    print("ok: o leitor recusa os dez estragos com código 1 e mensagem, e aceita o caso certo")
+    total = len(ESTRAGOS) + len(ESTRAGOS_CEU)
+    print(f"ok: o leitor recusa os {total} estragos com código 1 e mensagem, e aceita o caso certo")
 
 
 if __name__ == "__main__":

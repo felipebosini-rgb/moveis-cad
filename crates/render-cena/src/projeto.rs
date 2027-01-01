@@ -84,6 +84,8 @@ pub enum ErroDaFoto {
     CameraInvalida(String),
     Imagem(String),
     Disco(std::io::Error),
+    /// A pessoa cancelou: a exportação parou entre duas etapas (ver `exportar_para_pasta_cancelavel`).
+    Cancelada,
 }
 
 impl fmt::Display for ErroDaFoto {
@@ -106,6 +108,7 @@ impl fmt::Display for ErroDaFoto {
             Self::CameraInvalida(m) => write!(f, "câmera inválida: {m}"),
             Self::Imagem(m) => write!(f, "falha ao montar uma imagem: {m}"),
             Self::Disco(e) => write!(f, "falha ao gravar a foto: {e}"),
+            Self::Cancelada => f.write_str("a foto foi cancelada"),
         }
     }
 }
@@ -121,6 +124,17 @@ pub fn exportar_para_pasta(
     exportar_com_lado(cena, opcoes, pasta, LADO_DAS_GERADAS)
 }
 
+/// Como [`exportar_para_pasta`], mas consulta `parar` entre as etapas: se devolver `true`, a exportação para e
+/// devolve [`ErroDaFoto::Cancelada`]. Com `|| false`, a saída é a mesma de [`exportar_para_pasta`].
+pub fn exportar_para_pasta_cancelavel(
+    cena: &CenaVista,
+    opcoes: &OpcoesDaFoto,
+    pasta: &Path,
+    parar: &dyn Fn() -> bool,
+) -> Result<FotoExportada, ErroDaFoto> {
+    exportar_com_lado_cancelavel(cena, opcoes, pasta, LADO_DAS_GERADAS, parar)
+}
+
 /// Como [`exportar_para_pasta`], com o lado das texturas geradas dado. Só os testes usam outro
 /// lado que não o de [`LADO_DAS_GERADAS`] (2048 é lento em debug).
 pub(crate) fn exportar_com_lado(
@@ -128,6 +142,17 @@ pub(crate) fn exportar_com_lado(
     opcoes: &OpcoesDaFoto,
     pasta: &Path,
     lado: u32,
+) -> Result<FotoExportada, ErroDaFoto> {
+    exportar_com_lado_cancelavel(cena, opcoes, pasta, lado, &|| false)
+}
+
+/// A exportação com a consulta de `parar` antes de cada gravação e entre as peças (ver `conferir_parada`).
+fn exportar_com_lado_cancelavel(
+    cena: &CenaVista,
+    opcoes: &OpcoesDaFoto,
+    pasta: &Path,
+    lado: u32,
+    parar: &dyn Fn() -> bool,
 ) -> Result<FotoExportada, ErroDaFoto> {
     conferir_nome(&opcoes.nome)?;
     conferir_opcoes(opcoes)?;
@@ -149,13 +174,16 @@ pub(crate) fn exportar_com_lado(
             pecas: pecas_previstas,
         });
     }
+    conferir_parada(parar)?;
     apagar_json_antigo(pasta, &opcoes.nome)?;
     std::fs::create_dir_all(pasta).map_err(ErroDaFoto::Disco)?;
     let mut esc = Escritor::new(pasta);
     let usadas = aparencias_usadas(cena, origem);
+    conferir_parada(parar)?;
     let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
     let luz = luz_da_cena(&opcoes.realista);
     for (nome, bytes) in &luz.arquivos {
+        conferir_parada(parar)?;
         std::fs::write(pasta.join(nome), bytes).map_err(ErroDaFoto::Disco)?;
     }
     let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
@@ -164,8 +192,9 @@ pub(crate) fn exportar_com_lado(
         .iter()
         .filter(|r| !cena.objetos.iter().any(|o| o.referencia == **r))
         .count();
-    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra);
+    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra, parar)?;
 
+    conferir_parada(parar)?;
     let nome_glb = format!("{}.glb", opcoes.nome);
     gravar_arquivo_glb(&pecas, &pasta.join(&nome_glb))?;
     let json = CenaRender {
@@ -177,6 +206,7 @@ pub(crate) fn exportar_com_lado(
         ceu: luz.ceu,
         luzes: lampadas.luzes,
     };
+    conferir_parada(parar)?;
     let cena_json = pasta.join(format!("{}.json", opcoes.nome));
     std::fs::write(&cena_json, json.para_json()).map_err(ErroDaFoto::Disco)?;
 
@@ -475,12 +505,22 @@ impl Veio {
 }
 
 /// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
+/// Consulta `parar`: se a pessoa cancelou, a exportação para aqui.
+fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto> {
+    if parar() {
+        Err(ErroDaFoto::Cancelada)
+    } else {
+        Ok(())
+    }
+}
+
 fn montar_pecas(
     cena: &CenaVista,
     arquivos: &BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
     sem_sombra: HashSet<ReferenciaObjeto>,
-) -> (Vec<PecaRender>, usize) {
+    parar: &dyn Fn() -> bool,
+) -> Result<(Vec<PecaRender>, usize), ErroDaFoto> {
     let mut m = Montagem {
         cena,
         arquivos,
@@ -490,9 +530,10 @@ fn montar_pecas(
         triangulos: 0,
     };
     for o in &cena.objetos {
+        conferir_parada(parar)?;
         m.do_objeto(o);
     }
-    (m.pecas, m.triangulos)
+    Ok((m.pecas, m.triangulos))
 }
 
 struct Montagem<'a> {
@@ -665,5 +706,62 @@ mod testes {
         }
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Parar na N-ésima consulta devolve Cancelada, para todo N dentro das consultas da exportação.
+    #[test]
+    fn parar_na_enesima_consulta_devolve_cancelada() {
+        let (cena, opcoes) = crate::cozinha::cena_do_projeto_de_exemplo(640, 360, 8);
+        let contar = std::cell::Cell::new(0usize);
+        let total_pasta = pasta_temporaria("contar");
+        exportar_com_lado_cancelavel(&cena, &opcoes, &total_pasta, 64, &|| {
+            contar.set(contar.get() + 1);
+            false
+        })
+        .expect("sem cancelar, a exportação termina");
+        let total = contar.get();
+        assert!(total > 3, "{total} consultas");
+        // Cada objeto da cena tem de ser consultado (entre as peças): sem isso, a conta acima não pega falta.
+        assert!(
+            total >= cena.objetos.len(),
+            "{total} consultas para {} objetos",
+            cena.objetos.len()
+        );
+        for n in 1..=total {
+            let chamadas = std::cell::Cell::new(0usize);
+            let pasta = pasta_temporaria(&format!("parar-{n}"));
+            let erro = exportar_com_lado_cancelavel(&cena, &opcoes, &pasta, 64, &|| {
+                chamadas.set(chamadas.get() + 1);
+                chamadas.get() == n
+            })
+            .expect_err("parar na consulta devia cancelar");
+            assert!(
+                matches!(erro, ErroDaFoto::Cancelada),
+                "na consulta {n} de {total}: {erro}"
+            );
+        }
+    }
+
+    /// Com `|| false`, a exportação cancelável dá os mesmos bytes que a de antes, arquivo por arquivo.
+    #[test]
+    fn parar_com_falso_da_os_mesmos_bytes() {
+        let (cena, opcoes) = crate::cozinha::cena_do_projeto_de_exemplo(640, 360, 8);
+        let (a, b) = (pasta_temporaria("falso_a"), pasta_temporaria("falso_b"));
+        exportar_com_lado(&cena, &opcoes, &a, 64).expect("a exportação de antes");
+        exportar_com_lado_cancelavel(&cena, &opcoes, &b, 64, &|| false)
+            .expect("a exportação cancelável");
+        let mut nomes: Vec<String> = std::fs::read_dir(&a)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        nomes.sort();
+        assert!(nomes.len() > 2, "tem texturas além do .glb e do .json");
+        for n in &nomes {
+            assert_eq!(
+                std::fs::read(a.join(n)).unwrap(),
+                std::fs::read(b.join(n)).unwrap(),
+                "{n} difere"
+            );
+        }
     }
 }

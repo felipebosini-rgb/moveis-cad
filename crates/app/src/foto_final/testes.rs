@@ -681,3 +681,24 @@ fn cancelar_no_meio_com_o_programa_de_verdade() {
     assert_eq!(fs::read(&destino).unwrap(), b"antigo");
     assert!(base.vazia());
 }
+
+#[test]
+fn a_foto_guardada_nao_sobrescreve_e_tenta_ate_o_cem() {
+    use super::processo::nome_livre_da_guardada;
+    let base = PastaDeTeste::nova();
+    let segundos = 1_700_000_000;
+    assert_eq!(
+        nome_livre_da_guardada(&base.0, segundos),
+        Some(base.0.join("foto-1700000000.png"))
+    );
+    fs::write(base.0.join("foto-1700000000.png"), b"x").unwrap();
+    fs::write(base.0.join("foto-1700000000-2.png"), b"x").unwrap();
+    assert_eq!(
+        nome_livre_da_guardada(&base.0, segundos),
+        Some(base.0.join("foto-1700000000-3.png"))
+    );
+    for n in 3..=100 {
+        fs::write(base.0.join(format!("foto-1700000000-{n}.png")), b"x").unwrap();
+    }
+    assert_eq!(nome_livre_da_guardada(&base.0, segundos), None);
+}

@@ -15,7 +15,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use render_cena::{ErroDaFoto, OpcoesDaFoto, exportar_para_pasta};
+use render_cena::projeto::exportar_para_pasta_cancelavel;
+use render_cena::{ErroDaFoto, OpcoesDaFoto};
 use vista3d::CenaVista;
 
 use super::pasta::{self, PastaDaFoto};
@@ -200,7 +201,13 @@ pub(super) fn tirar_foto_com(
         return Err(Falha::Cancelada);
     }
     let exportada =
-        exportar_para_pasta(&pedido.cena, &pedido.opcoes, pasta.caminho()).map_err(Falha::Cena)?;
+        exportar_para_pasta_cancelavel(&pedido.cena, &pedido.opcoes, pasta.caminho(), &|| {
+            cancelar.load(Ordering::SeqCst)
+        })
+        .map_err(|erro| match erro {
+            ErroDaFoto::Cancelada => Falha::Cancelada,
+            outro => Falha::Cena(outro),
+        })?;
     if cancelar.load(Ordering::SeqCst) {
         return Err(Falha::Cancelada);
     }
@@ -288,6 +295,15 @@ pub(super) fn entregar_a_foto(
     Err(Falha::Guardada { caminho })
 }
 
+/// O nome da foto guardada: `foto-<segundos>.png`; se já existe, `-2`, `-3`… até `-100`. Nunca sobrescreve.
+pub(super) fn nome_livre_da_guardada(guardadas: &Path, segundos: u64) -> Option<PathBuf> {
+    let base = format!("foto-{segundos}");
+    std::iter::once(String::new())
+        .chain((2..=100).map(|n| format!("-{n}")))
+        .map(|sufixo| guardadas.join(format!("{base}{sufixo}.png")))
+        .find(|caminho| !caminho.exists())
+}
+
 /// Leva o PNG pronto para `guardadas`, com o nome `foto-<segundos desde 1970>.png`. Não sobrescreve: se o
 /// nome já existe, falha e o PNG fica na pasta da foto.
 fn guardar_a_foto(pronta: &Path, guardadas: &Path) -> Result<PathBuf, Falha> {
@@ -295,10 +311,7 @@ fn guardar_a_foto(pronta: &Path, guardadas: &Path) -> Result<PathBuf, Falha> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     fs::create_dir_all(guardadas).map_err(|_| Falha::Disco)?;
-    let caminho = guardadas.join(format!("foto-{segundos}.png"));
-    if caminho.exists() {
-        return Err(Falha::Disco);
-    }
+    let caminho = nome_livre_da_guardada(guardadas, segundos).ok_or(Falha::Disco)?;
     fs::rename(pronta, &caminho).map_err(|_| Falha::Disco)?;
     Ok(caminho)
 }

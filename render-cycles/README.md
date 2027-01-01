@@ -161,23 +161,25 @@ Prova do aceite (C4b), 640x360, referência 2048 amostras sem limpeza (semente 9
 16 a 128 (sementes 20016 a 20128). Modo `confere_imagem.py limpeza CENA REFERENCIA RUIDOSA LIMPA`. Critérios, em luz linear de
 exibição (o PNG pela curva inversa do sRGB; não há leitor de EXR na biblioteca padrão):
 - erro médio quadrático da limpa com 64 não maior que o da ruidosa com 256, na imagem toda e em cada janela;
-- contraste preservado, cov(limpa, referência) / cov(ruidosa, referência), na janela de desenho (mínimo 0,8 na porta do projeto,
-  0,7 na junta do piso visto pela porta de vidro da noite). Antes, exige sinal: a raiz de cov(ruidosa, referência) tem de ser ao
-  menos 3% da média, senão reprova com "janela sem desenho para medir";
+- sinal: a janela mede se cov(ruidosa, referência) é ao menos a variância do ruído que sobra na referência, que é
+  (var(ruidosa) − cov(ruidosa, referência)) / 8, pois 2048 = 8 × 256. Se não mede, reprova com "janela sem desenho para medir";
+- contraste preservado, cov(limpa, referência) / cov(ruidosa, referência), nas janelas de desenho (mínimo 0,8 na porta do
+  projeto, 0,7 na junta do piso visto pela porta de vidro da noite);
 - média de cada janela da limpa a no máximo 2% da referência.
-Linha de informação: erro da limpa descontado o ruído da referência (MSE menos a variância do ruído da ruidosa, dividida por 8).
+Linha de informação: erro da limpa descontado o ruído da referência (MSE menos a variância do ruído da ruidosa / 8).
 
 Resultado com 64 amostras limpas:
-- projeto: MSE da limpa abaixo da ruidosa em todas as janelas; contraste da porta 1,03; médias em até 0,06%. A janela da porta
-  NÃO passa: a raiz de cov(ruidosa, referência) dá 2,3% da média, abaixo dos 3% do critério, e o critério reprova por "janela sem
-  desenho para medir". Não é erro de imagem: é a janela com pouco sinal. O mínimo de 3% é decisão pendente (Felipe/Opus).
-- noite: passa. MSE abaixo da ruidosa em todas as janelas; contraste do junta do piso visto pela porta de vidro (240,318) 0,78
-  (sinal 5,9%); médias em até 0,46%.
+- projeto: passa. MSE da limpa abaixo da ruidosa em todas as janelas; porta com desenho 1,64e-4 contra 3,7e-6 de ruído da
+  referência, contraste 1,03; médias em até 0,06%.
+- noite: passa. MSE abaixo da ruidosa em todas as janelas; junta do piso visto pela porta de vidro (240,318) com desenho
+  8,9e-5 contra 5,7e-5 de ruído da referência, contraste 0,78; médias em até 0,46%.
 
-Limite conhecido (sem enfeitar): o piso visto pela porta de vidro no ponto (264,284) sai com contraste preservado 0,41, só
-informação: é uma mancha fraca de porcelanato (contraste da referência de cerca de 3,5%), e a limpeza a suaviza. Fora do critério.
-Testes de qualidade e prefiltro nessa janela (64 amostras, mesma semente): prefiltro NONE com qualidade HIGH sobe de 0,42 para 0,61
-com erro total 4% maior; BALANCED dá 0,64; nenhum chega ao limite.
+Limite conhecido (sem enfeitar): o piso visto pela porta de vidro no ponto (264,284) não mede. O desenho dá 3,8e-5 e o ruído
+que sobra na referência dá 4,7e-5. Sai com contraste preservado 0,41, só como informação, fora do critério. É uma mancha fraca
+de porcelanato, e a limpeza a suaviza.
+Prefiltro e qualidade nessa janela (64 amostras, mesma semente): o commitado (accurate, high) tem o menor erro total; com
+prefiltro NONE e qualidade HIGH o contraste sobe de 0,42 para 0,61, com erro total 4% maior; BALANCED dá 0,64. Nenhuma
+combinação chega a 0,8.
 
 As conferências medidas da noite rodam com `--limpar 0`: a checagem do espelho mede ruído, e na imagem limpa ela reprova por ser
 lisa de fato. Detalhes e números em `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`.

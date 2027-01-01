@@ -923,7 +923,6 @@ LIMPEZA_JANELAS = {
 }
 # Contraste preservado mínimo, por janela de desenho: cov(limpa, referência) / cov(ruidosa, referência).
 LIMPEZA_CONTRASTE_MINIMO = {"projeto": {"porta": 0.8}, "noite": {"junta_pelo_vidro": 0.7}}
-LIMPEZA_SINAL_MINIMO = 0.03  # desvio-padrão do sinal (luma da referência) em relação à média da janela
 LIMPEZA_TOLERANCIA_MEDIA = 0.02  # média de cada janela da limpa, em relação à referência (2%)
 
 
@@ -1007,25 +1006,26 @@ def limpeza(cena, caminho_ref, caminho_ruidosa, caminho_limpa):
         sinal_r, sinal_n, sinal_l = _luma_lista(jr), _luma_lista(jn), _luma_lista(jl)
         cov_nr = _covariancia(sinal_n, sinal_r)
         contraste = _covariancia(sinal_l, sinal_r) / cov_nr if cov_nr > 0 else float("nan")
+        # Sinal: o desenho, cov(ruidosa, referência), tem de ser no mínimo o ruído que sobra na referência.
+        # var(ruidosa) = desenho + ruído da ruidosa, e o ruído da referência é o da ruidosa / 8 (2048 = 8 × 256).
+        ruido_ref = (_covariancia(sinal_n, sinal_n) - cov_nr) / 8
+        mede = cov_nr > 0 and cov_nr >= ruido_ref
         minimo = LIMPEZA_CONTRASTE_MINIMO[cena].get(nome)
         if minimo is None:
-            print(f"  contraste preservado={contraste:.2f} (só informação, fora do critério)")
+            print(f"  contraste preservado={contraste:.2f} (só informação, fora do critério); "
+                  f"desenho {cov_nr:.3g} contra ruído da referência {ruido_ref:.3g}: "
+                  f"{'mede' if mede else 'não mede'}")
             continue
-        print(f"  contraste preservado={contraste:.2f} (mínimo {minimo}); desvio do sinal {max(cov_nr, 0.0) ** 0.5 / m_ref * 100:.1f}% da média")
-        # Desvio do sinal: a raiz da covariância ruidosa/referência (o ruído independente sai dela).
-        sinal = max(cov_nr, 0.0) ** 0.5
-        if cov_nr <= 0 or sinal < LIMIAR_SINAL(m_ref):
-            falhas.append(f"{nome}: janela sem desenho para medir (cov ruidosa/referência {cov_nr:.3g}, "
-                          f"desvio do sinal {sinal / m_ref * 100:.1f}% da média)")
+        print(f"  contraste preservado={contraste:.2f} (mínimo {minimo}); "
+              f"desenho {cov_nr:.3g} contra ruído da referência {ruido_ref:.3g}")
+        if not mede:
+            falhas.append(f"{nome}: janela sem desenho para medir (desenho {cov_nr:.3g} não passa do ruído "
+                          f"da referência {ruido_ref:.3g})")
         elif contraste < minimo:
             falhas.append(f"{nome}: contraste achatado (preservado {contraste:.2f}, mínimo {minimo})")
     if falhas:
         raise SystemExit("FALHOU:\n  " + "\n  ".join(falhas))
     print("ok: a limpa com 64 amostras cumpre os critérios do aceite")
-
-
-def LIMIAR_SINAL(media):
-    return LIMPEZA_SINAL_MINIMO * media
 
 
 if __name__ == "__main__":

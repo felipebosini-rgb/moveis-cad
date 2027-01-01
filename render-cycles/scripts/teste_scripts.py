@@ -1135,6 +1135,14 @@ class LimpezaTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("janela sem desenho para medir", r.stderr)
 
+    def test_desenho_abaixo_do_ruido_da_referencia_reprova(self):
+        # Referência com o desenho a 30% do grão: a covariância com a ruidosa fica abaixo do ruído que sobra na
+        # referência (a ruidosa tem variância ~52 e a referência, ~52/8 de ruído), e a janela não mede.
+        fraca = imagem_achatada(self.tmp.name, "ref_fraca.png", 0.3)
+        r = rodar(CONFERE, "limpeza", "projeto", fraca, self.ruidosa, self.limpa)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("janela sem desenho para medir", r.stderr)
+
     def test_limpa_com_media_que_muda_mais_de_2_por_cento_reprova(self):
         r = self.limpeza(self.limpa_mais_clara)
         self.assertNotEqual(r.returncode, 0)

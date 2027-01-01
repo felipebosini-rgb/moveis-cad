@@ -80,11 +80,7 @@ mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
 mod formato;
-// A tela da foto final (C5c) ainda não a chama: esta linha sai com ela.
-#[cfg_attr(not(test), allow(dead_code))]
 mod foto_final;
-// A tela da foto final ainda não chama estas funções até a ligação (C5c): esta linha sai com ela.
-#[cfg_attr(not(test), allow(dead_code))]
 mod foto_final_ui;
 mod gaveteiro_ui;
 #[cfg(test)]
@@ -313,6 +309,8 @@ struct Estado {
     eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
     imagem: imagem_ui::EstadoDaImagem,
+    /// A foto final (Cycles): uma por vez, e o pedido de cancelar.
+    foto: foto_final_ui::EstadoDaFoto,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
     niveis: niveis_ui::EstadoDosNiveis,
     /// O nível e o cômodo abertos no painel de obra do Modo Arquitetura (etapa B2).
@@ -2085,6 +2083,7 @@ fn main() {
         biblioteca: biblioteca_ui::EstadoDaBiblioteca::default(),
         ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
+        foto: foto_final_ui::EstadoDaFoto::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         obra: obra_ui::EstadoDaObra::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -2222,6 +2221,7 @@ fn main() {
     dados_projeto_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
+    foto_final_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
     vista_corte_ui::ligar(&ctx);

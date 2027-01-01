@@ -97,10 +97,13 @@ impl std::fmt::Display for Falha {
             Self::NaoComecou => f.write_str(
                 "A foto final não começou: não foi possível abrir o programa de render. Tente de novo; se continuar, instale o componente de novo.",
             ),
-            Self::Parou { resumo, .. } => write!(
-                f,
-                "A foto final parou no meio. Tente de novo. Detalhe: {resumo}"
-            ),
+            Self::Parou { codigo, resumo } => match codigo {
+                Some(codigo) => write!(
+                    f,
+                    "A foto final parou no meio. Tente de novo. Detalhe: {resumo} (código {codigo})"
+                ),
+                None => write!(f, "A foto final parou no meio. Tente de novo. Detalhe: {resumo}"),
+            },
             Self::SemImagem => f.write_str(
                 "O programa de render terminou sem gerar a imagem pedida. Tente de novo.",
             ),

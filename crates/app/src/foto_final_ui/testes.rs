@@ -626,3 +626,19 @@ fn sem_programa_o_dialogo_nao_oferece_escolher_o_arquivo() {
     );
     assert!(chamadas.iter().any(|c| c == "fechar"), "{chamadas:?}");
 }
+
+#[test]
+fn o_botao_foto_final_da_barra_so_abre_sem_foto_ocupada() {
+    // Teste de fonte: o botão "Foto final" do principal.slint tem de exigir `!FotoFinal.ocupada`.
+    let principal = include_str!("../../ui/principal.slint");
+    assert_eq!(principal.matches("texto: \"Foto final\";").count(), 1);
+    let inicio = principal
+        .find("texto: \"Foto final\";")
+        .expect("o botão Foto final");
+    let botao = &principal[inicio..];
+    let antes_do_clique = &botao[..botao.find("clicado =>").expect("o clique do botão")];
+    assert!(
+        antes_do_clique.contains("habilitado: !FotoFinal.ocupada"),
+        "{antes_do_clique}"
+    );
+}

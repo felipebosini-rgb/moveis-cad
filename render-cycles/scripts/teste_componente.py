@@ -453,9 +453,9 @@ class EmbreeEmSubpastas(Base):
 
     def test_nota_do_embree_vem_antes_dos_avisos_dele(self):
         # O TBB do pacote do Embree traz o texto da GPL (biblioteca do GCC): a nota explica, antes dos avisos.
-        texto_exato = ("Estes avisos são os do pacote oficial do Embree, copiados inteiros. Incluem avisos de "
-                       "partes que não vão neste programa: a biblioteca do GCC, citada no arquivo do TBB (o TBB "
-                       "daqui é compilado com o Visual C++, sem ela), e os componentes DPC++, de placa de vídeo.")
+        texto_exato = ("Estes avisos vêm do código-fonte do Embree, copiados inteiros. Incluem avisos de partes que "
+                       "não vão neste programa: o contorno para a libstdc++ (biblioteca do GCC), citado no arquivo do "
+                       "TBB, que não entra na compilação com o Visual C++, e os componentes DPC++, de placa de vídeo.")
         partes = MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn)
         titulos = [titulo for titulo, _t in partes]
         self.assertIn("Embree: nota sobre os avisos", titulos)
@@ -465,9 +465,27 @@ class EmbreeEmSubpastas(Base):
         r = self._rodar()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         texto = self._texto_licencas()
-        self.assertIn("Estes avisos são os do pacote oficial do Embree", texto)
-        self.assertLess(texto.index("Estes avisos são os do pacote oficial do Embree"),
+        self.assertIn("Estes avisos vêm do código-fonte do Embree", texto)
+        self.assertLess(texto.index("Estes avisos vêm do código-fonte do Embree"),
                         texto.index("Avisos do Embree de teste"))
+
+    def test_aviso_em_cp1252_sai_com_acento_e_sem_substituto(self):
+        # Aviso do Embree em cp1252 (0xE9 = é): sai com "é", sem o caractere de substituição.
+        caminho = os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt")
+        with open(caminho, "wb") as f:
+            f.write("Université Bordeaux\n".encode("cp1252"))
+        texto = dict(MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn))["Embree: embree4/third-party-programs.txt"]
+        self.assertIn("Université Bordeaux", texto)
+        self.assertNotIn("\ufffd", texto)
+
+    def test_aviso_em_utf8_com_bom_sai_sem_bom_e_com_quebras_de_linha_do_unix(self):
+        caminho = os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt")
+        with open(caminho, "wb") as f:
+            f.write(b"\xef\xbb\xbfUniversit\xc3\xa9 Bordeaux\r\nlinha dois\rlinha tres\n")
+        texto = dict(MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn))["Embree: embree4/third-party-programs.txt"]
+        self.assertIn("Université Bordeaux", texto)
+        self.assertNotIn("\ufeff", texto)
+        self.assertNotIn("\r", texto)
 
     def test_doc_sem_nenhum_aviso_reprova(self):
         os.remove(os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt"))

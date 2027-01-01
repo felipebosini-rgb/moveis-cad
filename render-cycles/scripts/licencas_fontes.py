@@ -119,15 +119,27 @@ def pasta_vcpkg():
     return os.path.join(RENDER_CYCLES, "build", "vcpkg_installed")
 
 
+# O zstd do vcpkg é BSD-3 OU GPL-2: valemos da BSD. Só estes dois cabeçalhos, em include/, ficam de fora (o
+# licencas_vcpkg.py confere a porta zstd pelo copyright). Os outros cabeçalhos do vcpkg são varridos.
+ZSTD_DUPLA = ("zstd.h", "zstd_errors.h")
+
+
+def _e_zstd_dupla_do_vcpkg(caminho):
+    if not dentro_de(caminho, pasta_vcpkg()):
+        return False
+    partes = chave(caminho).split("/")
+    return len(partes) >= 2 and partes[-1] in ZSTD_DUPLA and partes[-2] == "include"
+
+
 def conferir(pasta_build, raiz_cycles):
     """Devolve (arquivos conferidos, achados). Achado é (arquivo, trecho que casou)."""
     raizes = [raiz_cycles, RENDER_CYCLES]
-    # Fora da pasta do build, e fora do vcpkg: pacote do vcpkg é conferido pelo licencas_vcpkg.py (pelo copyright).
+    # Fora da pasta do build e os zstd da dupla do vcpkg (ver ZSTD_DUPLA).
     conferidos = sorted(
         a
         for a in arquivos_do_alvo(pasta_build)
         if not dentro_de(a, pasta_build)
-        and not dentro_de(a, pasta_vcpkg())
+        and not _e_zstd_dupla_do_vcpkg(a)
         and any(dentro_de(a, r) for r in raizes)
     )
     if not conferidos:

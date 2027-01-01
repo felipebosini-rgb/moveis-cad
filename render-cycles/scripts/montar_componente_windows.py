@@ -39,9 +39,9 @@ FRASE_IJG = "This software is based in part on the work of the Independent JPEG 
 # Texto da nota que vem antes dos avisos do OIDN (A11): o pacote oficial traz avisos de partes que não entram aqui.
 NOTA_OIDN = ("Estes avisos são os do pacote oficial do Open Image Denoise, copiados inteiros. Incluem avisos de "
              "partes que não vão neste programa (o TBB do pacote dele, os dispositivos de placa de vídeo).")
-NOTA_EMBREE = ("Estes avisos são os do pacote oficial do Embree, copiados inteiros. Incluem avisos de partes que não "
-               "vão neste programa: a biblioteca do GCC, citada no arquivo do TBB (o TBB daqui é compilado com o Visual "
-               "C++, sem ela), e os componentes DPC++, de placa de vídeo.")
+NOTA_EMBREE = ("Estes avisos vêm do código-fonte do Embree, copiados inteiros. Incluem avisos de partes que não vão "
+               "neste programa: o contorno para a libstdc++ (biblioteca do GCC), citado no arquivo do TBB, que não entra "
+               "na compilação com o Visual C++, e os componentes DPC++, de placa de vídeo.")
 # Runtime que sempre vai junto (o OpenImageDenoise_core.dll depende dele).
 RUNTIME_SEMPRE = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 # Qualquer DLL pedida com um destes prefixos sai de --runtime.
@@ -260,8 +260,14 @@ def achar_dlls(pasta_bin, pasta_runtime):
 # ---------------------------------------------------------------- licenças: textos e avisos
 
 def _ler(caminho):
-    with open(caminho, encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """Texto do arquivo: UTF-8 (BOM tirado); se não for UTF-8, cp1252. \r\n e \r viram \n."""
+    with open(caminho, "rb") as f:
+        dados = f.read()
+    try:
+        texto = dados.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        texto = dados.decode("cp1252", errors="replace")
+    return texto.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _nomes_com_padrao(pasta, padrao):

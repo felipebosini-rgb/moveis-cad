@@ -265,6 +265,22 @@ class TestesLicencasFontes(unittest.TestCase):
         self.assertNotIn(zstd, relatorio_texto)
         self.assertNotIn(zstd_err, relatorio_texto)
 
+    def test_outro_cabecalho_do_vcpkg_na_mesma_include_reprova(self):
+        # Só o zstd é exceção (BSD OU GPL-2). Outro cabeçalho do vcpkg, na mesma include, é lido e reprova.
+        pasta = os.path.join(self.fonte, "build", "vcpkg_installed", "x64-windows-release", "include")
+        outro = self._arquivo_abs(os.path.join(pasta, "outro.h"), "/* GPLv2 */\n")
+        deps = f"{self.arq_ok}: #deps 2, deps mtime 1 (VALID)\n    {self.cab_ok}\n    {outro}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, outro], deps)
+        self.assertIn(outro, [a for a, _ in achados])
+
+    def test_zstd_fora_de_include_do_vcpkg_reprova(self):
+        # zstd.h numa subpasta do vcpkg que não é include (share/) não é a exceção: reprova.
+        caminho = os.path.join(self.fonte, "build", "vcpkg_installed", "x64-windows-release", "share", "zstd.h")
+        zstd = self._arquivo_abs(caminho, "/* BSD-3-Clause OU GPLv2 */\n")
+        deps = f"{self.arq_ok}: #deps 2, deps mtime 1 (VALID)\n    {self.cab_ok}\n    {zstd}\n"
+        _, _, achados = self._conferir_com_rc(self.fonte, [self.arq_ok, zstd], deps)
+        self.assertIn(zstd, [a for a, _ in achados])
+
     def test_exececao_so_vale_para_a_pasta_do_vcpkg(self):
         # Mesmo cabeçalho GPL em outra pasta de build continua REPROVADO.
         texto = "/* GPLv2 */\n"

@@ -2,10 +2,14 @@
 //! desenho com muitas cotas **não pode ser quadrático**, nem quando as origens das cotas dividem o
 //! mesmo X (uma coluna de cotas, o caso comum de planta).
 //!
-//! Cada teste mede N e 4N e exige que o tempo cresça menos que 10x (linear é 4x, quadrático é
-//! 16x; como em `indice_tempo.rs`), com um teto absoluto folgado. A razão é entre as **melhores de
-//! três** medidas (o ruído só aumenta o tempo). Os desenhos têm o bloco `*D` de cada cota, como no
-//! desenho real: sem ele o custo do bloco não aparece.
+//! Cada teste mede N e 16N e exige que o tempo cresça menos que 112x: linear dá 16x, a busca na
+//! coluna (N·raiz(N)) dá 64x, quadrático dá 256x. Não se usa 4N: na issue 470 o código linear foi
+//! medido em 2,7 ms e 28,1 ms, provavelmente porque cada cota custa mais quando os dados não cabem no
+//! cache; por isso o 4N ficava perto do limite sem ser quadrático. Há também um teto absoluto
+//! folgado. A razão é entre as **melhores de três** medidas (o ruído só aumenta o tempo), com N e
+//! 16N medidos intercalados. Só os testes `i2_*` têm o bloco `*D` de cada cota, como no desenho real
+//! (sem ele o custo do bloco não aparece); os `i1_*` não têm bloco, e os `i3_*` usam um só bloco
+//! vazio compartilhado.
 //!
 //! Medido antes das correções (release, a máquina da revisão): mover uma alça com 20 000 cotas no
 //! mesmo X, 2,6 s; apagar 20 000 cotas com blocos `*D`, 10 s; gravar 8 000 cotas sem `DIMASSOC`,
@@ -137,21 +141,24 @@ fn ids_cotas(d: &Documento2D) -> Vec<Id<Entidade2D>> {
         .collect()
 }
 
-/// A melhor (menor) de três medidas, em milissegundos.
-fn melhor(mut medida: impl FnMut() -> f64) -> f64 {
-    (0..3).map(|_| medida()).fold(f64::INFINITY, f64::min)
-}
-
-/// Mede N e 4N e confere o teto absoluto e a razão `< 10x`.
+/// Mede N e 16N e confere a razão `< 112x`. Em três voltas, cada volta mede N e depois 16N; cada
+/// tamanho guarda a sua melhor (menor) medida, em milissegundos, e assim um período lento da máquina
+/// atinge os dois. Cada medida de 16N confere o teto absoluto na hora: acima dele, falha na primeira
+/// volta, sem esperar as três.
 fn conferir(nome: &str, n: usize, teto_ms: f64, mut medida: impl FnMut(usize) -> f64) {
-    let pequeno = melhor(|| medida(n));
-    let grande = melhor(|| medida(4 * n));
-    eprintln!("{nome}: N={n} {pequeno:.1} ms, N={} {grande:.1} ms", 4 * n);
-    assert!(grande < teto_ms, "{nome}: N={} levou {grande:.0} ms", 4 * n);
+    let n_grande = 16 * n;
+    let mut pequeno = f64::INFINITY;
+    let mut grande = f64::INFINITY;
+    for _ in 0..3 {
+        pequeno = f64::min(pequeno, medida(n));
+        let ms = medida(n_grande);
+        assert!(ms < teto_ms, "{nome}: N={n_grande} levou {ms:.0} ms");
+        grande = f64::min(grande, ms);
+    }
+    eprintln!("{nome}: N={n} {pequeno:.1} ms, N={n_grande} {grande:.1} ms");
     assert!(
-        grande < 10.0 * pequeno.max(1.0),
-        "{nome}: N={n} {pequeno:.1} ms, N={} {grande:.1} ms: cresceu mais que o linear",
-        4 * n
+        grande < 112.0 * pequeno.max(1.0),
+        "{nome}: N={n} {pequeno:.1} ms, N={n_grande} {grande:.1} ms: cresceu perto do quadrático",
     );
 }
 

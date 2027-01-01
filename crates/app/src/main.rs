@@ -3684,6 +3684,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_mostrar_config()
         || app.get_mostrar_sobre()
         || app.get_imagem_dialogo()
+        || app.global::<FotoFinal>().get_dialogo()
         || app.get_importando()
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()

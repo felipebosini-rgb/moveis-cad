@@ -615,6 +615,7 @@ fn erros_nao_criam_a_pasta() {
             cena_ok.clone(),
             OpcoesDaFoto {
                 sem_sombra: Vec::new(),
+                so_para_a_camera: Vec::new(),
                 camera: CameraVista {
                     projecao: Projecao::Ortogonal { altura: 1000.0 },
                     ..base.camera
@@ -674,6 +675,7 @@ fn erros_nao_criam_a_pasta() {
         let pasta = pasta_de(&format!("nome_{i}"));
         let o = OpcoesDaFoto {
             sem_sombra: Vec::new(),
+            so_para_a_camera: Vec::new(),
             nome: (*nome).into(),
             ..base.clone()
         };
@@ -686,6 +688,7 @@ fn erros_nao_criam_a_pasta() {
 fn camera_com(base: &OpcoesDaFoto, olho: [f64; 3], alvo: [f64; 3], fov: f64) -> OpcoesDaFoto {
     OpcoesDaFoto {
         sem_sombra: Vec::new(),
+        so_para_a_camera: Vec::new(),
         camera: CameraVista {
             olho,
             alvo,
@@ -1045,4 +1048,74 @@ fn triangulo_grande_demais_para_f32_e_pulado_com_um_aviso() {
         exportar_para_pasta(&cena, &opcoes("f32_grande"), &pasta.0).expect("sai com sucesso");
     assert_eq!(foto.triangulos, 1);
     assert_eq!(foto.avisos.len(), 1);
+}
+
+/// Uma cena com dois objetos de um triângulo cada, "Teto" e "Parede", com as referências delas.
+fn cena_teto_e_parede() -> (CenaVista, ReferenciaObjeto, ReferenciaObjeto) {
+    let mut cena = CenaVista::vazia();
+    let mut refs = Vec::new();
+    for nome in ["Teto", "Parede"] {
+        let malha = MalhaMundo {
+            posicoes: vec![[0.0; 3], [1000.0, 0.0, 0.0], [0.0, 1000.0, 0.0]],
+            triangulos: vec![[0, 1, 2]],
+            cores: vec![[200, 200, 200, 255]],
+            ..Default::default()
+        };
+        let referencia = ReferenciaObjeto::ModeloLivre { objeto: Id::novo() };
+        cena.adicionar(referencia, nome.into(), malha);
+        refs.push(referencia);
+    }
+    (cena, refs[0], refs[1])
+}
+
+#[test]
+fn referencia_so_para_a_camera_vira_o_extra_so_na_peca_marcada() {
+    let pasta = pasta_de("so_para_a_camera");
+    let (cena, teto, _parede) = cena_teto_e_parede();
+    let mut o = opcoes("so_camera");
+    o.so_para_a_camera = vec![teto];
+    let foto = exportar_para_pasta(&cena, &o, &pasta.0).unwrap();
+    assert!(foto.avisos.is_empty(), "sem aviso: {:?}", foto.avisos);
+    let (json, _) = abrir(&pasta.0, "so_camera");
+    let nos = json["nodes"].as_array().unwrap();
+    let do_teto: Vec<&Value> = nos.iter().filter(|n| n["name"] == "Teto").collect();
+    let da_parede: Vec<&Value> = nos.iter().filter(|n| n["name"] == "Parede").collect();
+    assert!(!do_teto.is_empty() && !da_parede.is_empty());
+    for no in do_teto {
+        assert_eq!(
+            no["extras"],
+            serde_json::json!({ "so_para_a_camera": true })
+        );
+    }
+    for no in da_parede {
+        assert!(no.get("extras").is_none(), "a parede não é marcada: {no}");
+    }
+}
+
+#[test]
+fn referencias_fora_da_cena_viram_um_aviso_por_lista() {
+    let pasta = pasta_de("refs_fora");
+    let (cena, _teto, _parede) = cena_teto_e_parede();
+    let mut o = opcoes("refs_fora");
+    o.sem_sombra = vec![
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+    ];
+    o.so_para_a_camera = vec![ReferenciaObjeto::ModeloLivre { objeto: Id::novo() }];
+    let foto = exportar_para_pasta(&cena, &o, &pasta.0).unwrap();
+    assert!(
+        foto.avisos.contains(
+            &"2 referência(s) de sem_sombra não estão na cena e ficaram de fora".to_string()
+        ),
+        "{:?}",
+        foto.avisos
+    );
+    assert!(
+        foto.avisos.contains(
+            &"1 referência(s) de so_para_a_camera não estão na cena e ficaram de fora".to_string()
+        ),
+        "{:?}",
+        foto.avisos
+    );
+    assert_eq!(foto.avisos.len(), 2, "{:?}", foto.avisos);
 }

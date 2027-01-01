@@ -231,7 +231,8 @@ struct Leitor {
     return bin + vista_ini + acessor_ini;
   }
 
-  void ler_primitiva(const json &prim, const std::string &nome, const Mat4 &m, bool sem_sombra)
+  void ler_primitiva(const json &prim, const std::string &nome, const Mat4 &m, bool sem_sombra,
+                     bool so_para_a_camera)
   {
     if (prim.value("mode", 4) != 4) {
       throw std::runtime_error("só triângulos (mode 4) são suportados");
@@ -239,6 +240,7 @@ struct Leitor {
     MalhaGlb malha;
     malha.nome = nome;
     malha.sem_sombra = sem_sombra;
+    malha.so_para_a_camera = so_para_a_camera;
     if (prim.contains("material")) {
       malha.material = static_cast<int>(indice(prim, "material", saida->materiais.size()));
     }
@@ -359,8 +361,10 @@ struct Leitor {
       const json &lista = raiz.at("meshes");
       const json &malha = lista.at(indice(no, "mesh", lista.size()));
       const bool sem_sombra = no.contains("extras") && no["extras"].value("sem_sombra", false);
+      const bool so_para_a_camera = no.contains("extras") && no["extras"].value("so_para_a_camera", false);
       for (const json &prim : malha.at("primitives")) {
-        ler_primitiva(prim, no.value("name", malha.value("name", std::string("malha"))), m, sem_sombra);
+        ler_primitiva(prim, no.value("name", malha.value("name", std::string("malha"))), m, sem_sombra,
+                      so_para_a_camera);
       }
     }
     if (no.contains("children")) {

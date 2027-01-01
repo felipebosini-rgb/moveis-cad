@@ -94,7 +94,7 @@ using Relogio = std::chrono::steady_clock;
 
 namespace {
 
-constexpr unsigned VERSAO_DA_CENA = 4;
+constexpr unsigned VERSAO_DA_CENA = 5;
 
 double segundos_desde(Relogio::time_point t)
 {
@@ -1120,8 +1120,18 @@ int executar(int argc, char **argv)
     Object *objeto = scene->create_node<Object>();
     objeto->set_geometry(mesh);
     objeto->set_tfm(transform_identity());
-    // Nó com extras.sem_sombra: a geometria não bloqueia luz (a lâmpada dentro do globo).
-    if (m.sem_sombra) objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_SHADOW);
+    // Nó com extras.so_para_a_camera: o objeto só aparece para a câmera e o reflexo (o teto da foto
+    // 360°, visto no espelho). O Cycles testa "algum bit em comum": PATH_RAY_REFLECT fica de fora
+    // porque o raio difuso também o leva, e aí o teto apagaria a luz do céu. PATH_RAY_TRANSMIT não
+    // entra: o vidro de hoje é transparente com brilho, e o raio que o atravessa continua sendo de
+    // câmera; é por isso que o teto aparece através dele. TRANSMIT só faria sentido para um vidro
+    // com refração, que ainda não existe; bit sem uso e sem prova não fica.
+    if (m.so_para_a_camera) {
+      objeto->set_visibility(PATH_RAY_CAMERA | PATH_RAY_GLOSSY);
+    } else if (m.sem_sombra) {
+      // Nó com extras.sem_sombra: a geometria não bloqueia luz (a lâmpada dentro do globo).
+      objeto->set_visibility(PATH_RAY_ALL_VISIBILITY & ~PATH_RAY_SHADOW);
+    }
   }
   // As malhas já estão no Cycles: libera a cópia lida do .glb antes do render.
   modelo.malhas.clear();

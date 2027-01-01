@@ -47,6 +47,7 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
     let pecas = vec![
         PecaRender {
             sem_sombra: false,
+            so_para_a_camera: false,
             nome: "Vermelha (+X)".into(),
             material: material("vermelho", [220, 30, 30, 255]),
             triangulos: caixa([500.0, 0.0, 0.0], [1300.0, 600.0, 900.0]),
@@ -54,6 +55,7 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
         },
         PecaRender {
             sem_sombra: false,
+            so_para_a_camera: false,
             nome: "Azul (-X)".into(),
             material: material("azul", [30, 30, 220, 255]),
             triangulos: caixa([-1300.0, 0.0, 0.0], [-500.0, 600.0, 900.0]),
@@ -61,6 +63,7 @@ pub fn cena_de_lateralidade(largura: u32, altura: u32, amostras: u32) -> Cozinha
         },
         PecaRender {
             sem_sombra: false,
+            so_para_a_camera: false,
             nome: "Piso".into(),
             material: material("piso", [200, 200, 200, 255]),
             triangulos: caixa([-4000.0, -1000.0, -30.0], [4000.0, 3000.0, 0.0]),

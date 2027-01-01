@@ -9,10 +9,12 @@ Uso:
   confere_imagem.py texturas imagem.png       # cena --texturas (640x360): cor de cada placa, relevo, rugosidade e valores medidos
   confere_imagem.py projeto imagem.png        # foto final do projeto (1280x720): portas e piso com textura visível
   confere_imagem.py seis-direcoes imagem.png y|x  # foto 360° (2:1) da cena --seis-direcoes: cores no lugar, sem espelho, sem emenda
+  confere_imagem.py teto-360 com.m.json sem.m.json com.png sem.png  # foto 360° com e sem o teto só para a câmera (512x256)
 
 Lê PNG 8 bits RGB (e, no modo `ceu`, o JSON de métricas) sem entrelaçamento (o que o axiordos-render grava). Sai com código 1 se falhar.
 """
 import colorsys
+import json
 import struct
 import math
 import sys
@@ -1162,6 +1164,92 @@ def seis_direcoes(caminho, direcao):
     print(f"ok: foto 360° {w}x{h} com a câmera em {direcao}: cores no lugar, sem espelho, nivelada e sem emenda")
 
 
+# Foto 360° com e sem o teto marcado em `so_para_a_camera` (`--projeto-exemplo --panorama`, 512 x 256).
+# Os sete pontos do `--medir`, nesta ordem: piso, três paredes, dois pontos do teto e o espelho
+# (o ponto 6 é o espelho visto do olho: ele reflete o teto).
+PONTOS_TETO_360 = [(220, 190), (310, 175), (115, 150), (425, 150), (260, 50), (130, 20), (305, 95)]
+TAMANHO_TETO_360 = (512, 256)
+TOLERANCIA_CENARIO_360 = 0.02  # luminância e R/B dos pontos 0 a 3: a foto com teto sai até 2% da sem teto
+LIMITE_CEU_RB = 0.5  # razão R/B abaixo disso é céu (nos pontos 4 a 6 da foto sem teto)
+LIMITE_BRANCO_RB = 0.8  # razão R/B acima disso é branco (nos pontos 4 a 6 da foto com teto)
+FAIXA_CEU_360 = 0.20  # a faixa de céu vai da linha 0 até 20% da altura
+AZUL_A_MAIS_CEU = 20  # pixel de céu: B maior que R em 20 níveis ou mais
+FRACAO_CEU_MINIMA_SEM_TETO = 0.5  # a foto sem teto tem de ter céu em metade da faixa (prova que o detector vê)
+
+
+def _medidas_do_teto(caminho, nome):
+    """(luminância, R/B) de cada um dos sete pontos do --medir, em cd/m² lineares (0,2126 R + 0,7152 G + 0,0722 B)."""
+    with open(caminho, encoding="utf-8") as f:
+        pontos = json.load(f)["pontos"]
+    if len(pontos) != len(PONTOS_TETO_360):
+        raise SystemExit(f"FALHOU: {nome} tem {len(pontos)} ponto(s) de --medir; a conferência do teto quer 7")
+    medidas = []
+    for p, (x, y) in zip(pontos, PONTOS_TETO_360):
+        if (p["x"], p["y"]) != (x, y):
+            raise SystemExit(f"FALHOU: {nome}, ponto ({p['x']},{p['y']}) fora da ordem; o certo é ({x},{y})")
+        r, g, b = p["cd_m2"]
+        if not all(math.isfinite(v) for v in (r, g, b)):
+            raise SystemExit(f"FALHOU: {nome}, ponto ({x},{y}) com valor que não é número ({r}, {g}, {b})")
+        if not b > 0:
+            raise SystemExit(f"FALHOU: {nome}, ponto ({x},{y}) sem azul ({r}, {g}, {b}): razão R/B não existe")
+        medidas.append((0.2126 * r + 0.7152 * g + 0.0722 * b, r / b))
+    return medidas
+
+
+def _fracao_de_ceu(caminho, nome):
+    """Fração dos pixels da faixa de céu (linhas de 0 a 20% da altura) em que B é maior que R em 20 níveis ou mais."""
+    w, h, linhas = ler_png(caminho)
+    if (w, h) != TAMANHO_TETO_360:
+        raise SystemExit(f"FALHOU: {nome} tem {w}x{h}; a foto 360° do teto sai em 512x256")
+    faixa = range(math.floor(h * FAIXA_CEU_360) + 1)
+    total = len(faixa) * w
+    ceu = 0
+    for y in faixa:
+        linha = linhas[y]
+        for x in range(w):
+            r, b = linha[x * 3], linha[x * 3 + 2]
+            if b - r >= AZUL_A_MAIS_CEU:
+                ceu += 1
+    return ceu / total
+
+
+def teto_360(metricas_com, metricas_sem, png_com, png_sem):
+    """Foto 360° com e sem o teto só para a câmera e o reflexo: o teto aparece sem mudar a luz do cômodo.
+
+    Confere: nos pontos 0 a 3 (piso e paredes), a luminância e a razão R/B da foto com teto ficam a até 2% das da
+    sem teto; nos pontos 4 a 6 (teto e espelho), a sem teto é céu (R/B < 0,5) e a com teto é branca (R/B > 0,8);
+    na faixa de céu do PNG, a sem teto tem 50% ou mais de pixel de céu e a com teto tem zero (o teto não aparece
+    como céu). Um NaN em qualquer medida reprova.
+    """
+    com = _medidas_do_teto(metricas_com, "com teto")
+    sem = _medidas_do_teto(metricas_sem, "sem teto")
+    falhas = []
+    for i in range(4):
+        (lum_c, rb_c), (lum_s, rb_s) = com[i], sem[i]
+        if not abs(lum_c - lum_s) <= TOLERANCIA_CENARIO_360 * abs(lum_s):
+            falhas.append(f"ponto {i}: luminância {lum_c:.4f} com teto x {lum_s:.4f} sem ({abs(lum_c - lum_s) / abs(lum_s):.2%}, limite 2%)")
+        if not abs(rb_c - rb_s) <= TOLERANCIA_CENARIO_360 * abs(rb_s):
+            falhas.append(f"ponto {i}: R/B {rb_c:.4f} com teto x {rb_s:.4f} sem ({abs(rb_c - rb_s) / abs(rb_s):.2%}, limite 2%)")
+    for i in (4, 5, 6):
+        rb_sem, rb_com = sem[i][1], com[i][1]
+        if not rb_sem < LIMITE_CEU_RB:
+            falhas.append(f"ponto {i}: R/B sem teto {rb_sem:.4f} não é céu (tem de ser < 0,5)")
+        if not rb_com > LIMITE_BRANCO_RB:
+            falhas.append(f"ponto {i}: R/B com teto {rb_com:.4f} não é branco (tem de ser > 0,8)")
+    fracao_sem = _fracao_de_ceu(png_sem, "sem teto")
+    fracao_com = _fracao_de_ceu(png_com, "com teto")
+    if fracao_sem < FRACAO_CEU_MINIMA_SEM_TETO:
+        falhas.append(f"PNG sem teto: {fracao_sem:.1%} de pixel de céu na faixa (tem de ser 50% ou mais; o detector não vê o céu)")
+    if fracao_com != 0:
+        falhas.append(f"PNG com teto: {fracao_com:.1%} de pixel de céu na faixa (tem de ser zero; o teto apareceu como céu)")
+    if falhas:
+        raise SystemExit("FALHOU: " + "; ".join(falhas))
+    print(
+        f"ok: o teto não muda o cômodo (pontos 0 a 3 dentro de 2%), é branco no teto e no espelho e céu na sem teto "
+        f"({fracao_sem:.1%} x {fracao_com:.1%} de pixel de céu na faixa)"
+    )
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "seis-direcoes":
         seis_direcoes(sys.argv[2], sys.argv[3])
@@ -1181,6 +1269,8 @@ if __name__ == "__main__":
         noite(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], limpa=len(sys.argv) == 8)
     elif len(sys.argv) == 4 and sys.argv[1] == "projeto":
         projeto(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 6 and sys.argv[1] == "teto-360":
+        teto_360(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     elif len(sys.argv) == 4 and sys.argv[1] == "fotometria-vidro":
         fotometria_vidro(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "fotometria-luzes":

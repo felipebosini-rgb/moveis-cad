@@ -46,7 +46,10 @@ pub use cena::{
     Camera, CenaRender, Ceu, ProjecaoDaCamera, Saida, Sol, VERSAO_DA_CENA, para_gltf,
     para_gltf_direcao,
 };
-pub use cozinha::{Cozinha, cena_do_projeto_de_exemplo, cozinha_de_teste};
+pub use cozinha::{
+    Cozinha, cena_do_projeto_de_exemplo, com_espelho_da_foto_360, com_teto_da_foto_360,
+    cozinha_de_teste,
+};
 pub use fotometria::{
     LuzDeProva, VarianteDoVidro, cena_de_fotometria, cena_de_fotometria_luzes,
     cena_de_fotometria_vidro,

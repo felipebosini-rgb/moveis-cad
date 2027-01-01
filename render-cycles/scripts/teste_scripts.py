@@ -1569,5 +1569,161 @@ class TextosDoFluxoDoMotor(unittest.TestCase):
         self.assertNotIn("`third_party/sky` (Hosek-Wilkie, BSD-3)", lin)
 
 
+class TetoTest(unittest.TestCase):
+    """`confere_imagem.py teto-360`: o teto só para a câmera não muda a luz e não aparece como céu."""
+
+    W, H = 512, 256
+    PONTOS = [(220, 190), (310, 175), (115, 150), (425, 150), (260, 50), (130, 20), (305, 95)]
+    CINZA = (128, 128, 128)
+    CEU = (100, 120, 200)  # B 72 níveis acima de R: céu
+    BRANCO = (240, 240, 240)
+    CEU_MEDIDO = (40, 60, 120)  # R/B 0,33: céu, no lugar de um ponto do teto ou do espelho com teto
+    BRANCO_MEDIDO = (200, 200, 200)  # R/B 1: branco, no lugar de um ponto do teto ou do espelho sem teto
+
+    def setUp(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.pasta = pasta.name
+
+    def _metricas(self, nome, cores, pontos=None):
+        """JSON do --medir: `cores` dá o cd_m2 de cada ponto, na ordem de `pontos` (padrão: os sete)."""
+        pontos = pontos or self.PONTOS
+        corpo = {"pontos": [{"x": x, "y": y, "cd_m2": list(c)} for (x, y), c in zip(pontos, cores)]}
+        caminho = os.path.join(self.pasta, nome + ".m.json")
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump(corpo, f)
+        return caminho
+
+    def _png(self, nome, pixel):
+        caminho = os.path.join(self.pasta, nome + ".png")
+        gravar_png(caminho, self.W, self.H, pixel)
+        return caminho
+
+    @staticmethod
+    def _cores_sem():
+        # Piso e paredes neutros (R/B 1), o teto e o espelho como céu (R/B 0,33).
+        return [(100, 100, 100)] * 4 + [(40, 60, 120)] * 3
+
+    @staticmethod
+    def _cores_com():
+        # Piso e paredes iguais aos da sem teto; o teto e o espelho viram branco (R/B 1).
+        return [(100, 100, 100)] * 4 + [(200, 200, 200)] * 3
+
+    def _png_sem_padrao(self, linhas_de_ceu=52):
+        # Céu nas primeiras `linhas_de_ceu` linhas (52 = a faixa de 0 a 20% de 256), cinza embaixo.
+        return lambda x, y: self.CEU if y < linhas_de_ceu else self.CINZA
+
+    def _png_com_padrao(self):
+        return lambda x, y: self.BRANCO if y < 52 else self.CINZA
+
+    def _conferir(self, cores_com=None, cores_sem=None, pixel_com=None, pixel_sem=None,
+                  pontos_com=None, pontos_sem=None):
+        m_com = self._metricas("com", cores_com or self._cores_com(), pontos_com)
+        m_sem = self._metricas("sem", cores_sem or self._cores_sem(), pontos_sem)
+        p_com = self._png("com", pixel_com or self._png_com_padrao())
+        p_sem = self._png("sem", pixel_sem or self._png_sem_padrao())
+        return rodar(CONFERE, "teto-360", m_com, m_sem, p_com, p_sem)
+
+    def test_certo_passa(self):
+        r = self._conferir()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok:", r.stdout)
+
+    def test_piso_3_por_cento_mais_escuro_reprova(self):
+        cores = self._cores_com()
+        cores[0] = (97, 97, 97)  # 3% abaixo do piso da sem teto
+        r = self._conferir(cores_com=cores)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_rb_3_por_cento_diferente_reprova(self):
+        cores = self._cores_com()
+        cores[1] = (103, 100, 100)  # luminância 0,6% acima (passa), R/B 3% acima (reprova)
+        r = self._conferir(cores_com=cores)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_teto_azul_na_com_teto_reprova(self):
+        r = self._conferir(pixel_com=self._png_sem_padrao())
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_um_unico_pixel_de_ceu_na_com_teto_reprova(self):
+        def pixel(x, y):
+            if (x, y) == (5, 5):
+                return self.CEU
+            return self._png_com_padrao()(x, y)
+
+        r = self._conferir(pixel_com=pixel)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_sem_teto_sem_ceu_reprova(self):
+        # O detector tem de ver o céu: sem ele na foto sem teto, a conferência reprova.
+        r = self._conferir(pixel_sem=lambda x, y: self.CINZA)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_sem_teto_com_ceu_abaixo_de_50_por_cento_reprova(self):
+        # 21 linhas de céu em 52 da faixa: 40%, abaixo do limite de 50%.
+        r = self._conferir(pixel_sem=self._png_sem_padrao(linhas_de_ceu=21))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_menos_de_sete_pontos_reprova(self):
+        r = self._conferir(
+            cores_com=self._cores_com()[:6],
+            pontos_com=self.PONTOS[:6],
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_mais_de_sete_pontos_reprova(self):
+        r = self._conferir(
+            cores_com=self._cores_com() + [(1, 1, 1)],
+            pontos_com=self.PONTOS + [(1, 1)],
+        )
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_pontos_fora_da_ordem_reprova(self):
+        pontos = [self.PONTOS[1], self.PONTOS[0]] + self.PONTOS[2:]
+        r = self._conferir(pontos_com=pontos)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+
+    def test_ponto_do_teto_ou_do_espelho_azul_na_com_teto_reprova(self):
+        # Só as métricas mudam: o PNG continua certo. O ponto 4, 5 ou 6 tem de ser branco na com teto.
+        for i in (4, 5, 6):
+            with self.subTest(ponto=i):
+                cores = self._cores_com()
+                cores[i] = self.CEU_MEDIDO
+                r = self._conferir(cores_com=cores)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"ponto {i}: R/B com teto", r.stderr)
+                self.assertIn("não é branco", r.stderr)
+
+    def test_ponto_do_teto_ou_do_espelho_branco_na_sem_teto_reprova(self):
+        # Só as métricas mudam: o ponto 4, 5 ou 6 tem de ser céu na sem teto.
+        for i in (4, 5, 6):
+            with self.subTest(ponto=i):
+                cores = self._cores_sem()
+                cores[i] = self.BRANCO_MEDIDO
+                r = self._conferir(cores_sem=cores)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"ponto {i}: R/B sem teto", r.stderr)
+                self.assertIn("não é céu", r.stderr)
+
+    def test_nan_em_uma_medida_reprova(self):
+        # NaN não passa em comparação nenhuma: a conferência reprova, com a mensagem de valor que não é número.
+        cores = self._cores_com()
+        cores[1] = (float("nan"), 100, 100)
+        r = self._conferir(cores_com=cores)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("valor que não é número", r.stderr)
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

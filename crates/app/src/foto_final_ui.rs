@@ -168,7 +168,7 @@ pub fn texto_da_faixa(largura: u32, altura: u32, decorrido: Duration, fracao: f3
 /// O texto do fim, com o caminho gravado: "Foto final gravada em …/foto.png (1920 × 1080, 2 min 10 s)".
 pub fn texto_do_fim(caminho: &Path, largura: u32, altura: u32, duracao: Duration) -> String {
     format!(
-        "Foto final gravada em {} ({largura} × {altura}, {})",
+        "Foto final gravada em {} ({largura} × {altura}, {}).",
         caminho.display(),
         texto_da_duracao(duracao)
     )
@@ -260,15 +260,13 @@ pub fn texto_do_resultado(
     match resultado {
         Ok(foto) => {
             let mut texto = texto_do_fim(&foto.caminho, largura, altura, foto.duracao);
-            for aviso in foto
-                .avisos
-                .iter()
-                .map(String::as_str)
-                .chain(aviso_do_ceu)
-                .chain(suspeitos)
-            {
+            // Cada aviso é uma frase: maiúscula e ponto. O do céu já vem pronto.
+            let mut frases: Vec<String> = foto.avisos.iter().map(|a| frase(a)).collect();
+            frases.extend(aviso_do_ceu.map(str::to_owned));
+            frases.extend(suspeitos.map(frase));
+            for aviso in frases {
                 texto.push(' ');
-                texto.push_str(aviso);
+                texto.push_str(&aviso);
             }
             acervo_tela::com_aviso_de_credito(texto, credito)
         }
@@ -382,6 +380,42 @@ pub fn aviso_para_o_ceu(carregando: bool) -> Option<&'static str> {
     carregando.then_some(imagem_ui::AVISO_DO_CEU_CARREGANDO)
 }
 
+/// Acrescenta o aviso do céu como frase separada. Vale para qualquer andamento, então o aviso não some
+/// quando a faixa troca para "Preparando…" ou para o andamento do render.
+pub fn com_aviso(texto: String, aviso: Option<&str>) -> String {
+    match aviso {
+        Some(aviso) => format!("{texto} {aviso}"),
+        None => texto,
+    }
+}
+
+/// Uma frase só: maiúscula no começo e ponto no fim (os avisos do programa chegam sem pontuação).
+pub fn frase(texto: &str) -> String {
+    let texto = texto.trim();
+    let mut letras = texto.chars();
+    let mut frase = match letras.next() {
+        Some(primeira) => primeira.to_uppercase().chain(letras).collect::<String>(),
+        None => return String::new(),
+    };
+    if !frase.ends_with(['.', '!', '?', '…']) {
+        frase.push('.');
+    }
+    frase
+}
+
+/// Depois de "Limpando" o render já terminou: um andamento atrasado do render não volta para a faixa.
+/// Devolve se o andamento deve ir para a tela, e marca a limpeza quando ela começa.
+pub fn andamento_visivel(andamento: &Andamento, limpando: &mut bool) -> bool {
+    match andamento {
+        Andamento::Limpando | Andamento::Gravando => {
+            *limpando = true;
+            true
+        }
+        Andamento::Renderizando(_) => !*limpando,
+        Andamento::Preparando => true,
+    }
+}
+
 /// Começa a foto: copia a cena e a câmera, monta o pedido e roda `tirar_foto` numa thread. Se não
 /// pode começar (paralela, sem programa), reabre o diálogo com a explicação.
 fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas) {
@@ -435,9 +469,14 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     let janela_da_entrega = janela.clone();
     let trabalho = move || {
         let mut inicio_do_render = None;
+        let mut limpando = false;
         let mut avisar = |andamento: Andamento| {
+            if !andamento_visivel(&andamento, &mut limpando) {
+                return;
+            }
             let (texto, fracao) =
                 texto_do_andamento(andamento, largura, altura, &mut inicio_do_render);
+            let texto = com_aviso(texto, aviso_do_ceu);
             let _ =
                 janela.upgrade_in_event_loop(move |app| andamento_na_faixa(&app, texto, fracao));
         };

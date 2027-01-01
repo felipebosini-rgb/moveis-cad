@@ -1,8 +1,8 @@
 // Foto final (Cycles): o diálogo de qualidade e tamanho e a faixa do rodapé com o andamento.
 // As propriedades e os callbacks vivem no global `FotoFinal`; o `principal.slint` só importa e posiciona.
 // A ligação com o programa de render fica em `crates/app/src/foto_final_ui.rs`.
-import { Paleta, Botao, Dialogo } from "estilo.slint";
-import { CheckBox } from "std-widgets.slint";
+import { Paleta, Botao } from "estilo.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
 
 export global FotoFinal {
     // O diálogo aberto.
@@ -35,93 +35,115 @@ export global FotoFinal {
     callback dispensar();
 }
 
+// O diálogo da foto final. A altura é a do conteúdo (sem sobra grande) e nunca passa da janela: se o
+// conteúdo não cabe, ele rola. Mesmo estilo do `Dialogo` do estilo, com a altura pelo conteúdo.
 export component DialogoFotoFinal inherits Rectangle {
-    Dialogo {
-        largura: 560px;
-        altura: 480px;
-        Text {
-            text: "Foto final";
-            font-family: Paleta.titulo;
-            font-size: 22px;
-            font-weight: 600;
-            color: Paleta.petroleo;
-        }
-        Text {
-            text: "Qualidade";
-            font-size: 13px;
-            color: Paleta.rotulo;
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Botao { altura: 36px; texto: "Rápida"; ativo: FotoFinal.qualidade == 0; clicado => { FotoFinal.qualidade = 0; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
-            Botao { altura: 36px; texto: "Padrão"; ativo: FotoFinal.qualidade == 1; clicado => { FotoFinal.qualidade = 1; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
-            Botao { altura: 36px; texto: "Alta"; ativo: FotoFinal.qualidade == 2; clicado => { FotoFinal.qualidade = 2; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
-        }
-        Text {
-            text: FotoFinal.qualidade == 0 ? "Mais rápida, para conferir." : (FotoFinal.qualidade == 2 ? "Para impressão e luz difícil." : "Para mostrar ao cliente.");
-            font-size: 13px;
-            color: Paleta.texto-suave;
-        }
-        Text {
-            text: "Tamanho";
-            font-size: 13px;
-            color: Paleta.rotulo;
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            Botao { altura: 36px; texto: "HD"; ativo: FotoFinal.tamanho == 0; clicado => { FotoFinal.tamanho = 0; FotoFinal.escolhas(FotoFinal.qualidade, 0, FotoFinal.proporcao-vista); } }
-            Botao { altura: 36px; texto: "Full HD"; ativo: FotoFinal.tamanho == 1; clicado => { FotoFinal.tamanho = 1; FotoFinal.escolhas(FotoFinal.qualidade, 1, FotoFinal.proporcao-vista); } }
-            Botao { altura: 36px; texto: "QHD"; ativo: FotoFinal.tamanho == 2; clicado => { FotoFinal.tamanho = 2; FotoFinal.escolhas(FotoFinal.qualidade, 2, FotoFinal.proporcao-vista); } }
-            Botao { altura: 36px; texto: "4K"; ativo: FotoFinal.tamanho == 3; clicado => { FotoFinal.tamanho = 3; FotoFinal.escolhas(FotoFinal.qualidade, 3, FotoFinal.proporcao-vista); } }
-        }
-        CheckBox {
-            text: "Usar a proporção da vista (em vez de 16:9)";
-            checked <=> FotoFinal.proporcao-vista;
-            toggled => { FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); }
-        }
-        if FotoFinal.aviso-paralela != "": Text {
-            text: FotoFinal.aviso-paralela;
-            font-size: 13px;
-            color: Paleta.texto;
-            wrap: word-wrap;
-        }
-        if FotoFinal.sem-programa: Text {
-            text: "A foto final precisa do componente Motor de render final (Cycles), que não está instalado. Para incluí-lo, desinstale e instale de novo com esse item marcado; seus projetos não são apagados.";
-            font-size: 13px;
-            color: Paleta.texto;
-            wrap: word-wrap;
-        }
-        Text {
-            text: FotoFinal.resumo;
-            font-size: 13px;
-            color: Paleta.texto-suave;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: end;
-            if !FotoFinal.sem-programa && FotoFinal.aviso-paralela == "": Botao {
-                altura: 36px;
-                texto: "Escolher o arquivo…";
-                habilitado: !FotoFinal.ocupada;
-                clicado => { FotoFinal.confirmar(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); }
-            }
-            Botao {
-                altura: 36px;
-                texto: "Cancelar";
-                clicado => { FotoFinal.fechar(); }
+    background: #15434d99;
+    TouchArea { }
+    cartao := Rectangle {
+        width: min(560px, parent.width - 40px);
+        height: min(miolo.preferred-height, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Paleta.papel;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            miolo := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                alignment: start;
+                Text {
+                    text: "Foto final";
+                    font-family: Paleta.titulo;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                }
+                Text {
+                    text: "Qualidade";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Botao { altura: 36px; texto: "Rápida"; ativo: FotoFinal.qualidade == 0; clicado => { FotoFinal.qualidade = 0; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
+                    Botao { altura: 36px; texto: "Padrão"; ativo: FotoFinal.qualidade == 1; clicado => { FotoFinal.qualidade = 1; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
+                    Botao { altura: 36px; texto: "Alta"; ativo: FotoFinal.qualidade == 2; clicado => { FotoFinal.qualidade = 2; FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); } }
+                }
+                Text {
+                    text: FotoFinal.qualidade == 0 ? "Mais rápida, para conferir." : (FotoFinal.qualidade == 2 ? "Para impressão e luz difícil." : "Para mostrar ao cliente.");
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                }
+                Text {
+                    text: "Tamanho";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Botao { altura: 36px; texto: "HD"; ativo: FotoFinal.tamanho == 0; clicado => { FotoFinal.tamanho = 0; FotoFinal.escolhas(FotoFinal.qualidade, 0, FotoFinal.proporcao-vista); } }
+                    Botao { altura: 36px; texto: "Full HD"; ativo: FotoFinal.tamanho == 1; clicado => { FotoFinal.tamanho = 1; FotoFinal.escolhas(FotoFinal.qualidade, 1, FotoFinal.proporcao-vista); } }
+                    Botao { altura: 36px; texto: "QHD"; ativo: FotoFinal.tamanho == 2; clicado => { FotoFinal.tamanho = 2; FotoFinal.escolhas(FotoFinal.qualidade, 2, FotoFinal.proporcao-vista); } }
+                    Botao { altura: 36px; texto: "4K"; ativo: FotoFinal.tamanho == 3; clicado => { FotoFinal.tamanho = 3; FotoFinal.escolhas(FotoFinal.qualidade, 3, FotoFinal.proporcao-vista); } }
+                }
+                CheckBox {
+                    text: "Usar a proporção da vista (em vez de 16:9)";
+                    checked <=> FotoFinal.proporcao-vista;
+                    toggled => { FotoFinal.escolhas(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); }
+                }
+                if FotoFinal.aviso-paralela != "": Text {
+                    text: FotoFinal.aviso-paralela;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                if FotoFinal.sem-programa: Text {
+                    text: "A foto final precisa do componente Motor de render final (Cycles), que não está instalado. Para incluí-lo, desinstale e instale de novo com esse item marcado; seus projetos não são apagados.";
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: FotoFinal.resumo;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if !FotoFinal.sem-programa && FotoFinal.aviso-paralela == "": Botao {
+                        altura: 36px;
+                        texto: "Escolher o arquivo…";
+                        habilitado: !FotoFinal.ocupada;
+                        clicado => { FotoFinal.confirmar(FotoFinal.qualidade, FotoFinal.tamanho, FotoFinal.proporcao-vista); }
+                    }
+                    Botao {
+                        altura: 36px;
+                        // Sem escolha a fazer (só a explicação), o botão é "Fechar".
+                        texto: (FotoFinal.sem-programa || FotoFinal.aviso-paralela != "") ? "Fechar" : "Cancelar";
+                        clicado => { FotoFinal.fechar(); }
+                    }
+                }
             }
         }
     }
 }
 
 // A faixa do rodapé da foto final: o andamento, "Cancelar" (responde na hora) e o resultado depois.
+// Um aviso longo cresce o rodapé (o texto quebra em linhas), em vez de cortar.
 export component FaixaFotoFinal inherits Rectangle {
-    height: 36px;
+    height: max(36px, texto-da-faixa.preferred-height + 12px);
     background: Paleta.papel;
     Rectangle {
+        y: 0px;
         height: 1px;
         background: Paleta.borda-forte;
     }
@@ -136,12 +158,12 @@ export component FaixaFotoFinal inherits Rectangle {
         padding-left: 16px;
         padding-right: 8px;
         spacing: 12px;
-        Text {
+        texto-da-faixa := Text {
             text: FotoFinal.faixa;
             font-size: 13px;
             color: Paleta.texto;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
             horizontal-stretch: 1;
         }
         if FotoFinal.exportando: Botao {

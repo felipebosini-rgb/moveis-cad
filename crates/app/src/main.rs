@@ -3092,6 +3092,10 @@ fn main() {
     let _ = std::thread::Builder::new()
         .name("limpeza-leitura-revit".into())
         .spawn(leitura_rvt::limpar_sobras);
+    // As pastas de foto que uma queda deixou. Igual à do Revit: fora da thread da janela, sem a feature rvt.
+    let _ = std::thread::Builder::new()
+        .name("limpeza-foto-final".into())
+        .spawn(foto_final::pasta::limpar_sobras);
 
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.
     {

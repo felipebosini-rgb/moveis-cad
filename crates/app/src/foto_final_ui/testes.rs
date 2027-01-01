@@ -145,7 +145,7 @@ fn a_duracao_e_a_faixa_e_o_fim_com_o_texto_do_contrato() {
             1080,
             Duration::from_secs(130)
         ),
-        "Foto final gravada em /tmp/pasta/foto.png (1920 × 1080, 2 min 10 s)"
+        "Foto final gravada em /tmp/pasta/foto.png (1920 × 1080, 2 min 10 s)."
     );
 }
 
@@ -485,4 +485,38 @@ fn uma_foto_que_entra_em_panico_de_verdade_zera_ocupada_e_entrega_a_mensagem() {
         .expect("a thread não deve cair fora da guarda");
     assert!(!ocupada.load(Ordering::Relaxed));
     assert_eq!(recebido.recv().expect("a mensagem"), FALHA_DO_PROGRAMA);
+}
+
+#[test]
+fn a_frase_tem_maiuscula_e_ponto() {
+    assert_eq!(frase("luz fora da cena"), "Luz fora da cena.");
+    assert_eq!(frase("  Bloco suspeito.  "), "Bloco suspeito.");
+    assert_eq!(frase("Pronto!"), "Pronto!");
+    assert_eq!(frase(""), "");
+}
+
+#[test]
+fn o_aviso_do_ceu_acompanha_todo_andamento_como_frase_separada() {
+    let texto = com_aviso(
+        "Preparando a foto final…".to_owned(),
+        Some("O céu carrega."),
+    );
+    assert_eq!(texto, "Preparando a foto final… O céu carrega.");
+    assert_eq!(com_aviso("Gravando…".to_owned(), None), "Gravando…");
+}
+
+#[test]
+fn depois_da_limpeza_um_andamento_de_render_atrasado_nao_volta() {
+    let mut limpando = false;
+    assert!(andamento_visivel(&Andamento::Preparando, &mut limpando));
+    assert!(andamento_visivel(
+        &Andamento::Renderizando(0.5),
+        &mut limpando
+    ));
+    assert!(andamento_visivel(&Andamento::Limpando, &mut limpando));
+    assert!(!andamento_visivel(
+        &Andamento::Renderizando(0.9),
+        &mut limpando
+    ));
+    assert!(andamento_visivel(&Andamento::Gravando, &mut limpando));
 }

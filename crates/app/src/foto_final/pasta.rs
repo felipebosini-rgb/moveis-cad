@@ -147,6 +147,14 @@ fn apagar_arvore(pasta: &Path) -> io::Result<()> {
 
 /// Apaga as pastas de foto que uma queda deixou, sem tocar nas de outra instância viva. Devolve quantas
 /// apagou. O que não der para apagar fica para a próxima vez.
+/// Apaga as pastas de foto que uma queda deixou, na pasta de cache do usuário. Chamado ao abrir o programa,
+/// fora da thread da janela, como a limpeza da leitura do Revit.
+pub fn limpar_sobras() {
+    if let Some(base) = pasta_base() {
+        limpar_sobras_em(&base);
+    }
+}
+
 pub fn limpar_sobras_em(base: &Path) -> usize {
     let Ok(entradas) = fs::read_dir(base) else {
         return 0;

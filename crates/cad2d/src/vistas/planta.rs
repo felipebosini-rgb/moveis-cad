@@ -1596,8 +1596,10 @@ fn desenhar_quarentena(
     ambientes: &HashSet<Id<Ambiente>>,
     caixas_p99: &BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
 ) {
+    // A referência do arquiteto não entra na planta nem na prancha (o desenho é do projeto).
+    let do_arquiteto = projeto.malhas_do_arquiteto();
     for (id_malha, obj) in projeto.malhas().iter() {
-        if !ambientes.contains(&obj.ambiente) {
+        if !ambientes.contains(&obj.ambiente) || do_arquiteto.contains(&id_malha) {
             continue;
         }
         if obj.em_quarentena() {

@@ -730,7 +730,7 @@ impl CenaVista {
             // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
             // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel
             // "Balcão"; duas cadeiras são dois grupos).
-            let rotulo = rotulo_unico(&objeto.nome, "Decoração", &mut rotulos_usados);
+            let rotulo = rotulo_da_decoracao(projeto, id_malha, &objeto.nome, &mut rotulos_usados);
             cena.definir_papel(
                 id_objeto,
                 PapelIa {
@@ -956,4 +956,21 @@ fn rotulo_unico(nome: &str, padrao: &str, usados: &mut HashSet<String>) -> Strin
     }
     usados.insert(r.clone());
     r
+}
+
+/// O rótulo de uma decoração nos passes. A malha que é remessa do arquiteto ganha o prefixo "Modelo do
+/// arquiteto: " antes do rótulo único, para que uma decoração comum de mesmo nome (ex.: "Cozinha") não vire
+/// "Cozinha (2)".
+fn rotulo_da_decoracao(
+    projeto: &Projeto,
+    malha: Id<ObjetoMalha>,
+    nome: &str,
+    usados: &mut HashSet<String>,
+) -> String {
+    let base = if projeto.remessa_da_malha(malha).is_some() {
+        format!("Modelo do arquiteto: {nome}")
+    } else {
+        nome.to_owned()
+    };
+    rotulo_unico(&base, "Decoração", usados)
 }

@@ -319,6 +319,39 @@ fn em_pronto_com_aviso_confirmar_voltar_e_cancelar_estao_ao_alcance() {
     );
 }
 
+/// Na arquitetura (modo 1), o guia do encaixe toma o lugar do painel de obra: em Pronto, com o aviso, Confirmar,
+/// Voltar e Cancelar respondem e ficam acima da barra de baixo, na janela de 1280 x 620.
+#[test]
+fn na_arquitetura_o_guia_do_encaixe_aparece_com_os_botoes_ao_alcance() {
+    let app = janela();
+    app.set_modo_trabalho(1);
+    assentar(&app);
+    let log = registrar(&app);
+    selecao_de_teste(&app);
+    quadro_pronto().aplicar(&app);
+    varrer(&app, Some("x\n"));
+    let log = log.borrow();
+    for nome in ["confirmar", "voltar", "cancelar"] {
+        assert!(
+            log.contains(&nome),
+            "{nome} precisa estar ao alcance do clique na arquitetura"
+        );
+    }
+    let ys = Y_DOS_BOTOES.with(|v| v.borrow().clone());
+    assert!(
+        ys.iter().all(|(_, y)| *y < BARRA_DE_BAIXO_Y),
+        "os botões precisam caber acima da barra de baixo (y < {BARRA_DE_BAIXO_Y}): {ys:?}"
+    );
+    assert!(
+        !log.contains(&"aplicar"),
+        "com o encaixe, X e Y somem: a digitação não chega à decoração"
+    );
+    assert!(
+        !log.contains(&"guardar"),
+        "com o encaixe, Guardar na biblioteca some"
+    );
+}
+
 /// No passo 3, o campo Giro com Enter chama `aplicar-giro`.
 #[test]
 fn o_campo_giro_com_enter_chama_aplicar_giro() {
@@ -558,6 +591,19 @@ fn captura_a_bandeja_do_encaixe() {
     gravar_tela(&app, "encaixe-pronto-aviso.png");
 }
 
+/// Grava a tela da arquitetura com o guia do encaixe em Pronto, na janela mínima, em /tmp. Não roda por padrão.
+/// Rode com `cargo test -p app --locked --bins captura_a_arquitetura_do_encaixe -- --ignored`.
+#[test]
+#[ignore = "captura para ver a tela: grava /tmp/encaixe-arquitetura-1280x620.png; rode com --ignored"]
+fn captura_a_arquitetura_do_encaixe() {
+    let app = janela();
+    app.set_modo_trabalho(1);
+    assentar(&app);
+    selecao_de_teste(&app);
+    quadro_pronto().aplicar(&app);
+    gravar_tela(&app, "encaixe-arquitetura-1280x620.png");
+}
+
 /// Grava a foto da janela em /tmp, como PNG.
 fn gravar_tela(app: &Janela, nome: &str) {
     for _ in 0..3 {
@@ -681,6 +727,67 @@ fn o_espelho_do_encaixe_roda_na_sincronizacao_e_nao_nas_bandejas() {
     assert!(
         !include_str!("decoracao_ui.rs").contains("encaixe_ui::espelhar"),
         "decoracao_ui não chama o espelho do encaixe"
+    );
+}
+
+/// Prova de fonte (A1): com o encaixe em curso no modo Arquitetura, o guia toma o lugar do painel de obra.
+#[test]
+fn o_guia_do_encaixe_toma_o_lugar_do_painel_de_obra() {
+    let principal = include_str!("../ui/principal.slint");
+    assert!(
+        principal.contains(
+            "root.modo-trabalho == 1 && !root.modo-prancha && !root.painel-do-arquiteto && !EncaixeUi.encaixando: PainelDeObra {"
+        ),
+        "o painel de obra sai com o encaixe em curso"
+    );
+    assert!(
+        principal.contains(
+            "root.modo-trabalho == 1 && !root.modo-prancha && EncaixeUi.encaixando: GuiaDoEncaixeNaObra {"
+        ),
+        "o guia entra com o encaixe em curso"
+    );
+    let encaixe = include_str!("../ui/encaixe.slint");
+    assert!(
+        encaixe.contains("export component GuiaDoEncaixeNaObra inherits Rectangle"),
+        "o guia existe em encaixe.slint"
+    );
+}
+
+/// Prova de fonte (A2): dentro da edição de um móvel ou de um objeto livre, a remessa do painel não vale, e a
+/// regra da seleção segue.
+#[test]
+fn a_remessa_do_painel_nao_vale_dentro_da_edicao_de_um_movel_ou_livre() {
+    let remessa = corpo_de(include_str!("encaixe_ui.rs"), "fn remessa_da_selecao(");
+    assert!(
+        remessa
+            .contains(".filter(|_| s.editando_livre().is_none() && s.edicao_do_movel().is_none())"),
+        "a remessa do painel só vale fora da edição do móvel e do objeto livre"
+    );
+}
+
+/// Prova de fonte (A3b): os dez botões que mudam a sessão devolvem o teclado à vista; só o giro não.
+#[test]
+fn os_botoes_do_encaixe_devolvem_o_teclado_menos_o_giro() {
+    let ligar = corpo_de(include_str!("encaixe_ui.rs"), "pub fn ligar(");
+    let mut conferidos = 0;
+    for trecho in ligar.split("ui.on_").skip(1) {
+        let nome = trecho.split('(').next().unwrap_or_default();
+        let devolve = trecho.contains("com_foco(&ctx");
+        assert_eq!(devolve, !matches!(nome, "aplicar_giro"), "{nome}");
+        conferidos += 1;
+    }
+    assert_eq!(conferidos, 11, "os onze botões do encaixe em ligar");
+}
+
+/// Prova de fonte (A5): sem desenho, o quadro de tirar diz só o que sai.
+#[test]
+fn o_quadro_de_tirar_sem_desenho_diz_so_o_que_sai() {
+    let encaixe = include_str!("../ui/encaixe.slint");
+    assert!(
+        encaixe.contains(
+            "EncaixeUi.sem-desenho ? \"Saem as marcas e as justificativas. Ctrl+Z desfaz.\" : \"Só o desenho:"
+        ),
+        "o texto sem desenho está no quadro de tirar"
     );
 }
 

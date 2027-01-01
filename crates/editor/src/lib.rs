@@ -38,6 +38,7 @@
 pub mod abas;
 pub mod bandejas;
 pub mod biblioteca_empresa;
+pub mod blocos_do_arquiteto;
 pub mod caixa_de_medidas;
 pub mod chapa_livre;
 /// O formato da biblioteca da empresa (`biblioteca`), reexportado para a interface, que o usa sem depender dele
@@ -82,6 +83,7 @@ pub mod recurso_arquivo;
 pub mod referencia_planta;
 pub mod selecao;
 pub mod sessao;
+pub use sessao::COR_DO_BLOCO_MARCADO;
 pub use sessao::arquiteto::DadosDaRemessa;
 pub use sessao::{ArcoDoCorte, SetaDoCorte, SituacaoDaSeta};
 pub use sessao::{Balde, MaterialParaPintar};

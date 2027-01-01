@@ -112,6 +112,8 @@ pub struct PecaDoObjeto {
     /// O nome do nó ou, se ele não tem, o do primeiro pai com nome. Vazio se nenhum tem.
     pub nome: String,
     pub triangulos: Range<u32>,
+    /// O nó do arquivo que gerou estes triângulos: o índice dele em `nos` (é o `no` do índice de blocos).
+    pub no: u32,
 }
 
 /// Um objeto selecionável da cena.

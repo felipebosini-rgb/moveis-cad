@@ -422,5 +422,26 @@ class CorrecoesDaRodada1(Base):
         self.assertLess(posicao_nota, posicao_aviso)
 
 
+class PastasDoCmakeNaoEntram(Base):
+    def test_pasta_do_build_e_da_fonte_como_dependencia_de_ordem_nao_entram(self):
+        # O CMake novo põe "|| ." e pastas como dependência de ordem, e `ninja -t inputs` as lista. O build fica
+        # dentro da raiz do Cycles, como no layout real (render-cycles/build/cycles/build).
+        self.build = os.path.join(self.cycles, "build")
+        os.makedirs(self.build)
+        a = escrever(os.path.join(self.cycles, "src", "a.cpp"),
+                     "/* Copyright 2011 Texto Unico Abc, BSD-3-Clause */\nint a;\n")
+        pasta_fonte = os.path.join(self.cycles, "src")
+        self._ninja([self.arq_ok, a, ".", pasta_fonte])
+        r = self._rodar()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Is a directory", r.stderr)
+        texto = self._texto_licencas()
+        self.assertIn("Texto Unico Abc", texto)
+        self.assertIn("src/a.cpp", texto)
+        # Nenhuma pasta na lista: "src" sozinho (não "src/a.cpp") e "build" não aparecem.
+        self.assertNotRegex(texto, r"(^|[\s,(])src($|[\s,)\n])")
+        self.assertNotIn("build", texto)
+
+
 if __name__ == "__main__":
     unittest.main()

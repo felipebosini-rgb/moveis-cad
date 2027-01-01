@@ -48,6 +48,39 @@ Rodar 'vcpkg install' {
     "--x-install-root=$Instalado"
 }
 
+# 1b. OpenImageDenoise 2.3.3 oficial (Apache-2.0), CPU. O zip é conferido pelo sha256 antes de extrair, numa
+#     pasta nova. Do zip entram só as três DLLs de CPU, não o TBB dele: vale o tbb12 do vcpkg (um só).
+$OidnVersao = '2.3.3'
+$OidnArq = "oidn-$OidnVersao.x64.windows.zip"
+$OidnSha256 = '30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0'
+$Oidn = Join-Path $Trabalho 'oidn'
+$OidnDown = Join-Path $Trabalho 'oidn-download'
+$OidnCmake = "$Oidn" -replace '\\','/'
+$MarcaOidn = Join-Path $Oidn '.sha256'
+if (-not ((Test-Path $MarcaOidn) -and ((Get-Content $MarcaOidn -Raw).Trim() -eq $OidnSha256))) {
+  Remove-Item -Recurse -Force $OidnDown, $Oidn -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path $OidnDown | Out-Null
+  $Zip = Join-Path $OidnDown $OidnArq
+  Invoke-WebRequest -Uri "https://github.com/RenderKit/oidn/releases/download/v$OidnVersao/$OidnArq" -OutFile $Zip
+  $hash = (Get-FileHash -Algorithm SHA256 $Zip).Hash.ToLower()
+  if ($hash -ne $OidnSha256) { throw "sha256 do OIDN não confere: esperado $OidnSha256, veio $hash (nada foi extraído)" }
+  $Extraido = Join-Path $OidnDown 'extraido'
+  Expand-Archive -Path $Zip -DestinationPath $Extraido
+  $Pacote = Join-Path $Extraido "oidn-$OidnVersao.x64.windows"
+  $necessarios = @("$Pacote/include/OpenImageDenoise/oidn.h", "$Pacote/lib/OpenImageDenoise.lib", "$Pacote/lib/OpenImageDenoise_core.lib", "$Pacote/bin/OpenImageDenoise.dll", "$Pacote/bin/OpenImageDenoise_core.dll", "$Pacote/bin/OpenImageDenoise_device_cpu.dll", "$Pacote/doc/LICENSE.txt")
+  foreach ($f in $necessarios) { if (-not (Test-Path $f)) { throw "o zip do OIDN não tem $f" } }
+  New-Item -ItemType Directory -Force -Path "$Oidn/bin", "$Oidn/lib", "$Oidn/doc" | Out-Null
+  Copy-Item -Recurse "$Pacote/include" "$Oidn/include"
+  Copy-Item "$Pacote/lib/OpenImageDenoise.lib", "$Pacote/lib/OpenImageDenoise_core.lib" "$Oidn/lib"
+  foreach ($d in 'OpenImageDenoise.dll', 'OpenImageDenoise_core.dll', 'OpenImageDenoise_device_cpu.dll') {
+    Copy-Item "$Pacote/bin/$d" "$Oidn/bin"
+  }
+  Copy-Item "$Pacote/doc/LICENSE.txt", "$Pacote/doc/third-party-programs*.txt" "$Oidn/doc"
+  Remove-Item -Recurse -Force $OidnDown
+  # Por último: a marca só existe se tudo acima deu certo; sem ela, a pasta é refeita.
+  Set-Content -Path $MarcaOidn -Value $OidnSha256 -NoNewline
+}
+
 # 2. Cycles na versão fixada, com os patches nossos.
 $Cycles = Join-Path $Trabalho 'cycles'
 if (-not (Test-Path (Join-Path $Cycles '.git'))) {
@@ -79,7 +112,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DWITH_LIBS_PRECOMPILED=OFF `
   -DWITH_CYCLES_OSL=OFF -DWITH_CYCLES_OPENVDB=OFF -DWITH_CYCLES_NANOVDB=OFF -DWITH_CYCLES_OPENSUBDIV=OFF `
   -DWITH_CYCLES_ALEMBIC=OFF -DWITH_CYCLES_USD=OFF -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF `
-  -DWITH_CYCLES_OPENIMAGEDENOISE=OFF -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF `
+  -DWITH_CYCLES_OPENIMAGEDENOISE=ON "-DOPENIMAGEDENOISE_ROOT_DIR=$OidnCmake" -DWITH_CYCLES_DEVICE_CUDA=OFF -DWITH_CYCLES_DEVICE_OPTIX=OFF `
   -DWITH_CYCLES_DEVICE_HIP=OFF "-DAXIORDOS_ADAPTADOR_DIR=$RaizCmake/adaptador"
 if ($LASTEXITCODE -ne 0) { throw 'cmake (configuração) falhou' }
 cmake --build build --target axiordos-render
@@ -90,4 +123,7 @@ Pop-Location
 $Bin = Join-Path $Cycles 'build/bin'
 Get-ChildItem (Join-Path $Prefixo 'bin') -Filter *.dll |
   Copy-Item -Destination $Bin -Force
+Copy-Item (Join-Path $Oidn 'bin/*.dll') -Destination $Bin -Force
+New-Item -ItemType Directory -Force -Path "$Bin/licencas/oidn" | Out-Null
+Copy-Item (Join-Path $Oidn 'doc/*') -Destination "$Bin/licencas/oidn" -Force
 Write-Host "pronto: $Bin\axiordos-render.exe"

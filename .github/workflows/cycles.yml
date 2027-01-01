@@ -56,7 +56,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: render-cycles/build
-          key: cycles-linux-v1-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
 
       - name: Compilar o axiordos-render
         run: render-cycles/scripts/construir_linux.sh
@@ -91,9 +91,10 @@ jobs:
           for variante in liso textura; do
             $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
           done
-          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
-          $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
-          $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite.png --limpar 0 --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --limpar 0 --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --limpar 0 --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite_limpa.png --limpar 1 --metricas saida/noite_limpa.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
           /usr/bin/time -v $BIN saida/cozinha.json --saida saida/cozinha.png --exr saida/cozinha.exr \
             --metricas saida/metricas-cozinha.json 2> saida/tempo.txt
@@ -113,8 +114,9 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py agx saida/fotometria_vidro_liso.png saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_liso.json
           python3 -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python3 -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
+          python3 -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite_limpa.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite_limpa.png --limpa
           python3 -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
-          python3 -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png
+          python3 -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png saida/metricas-projeto.json
           python3 -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render
 
       - name: Auditar as licenças (nenhuma GPL)
@@ -127,9 +129,19 @@ jobs:
             --saida saida/licencas.md
 
       - name: Medir a pasta distribuível
+        shell: bash
         run: |
-          render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
+          OIDN_DIR=render-cycles/build/deps/oidn render-cycles/scripts/empacotar_linux.sh render-cycles/build/cycles/build/bin/axiordos-render \
             saida/pacote saida/cozinha.json | tee saida/tamanho.txt
+
+      - name: Auditar o pacote (todas as bibliotecas dele)
+        run: |
+          python3 -I render-cycles/scripts/licencas_linux.py \
+            render-cycles/build/cycles/build/bin/axiordos-render render-cycles/build/cycles \
+            --dir-proprio render-cycles/build/deps \
+            --propria libOpenImageIO=BSD-3-Clause \
+            --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
+            --pacote saida/pacote --saida saida/licencas-pacote.md
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -236,9 +248,10 @@ jobs:
           for variante in liso textura; do
             $BIN saida/fotometria_vidro_$variante.json --saida saida/fotometria_vidro_$variante.png --metricas saida/fotometria_vidro_$variante.m.json --medir 420,180 --medir 320,180 --medir 320,228 --silencioso
           done
-          $BIN saida/noite.json --saida saida/noite.png --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
-          $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
-          $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite.png --limpar 0 --metricas saida/noite.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite_sem_vidro.json --saida saida/noite_sem_vidro.png --limpar 0 --metricas saida/noite_sem_vidro.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite_globo_sombra.json --saida saida/noite_globo_sombra.png --limpar 0 --metricas saida/noite_globo_sombra.m.json --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
+          $BIN saida/noite.json --saida saida/noite_limpa.png --limpar 1 --metricas saida/noite_limpa.m.json --medir 485,130 --medir 261,177 --medir 471,159 --medir 574,163 --medir 327,351 --medir 264,284 --medir 455,150 --medir 505,150 --silencioso
           $BIN saida/ceu_oposto.json --saida saida/ceu_oposto.png --metricas saida/ceu_oposto.m.json --silencioso
           python -I render-cycles/scripts/confere_imagem.py ceu saida/ceu_para_o_sol.m.json saida/ceu_oposto.m.json
           python -I render-cycles/scripts/confere_imagem.py fotometria saida/fotometria_sol.m.json saida/fotometria_ceu.m.json
@@ -247,6 +260,7 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py agx saida/fotometria_vidro_liso.png saida/fotometria_vidro_liso.m.json saida/fotometria_vidro_liso.json
           python -I render-cycles/scripts/confere_imagem.py noite-pontos saida/noite.json > saida/noite-pontos.json
           python -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite.png
+          python -I render-cycles/scripts/confere_imagem.py noite saida/noite-pontos.json saida/noite_limpa.m.json saida/noite_sem_vidro.m.json saida/noite_globo_sombra.m.json saida/noite_limpa.png --limpa
           $BIN saida/cozinha.json --saida saida/cozinha.png --metricas saida/metricas-cozinha.json
           cat saida/metricas-cozinha.json
           $BIN saida/texturas.json --saida saida/texturas.png --metricas saida/metricas-texturas.json --silencioso
@@ -254,14 +268,16 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py lateralidade saida/lateralidade.png
           python -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
           python -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
-          python -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png
+          python -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png saida/metricas-projeto.json
           python -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render.exe
 
       - name: Auditar as licenças (nenhuma GPL)
         shell: bash
         run: |
           python -I render-cycles/scripts/licencas_vcpkg.py \
-            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md
+            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
+            --dlls render-cycles/build/cycles/build/bin
+          cp -r render-cycles/build/cycles/build/bin/licencas saida/
           python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls, sem o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
       - uses: actions/upload-artifact@v4
@@ -269,6 +285,7 @@ jobs:
         with:
           name: cycles-windows
           path: |
+            saida/licencas/**
             saida/*.png
             !saida/cor_*.png
             !saida/rug_*.png

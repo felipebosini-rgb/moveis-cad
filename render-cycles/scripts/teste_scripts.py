@@ -4,6 +4,7 @@
 Só biblioteca padrão. Os scripts rodam com `python -I`, numa pasta temporária, como no CI.
 Uso: python3 render-cycles/scripts/teste_scripts.py
 """
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import zlib
 PASTA = os.path.dirname(os.path.abspath(__file__))
 CONFERE = os.path.join(PASTA, "confere_imagem.py")
 LICENCAS = os.path.join(PASTA, "licencas_vcpkg.py")
+LICENCAS_LINUX = os.path.join(PASTA, "licencas_linux.py")
 
 
 def rodar(script, *args):
@@ -940,6 +942,360 @@ class NoitePontosTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("fora do quadro", r.stderr)
 
+
+# Auditoria Linux: o OIDN é conhecido pelo nome exato e pela versão fixada (licencas_linux.py).
+def carregar_licencas_linux():
+    spec = importlib.util.spec_from_file_location("licencas_linux", LICENCAS_LINUX)
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+class OidnLicencaLinuxTest(unittest.TestCase):
+    def setUp(self):
+        self.lic = carregar_licencas_linux()
+
+    def test_oidn_da_versao_fixada_tem_licenca_apache(self):
+        self.assertEqual(
+            self.lic.licenca_oidn("libOpenImageDenoise_device_cpu.so.2.3.3"),
+            "Apache-2.0 (OpenImageDenoise 2.3.3)",
+        )
+        self.assertEqual(
+            self.lic.licenca_oidn("/caminho/lib/libOpenImageDenoise.so.2"),
+            "Apache-2.0 (OpenImageDenoise 2.3.3)",
+        )
+
+    def test_outra_versao_do_oidn_nao_e_conhecida(self):
+        self.assertIsNone(self.lic.licenca_oidn("libOpenImageDenoise_core.so.2.2.0"))
+
+    def test_bibliotecas_desconhecidas_continuam_sem_licenca(self):
+        for nome in ["libOpenImageDenoise_device_cuda.so.2.3.3", "libsycl.so.8", "libtbb.so.12", "libfoo.so.1"]:
+            self.assertIsNone(self.lic.licenca_oidn(nome), nome)
+
+
+
+# Versões e sha256 do OIDN: os arquivos que os citam têm de dizer o mesmo. Esquecer um deles reprova.
+REPO = os.path.dirname(os.path.dirname(PASTA))
+VERSAO_OIDN = "2.3.3"
+SHA256_OIDN_LINUX = "3c385230d9e6f63527ba72f2229594dbac5051674219d72e0044b5d0b841796f"
+SHA256_OIDN_WINDOWS = "30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0"
+OIDN_TRES_DLLS = ["OpenImageDenoise.dll", "OpenImageDenoise_core.dll", "OpenImageDenoise_device_cpu.dll"]
+
+
+def ler_do_repo(caminho):
+    with open(os.path.join(REPO, caminho), encoding="utf-8") as f:
+        return f.read()
+
+
+class VersoesOidnTest(unittest.TestCase):
+    def test_versao_do_oidn_igual_em_todos_os_arquivos(self):
+        achados = {
+            "construir_linux.sh": re.search(r"^OIDN_VERSAO=(\S+)$", ler_do_repo("render-cycles/scripts/construir_linux.sh"), re.M),
+            "construir_windows.ps1": re.search(r"\$OidnVersao = '([^']+)'", ler_do_repo("render-cycles/scripts/construir_windows.ps1")),
+            "licencas_linux.py": re.search(r'OIDN_VERSAO = "([^"]+)"', ler_do_repo("render-cycles/scripts/licencas_linux.py")),
+            "licencas_vcpkg.py": re.search(r'OIDN_VERSAO = "([^"]+)"', ler_do_repo("render-cycles/scripts/licencas_vcpkg.py")),
+        }
+        versoes = {nome: (m.group(1) if m else None) for nome, m in achados.items()}
+        self.assertEqual(set(versoes.values()), {VERSAO_OIDN}, versoes)
+
+    def test_sha256_do_oidn_igual_nos_arquivos_que_o_citam(self):
+        linux = re.search(r"^OIDN_SHA256=([0-9a-f]{64})$", ler_do_repo("render-cycles/scripts/construir_linux.sh"), re.M)
+        windows = re.search(r"\$OidnSha256 = '([0-9a-f]{64})'", ler_do_repo("render-cycles/scripts/construir_windows.ps1"))
+        cache = re.search(r"cycles-linux-v2-oidn-([0-9a-f]{8})-", ler_do_repo(".github/workflows/cycles.yml"))
+        self.assertIsNotNone(linux, "sha256 do Linux no construir_linux.sh")
+        self.assertIsNotNone(windows, "sha256 do Windows no construir_windows.ps1")
+        self.assertIsNotNone(cache, "chave de cache do OIDN no cycles.yml")
+        self.assertEqual(linux.group(1), SHA256_OIDN_LINUX)
+        self.assertEqual(windows.group(1), SHA256_OIDN_WINDOWS)
+        self.assertEqual(cache.group(1), SHA256_OIDN_LINUX[:8])
+
+
+class DllsOidnTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = self.tmp.name
+        pasta = os.path.join(self.raiz, "share", "mit")
+        os.makedirs(pasta)
+        with open(os.path.join(pasta, "copyright"), "w", encoding="utf-8") as f:
+            f.write(MIT)
+        with open(os.path.join(pasta, "vcpkg.spdx.json"), "w", encoding="utf-8") as f:
+            json.dump({"spdxVersion": "SPDX-2.3", "packages": [{"SPDXID": "SPDXRef-port", "licenseConcluded": "MIT"}]}, f)
+        self.bin = os.path.join(self.raiz, "bin")
+        self.pacote = os.path.join(self.raiz, "pacote")
+        os.makedirs(self.bin)
+        os.makedirs(self.pacote)
+        self.tocar(self.bin, ["tbb12.dll"])
+        self.tocar(self.pacote, ["tbb12.dll"] + OIDN_TRES_DLLS)
+
+    def tocar(self, pasta, nomes):
+        for nome in nomes:
+            open(os.path.join(pasta, nome), "w").close()
+
+    def dlls(self):
+        return rodar(LICENCAS, self.raiz, "--dlls", self.pacote)
+
+    def test_dlls_do_vcpkg_e_as_tres_do_oidn_passam(self):
+        r = self.dlls()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OpenImageDenoise 2.3.3, Apache-2.0, zip oficial, sha256 conferido", r.stdout)
+
+    def test_dll_desconhecida_reprova(self):
+        self.tocar(self.pacote, ["estranha.dll"])
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("estranha.dll", r.stdout)
+
+    def test_falta_uma_do_oidn_reprova(self):
+        os.remove(os.path.join(self.pacote, "OpenImageDenoise_device_cpu.dll"))
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("falta a DLL do OIDN: OpenImageDenoise_device_cpu.dll", r.stdout)
+
+    def test_dll_do_vcpkg_que_nao_esta_no_bin_reprova(self):
+        os.remove(os.path.join(self.bin, "tbb12.dll"))
+        r = self.dlls()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("DLL desconhecida: tbb12.dll", r.stdout)
+
+
+class PacoteLinuxTest(unittest.TestCase):
+    def test_biblioteca_fora_da_auditoria_reprova_e_o_oidn_passa(self):
+        lic = carregar_licencas_linux()
+        with tempfile.TemporaryDirectory() as lib:
+            for nome in ["libtbb.so.12", "libOpenImageDenoise_device_cpu.so.2.3.3", "libfoo.so.1"]:
+                open(os.path.join(lib, nome), "w").close()
+            self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12"}), ["libfoo.so.1"])
+            self.assertEqual(lic.conferir_pacote(lib, {"libtbb.so.12", "libfoo.so.1"}), [])
+
+    def test_oidn_incompleto_no_pacote_reprova(self):
+        lic = carregar_licencas_linux()
+        with tempfile.TemporaryDirectory() as pacote:
+            os.makedirs(os.path.join(pacote, "lib"))
+            for nome in ["libOpenImageDenoise.so.2", "libOpenImageDenoise_core.so.2.3.3"]:
+                open(os.path.join(pacote, "lib", nome), "w").close()
+            self.assertEqual(
+                lic.faltando_oidn(pacote),
+                ["libOpenImageDenoise_device_cpu.so.2.3.3", "licencas/oidn/LICENSE.txt"],
+            )
+            for nome in ["libOpenImageDenoise_device_cpu.so.2.3.3"]:
+                open(os.path.join(pacote, "lib", nome), "w").close()
+            os.makedirs(os.path.join(pacote, "licencas", "oidn"))
+            open(os.path.join(pacote, "licencas", "oidn", "LICENSE.txt"), "w").close()
+            self.assertEqual(lic.faltando_oidn(pacote), [])
+
+
+def imagem_com_grao(pasta, nome, centros, fator, amplitude, semente, base=120):
+    """Imagem 640x360: o desenho (grão de ±8) multiplicado por `fator` nas janelas 21x21 de `centros`, e ruído de ±amplitude.
+    Dentro de cada janela, o ruído é tirado da parte que anda junto com o desenho: a covariância com a referência
+    fica exata e a razão de contraste sai igual ao `fator` (sem isso, o acaso mexe a razão em cerca de 7%)."""
+    import random
+
+    rnd = random.Random(semente)
+    grao = {}
+    ruido = {}
+    for cx, cy in centros:
+        celulas = [(x, y) for y in range(cy - 10, cy + 11) for x in range(cx - 10, cx + 11)]
+        for c in celulas:
+            grao[c] = ((c[0] * 7 + c[1] * 13) % 17) - 8
+        r = [rnd.randint(-amplitude, amplitude) for _ in celulas]
+        g = [grao[c] for c in celulas]
+        mr, mg = sum(r) / len(r), sum(g) / len(g)
+        vg = sum((v - mg) ** 2 for v in g)
+        b = sum((rv - mr) * (gv - mg) for rv, gv in zip(r, g)) / vg if vg else 0.0
+        for c, rv, gv in zip(celulas, r, g):
+            ruido[c] = rv - mr - b * (gv - mg)
+
+    def pixel(x, y):
+        ruido_aqui = ruido[(x, y)] if (x, y) in ruido else rnd.randint(-amplitude, amplitude)
+        v = round(base + grao.get((x, y), 0) * fator + ruido_aqui)
+        return (v, v, v)
+
+    caminho = os.path.join(pasta, nome)
+    gravar_png(caminho, 640, 360, pixel)
+    return caminho
+
+
+def imagem_achatada(pasta, nome, fator):
+    """Limpa com o desenho da porta multiplicado por `fator` em torno da média (o grão fica menor)."""
+    import random
+
+    rnd = random.Random(5)
+    grao = {}
+    for y in range(60 - 10, 60 + 11):
+        for x in range(232 - 10, 232 + 11):
+            grao[(x, y)] = ((x * 7 + y * 13) % 17) - 8
+
+    def pixel(x, y):
+        v = round(120 + grao.get((x, y), 0) * fator + rnd.randint(-3, 3))
+        return (v, v, v)
+
+    caminho = os.path.join(pasta, nome)
+    gravar_png(caminho, 640, 360, pixel)
+    return caminho
+
+
+def imagem_lisa_ref(pasta):
+    caminho = os.path.join(pasta, "ref_lisa.png")
+    gravar_png(caminho, 640, 360, lambda x, y: (120, 120, 120))
+    return caminho
+
+
+# Modo `limpeza` (prova do aceite do OIDN): imagens sintéticas 640x360 com os três critérios.
+class LimpezaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import random
+
+        cls.tmp = tempfile.TemporaryDirectory()
+        base = 120
+        grao = {}  # textura da porta do projeto (232,60): grão de ±8 nos pixels da janela de 21x21
+        for y in range(60 - 10, 60 + 11):
+            for x in range(232 - 10, 232 + 11):
+                grao[(x, y)] = ((x * 7 + y * 13) % 17) - 8
+
+        def imagem(nome, valor):
+            caminho = os.path.join(cls.tmp.name, nome)
+            gravar_png(caminho, 640, 360, valor)
+            return caminho
+
+        def com_ruido(amplitude, semente, com_grao=True):
+            rnd = random.Random(semente)
+
+            def pixel(x, y):
+                v = base + (grao.get((x, y), 0) if com_grao else 0) + rnd.randint(-amplitude, amplitude)
+                return (v, v, v)
+
+            return pixel
+
+        cls.ref = imagem("ref.png", lambda x, y: (base + grao.get((x, y), 0),) * 3)
+        cls.ruidosa = imagem("ruidosa.png", com_ruido(12, 1))
+        cls.limpa = imagem("limpa.png", com_ruido(3, 2))
+        cls.limpa_sem_veio = imagem("sem_veio.png", com_ruido(3, 3, com_grao=False))
+        cls.limpa_mais_clara = imagem("clara.png", lambda x, y: (base + 12,) * 3)
+        cls.limpa_pior = imagem("pior.png", com_ruido(20, 4))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def limpeza(self, limpa):
+        return rodar(CONFERE, "limpeza", "projeto", self.ref, self.ruidosa, limpa)
+
+    def test_limpa_com_64_que_cumpre_os_tres_criterios_passa(self):
+        r = self.limpeza(self.limpa)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
+
+    def test_limpa_sem_o_desenho_da_porta_reprova(self):
+        r = self.limpeza(self.limpa_sem_veio)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("contraste achatado", r.stderr)
+
+    def test_contraste_achatado_reprova(self):
+        # Metade do desenho da porta (o grão) na limpa: a covariância cai para cerca de metade.
+        achatada = imagem_achatada(self.tmp.name, "achatada.png", 0.5)
+        r = self.limpeza(achatada)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("contraste achatado", r.stderr)
+
+    def test_janela_sem_desenho_reprova(self):
+        # Referência lisa na porta: a covariância com a ruidosa é zero, e não há sinal para medir.
+        lisa = imagem_lisa_ref(self.tmp.name)
+        r = rodar(CONFERE, "limpeza", "projeto", lisa, self.ruidosa, self.limpa)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("janela sem desenho para medir", r.stderr)
+
+    def test_limpa_com_media_que_muda_mais_de_2_por_cento_reprova(self):
+        r = self.limpeza(self.limpa_mais_clara)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a média muda", r.stderr)
+
+    def test_limpa_com_mais_erro_que_a_ruidosa_reprova(self):
+        r = self.limpeza(self.limpa_pior)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a limpa com 64 tem erro maior", r.stderr)
+
+
+
+class DesenhoFracoTest(unittest.TestCase):
+    """Desenho positivo de 1 a 2 erros-padrão (cov > 0, mas não o bastante): a janela não mede."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        p = cls.tmp.name
+        # Base 128: com ruído de ±118 e desenho de ±8, os pixels ficam entre 2 e 254.
+        cls.ref = imagem_com_grao(p, "ref.png", [(232, 60)], 0.7, 0, 1, base=128)
+        # Desenho a 0,7 e ruído de ±118 sem covariância com o desenho: a razão desenho/erro-padrão fica perto de 1,5.
+        cls.ruidosa = imagem_com_grao(p, "ruidosa.png", [(232, 60)], 0.7, 118, 2, base=128)
+        cls.limpa = imagem_com_grao(p, "limpa.png", [(232, 60)], 0.7, 3, 3, base=128)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_desenho_de_1_a_2_erros_padrao_reprova_por_sem_desenho(self):
+        import re
+
+        r = rodar(CONFERE, "limpeza", "projeto", self.ref, self.ruidosa, self.limpa)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("janela sem desenho para medir", r.stderr)
+        m = re.search(r"desenho = (\d+\.\d+) erros-padrão", r.stdout)
+        self.assertIsNotNone(m, r.stdout)
+        self.assertTrue(1.0 <= float(m.group(1)) <= 2.0, m.group(1))
+
+
+class FatorDoContrasteTest(unittest.TestCase):
+    """Limpa com o desenho multiplicado por 0,75 (reprova, mínimo 0,8) e por 0,85 (passa), em projeto e em noite.
+    Cena noite: as duas janelas atrás do vidro (240,318) e (264,284) estão no critério, com mínimo 0,8."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        p = cls.tmp.name
+        cls.projeto = {
+            "centros": [(232, 60)],
+            "ref": imagem_com_grao(p, "p_ref.png", [(232, 60)], 1, 0, 1),
+            "ruidosa": imagem_com_grao(p, "p_ruidosa.png", [(232, 60)], 1, 12, 2),
+            "limpa085": imagem_com_grao(p, "p_limpa085.png", [(232, 60)], 0.85, 3, 3),
+            "limpa075": imagem_com_grao(p, "p_limpa075.png", [(232, 60)], 0.75, 3, 4),
+        }
+        centros = [(240, 318), (264, 284)]
+        cls.noite = {
+            "ref": imagem_com_grao(p, "n_ref.png", centros, 1, 0, 1),
+            "ruidosa": imagem_com_grao(p, "n_ruidosa.png", centros, 1, 12, 2),
+            "limpa085": imagem_com_grao(p, "n_limpa085.png", centros, 0.85, 3, 3),
+            "limpa075": imagem_com_grao(p, "n_limpa075.png", centros, 0.75, 3, 4),
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_projeto_com_desenho_085_passa(self):
+        c = self.projeto
+        r = rodar(CONFERE, "limpeza", "projeto", c["ref"], c["ruidosa"], c["limpa085"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
+
+    def test_projeto_com_desenho_075_reprova_na_porta(self):
+        c = self.projeto
+        r = rodar(CONFERE, "limpeza", "projeto", c["ref"], c["ruidosa"], c["limpa075"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("porta: contraste achatado", r.stderr)
+
+    def test_noite_com_desenho_085_passa(self):
+        c = self.noite
+        r = rodar(CONFERE, "limpeza", "noite", c["ref"], c["ruidosa"], c["limpa085"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok: a limpa com 64 amostras cumpre os critérios do aceite", r.stdout)
+
+    def test_noite_com_desenho_075_reprova_e_diz_as_duas_janelas(self):
+        c = self.noite
+        r = rodar(CONFERE, "limpeza", "noite", c["ref"], c["ruidosa"], c["limpa075"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("junta_pelo_vidro: contraste achatado", r.stderr)
+        self.assertIn("porta_vidro_piso: contraste achatado", r.stderr)
 
 class PatchDaArvoreDeLuzes(unittest.TestCase):
     """O patch 0003 troca o nth_element da árvore de luzes por ordenação com desempate (ordem completa)."""

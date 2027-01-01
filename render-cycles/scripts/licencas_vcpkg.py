@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Relatório de licenças das bibliotecas do vcpkg (Windows): lê share/<porta>/copyright e vcpkg.spdx.json.
 
-Uso: licencas_vcpkg.py <pasta-instalada-do-vcpkg, com share/> [--saida relatorio.md]
+Uso: licencas_vcpkg.py <pasta-instalada-do-vcpkg, com share/> [--saida relatorio.md] [--dlls pasta-dos-exe-e-dll]
+Com --dlls, toda DLL da pasta tem de estar no bin/ da instalação (mesmo nome) ou ser uma das três do OpenImageDenoise
+(OIDN_DLLS), e as três têm de estar presentes.
 
 Cada porta traz o `copyright` (o texto da licença) e o `vcpkg.spdx.json` (a licença declarada: o campo
 licenseConcluded do pacote SPDXRef-port, ou licenseDeclared se faltar ou for NOASSERTION). Sai com código 1
@@ -43,6 +45,37 @@ RE_COPYLEFT = re.compile(
     r"(?<![A-Za-z])[LA]?GPL|General\s+(?:(?:\*|//|#)\s*)?Public\s+(?:(?:\*|//|#)\s*)?Licen[sc]e",
     re.IGNORECASE,
 )
+
+
+# OpenImageDenoise 2.3.3: zip oficial, sha256 conferido em construir_windows.ps1. São as três DLLs de CPU.
+OIDN_VERSAO = "2.3.3"
+OIDN_LICENCA = f"OpenImageDenoise {OIDN_VERSAO}, Apache-2.0, zip oficial, sha256 conferido"
+OIDN_DLLS = ("OpenImageDenoise.dll", "OpenImageDenoise_core.dll", "OpenImageDenoise_device_cpu.dll")
+
+
+def conferir_dlls(pasta_dlls, pasta_bin_vcpkg):
+    """Toda DLL de `pasta_dlls` tem de estar no bin do vcpkg (mesmo nome) ou ser uma das três do OIDN.
+    Falta alguma do OIDN também reprova. Devolve (linhas do relatório, pendências)."""
+    if not os.path.isdir(pasta_dlls):
+        raise SystemExit(f"FALHOU: não achei a pasta de DLLs {pasta_dlls}")
+    do_vcpkg = {n.lower() for n in os.listdir(pasta_bin_vcpkg)} if os.path.isdir(pasta_bin_vcpkg) else set()
+    oidn = {n.lower() for n in OIDN_DLLS}
+    nomes = sorted(n for n in os.listdir(pasta_dlls) if n.lower().endswith(".dll"))
+    linhas = ["## DLLs do pacote\n", "| DLL | Origem |", "|---|---|"]
+    pendencias = []
+    for nome in nomes:
+        if nome.lower() in do_vcpkg:
+            linhas.append(f"| {nome} | vcpkg (bin da instalação) |")
+        elif nome.lower() in oidn:
+            linhas.append(f"| {nome} | {OIDN_LICENCA} |")
+        else:
+            linhas.append(f"| {nome} | **desconhecida** |")
+            pendencias.append(f"DLL desconhecida: {nome}")
+    presentes = {n.lower() for n in nomes}
+    for nome in OIDN_DLLS:
+        if nome.lower() not in presentes:
+            pendencias.append(f"falta a DLL do OIDN: {nome}")
+    return linhas, pendencias
 
 
 def normalizar(texto):
@@ -114,6 +147,11 @@ def main():
         i = args.index("--saida")
         saida = args[i + 1]
         del args[i : i + 2]
+    dlls = None
+    if "--dlls" in args:
+        i = args.index("--dlls")
+        dlls = args[i + 1]
+        del args[i : i + 2]
     if len(args) != 1:
         raise SystemExit(__doc__)
     share = os.path.join(args[0], "share")
@@ -144,6 +182,10 @@ def main():
         linhas.append(f"| {nome} | {obs}; licença: {licenca_txt} ({primeira}) |")
     if portas == 0:
         raise SystemExit(f"FALHOU: nenhuma porta do vcpkg em {share} (conferir)")
+    if dlls is not None:
+        linhas_dlls, pendencias_dlls = conferir_dlls(dlls, os.path.join(args[0], "bin"))
+        linhas += ["", *linhas_dlls]
+        problemas += pendencias_dlls
     linhas.append("\n## Resultado\n")
     linhas.append(
         ("**Pendências para revisão humana:** " + ", ".join(problemas))

@@ -79,6 +79,7 @@ pub fn cena_de_texturas() -> (CenaVista, OpcoesDaFoto) {
         sem_sombra: Vec::new(),
         nome: "texturas".into(),
         saida: Saida {
+            limpar_ruido: false,
             largura: 640,
             altura: 360,
             amostras: 64,

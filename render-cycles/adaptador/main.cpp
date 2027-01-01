@@ -11,6 +11,20 @@
 // Espaço: o JSON e o .glb estão em metros com Y para cima (glTF). Aqui tudo é convertido para
 // o espaço do Cycles (Z para cima) por `para_cycles`, a única conversão do programa.
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include "util/windows.h"
+#include <psapi.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "psapi.lib")
+#endif
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -22,6 +36,7 @@
 #include <fstream>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -29,6 +44,7 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include "device/denoise.h"
 #include "device/device.h"
 #include "scene/background.h"
 #include "scene/camera.h"
@@ -46,9 +62,14 @@
 #include "session/output_driver.h"
 #include "session/session.h"
 #include "util/math.h"
+#include "util/openimagedenoise.h"
 #include "util/transform.h"
 
 #include "glb.h"
+
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 using json = nlohmann::json;
 using Relogio = std::chrono::steady_clock;
@@ -62,9 +83,24 @@ double segundos_desde(Relogio::time_point t)
   return std::chrono::duration<double>(Relogio::now() - t).count();
 }
 
+// Arquivo parcial de uma saída: "<pasta>/<nome>.parcial<extensão>". A saída é gravada nele e só ganha o
+// nome final no fim, para que uma falha não deixe arquivo (nem de 0 byte) nem troque o arquivo anterior.
+std::string parcial_de(const std::string &destino)
+{
+  const std::filesystem::path p = std::filesystem::u8path(destino);
+  return (p.parent_path() / (p.stem().u8string() + ".parcial" + p.extension().u8string())).u8string();
+}
+
+// Saídas que já foram pedidas: falha apaga os parciais delas.
+std::vector<std::string> g_saidas;
+
 [[noreturn]] void falhar(const std::string &mensagem)
 {
   std::fprintf(stderr, "axiordos-render: erro: %s\n", mensagem.c_str());
+  for (const std::string &destino : g_saidas) {
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::u8path(parcial_de(destino)), ec);
+  }
   std::exit(1);
 }
 
@@ -284,6 +320,7 @@ struct Opcoes {
   int mapa_do_fundo = 0;  // 0: o padrão do Cycles para a luz de fundo
   bool sem_luz_de_fundo = false;  // medição do ruído: sem a luz de fundo do céu
   bool sem_texturas = false;  // controle lisa: a mesma cena sem os mapas (só a cor do material)
+  int limpar = -1;  // --limpar 0|1: sobrepõe a cena (-1: a cena manda)
 };
 
 Opcoes ler_argumentos(int argc, char **argv)
@@ -308,6 +345,11 @@ Opcoes ler_argumentos(int argc, char **argv)
     else if (a == "--mapa-do-fundo") o.mapa_do_fundo = inteiro_arg(a, valor(), 0, 8192);
     else if (a == "--sem-luz-de-fundo") o.sem_luz_de_fundo = true;
     else if (a == "--sem-texturas") o.sem_texturas = true;
+    else if (a == "--limpar") {
+      const std::string v = valor();
+      if (v != "0" && v != "1") falhar("--limpar precisa de 0 ou 1");
+      o.limpar = v == "1" ? 1 : 0;
+    }
     else if (a == "--medir") {
       if (o.medir.size() >= 64) falhar("--medir: no máximo 64 pontos");
       o.medir.push_back(ponto_arg(valor()));
@@ -320,7 +362,7 @@ Opcoes ler_argumentos(int argc, char **argv)
     std::fprintf(stderr,
                  "uso: axiordos-render cena.json --saida imagem.png [--exr linear.exr] "
                  "[--metricas m.json] [--threads N] [--amostras N] [--exposicao EV] "
-                 "[--silencioso]\n");
+                 "[--silencioso] [--limpar 0|1]\n");
     std::exit(2);
   }
   return o;
@@ -408,8 +450,8 @@ bool gravar(const std::string &caminho, const std::vector<unsigned char> &u8,
   if (!saida->open(caminho, spec)) return false;
   const bool ok = f32 ? saida->write_image(OIIO::TypeDesc::FLOAT, f32->data())
                       : saida->write_image(OIIO::TypeDesc::UINT8, u8.data());
-  saida->close();
-  return ok;
+  const bool fechou = saida->close();  // o disco cheio pode aparecer só aqui
+  return ok && fechou;
 }
 
 // Abre cada PNG de textura (uma vez por caminho) com OpenImageIO e confere o que o Cycles precisa:
@@ -480,6 +522,23 @@ bool nome_de_ceu_valido(const std::string &nome)
                      [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
+// Pico de memória do processo, em KB: no Windows o pico do conjunto de trabalho; no Linux o máximo
+// residente. Nos outros sistemas sai -1.
+long long memoria_pico_kb()
+{
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS contadores{};
+  contadores.cb = sizeof(contadores);
+  if (GetProcessMemoryInfo(GetCurrentProcess(), &contadores, sizeof(contadores))) {
+    return static_cast<long long>(contadores.PeakWorkingSetSize / 1024);
+  }
+#elif defined(__linux__)
+  rusage uso{};
+  if (getrusage(RUSAGE_SELF, &uso) == 0) return static_cast<long long>(uso.ru_maxrss);
+#endif
+  return -1;
+}
+
 }  // namespace
 
 int executar(int argc, char **argv)
@@ -528,12 +587,17 @@ int executar(int argc, char **argv)
 
   int largura = 0, altura = 0, amostras = 0;
   unsigned semente = 0;
+  bool limpar_da_cena = false;
   try {
     const json &s = cena.at("saida");
     largura = static_cast<int>(numero(s, "largura", 1.0f, 16384.0f));
     altura = static_cast<int>(numero(s, "altura", 1.0f, 16384.0f));
     amostras = static_cast<int>(numero(s, "amostras", 1.0f, 1.0e6f));
     semente = s.contains("semente") ? static_cast<unsigned>(numero(s, "semente", 0.0f, 4.0e9f)) : 0u;
+    if (!s.contains("limpar_ruido") || !s["limpar_ruido"].is_boolean()) {
+      throw std::runtime_error("'limpar_ruido' ausente ou não é true/false");
+    }
+    limpar_da_cena = s["limpar_ruido"].get<bool>();
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'saida' inválido: ") + e.what());
@@ -544,9 +608,18 @@ int executar(int argc, char **argv)
   }
   // Falha cedo se não der para gravar a saída, em vez de depois do render inteiro.
   for (const std::string *destino : {&opt.saida, &opt.exr, &opt.metricas}) {
-    if (!destino->empty() && !std::ofstream(std::filesystem::u8path(*destino), std::ios::binary | std::ios::app)) {
+    if (destino->empty()) continue;
+    // Destino que já existe (ou é pasta): tem de abrir para gravar. Falha agora, antes do render, sem alterar o arquivo.
+    if (std::filesystem::exists(std::filesystem::u8path(*destino)) &&
+        !std::ofstream(std::filesystem::u8path(*destino), std::ios::binary | std::ios::app)) {
+      falhar("não consigo gravar em " + *destino + " (arquivo travado, sem permissão, ou pasta)");
+    }
+    const std::string parcial = parcial_de(*destino);
+    if (!std::ofstream(std::filesystem::u8path(parcial), std::ios::binary | std::ios::trunc)) {
       falhar("não consigo gravar em " + *destino);
     }
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::u8path(parcial), ec);
   }
 
   // --- Cycles: dispositivo (só CPU nesta prova) e sessão ------------------------------
@@ -562,6 +635,12 @@ int executar(int argc, char **argv)
   params_sessao.use_auto_tile = false;
   params_sessao.tile_size = 0;
   SceneParams params_cena;
+
+  // Limpeza: a cena pede, salvo `--limpar`. Sem OIDN no programa, recusa em vez de sair ruidosa.
+  const bool limpar = opt.limpar >= 0 ? opt.limpar == 1 : limpar_da_cena;
+  if (limpar && !openimagedenoise_supported()) {
+    falhar("limpar_ruido: este programa foi feito sem OpenImageDenoise (rode construir_linux.sh com o OIDN)");
+  }
 
   Session sessao(params_sessao, params_cena);
   Scene *scene = sessao.scene.get();
@@ -946,7 +1025,17 @@ int executar(int argc, char **argv)
   scene->integrator->set_seed(static_cast<int>(semente));
   // Vidros em sequência (o C3b usa): 32 rebatimentos transparentes.
   scene->integrator->set_transparent_max_bounce(32);
-  scene->integrator->set_use_denoise(false);  // sem OIDN nesta prova de conceito
+  // OIDN em CPU, com os passes de albedo e de normal (a cor do material: o veio da madeira não se borra).
+  // Os passes são criados pelo Cycles (Film::update_passes) só com estas opções ligadas.
+  scene->integrator->set_use_denoise(limpar);
+  if (limpar) {
+    scene->integrator->set_denoiser_type(DENOISER_OPENIMAGEDENOISE);
+    scene->integrator->set_denoise_use_gpu(false);
+    scene->integrator->set_use_denoise_pass_albedo(true);
+    scene->integrator->set_use_denoise_pass_normal(true);
+    scene->integrator->set_denoiser_prefilter(DENOISER_PREFILTER_ACCURATE);
+    scene->integrator->set_denoiser_quality(DENOISER_QUALITY_HIGH);
+  }
   Pass *passe = scene->create_node<Pass>();
   passe->set_name(ustring("combined"));
   passe->set_type(PASS_COMBINED);
@@ -967,6 +1056,7 @@ int executar(int argc, char **argv)
   sessao.start();
   sessao.wait();
   const double s_render = segundos_desde(t_render);
+  if (sessao.progress.get_error()) falhar("o Cycles falhou: " + sessao.progress.get_error_message());
   if (!memoria->recebeu) falhar("o Cycles não devolveu a imagem");
 
   // Pixel não finito: até 0,1% dos pixels vira 0 com aviso; acima disso o render é recusado.
@@ -1012,9 +1102,11 @@ int executar(int argc, char **argv)
       lumas.push_back(luma);
     }
   }
-  if (!gravar(opt.saida, u8, nullptr, w, h, 3)) falhar("não consegui gravar " + opt.saida);
-  if (!opt.exr.empty() && !gravar(opt.exr, {}, &linear, w, h, 3)) {
-    falhar("não consegui gravar " + opt.exr);
+  g_saidas.push_back(opt.saida);
+  if (!gravar(parcial_de(opt.saida), u8, nullptr, w, h, 3)) falhar("não consegui gravar " + opt.saida);
+  if (!opt.exr.empty()) {
+    g_saidas.push_back(opt.exr);
+    if (!gravar(parcial_de(opt.exr), {}, &linear, w, h, 3)) falhar("não consegui gravar " + opt.exr);
   }
 
   auto percentil = [&](double q) {
@@ -1058,11 +1150,21 @@ int executar(int argc, char **argv)
       {"segundos_total", s_total},
       {"pontos", pontos},
       {"fator_de_exposicao", fator},
+      {"limpar_ruido", limpar},
+      {"memoria_pico_kb", memoria_pico_kb()},
   };
   if (!opt.metricas.empty()) {
-    std::ofstream arq(std::filesystem::u8path(opt.metricas));
+    g_saidas.push_back(opt.metricas);
+    std::ofstream arq(std::filesystem::u8path(parcial_de(opt.metricas)));
     arq << metricas.dump(2) << "\n";
-    if (!arq) falhar("não consegui gravar " + opt.metricas);
+    arq.close();  // o disco cheio aparece no fechamento
+    if (arq.fail()) falhar("não consegui gravar " + opt.metricas);
+  }
+  // Tudo gravado: só agora os parciais ganham o nome final (um arquivo anterior com o mesmo nome só é trocado aqui).
+  for (const std::string &destino : g_saidas) {
+    std::error_code ec;
+    std::filesystem::rename(std::filesystem::u8path(parcial_de(destino)), std::filesystem::u8path(destino), ec);
+    if (ec) falhar("não consegui trocar para o arquivo final " + destino);
   }
   if (!opt.silencioso) std::fprintf(stderr, "axiordos-render: %s\n", metricas.dump().c_str());
   return 0;

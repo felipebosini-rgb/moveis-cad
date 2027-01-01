@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Testa o leitor do axiordos-render com arquivos estragados, só com a biblioteca padrão.
 
-Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu)
+Gera numa pasta temporária uma cena mínima (JSON, .glb com UV e um PNG 8x8) e a estraga de 26 jeitos (13 no .glb e no PNG, 13 na cena e no .hdr do céu)
 (uri fora da pasta, caminho absoluto, data:, arquivo que falta, PNG cortado, TEXCOORD_0 com contagem
 diferente, com NaN, índice de textura fora da lista, source fora da lista e wrap diferente de repetir).
 Cada estrago tem de dar código 1 e, no stderr, "axiordos-render: erro:" seguido do trecho da mensagem
@@ -89,7 +89,7 @@ def cena_minima():
     cena = {
         "versao": 3,
         "modelo": "cena.glb",
-        "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1},
+        "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1, "limpar_ruido": False},
         "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
                    "campo_de_visao_graus": 40.0, "exposicao_ev": 13.0},
         "sol": {"direcao": [0.5, 0.5, 0.7], "lux": [1000.0, 1000.0, 1000.0], "tamanho_graus": 0.8},
@@ -182,6 +182,7 @@ ESTRAGOS_CEU = [
     ("pixel_do_ceu_acima_de_1e6", "acima de 1e6"),
     ("ceu_maior_que_4096", "fora de 8 a 4096 por 4 a 2048"),
     ("ceu_sem_prefixo", "precisa ser ceu_xxx.hdr"),
+    ("saida_sem_limpar_ruido", "'limpar_ruido' ausente ou não é true/false"),
 ]
 
 
@@ -211,6 +212,8 @@ def estragar_ceu(nome, cena):
         h = HDR_VALIDO_CABECALHO + b"\x80\x80\x80\x96" * 32  # expoente 150: 2^22 vezes 0,5 em todo o céu
     elif nome == "ceu_maior_que_4096":
         h = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2050 +X 4100\n"
+    elif nome == "saida_sem_limpar_ruido":
+        del c["saida"]["limpar_ruido"]
     elif nome == "ceu_sem_prefixo":
         c["ceu"]["arquivo"] = "fundo_" + NOME_CEU[len("ceu_"):]
     elif nome == "luzes_1025":

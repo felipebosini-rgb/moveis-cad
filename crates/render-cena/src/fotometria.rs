@@ -42,6 +42,7 @@ pub fn cena_de_fotometria(com_sol: bool, largura: u32, altura: u32, amostras: u3
         versao: VERSAO_DA_CENA,
         modelo: "fotometria.glb".into(),
         saida: Saida {
+            limpar_ruido: false,
             largura,
             altura,
             amostras,
@@ -172,6 +173,7 @@ pub fn cena_de_fotometria_luzes(
         versao: VERSAO_DA_CENA,
         modelo: format!("fotometria_luz_{}.glb", luz.nome()),
         saida: Saida {
+            limpar_ruido: false,
             largura,
             altura,
             amostras,
@@ -253,6 +255,7 @@ pub fn cena_de_fotometria_vidro(
         versao: VERSAO_DA_CENA,
         modelo: format!("fotometria_vidro_{}.glb", variante.nome()),
         saida: Saida {
+            limpar_ruido: false,
             largura,
             altura,
             amostras,

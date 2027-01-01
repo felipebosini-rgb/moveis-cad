@@ -83,7 +83,7 @@ cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosid
 na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
 A foto final do projeto sai com EV 13 e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
-`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 25 jeitos (13 no .glb e no PNG, 12 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
+`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 26 jeitos (13 no .glb e no PNG, 13 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
 
 ```bash
 render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png
@@ -143,3 +143,64 @@ Cena de noite: `axiordos-cena saida 640 360 64 --noite` (com `--sem-vidro` tira 
 Espelho: além do espelho liso e do piso ao lado, o reflexo da parede clara (455,150 em 640x360) tem de ser pelo menos 3 vezes o da janela escura (505,150). Medido em 31/12/2026 com a regra nova do vidro: 54,46 contra 4,55 (12 vezes). A conta com rugosidade 1 não foi remedida depois dessa regra.
 
 Ruído (31/12/2026, 640x360, 64 amostras, duas sementes, janela de 15x15 px na parede ao lado do espelho): 12,30 com a luz de fundo e 10,19 sem (queda de 17,1%). Abaixo dos 20% da regra, a luz de fundo fica. A opção `--sem-luz-de-fundo` do adaptador só serve para essa medição.
+
+## Limpeza de ruído com o OpenImageDenoise (C4)
+
+`saida.limpar_ruido` (obrigatório na cena, versão 3) liga o denoiser OIDN em CPU, com os passes de albedo e de normal,
+prefiltro ACCURATE e qualidade HIGH. `--limpar 0|1` sobrepõe a cena. Sem OIDN no programa, ou se o render falhar, sai com código 1.
+
+Dependência: OpenImageDenoise 2.3.3 (Apache-2.0), oficial do GitHub da RenderKit. Linux: `oidn-2.3.3.x86_64.linux.tar.gz`,
+sha256 `3c385230d9e6f63527ba72f2229594dbac5051674219d72e0044b5d0b841796f` (calculado do download; o digest publicado não foi
+conferido aqui). Windows: `oidn-2.3.3.x64.windows.zip`, sha256 `30e41f6fe648536ef5657b45bccd2b27c6caed6461c832bde4949b0f965be0e0`.
+Os scripts conferem o sha256 antes de extrair, numa pasta nova, e param com mensagem se não bater. Do pacote entram só as três
+libs de CPU (OpenImageDenoise, _core e _device_cpu), os cabeçalhos e as licenças (LICENSE e third-party-programs). O TBB do tarball
+não entra: o build usa um TBB só (o do sistema no Linux, conferido com LD_DEBUG; o vcpkg no Windows).
+
+Pacote Linux com o OIDN (`empacotar_linux.sh`, com `OIDN_DIR`): 121 MB (bin 6,5 MB, lib 115 MB).
+
+Prova do aceite (C4c), 640x360, referência 2048 amostras sem limpeza (semente 90001), ruidosa 256 (semente 90002), limpas
+16 a 128 (sementes 20016 a 20128). Modo `confere_imagem.py limpeza CENA REFERENCIA RUIDOSA LIMPA`, em luz linear (PNG pela curva
+inversa do sRGB; não há leitor de EXR na biblioteca padrão). Critérios:
+- erro médio quadrático da limpa com 64 não maior que o da ruidosa com 256, na imagem toda e em cada janela;
+- sinal: o desenho, cov(ruidosa, referência), tem de ser positivo e ao menos 3 erros-padrão da covariância
+  (raiz de (var(a)·var(b) + cov²)/n), senão reprova com "janela sem desenho para medir";
+- contraste preservado, cov(limpa, referência) / cov(ruidosa, referência), com ± incerteza (propagação do erro relativo
+  de cada covariância, sem a correlação entre elas), mínimo 0,8 em TODAS as janelas do critério;
+- média de cada janela da limpa a no máximo 2% da referência.
+Janelas do critério: porta (projeto), porta_vidro_piso (264,284) e junta_pelo_vidro (240,318) (noite).
+
+Tempo e erro (640x360, MSE em luz linear, imagem toda contra a referência):
+
+| Amostras | Projeto: tempo | Projeto: MSE | Noite: tempo | Noite: MSE |
+|---|---|---|---|---|
+| Ruidosa 256 | 51,4 s | 1,369e-4 | 106,0 s | 5,905e-4 |
+| Limpa 16 | 4,8 s | 6,43e-5 | 7,9 s | 1,16e-4 |
+| Limpa 32 | 11,1 s | 5,65e-5 | 14,6 s | 1,02e-4 |
+| Limpa 64 | 16,1 s | 5,06e-5 | 28,4 s | 9,36e-5 |
+| Limpa 128 | 30,0 s | 4,75e-5 | 54,2 s | 8,66e-5 |
+| Referência 2048 | 154,5 s | (referência) | 890,3 s | (referência) |
+
+Resultado com 64 amostras limpas:
+- projeto, 640x360: passa. MSE abaixo da ruidosa em todas as janelas; porta com contraste 1,03 ± 0,11 (mínimo 0,8).
+- projeto, 1280x720 (`modo projeto`): passa na limpa final. A parede lisa (1040,200) tem desvio 0,0317, e o máximo é 0,634,
+  o meio entre a limpa (0,0317) e a ruidosa com as mesmas 64 amostras (1,2356). A ruidosa reprova nessa janela e no
+  campo `limpar_ruido`.
+- noite, 640x360: REPROVA. O piso atrás do vidro no ponto (264,284) tem contraste 0,41 ± 0,11, e a junta pelo vidro (240,318),
+  0,78 ± 0,14; os dois estão abaixo do mínimo de 0,8. O modo `limpeza` sai com código 1 e diz as duas janelas. Limite conhecido, aceito pelo gerente e pelo coordenador em 01/01/2027; ainda não aprovado pelo Felipe. Com 256 amostras, a junta dá 0,77 e o ponto dá 0,59 (medido pelo coordenador),
+  então mais amostras não bastam.
+- noite, com a limpeza no CI (`--limpa`, sem o teste de janela lisa): passa nas médias, no vidro (0,463 contra 0,470, −1,5%),
+  no espelho e no globo.
+
+Tamanho (Linux, por subtração, não build sem OIDN): com o OIDN, 126,7 MB; sem ele, 75,3 MB. Os três .so do OIDN e as
+licenças somam 51,4 MB. O libtbb continua, e é o do sistema.
+
+Custo da limpeza no render (noite, 64 amostras, três rodadas alternadas): limpa 29,6 / 29,4 / 28,5 s; sem limpeza
+28,5 / 27,5 / 28,0 s. A diferença média é de cerca de 1,2 s (4%), dentro da variação de quase 2 s entre rodadas.
+A ruidosa com 256 amostras leva 106 s. Ou seja, com 64 amostras limpas, o custo é praticamente o de 64 amostras sem limpeza.
+
+Limite conhecido, aceito pelo gerente e pelo coordenador em 01/01/2027; ainda não aprovado pelo Felipe: o contraste das duas janelas atrás do vidro (0,41 e 0,78) fica abaixo do mínimo de 0,8, e o modo `limpeza` continua reprovando a noite. Com
+o filtro como está, o prefiltro e a qualidade testados nessa janela não passam (o commitado, accurate com high, tem o menor erro
+total; NONE com HIGH sobe o contraste do ponto para 0,61 com erro total 4% maior).
+
+As conferências medidas da noite rodam com `--limpar 0` (como o CI); a conferência com limpeza usa `--limpa`.
+Detalhes e números em `c4-testes.txt` e `c4-quebras.txt` em `/mnt/project-files/foto-final/`.

@@ -78,6 +78,7 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro textura
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1024 512 64 --seis-direcoes
+          cargo run --release -p render-cena --bin axiordos-cena -- saida 512 256 64 --projeto-exemplo --panorama
 
       - name: Renderizar a lateralidade, o céu e a cozinha
         run: |
@@ -105,6 +106,8 @@ jobs:
           $BIN saida/projeto.json --saida saida/projeto.png --metricas saida/metricas-projeto.json --silencioso
           $BIN saida/seis_direcoes_y.json --saida saida/seis_direcoes_y.png --silencioso
           $BIN saida/seis_direcoes_x.json --saida saida/seis_direcoes_x.png --silencioso
+          $BIN saida/projeto_360.json --saida saida/projeto_360.png --metricas saida/projeto_360.m.json --medir 220,190 --medir 310,175 --medir 115,150 --medir 425,150 --medir 260,50 --medir 130,20 --medir 305,95 --silencioso
+          $BIN saida/projeto_360_sem_teto.json --saida saida/projeto_360_sem_teto.png --metricas saida/projeto_360_sem_teto.m.json --medir 220,190 --medir 310,175 --medir 115,150 --medir 425,150 --medir 260,50 --medir 130,20 --medir 305,95 --silencioso
 
       - name: Conferir as imagens
         run: |
@@ -122,6 +125,7 @@ jobs:
           python3 -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png saida/metricas-projeto.json
           python3 -I render-cycles/scripts/confere_imagem.py seis-direcoes saida/seis_direcoes_y.png y
           python3 -I render-cycles/scripts/confere_imagem.py seis-direcoes saida/seis_direcoes_x.png x
+          python3 -I render-cycles/scripts/confere_imagem.py teto-360 saida/projeto_360.m.json saida/projeto_360_sem_teto.m.json saida/projeto_360.png saida/projeto_360_sem_teto.png
           python3 -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render
 
       - name: Auditar as licenças (nenhuma GPL)

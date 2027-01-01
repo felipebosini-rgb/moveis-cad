@@ -9,15 +9,16 @@
 //! (`texturas.json`, `texturas.glb` e os PNG ao lado). Com `--projeto-exemplo`, a foto final da
 //! cozinha do editor com obra (`projeto.*` e os PNG ao lado), com o tamanho e as amostras dados.
 //! Com `--seis-direcoes`, as duas cenas de 360° das seis direções (`seis_direcoes_y.*` e
-//! `seis_direcoes_x.*`). Com `--panorama`, junto de `--projeto-exemplo`, a foto 360° do projeto
-//! (`projeto_360.*`), da altura do olho de 1600 mm; o tamanho tem de ser 2:1.
+//! `seis_direcoes_x.*`). Com `--panorama`, junto de `--projeto-exemplo`, duas fotos 360° da mesma
+//! cena, da altura do olho de 1600 mm (o tamanho tem de ser 2:1): `projeto_360.*` com o teto marcado
+//! em `so_para_a_camera` (só a câmera e o reflexo o veem, o espelho) e `projeto_360_sem_teto.*`, a de antes.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use render_cena::{
     ErroDaFoto, FotoExportada, LuzDeProva, VarianteDoVidro, cena_de_noite, cena_de_texturas,
-    cena_do_projeto_de_exemplo, exportar_para_pasta,
+    cena_do_projeto_de_exemplo, com_espelho_da_foto_360, com_teto_da_foto_360, exportar_para_pasta,
 };
 
 mod provas;
@@ -109,9 +110,25 @@ fn main() -> ExitCode {
         if panorama {
             // Foto 360°: o olho na altura de 1600 mm, com o alvo também nessa altura (X e Y de antes).
             opcoes.panorama = true;
-            opcoes.nome = "projeto_360".into();
+            opcoes.nome = "projeto_360_sem_teto".into();
             opcoes.camera.olho[2] = 1600.0;
             opcoes.camera.alvo[2] = 1600.0;
+            // As duas fotos usam a mesma cena com o espelho; só a com teto tem o teto, marcado em
+            // `so_para_a_camera`.
+            let cena_360 = com_espelho_da_foto_360(&cena);
+            let (cena_com_teto, mut opcoes_com_teto) = com_teto_da_foto_360(&cena_360, &opcoes);
+            opcoes_com_teto.nome = "projeto_360".into();
+            let com_teto = resumir(exportar_para_pasta(
+                &cena_com_teto,
+                &opcoes_com_teto,
+                &pasta,
+            ));
+            let sem_teto = resumir(exportar_para_pasta(&cena_360, &opcoes, &pasta));
+            return if com_teto == ExitCode::SUCCESS {
+                sem_teto
+            } else {
+                com_teto
+            };
         }
         return resumir(exportar_para_pasta(&cena, &opcoes, &pasta));
     }

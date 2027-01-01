@@ -10,7 +10,8 @@ use vista3d::V3;
 /// 2: o .glb pode ter UV e texturas (arquivos PNG ao lado).
 /// 3: o sol vem em lux, o céu é uma cor em nits ou um `.hdr` ao lado, e a exposição é EV100 absoluto.
 /// 4: a câmera diz a projeção (perspectiva ou equirretangular).
-pub const VERSAO_DA_CENA: u32 = 4;
+/// 5: o nó pode ter `extras.so_para_a_camera` (o teto da foto 360°, só para a câmera e o reflexo).
+pub const VERSAO_DA_CENA: u32 = 5;
 
 /// Converte um ponto da cena do programa (mm, Z para cima) para o espaço glTF (m, Y para cima).
 pub fn para_gltf(p: V3) -> [f32; 3] {

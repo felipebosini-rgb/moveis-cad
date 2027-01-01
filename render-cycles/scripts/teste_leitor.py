@@ -92,7 +92,7 @@ def cena_minima():
         "buffers": [{"byteLength": len(binario)}],
     }
     cena = {
-        "versao": 4,
+        "versao": 5,
         "modelo": "cena.glb",
         "saida": {"largura": 8, "altura": 8, "amostras": 1, "semente": 1, "limpar_ruido": False},
         "camera": {"olho": [0.0, 0.0, 2.0], "alvo": [0.0, 0.0, 0.0], "cima": [0.0, 1.0, 0.0],
@@ -146,6 +146,9 @@ def estragar(nome, gltf, binario, png):
     elif nome == "transmissao_1_5":
         g["extensionsUsed"] = ["KHR_materials_transmission"]
         g["materials"][0]["extensions"] = {"KHR_materials_transmission": {"transmissionFactor": 1.5}}
+    elif nome == "so_para_a_camera_texto":
+        # Extra de texto no nó: o leitor tem de recusar como recusa `sem_sombra` de texto.
+        g["nodes"][0]["extras"] = {"so_para_a_camera": "sim"}
     elif nome == "emissao_negativa":
         g["extensionsUsed"] = ["KHR_materials_emissive_strength"]
         g["materials"][0]["emissiveFactor"] = [-0.1, 0.0, 0.0]
@@ -169,6 +172,7 @@ ESTRAGOS = [
     ("wrap_diferente", "sampler com wrap diferente de repetir"),
     ("transmissao_1_5", "'transmissionFactor' fora de 0 a 1"),
     ("emissao_negativa", "'emissiveFactor' fora de 0 a 1"),
+    ("so_para_a_camera_texto", "type must be boolean, but is string"),
     ("extensao_de_material_desconhecida", "extensão de material desconhecida"),
 ]
 
@@ -179,6 +183,7 @@ ESTRAGOS_CEU = [
     ("ceu_nome_de_pasta", "sem pasta"),
     ("versao_2", "versão da cena ausente ou não suportada"),
     ("versao_3", "versão da cena ausente ou não suportada"),
+    ("versao_4", "versão da cena ausente ou não suportada"),
     ("projecao_desconhecida", "tipo de projeção desconhecido"),
     ("projecao_ausente", "'projecao' ausente ou não é objeto"),
     ("360_com_8x8", "a foto 360° precisa de largura igual ao dobro da altura"),
@@ -210,6 +215,8 @@ def estragar_ceu(nome, cena):
         c["versao"] = 2
     elif nome == "versao_3":
         c["versao"] = 3
+    elif nome == "versao_4":
+        c["versao"] = 4
     elif nome == "projecao_desconhecida":
         c["camera"]["projecao"] = {"tipo": "fisheye"}
     elif nome == "projecao_ausente":
@@ -477,6 +484,23 @@ def testes_do_andamento(binario_render):
     return falhas
 
 
+def caso_so_para_a_camera(binario_render, raiz, falhas):
+    """O nó com `extras.so_para_a_camera: true` é um caso certo: o programa tem de dar código 0."""
+    cena, gltf, binario, png = cena_minima()
+    gltf["nodes"][0]["extras"] = {"so_para_a_camera": True}
+    pasta = os.path.join(raiz, "so_para_a_camera")
+    caminho = gravar(pasta, cena, gltf, binario, png)
+    resultado = rodar(binario_render, pasta, caminho)
+    if resultado is None:
+        falhas.append("so_para_a_camera: caso certo travou")
+        print("so_para_a_camera: TRAVOU")
+    elif resultado[0] != 0:
+        falhas.append(f"so_para_a_camera: caso certo deu código {resultado[0]}: {ultima_linha(resultado[1])}")
+        print(f"so_para_a_camera: código {resultado[0]} ({ultima_linha(resultado[1])})")
+    else:
+        print("so_para_a_camera: código 0 (caso certo)")
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -520,6 +544,7 @@ def main():
                 print(f"{nome}: FALHOU (código {resultado[0]}: {ultima_linha(resultado[1])})")
             else:
                 print(f"{nome}: código 1 | {trecho}")
+        caso_so_para_a_camera(binario_render, raiz, falhas)
     falhas += testes_do_andamento(binario_render)
     if falhas:
         print("FALHOU:")
@@ -527,7 +552,7 @@ def main():
             print("  " + f)
         sys.exit(1)
     total = len(ESTRAGOS) + len(ESTRAGOS_CEU)
-    print(f"ok: o leitor recusa os {total} estragos com código 1 e mensagem, e aceita o caso certo")
+    print(f"ok: o leitor recusa os {total} estragos com código 1 e mensagem, e aceita os casos certos")
 
 
 if __name__ == "__main__":

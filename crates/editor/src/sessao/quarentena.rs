@@ -21,8 +21,8 @@ use modelo::{
     Transformacao, Uuid,
 };
 use vista3d::{
-    CaixaDeQuarentena, ChaveCena, caixa_da_decoracao, impressao_confere, impressao_da_parte,
-    realista::Luz,
+    CaixaDeQuarentena, ChaveCena, ReferenciaObjeto, caixa_da_decoracao, impressao_confere,
+    impressao_da_parte, realista::Luz,
 };
 
 use crate::recurso_arquivo::hash_sha256;
@@ -1199,6 +1199,22 @@ impl Sessao {
         self.luminarias.iter().map(|l| l.luz.clone()).collect()
     }
 
+    /// Os blocos de origem das luminárias que ainda existem no projeto, sem repetir. Cada um vira um
+    /// objeto que não faz sombra no render: a lâmpada dentro do bloco não bloqueia a luz.
+    pub fn blocos_que_nao_fazem_sombra(&self) -> Vec<ReferenciaObjeto> {
+        let mut blocos: Vec<ReferenciaObjeto> = Vec::new();
+        for origem in self.luminarias.iter().filter_map(|l| l.bloco_origem) {
+            if !self.projeto.malhas().contem(origem) {
+                continue;
+            }
+            let referencia = ReferenciaObjeto::Decoracao { malha: origem };
+            if !blocos.contains(&referencia) {
+                blocos.push(referencia);
+            }
+        }
+        blocos
+    }
+
     /// Cria uma luminária nossa ([`vista3d::realista::Luz`]) na posição em mm gravada em
     /// `dados_extras` do achado B14 do bloco (transformada pela posição do objeto no mundo), com
     /// potência padrão de [`POTENCIA_LUMINARIA_PADRAO_LM`] (800 lm) se o arquivo não informou,
@@ -1487,6 +1503,41 @@ mod testes {
     const CUBO_OBJ: &str = "o cubo\n\
 v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 0\nv 0 0 100\nv 100 0 100\nv 100 100 100\nv 0 100 100\n\
 f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+
+    /// O bloco de origem de cada luminária: só os que ainda existem, sem repetir.
+    #[test]
+    fn blocos_que_nao_fazem_sombra_sao_os_de_origem_existentes_sem_repetir() {
+        let mut s = Sessao::nova();
+        s.importar_decoracao(CUBO_OBJ.as_bytes(), "cubo.obj", &SemRecursos)
+            .expect("importar");
+        let bloco = s
+            .projeto
+            .malhas()
+            .iter()
+            .next()
+            .expect("o bloco importado")
+            .0;
+        let inexistente: Id<ObjetoMalha> = Id::novo();
+        let luz = Luz::pontual([0.0, 0.0, 0.0], 100.0, 3000.0);
+        let com_origem = |origem: Option<Id<ObjetoMalha>>| LuminariaDaCena {
+            id: Uuid::new_v4(),
+            nome: "Luminária de teste".to_owned(),
+            luz: luz.clone(),
+            bloco_origem: origem,
+        };
+        s.luminarias = vec![
+            com_origem(Some(bloco)),
+            com_origem(Some(bloco)),
+            com_origem(None),
+            com_origem(Some(inexistente)),
+        ];
+        assert_eq!(
+            s.blocos_que_nao_fazem_sombra(),
+            vec![ReferenciaObjeto::Decoracao { malha: bloco }]
+        );
+        s.luminarias.clear();
+        assert!(s.blocos_que_nao_fazem_sombra().is_empty());
+    }
 
     /// O exame recebe a cena que a sessão já guarda (um `Arc` compartilhado), e não uma cópia
     /// dela: montar os itens na thread da tela não custa a memória da cena.

@@ -80,6 +80,9 @@ mod exportacao_ui;
 mod faxina_projeto_ui;
 mod filtro_da_janela;
 mod formato;
+// A tela da foto final (C5c) ainda não a chama: esta linha sai com ela.
+#[cfg_attr(not(test), allow(dead_code))]
+mod foto_final;
 mod gaveteiro_ui;
 #[cfg(test)]
 mod icone_teste;

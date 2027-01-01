@@ -237,7 +237,12 @@ fn triangular_aneis_2d(aneis: &[&[PontoPlanta]]) -> Vec<[PontoPlanta; 3]> {
     saida
 }
 
-pub(crate) fn malha_laje(
+/// Uma laje (piso, forro ou teto) sobre um contorno, em milímetros. `contorno` é a planta em mm (o
+/// primeiro ponto não se repete no fim) e `aberturas` são anéis furados, também em mm. `z0` e `z1` são
+/// as cotas de baixo e de cima em mm do mundo, com Z para cima. `cor` é RGBA (0 a 255) e `ap` é o
+/// [`IdAparencia`] (0 = sem aparência). Devolve a malha em mm do mundo; vazia se o contorno tem menos
+/// de 3 pontos, não tem área ou `z1 <= z0`.
+pub fn malha_laje(
     contorno: &[PontoPlanta],
     aberturas: &[Vec<PontoPlanta>],
     z0: f64,

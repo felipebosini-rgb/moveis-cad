@@ -59,7 +59,7 @@ pub use tipos::{
     RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia, VersaoDoRecurso,
 };
 
-pub(crate) use geometria_da_obra::malha_laje;
+pub use geometria_da_obra::malha_laje;
 
 #[cfg(test)]
 use crate::matematica::{V3, cruz, dot, normalizar, subtrair};

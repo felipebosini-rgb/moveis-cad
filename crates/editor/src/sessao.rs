@@ -228,6 +228,8 @@ pub(crate) use eletro::apagar_eletro_no_tx;
 pub(crate) mod caixa_do_movel;
 mod elevacao;
 mod encostar;
+mod foto_360;
+pub use foto_360::{Foto360, PlanoDaFoto360};
 mod fusivel;
 mod gaveteiro;
 #[cfg(feature = "ifc_leitura")]

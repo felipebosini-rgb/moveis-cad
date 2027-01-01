@@ -71,7 +71,8 @@ SOZINHOS = {
     ("cad2d", "cad2d"),  # biblioteca: tem o tempo de juntar_na_mesma_reta (cinco_mil_segmentos...)
     ("chapas", "revisao_motor"),
     ("croqui", "croqui"),
-    ("editor", "ferragens_3d_geometria"), ("editor", "importacao"), ("editor", "leitura_de_modelo"),
+    ("editor", "ferragens_3d_geometria"), ("editor", "foto_360_tempo"), ("editor", "importacao"),
+    ("editor", "leitura_de_modelo"),
     ("editor", "listas_da_prancha"), ("editor", "mover_livre"), ("editor", "trena_livre"),
     ("importador", "cena_montar"), ("importador", "corpos"), ("importador", "gltf_erros"),
     ("importador", "importador"), ("importador", "revisao_importacao"), ("importador", "revisao_leitores"),

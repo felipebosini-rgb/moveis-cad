@@ -57,6 +57,7 @@ pub mod escolha;
 pub mod exemplo;
 pub mod faxina;
 pub mod fita;
+pub mod foto_360;
 pub mod gaveteiro;
 pub mod importacao;
 pub(crate) mod indice_da_malha;

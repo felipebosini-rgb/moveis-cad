@@ -1337,3 +1337,110 @@ mod previsao_do_teto {
         );
     }
 }
+
+/// Põe `malha` como a referência do arquiteto: uma remessa sem encaixe e sem travar, com um índice de
+/// blocos inventado. O objeto da malha não muda; só passa a ser do arquiteto.
+fn virar_referencia(s: &mut Sessao, malha: Id<ObjetoMalha>) {
+    s.aplicar_no_projeto(|p| {
+        p.transacao("Remessa de teste", move |tx| {
+            let indice = tx.inserir(Recurso {
+                nome_original: "indice.json".into(),
+                extensao: "json".into(),
+                hash: "a".repeat(64),
+            });
+            tx.inserir(modelo::Remessa {
+                arquivo: modelo::ArquivoRecebido::novo("arquiteto.obj", 2048, "b".repeat(64)),
+                data: "2026-12-31".into(),
+                de_quem: "Escritório Exemplo".into(),
+                observacao: String::new(),
+                substitui: None,
+                malha: Some(malha),
+                deslocamento: modelo::Vetor3D::novo(0.0, 0.0, 0.0),
+                encaixe: None,
+                travada: false,
+                indice,
+                quantidade_de_blocos: 1,
+                blocos_da_marcenaria: Vec::new(),
+            });
+            Ok(())
+        })
+    })
+    .expect("remessa do arquiteto");
+}
+
+/// A faxina não conta economia de textura de um recurso que a referência do arquiteto usa: a referência
+/// fica no projeto de qualquer jeito.
+#[test]
+fn faxina_nao_conta_economia_de_textura_de_recurso_que_a_referencia_usa() {
+    let png_gigante = png_sintetico(4100, 8);
+    let cena_grande = cena_sintetica(24, Some(png_gigante));
+    let glb = escrever_glb(&cena_grande).expect("GLB com textura gigante");
+
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+    let (_id_rec, ids) = adicionar_bloco_glb(
+        &mut projeto,
+        &mut recursos,
+        "quadro.glb",
+        "Quadro 4K",
+        glb,
+        2,
+    );
+    let (mut sessao, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+
+    assert!(
+        sessao.estimar_faxina().economia_estimada_bytes > 0,
+        "sem referência, a textura gigante conta economia"
+    );
+    virar_referencia(&mut sessao, ids[0]);
+    assert_eq!(
+        sessao.estimar_faxina().economia_estimada_bytes,
+        0,
+        "o recurso que a referência usa não conta economia"
+    );
+}
+
+/// Uma redução calculada antes de a cópia virar a referência do arquiteto é recusada, sem gravar nada.
+#[test]
+fn aplicar_reducao_com_pedido_feito_antes_da_referencia_recusa_e_nada_muda() {
+    let png_gigante = png_sintetico(4100, 8);
+    let cena_grande = cena_sintetica(24, Some(png_gigante));
+    let glb = escrever_glb(&cena_grande).expect("GLB com textura gigante");
+
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+    let (id_rec_orig, ids) = adicionar_bloco_glb(
+        &mut projeto,
+        &mut recursos,
+        "quadro.glb",
+        "Quadro 4K",
+        glb,
+        2,
+    );
+    let (mut sessao, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+
+    let pedido = sessao
+        .pedido_de_reducao_de_texturas_do_recurso(id_rec_orig)
+        .expect("pedido");
+    let versao = pedido.calcular().expect("versão reduzida");
+    // Depois do pedido, uma cópia vira a referência do arquiteto.
+    virar_referencia(&mut sessao, ids[0]);
+    let antes = serde_json::to_string(sessao.projeto()).expect("projeto em JSON");
+    let passos_antes = sessao.historico().passos_desfazer();
+
+    let erro = match sessao.aplicar_reducao_de_texturas(pedido, versao) {
+        Err(e) => e,
+        Ok(_) => panic!("a redução calculada antes da referência foi aplicada"),
+    };
+    assert!(erro.to_string().contains("modelo do arquiteto"), "{erro}");
+    assert_eq!(
+        serde_json::to_string(sessao.projeto()).expect("projeto em JSON"),
+        antes,
+        "o projeto fica idêntico"
+    );
+    assert_eq!(
+        sessao.historico().passos_desfazer(),
+        passos_antes,
+        "nenhum passo novo"
+    );
+}

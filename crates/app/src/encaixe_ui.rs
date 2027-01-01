@@ -4,10 +4,11 @@
 //! espelha o que ela diz. As funções de texto são puras: o teste as lê sem janela.
 
 use editor::encaixe_da_referencia::RESIDUO_SEM_AVISO_MM;
+use editor::sessao::TirarDoArquiteto;
 use editor::sessao::encaixar::{ErroDeEncaixar, PassoDoEncaixe, SituacaoDoEncaixe};
 use editor::{Ferramenta, Item, Sessao};
 use modelo::{Id, Remessa};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, SharedString};
 
 use crate::acervo_tela::milhar;
 use crate::arquivo_ui::Ctx;
@@ -16,6 +17,8 @@ use crate::{EncaixeUi, Estado, Janela};
 
 const SEM_REFERENCIA: &str = "selecione o modelo do arquiteto.";
 const CONFIRMAR: &str = "Confirmar e travar";
+/// O que a barra diz quando o Travar aqui acha uma medida digitada e não aplicada.
+pub(crate) const MEDIDA_PENDENTE: &str = "Há uma medida digitada sem Enter, que não foi aplicada. Tecle Enter no campo para aplicar, ou clique em \"Travar aqui\" de novo.";
 const PARA_CONTINUAR: &str = "Escolha \"Continuar\" para voltar aos cliques. ";
 /// Até aqui a base conta como no piso (mm).
 const TOLERANCIA_DO_PISO_MM: f64 = 5.0;
@@ -193,19 +196,32 @@ pub fn giro_pendente(s: &SituacaoDoEncaixe, digitado: &str) -> bool {
 }
 
 /// Se a referência já está encaixada e travada, como o `editor` grava.
+#[cfg(test)]
 pub(crate) fn ja_encaixada_da(r: &Remessa) -> bool {
     r.travada && r.encaixe.is_some()
 }
 
-/// A remessa da decoração selecionada (se é só uma e é de um projeto do arquiteto), com se já está encaixada.
-fn remessa_da_selecao(s: &Sessao) -> Option<(Id<Remessa>, bool)> {
+/// A remessa da decoração selecionada: o id, se tem encaixe gravado, se está travada e o nome do arquivo.
+struct Selecionada {
+    id: Id<Remessa>,
+    encaixada: bool,
+    travada: bool,
+    nome: String,
+}
+
+fn remessa_da_selecao(s: &Sessao) -> Option<Selecionada> {
     let mut itens = s.selecao().itens();
     let malha = match (itens.next(), itens.next()) {
         (Some(Item::Decoracao(id)), None) => id,
         _ => return None,
     };
     let (id, remessa) = s.projeto().remessa_da_malha(malha)?;
-    Some((id, ja_encaixada_da(remessa)))
+    Some(Selecionada {
+        id,
+        encaixada: remessa.encaixe.is_some(),
+        travada: remessa.travada,
+        nome: remessa.arquivo.nome.clone(),
+    })
 }
 
 /// Aplica o giro digitado no campo, pelo mesmo caminho do Enter. Texto inválido é recusado com a mensagem.
@@ -244,10 +260,10 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_comecar(move || {
             ctx.com_estado_e_janela(|app, e| {
                 let resultado = match remessa_da_selecao(&e.projeto.sessao) {
-                    Some((remessa, _)) => e
+                    Some(sel) => e
                         .projeto
                         .sessao
-                        .comecar_a_encaixar(remessa)
+                        .comecar_a_encaixar(sel.id)
                         .map_err(|erro| erro.to_string()),
                     None => Err(SEM_REFERENCIA.to_owned()),
                 };
@@ -318,6 +334,106 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    {
+        let ctx = ctx.clone();
+        ui.on_travar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = remessa_ou_erro(&e.projeto.sessao).and_then(|remessa| {
+                    e.projeto
+                        .sessao
+                        .travar_do_arquiteto(remessa)
+                        .map_err(|erro| erro.to_string())
+                });
+                concluir_trava(app, e, "travar", resultado);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_travar_pendente(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                e.projeto
+                    .sessao
+                    .definir_mensagem(MEDIDA_PENDENTE.to_owned());
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_destravar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = remessa_ou_erro(&e.projeto.sessao).and_then(|remessa| {
+                    e.projeto
+                        .sessao
+                        .destravar_do_arquiteto(remessa)
+                        .map_err(|erro| erro.to_string())
+                });
+                concluir_trava(app, e, "destravar", resultado);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_tirar_desenho(move |tirar_id: SharedString| {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado =
+                    remessa_do_quadro(&e.projeto.sessao, tirar_id.as_str()).and_then(|remessa| {
+                        e.projeto
+                            .sessao
+                            .tirar_do_arquiteto(remessa, TirarDoArquiteto::SoODesenho)
+                            .map_err(|erro| erro.to_string())
+                    });
+                concluir_trava(app, e, "tirar", resultado);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_tirar_tudo(move |tirar_id: SharedString| {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado =
+                    remessa_do_quadro(&e.projeto.sessao, tirar_id.as_str()).and_then(|remessa| {
+                        e.projeto
+                            .sessao
+                            .tirar_do_arquiteto(remessa, TirarDoArquiteto::Tudo)
+                            .map_err(|erro| erro.to_string())
+                    });
+                concluir_trava(app, e, "tirar", resultado);
+            });
+        });
+    }
+}
+
+/// A remessa que o quadro de tirar abriu, se ela ainda é a da seleção. Compara o id, não o nome: dois arquivos com o
+/// mesmo nome são remessas diferentes. Senão, a recusa com o motivo.
+pub(crate) fn remessa_do_quadro(s: &Sessao, tirar_id: &str) -> Result<Id<Remessa>, String> {
+    match remessa_da_selecao(s) {
+        Some(sel) if sel.id.to_string() == tirar_id => Ok(sel.id),
+        _ => Err(SEM_REFERENCIA.to_owned()),
+    }
+}
+
+/// A remessa da seleção, ou a recusa com o motivo (nenhuma referência selecionada).
+fn remessa_ou_erro(s: &Sessao) -> Result<Id<Remessa>, String> {
+    remessa_da_selecao(s)
+        .map(|sel| sel.id)
+        .ok_or_else(|| SEM_REFERENCIA.to_owned())
+}
+
+/// A recusa de travar, destravar ou tirar o modelo do arquiteto vai para a barra de status, com o motivo.
+fn concluir_trava(app: &Janela, e: &mut Estado, acao: &str, resultado: Result<(), String>) {
+    if let Err(motivo) = resultado {
+        e.projeto
+            .sessao
+            .definir_mensagem(texto_da_recusa(acao, &motivo));
+    }
+    crate::redesenhar(app, e);
+}
+
+/// O texto da barra quando travar, destravar ou tirar o modelo do arquiteto é recusado: o motivo do `editor`.
+pub(crate) fn texto_da_recusa(acao: &str, motivo: &str) -> String {
+    format!("Não foi possível {acao} o modelo do arquiteto: {motivo}")
 }
 
 /// Uma recusa vai para a barra de status (a sessão já não mudou nada); o desenho segue.
@@ -343,10 +459,19 @@ pub fn espelhar(app: &Janela, s: &Sessao) {
     let em_curso = s.encaixando();
     let selecao = remessa_da_selecao(s);
     let referencia = em_curso.is_some() || selecao.is_some();
+    let travada = selecao.as_ref().is_some_and(|sel| sel.travada);
     let ja_encaixada = match &em_curso {
         Some(situacao) => situacao.ja_encaixada,
-        None => selecao.is_some_and(|(_, ja)| ja),
+        None => selecao.as_ref().is_some_and(|sel| sel.encaixada),
     };
+    let nome = selecao
+        .as_ref()
+        .map(|sel| sel.nome.clone())
+        .unwrap_or_default();
+    let remessa_id = selecao
+        .as_ref()
+        .map(|sel| sel.id.to_string())
+        .unwrap_or_default();
     let encaixando = em_curso.is_some();
     let passo = em_curso.as_ref().map(passo_mostrado).unwrap_or_default();
     let medidas_texto = em_curso.as_ref().map(medidas).unwrap_or_default();
@@ -364,6 +489,13 @@ pub fn espelhar(app: &Janela, s: &Sessao) {
     let mudou_passo = ui.get_passo_texto().as_str() != passo;
     let mudou_giro = ui.get_giro().as_str() != giro;
 
+    // O quadro de tirar fecha quando o encaixe começa ou a remessa selecionada muda (pelo id, não pelo nome).
+    if em_curso.is_some() || ui.get_remessa_id().as_str() != remessa_id {
+        ui.set_confirmando_tirar(false);
+    }
+    ui.set_travada(travada);
+    ui.set_nome(nome.into());
+    ui.set_remessa_id(remessa_id.into());
     ui.set_referencia(referencia);
     ui.set_encaixando(encaixando);
     ui.set_ja_encaixada(ja_encaixada);
@@ -743,5 +875,22 @@ mod testes {
         assert!(pode_voltar(PassoDoEncaixe::ObraA));
         assert!(!pode_confirmar(PassoDoEncaixe::ObraB));
         assert!(pode_confirmar(PassoDoEncaixe::Pronto));
+    }
+}
+
+#[cfg(test)]
+mod testes_da_recusa {
+    use super::texto_da_recusa;
+
+    #[test]
+    fn a_recusa_de_travar_diz_o_motivo_na_barra() {
+        assert_eq!(
+            texto_da_recusa("travar", "selecione o modelo do arquiteto."),
+            "Não foi possível travar o modelo do arquiteto: selecione o modelo do arquiteto."
+        );
+        assert_eq!(
+            texto_da_recusa("tirar", "x"),
+            "Não foi possível tirar o modelo do arquiteto: x"
+        );
     }
 }

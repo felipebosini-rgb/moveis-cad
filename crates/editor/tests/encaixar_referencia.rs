@@ -1204,10 +1204,7 @@ fn mudanca_pela_planta_cancela_o_encaixe_com_aviso() {
         "a mudança pela planta acaba o encaixe"
     );
     assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
-    assert!(
-        s.mensagem()
-            .contains("O encaixe em andamento foi cancelado.")
-    );
+    assert_eq!(s.mensagem(), "O encaixe em andamento foi cancelado.");
 }
 
 #[test]
@@ -1220,10 +1217,7 @@ fn mudanca_pela_prancha_cancela_o_encaixe_com_aviso() {
         "a mudança pela prancha acaba o encaixe"
     );
     assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
-    assert!(
-        s.mensagem()
-            .contains("O encaixe em andamento foi cancelado.")
-    );
+    assert_eq!(s.mensagem(), "O encaixe em andamento foi cancelado.");
 }
 
 #[test]
@@ -1248,8 +1242,5 @@ fn trocar_o_modo_de_trabalho_cancela_o_encaixe_com_aviso() {
     s.escolher_modo_de_trabalho(editor::ModoDeTrabalho::Arquitetura);
     assert!(s.encaixando().is_none(), "trocar de modo acaba o encaixe");
     assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
-    assert!(
-        s.mensagem()
-            .contains("O encaixe em andamento foi cancelado.")
-    );
+    assert_eq!(s.mensagem(), "O encaixe em andamento foi cancelado.");
 }

@@ -26,6 +26,8 @@ use crate::recurso_arquivo::hash_sha256;
 use crate::selecao::Item;
 use crate::sessao::{ArquivosDoRecurso, ErroQuarentena, Sessao};
 
+pub(crate) mod recurso_sem_uso;
+
 /// Teto total de triângulos desenhados de uma vez (8 milhões), idêntico ao de
 /// [`vista3d::limite_de_malha::TETO_TOTAL_TRIANGULOS`].
 pub const TETO_TOTAL_TRIANGULOS: u64 = vista3d::limite_de_malha::TETO_TOTAL_TRIANGULOS;
@@ -1087,6 +1089,12 @@ impl Sessao {
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
         }
+        if objetos.iter().any(|&id| self.e_do_arquiteto(id)) {
+            return Err(ErroQuarentena::Invalido(
+                "este é o modelo do arquiteto: selecione-o e use \"Tirar da obra\" no painel dele."
+                    .into(),
+            ));
+        }
         let mut ids: Vec<Id<ObjetoMalha>> = objetos
             .iter()
             .copied()
@@ -1127,25 +1135,7 @@ impl Sessao {
                     tx.remover(id)?;
                 }
                 for id_rec in candidatos_tx {
-                    let projeto = tx.projeto();
-                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
-                        m.textura == Some(id_rec)
-                            || m.aparencia
-                                .as_ref()
-                                .and_then(|a| a.mapas.as_ref())
-                                .is_some_and(|mapas| {
-                                    mapas.relevo == Some(id_rec) || mapas.rugosidade == Some(id_rec)
-                                })
-                    });
-                    let citado_por_malha = projeto
-                        .malhas()
-                        .iter()
-                        .any(|(_, m)| m.recurso == id_rec || m.recurso_original == Some(id_rec));
-                    if !citado_por_imagem
-                        && !citado_por_malha
-                        && !crate::sessao::arquiteto::indice_citado(&projeto, id_rec)
-                        && projeto.recursos().contem(id_rec)
-                    {
+                    if recurso_sem_uso::recurso_sem_uso(tx.projeto(), id_rec) {
                         tx.remover(id_rec)?;
                     }
                 }
@@ -1221,6 +1211,7 @@ impl Sessao {
         objetos: &[Id<ObjetoMalha>],
         todas_as_copias: bool,
     ) -> Result<PedidoDeReducaoTexturas, ErroQuarentena> {
+        self.recusar_se_do_arquiteto(objetos)?;
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
         }

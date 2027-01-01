@@ -1138,6 +1138,9 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }
+        if self.e_do_arquiteto(objeto) {
+            return Err(ErroImportar::ModeloDoArquiteto);
+        }
         if como == ComoEntra::ChapasLivres {
             return Err(ErroImportar::TrocaSoDeBloco);
         }

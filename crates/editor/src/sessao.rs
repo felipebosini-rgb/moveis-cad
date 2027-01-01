@@ -253,6 +253,8 @@ pub use saidas::{
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;
+mod trava_do_arquiteto;
+pub use trava_do_arquiteto::TirarDoArquiteto;
 mod vaos_largos;
 
 /// Por que uma importação falhou.
@@ -271,6 +273,8 @@ pub enum ErroImportar {
     UnidadeInvalida,
     /// A troca de arquivo de um bloco só entra como bloco (decoração): não se troca por chapas livres.
     TrocaSoDeBloco,
+    /// O bloco é o modelo do arquiteto (a referência da conferência): não se troca o arquivo dele.
+    ModeloDoArquiteto,
     /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
     UnidadeInformadaNoArquivo,
     /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
@@ -405,6 +409,9 @@ impl std::fmt::Display for ErroImportar {
                 Ok(())
             }
             ErroImportar::Acervo(texto) => f.write_str(texto),
+            ErroImportar::ModeloDoArquiteto => {
+                f.write_str(trava_do_arquiteto::TEXTO_DO_ARQUITETO)
+            }
             ErroImportar::TrocaSoDeBloco => f.write_str(
                 "Na troca de arquivo, o modelo entra como bloco (decoração): escolha \"Tudo como decoração\".",
             ),
@@ -1526,7 +1533,7 @@ impl Sessao {
             // Piso e forro entram ou saem da cena conforme o modo: a cena montada não serve mais.
             self.invalidar_cena();
             // Trocar de modo acaba o encaixe em curso, com o mesmo aviso de desfazer.
-            self.cancelar_encaixe_com_aviso();
+            self.cancelar_encaixe_com_aviso(false);
         }
         &self.configuracao
     }
@@ -3371,7 +3378,7 @@ impl Sessao {
     pub fn desfazer(&mut self) -> Option<String> {
         let versao = self.versao_do_projeto;
         let nome = self.desfazer_sem_encaixe();
-        self.encaixe_cancelado_pela_mudanca(versao);
+        self.encaixe_cancelado_pela_mudanca(versao, true);
         nome
     }
 
@@ -3401,7 +3408,7 @@ impl Sessao {
     pub fn refazer(&mut self) -> Option<String> {
         let versao = self.versao_do_projeto;
         let nome = self.refazer_sem_encaixe();
-        self.encaixe_cancelado_pela_mudanca(versao);
+        self.encaixe_cancelado_pela_mudanca(versao, true);
         nome
     }
 
@@ -3575,7 +3582,7 @@ impl Sessao {
         if em_dia {
             self.versao_vista_pela_planta = self.versao_do_projeto;
         }
-        self.encaixe_cancelado_pela_mudanca(versao_antes);
+        self.encaixe_cancelado_pela_mudanca(versao_antes, false);
         r
     }
 
@@ -3637,7 +3644,7 @@ impl Sessao {
             });
             self.sincronizar_edicao_do_movel();
         }
-        self.encaixe_cancelado_pela_mudanca(versao_antes);
+        self.encaixe_cancelado_pela_mudanca(versao_antes, false);
         r
     }
 

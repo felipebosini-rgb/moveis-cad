@@ -204,7 +204,7 @@ fn pontos_da_vista(v: &vista_corte::VistaDeCorte) -> Vec<[f64; 2]> {
 fn vista_de_corte_do_l_a_1200_tem_o_ponto_de_fora() {
     let projeto = projeto_de(&[((0.0, 0.0), (4000.0, 0.0)), ((0.0, 0.0), (0.0, 3000.0))]);
     let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
-    let malhas = malhas_da_cena(&cena).malhas;
+    let malhas = malhas_da_cena(&cena, &Default::default()).malhas;
     let plano = Plano::horizontal(1200.0).expect("plano horizontal");
     let vista =
         gerar_vista_corte(&malhas, &plano, &OpcoesCorte::default()).expect("vista do corte");
@@ -223,7 +223,7 @@ fn tampa_do_l_em_esquadria_fecha_e_soma_a_area_da_planta() {
     // áreas das hachuras da tampa tem de dar isso.
     let projeto = projeto_de(&[((0.0, 0.0), (4000.0, 0.0)), ((0.0, 0.0), (0.0, 3000.0))]);
     let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
-    let malhas = malhas_da_cena(&cena).malhas;
+    let malhas = malhas_da_cena(&cena, &Default::default()).malhas;
     let plano = Plano::horizontal(1200.0).expect("plano horizontal");
     let vista =
         gerar_vista_corte(&malhas, &plano, &OpcoesCorte::default()).expect("vista do corte");

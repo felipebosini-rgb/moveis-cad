@@ -354,9 +354,13 @@ impl Sessao {
 
     /// Prepara a cena para exportação de imagem final: se houver suspeitos não resolvidos,
     /// devolve a cena sem esses blocos e o aviso correspondente para exibir antes de salvar.
+    /// Saem também os pontos técnicos, a referência do arquiteto (o modelo do arquiteto não vai para a imagem)
+    /// e as texturas que só eles usavam (a placa reparte um orçamento fixo entre as texturas da lista).
     pub fn preparar_cena_para_exportacao(&self, cena: &CenaVista) -> (CenaVista, Option<String>) {
         let aviso = self.aviso_exportacao_suspeitos();
-        let excluidos = self.objetos_excluidos_pelo_fusivel();
+        // A referência do arquiteto não é decoração do projeto: sai da imagem e dos passes para IA, sem aviso.
+        let mut excluidos = self.objetos_excluidos_pelo_fusivel();
+        excluidos.extend(self.projeto.malhas_do_arquiteto());
         // Os marcadores dos pontos técnicos são só de vista: não entram na exportação para a IA.
         let pontos: BTreeSet<u32> = cena
             .objetos
@@ -366,7 +370,10 @@ impl Sessao {
             .collect();
         // Primeiro os pontos (pelos ids da cena atual); depois as decorações, que se acham pela
         // referência e não pelo id, já que cada filtragem renumera os ids.
-        let cena_exportacao = cena.sem_objetos_ids(&pontos).sem_decoracoes(&excluidos);
+        let cena_exportacao = cena
+            .sem_objetos_ids(&pontos)
+            .sem_decoracoes(&excluidos)
+            .sem_texturas_soltas();
         (cena_exportacao, aviso)
     }
 }

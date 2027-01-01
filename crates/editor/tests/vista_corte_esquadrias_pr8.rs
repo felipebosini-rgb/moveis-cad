@@ -130,7 +130,7 @@ fn casa() -> Projeto {
 
 /// A vista 2D do corte horizontal a 1200 mm, da cena dada.
 fn vista_do_corte(cena: &CenaVista) -> VistaDeCorte {
-    let malhas = malhas_da_cena(cena);
+    let malhas = malhas_da_cena(cena, &Default::default());
     let pedido = PedidoDeVistaDeCorte {
         malhas: malhas.malhas,
         plano: plano_do_corte(&PlanoDeCorte::horizontal(1200.0)).expect("plano do corte"),
@@ -272,7 +272,7 @@ fn pedido_de_corte_tira_o_metal_da_porta_e_nao_usa_a_malha_crua() {
     // malha 3D crua. Com uma porta, o corte tem de sair com menos triângulos que a malha 3D.
     let projeto = com_uma_porta();
     let cena = CenaVista::montar(&projeto, &Default::default());
-    let no_corte: usize = malhas_da_cena(&cena)
+    let no_corte: usize = malhas_da_cena(&cena, &Default::default())
         .malhas
         .iter()
         .map(|m| m.triangulos.len())

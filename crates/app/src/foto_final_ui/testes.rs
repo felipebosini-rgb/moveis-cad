@@ -52,6 +52,7 @@ pub(super) fn entrada(
         vista: (1000, 500),
         destino: PathBuf::from("/x/foto.png"),
         programa,
+        titulo: String::new(),
     }
 }
 
@@ -191,6 +192,7 @@ fn o_resultado_mostra_o_caminho_os_avisos_o_ceu_e_as_falhas() {
         caminho: PathBuf::from("/x/foto.png"),
         avisos: vec!["Luz fora da cena.".to_owned()],
         duracao: Duration::from_secs(130),
+        pagina: Pagina::Nenhuma,
     };
     let texto = texto_do_resultado(
         Tipo::Foto,
@@ -468,6 +470,7 @@ fn encerrar_espera_a_foto_que_obedece_ao_cancelamento() {
         terminou: Some(terminou),
         comodos_360: Vec::new(),
         escolhido_360: None,
+        pagina: Arc::default(),
     };
     let inicio = Instant::now();
     encerrar(&mut foto);
@@ -497,6 +500,7 @@ fn encerrar_volta_em_ate_1_5_s_com_a_foto_presa() {
         terminou: Some(terminou),
         comodos_360: Vec::new(),
         escolhido_360: None,
+        pagina: Arc::default(),
     };
     let inicio = Instant::now();
     encerrar(&mut foto);
@@ -776,4 +780,27 @@ fn a_foto_guardada_leva_os_avisos_e_o_credito_como_o_sucesso() {
     assert!(texto.contains("O céu ainda carrega."), "{texto}");
     assert!(texto.contains("Bloco suspeito."), "{texto}");
     assert!(texto.contains("Crédito de teste"), "{texto}");
+}
+
+#[test]
+fn o_abrir_no_navegador_so_aparece_com_a_pagina_pronta_e_sem_exportar() {
+    let app = janela_de_1366();
+    let g = app.global::<FotoFinal>();
+    let abriu = Rc::new(Cell::new(0));
+    {
+        let abriu = Rc::clone(&abriu);
+        g.on_abrir_pagina(move || abriu.set(abriu.get() + 1));
+    }
+    g.set_faixa("Foto 360° pronta.".into());
+    g.set_exportando(false);
+    g.set_pagina_pronta(false);
+    varrer(&app, (0.0, 1365.0), (0.0, 767.0), 8.0);
+    assert_eq!(abriu.get(), 0, "sem a página pronta, não há botão");
+    g.set_pagina_pronta(true);
+    varrer(&app, (0.0, 1365.0), (0.0, 767.0), 8.0);
+    assert!(abriu.get() > 0, "o botão Abrir no navegador não respondeu");
+    let antes = abriu.get();
+    g.set_exportando(true);
+    varrer(&app, (0.0, 1365.0), (0.0, 767.0), 8.0);
+    assert_eq!(abriu.get(), antes, "exportando, o botão não aparece");
 }

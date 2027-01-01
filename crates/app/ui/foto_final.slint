@@ -23,6 +23,9 @@ export global FotoFinal {
     // Texto da faixa; vazio esconde a faixa.
     in property <string> faixa;
     in property <bool> exportando;
+    // A foto 360° terminou com a página gravada: a faixa mostra "Abrir no navegador".
+    in property <bool> pagina-pronta;
+    callback abrir-pagina();
     in property <bool> cancelando;
     in property <float> andamento;
     // Foto 360° (P2c2): 0 Foto, 1 Foto 360°. O `.slint` não escreve `tipo`: só chama `trocar-tipo`, e o Rust escreve.
@@ -249,6 +252,14 @@ export component FaixaFotoFinal inherits Rectangle {
                 texto: FotoFinal.cancelando ? "Cancelando…" : "Cancelar";
                 habilitado: !FotoFinal.cancelando;
                 clicado => { FotoFinal.cancelar(); }
+            }
+        }
+        if !FotoFinal.exportando && FotoFinal.pagina-pronta: VerticalLayout {
+            alignment: center;
+            Botao {
+                altura: 26px;
+                texto: "Abrir no navegador";
+                clicado => { FotoFinal.abrir-pagina(); }
             }
         }
         if !FotoFinal.exportando: VerticalLayout {

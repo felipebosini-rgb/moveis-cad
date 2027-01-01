@@ -5,13 +5,14 @@
 //! o programa. A foto 360° (o tipo, o plano e o destino do JPG) fica em `foto_final_ui/panorama.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use editor::foto_360::SemPonto;
+use editor::prancha::saida::SistemaDeAbrir;
 use editor::sessao::Sessao;
 use modelo::{Comodo, Id, Projecao};
 use render_cena::{OpcoesDaFoto, Saida};
@@ -20,8 +21,10 @@ use vista3d::{CameraVista, CenaVista, OpcoesRealista, ReferenciaObjeto};
 
 use crate::acervo_tela;
 use crate::arquivo_ui::Ctx;
+use crate::foto_final::pagina::{self, Pagina};
 use crate::foto_final::processo::{self, Andamento, Falha, FotoPronta, PedidoDaFoto};
 use crate::imagem_ui::{self, GuardaDeOcupada};
+use crate::projeto_aberto::ProjetoAberto;
 use crate::{Estado, FotoFinal, Janela};
 
 mod panorama;
@@ -55,6 +58,8 @@ pub struct EstadoDaFoto {
     pub comodos_360: Vec<Id<Comodo>>,
     /// O cômodo escolhido para a foto 360°, se houver.
     pub escolhido_360: Option<Id<Comodo>>,
+    /// O `.html` da última foto 360° gravada; o botão "Abrir no navegador" abre ele.
+    pub pagina: Arc<Mutex<Option<PathBuf>>>,
 }
 
 /// A qualidade da foto: quantas amostras por pixel o programa faz. A Padrão vem marcada.
@@ -130,6 +135,8 @@ pub struct Entrada {
     pub destino: PathBuf,
     /// O programa de render instalado; `None` se não há.
     pub programa: Option<PathBuf>,
+    /// O título da página da foto 360° (o nome do projeto sem a extensão); vazio se não tem nome.
+    pub titulo: String,
 }
 
 /// A porcentagem da faixa: a parte inteira, de 0 a 100. Um pouco de folga no ponto flutuante, para que
@@ -208,6 +215,53 @@ pub fn texto_do_fim(
     )
 }
 
+/// O título da página da foto 360°: o nome do projeto sem a extensão (o do arquivo aberto, ou o do projeto sem
+/// arquivo). "Sem título" vira vazio, e a página mostra "Foto 360°".
+fn titulo_do_projeto(projeto: &ProjetoAberto) -> String {
+    titulo_de(projeto.caminho(), &projeto.sessao.projeto().meta().nome)
+}
+
+/// A regra do título: o nome do arquivo sem a extensão, ou o nome dado quando não há arquivo; "Sem título" vira vazio.
+fn titulo_de(caminho: Option<&Path>, nome: &str) -> String {
+    let titulo = match caminho {
+        Some(caminho) => crate::arquivo_ui::nome_do_projeto_novo(caminho),
+        None => nome.to_owned(),
+    };
+    if titulo == "Sem título" {
+        String::new()
+    } else {
+        titulo
+    }
+}
+
+/// O texto do fim da foto 360° com a página gravada: os dois arquivos, cada um pelo nome real.
+fn texto_da_pagina_gravada(
+    caminho: &Path,
+    html: &Path,
+    largura: u32,
+    altura: u32,
+    duracao: Duration,
+) -> String {
+    let pasta = caminho
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    format!(
+        "Foto 360° pronta em {} ({largura} × {altura}, {}). Foram gravados dois arquivos: o {}, para Google Fotos e Facebook, e o {}, para o cliente abrir no celular.",
+        pasta.display(),
+        texto_da_duracao(duracao),
+        nome_do_arquivo(caminho),
+        nome_do_arquivo(html),
+    )
+}
+
+fn nome_do_arquivo(caminho: &Path) -> String {
+    caminho.file_name().map_or_else(
+        || caminho.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 fn em_perspectiva(projecao: Projecao) -> bool {
     matches!(projecao, Projecao::Perspectiva { .. })
 }
@@ -247,6 +301,7 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
         );
         (largura, altura, Vec::new(), false)
     };
+    let pagina = if em_360 { Some(entrada.titulo) } else { None };
     Ok(PedidoDaFoto {
         cena: entrada.cena,
         opcoes: OpcoesDaFoto {
@@ -267,6 +322,7 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
         destino: entrada.destino,
         threads: processo::threads_padrao(),
         programa,
+        pagina,
     })
 }
 
@@ -312,7 +368,22 @@ pub fn texto_do_resultado(
 ) -> String {
     match resultado {
         Ok(foto) => {
-            let mut texto = texto_do_fim(tipo, &foto.caminho, largura, altura, foto.duracao);
+            let mut texto = match &foto.pagina {
+                Pagina::Gravada(html) => {
+                    texto_da_pagina_gravada(&foto.caminho, html, largura, altura, foto.duracao)
+                }
+                Pagina::Falhou { antiga } => {
+                    let mut frase = format!(
+                        "{} A foto foi gravada, mas o arquivo .html não pôde ser criado.",
+                        texto_do_fim(tipo, &foto.caminho, largura, altura, foto.duracao)
+                    );
+                    if *antiga {
+                        frase.push_str(" O .html que está na pasta é da foto anterior.");
+                    }
+                    frase
+                }
+                Pagina::Nenhuma => texto_do_fim(tipo, &foto.caminho, largura, altura, foto.duracao),
+            };
             acrescentar_avisos(&mut texto, &foto.avisos, aviso_do_ceu, suspeitos);
             acervo_tela::com_aviso_de_credito(texto, credito)
         }
@@ -543,6 +614,7 @@ pub fn entrada_da_foto(
         vista,
         destino,
         programa,
+        titulo: String::new(),
     };
     Ok((entrada, suspeitos))
 }
@@ -651,6 +723,8 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     if e.foto.ocupada.load(Ordering::Relaxed) {
         return;
     }
+    // A página da foto anterior não fica ao lado da mensagem nova.
+    limpar_pagina(app, &e.foto);
     let tipo = escolhas.tipo;
     let destino = match tipo {
         Tipo::Foto => destino_da_foto(&escolhido),
@@ -667,6 +741,18 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
         );
         return;
     }
+    // Antes de preparar a cena e de ligar `ocupada`: com o .html que não é desta foto, não sai por cima. O
+    // "Salvar como" só confirmou o .jpg.
+    if tipo == Tipo::Foto360 && pagina::pagina_bloqueada(&destino) {
+        app.global::<FotoFinal>().set_faixa(
+            format!(
+                "Já existe um arquivo em «{}»: escolha outro nome.",
+                pagina::caminho_da_pagina(&destino).display()
+            )
+            .into(),
+        );
+        return;
+    }
     let vista = vista_da_janela(app);
     let (largura, altura) = match tipo {
         Tipo::Foto => imagem_ui::tamanho_escolhido(escolhas.tamanho, escolhas.proporcao, vista),
@@ -674,7 +760,8 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     };
     let credito = acervo_tela::aviso_de_credito_na_exportacao(e.projeto.sessao.projeto());
     let aviso_do_ceu = aviso_para_o_ceu(crate::ceu_ui::carregando(e));
-    let (entrada, suspeitos) = match entrada_da_foto(
+    let titulo = titulo_do_projeto(&e.projeto);
+    let (mut entrada, suspeitos) = match entrada_da_foto(
         &mut e.projeto.sessao,
         &e.realista,
         escolhas,
@@ -688,6 +775,7 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
             return;
         }
     };
+    entrada.titulo = titulo;
     let pedido = match montar_pedido(entrada) {
         Ok(pedido) => pedido,
         Err(motivo) => {
@@ -708,6 +796,8 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
     let cancelar = Arc::clone(&e.foto.cancelar);
     let janela = app.as_weak();
     let janela_da_entrega = janela.clone();
+    let pagina_do_trabalho = Arc::clone(&e.foto.pagina);
+    let pagina_da_entrega = Arc::clone(&e.foto.pagina);
     let trabalho = move || {
         let mut inicio_do_render = None;
         let mut limpando = false;
@@ -722,6 +812,11 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
                 janela.upgrade_in_event_loop(move |app| andamento_na_faixa(&app, texto, fracao));
         };
         let resultado = processo::tirar_foto(pedido, &mut avisar, &cancelar);
+        // Grava sempre o que a página deu (também `None`): a página da foto anterior não sobra.
+        let guardada = pagina_da_foto(&resultado);
+        *pagina_do_trabalho
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = guardada;
         texto_do_resultado(
             tipo,
             resultado,
@@ -738,6 +833,11 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
             g.set_exportando(false);
             g.set_cancelando(false);
             g.set_ocupada(false);
+            let com_pagina = pagina_da_entrega
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            g.set_pagina_pronta(com_pagina);
             g.set_faixa(texto.into());
         });
     };
@@ -756,6 +856,49 @@ fn iniciar(app: &Janela, e: &mut Estado, escolhido: PathBuf, escolhas: Escolhas)
             };
             g.set_faixa(format!("Não foi possível iniciar a {nome}: {erro}").into());
         }
+    }
+}
+
+/// Esquece a página da foto anterior: o botão "Abrir no navegador" deixa de apontar para ela.
+fn esquecer_pagina(foto: &EstadoDaFoto) {
+    *foto.pagina.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// Zera a página e a faixa: o botão "Abrir no navegador" some e a mensagem velha sai com ele.
+fn limpar_pagina(app: &Janela, foto: &EstadoDaFoto) {
+    esquecer_pagina(foto);
+    let g = app.global::<FotoFinal>();
+    g.set_pagina_pronta(false);
+    g.set_faixa("".into());
+}
+
+/// O caminho do `.html` que a foto 360° gravou, se ela gravou; `None` em todos os outros casos.
+fn pagina_da_foto(resultado: &Result<FotoPronta, Falha>) -> Option<PathBuf> {
+    match resultado {
+        Ok(FotoPronta {
+            pagina: Pagina::Gravada(html),
+            ..
+        }) => Some(html.clone()),
+        _ => None,
+    }
+}
+
+/// O clique em "Abrir no navegador": abre a página da última foto. Se não der, a faixa diz por quê.
+fn abrir_pagina(app: &Janela, foto: &EstadoDaFoto) {
+    let caminho = foto
+        .pagina
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(caminho) = caminho else {
+        return;
+    };
+    if let Err(erro) = pagina::abrir_no_navegador(
+        &caminho,
+        SistemaDeAbrir::atual(),
+        &crate::saida_disco::executar,
+    ) {
+        app.global::<FotoFinal>().set_faixa(erro.into());
     }
 }
 
@@ -914,10 +1057,12 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        g.on_abrir_pagina(move || ctx.com_estado_e_janela(|app, e| abrir_pagina(app, &e.foto)));
+    }
+    {
+        let ctx = ctx.clone();
         g.on_dispensar(move || {
-            if let Some(app) = ctx.app.upgrade() {
-                app.global::<FotoFinal>().set_faixa("".into());
-            }
+            ctx.com_estado_e_janela(|app, e| limpar_pagina(app, &e.foto));
         });
     }
     agendar_teste_de_ponta_a_ponta(&app);

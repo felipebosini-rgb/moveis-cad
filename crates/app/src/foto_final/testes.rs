@@ -57,7 +57,7 @@ impl Drop for PastaDeTeste {
 }
 
 /// Um pedido com a cena de prova das texturas (640x360), o destino e o programa dados, e o tamanho da imagem.
-fn pedido(destino: PathBuf, programa: PathBuf) -> (PedidoDaFoto, (u32, u32)) {
+pub(super) fn pedido(destino: PathBuf, programa: PathBuf) -> (PedidoDaFoto, (u32, u32)) {
     let (cena, opcoes) = render_cena::cena_de_texturas();
     let tamanho = (opcoes.saida.largura, opcoes.saida.altura);
     (
@@ -67,13 +67,17 @@ fn pedido(destino: PathBuf, programa: PathBuf) -> (PedidoDaFoto, (u32, u32)) {
             destino,
             threads: 1,
             programa,
+            pagina: None,
         },
         tamanho,
     )
 }
 
 /// O programa falso: o binário de teste, no papel `papel`, com os argumentos que a foto monta.
-fn falso(papel: &'static str, tamanho: (u32, u32)) -> impl Fn(&Path, &[OsString]) -> Command {
+pub(super) fn falso(
+    papel: &'static str,
+    tamanho: (u32, u32),
+) -> impl Fn(&Path, &[OsString]) -> Command {
     move |programa, argumentos| {
         let texto: Vec<&str> = argumentos
             .iter()
@@ -100,7 +104,7 @@ fn nao_chama(_: &Path, _: &[OsString]) -> Command {
 }
 
 /// Roda a foto com a pasta base dada e devolve o resultado e o andamento recebido, na ordem.
-fn rodar(
+pub(super) fn rodar(
     base: &Path,
     pedido: PedidoDaFoto,
     montar: &dyn Fn(&Path, &[OsString]) -> Command,
@@ -709,7 +713,7 @@ fn a_foto_guardada_nao_sobrescreve_e_tenta_ate_o_cem() {
 
 /// A largura e a altura de um JPEG, lidas do marcador SOF (o app não tem a crate `image`; a decodificação
 /// completa é provada em `vista3d::exportacao::panorama`).
-fn tamanho_do_jpeg(jpeg: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn tamanho_do_jpeg(jpeg: &[u8]) -> Option<(u32, u32)> {
     let mut pos = 2;
     while pos + 4 <= jpeg.len() {
         let marcador = jpeg[pos + 1];

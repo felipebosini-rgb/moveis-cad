@@ -320,6 +320,18 @@ fn pedido_instalar(o: &Opcoes, pasta: PathBuf, pacote: &Pacote) -> PedidoInstala
     }
 }
 
+/// Recusa `--com-cycles` quando o pacote não traz o motor. A recusa sai antes de qualquer arquivo ser
+/// tocado: nunca se aceita o pedido e se ignora (B1).
+fn conferir_motor_pedido(o: &Opcoes, pacote: &Pacote) -> Result<(), Falha> {
+    if o.com_cycles && !pacote_tem(pacote, COMPONENTE_CYCLES) {
+        return Err(Falha::Erro(Erro::new(
+            Codigo::PacoteInvalido,
+            "Este instalador não traz o motor de render final (Cycles).",
+        )));
+    }
+    Ok(())
+}
+
 /// Se o pacote traz o componente `id`.
 fn pacote_tem(pacote: &Pacote, id: &str) -> bool {
     pacote.componentes().iter().any(|c| c.id == id)
@@ -397,12 +409,14 @@ fn executar(o: &Opcoes) -> Result<(), Falha> {
         "instalar" => {
             let pasta = pasta_obrigatoria(o)?;
             let mut pacote = carregar_pacote(o)?;
+            conferir_motor_pedido(o, &pacote)?;
             let pedido = pedido_instalar(o, pasta, &pacote);
             instalador::transacao::instalar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
         "atualizar" => {
             let pasta = pasta_da_manutencao(o)?;
             let mut pacote = carregar_pacote(o)?;
+            conferir_motor_pedido(o, &pacote)?;
             let pedido = pedido_atualizar(o, pasta);
             instalador::transacao::atualizar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
@@ -1281,6 +1295,35 @@ mod testes {
         assert_eq!(p.adicionar_componentes, vec![COMPONENTE_EXTRA]);
         assert_eq!(p.remover_componentes, vec![COMPONENTE_OBJETOS]);
         assert!(!p.todos_componentes);
+    }
+
+    const SEM_MOTOR: &str = "Este instalador não traz o motor de render final (Cycles).";
+
+    fn recusado_por_falta_do_motor(r: Result<(), Falha>) -> bool {
+        matches!(r, Err(Falha::Erro(e)) if e.detalhes().contains(SEM_MOTOR))
+    }
+
+    #[test]
+    fn instalar_com_cycles_sem_o_motor_no_pacote_e_recusado_antes_de_mexer() {
+        let o = ler(&["instalar", "--pasta", "C:\\Arq", "--com-cycles"]);
+        assert!(recusado_por_falta_do_motor(conferir_motor_pedido(
+            &o,
+            &pacote_de_teste(true, false)
+        )));
+        assert!(conferir_motor_pedido(&o, &pacote_de_teste(true, true)).is_ok());
+    }
+
+    #[test]
+    fn atualizar_com_cycles_sem_o_motor_no_pacote_e_recusado_antes_de_mexer() {
+        let o = ler(&["atualizar", "--pasta", "C:\\Arq", "--com-cycles"]);
+        assert!(recusado_por_falta_do_motor(conferir_motor_pedido(
+            &o,
+            &pacote_de_teste(false, false)
+        )));
+        assert!(conferir_motor_pedido(&o, &pacote_de_teste(false, true)).is_ok());
+        // Sem `--com-cycles`, um pacote sem o motor passa.
+        let sem = ler(&["atualizar", "--pasta", "C:\\Arq"]);
+        assert!(conferir_motor_pedido(&sem, &pacote_de_teste(false, false)).is_ok());
     }
 
     #[test]

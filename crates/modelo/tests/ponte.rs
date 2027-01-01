@@ -2,10 +2,11 @@
 //! em cascata e na malha travada; e o ida e volta do JSON. Dados inventados.
 
 use modelo::{
-    AlvoDaJustificativa, Ambiente, AprovacaoDaPonte, ArquivoRecebido, BlocoDoArquiteto, Eixo, Erro,
-    ErroDoIndice, Id, IndiceDeBlocos, ItemDaPonte, JustificativaDaPonte, Medida, Movel,
-    MovelAprovado, Nivel, ObjetoMalha, PontoPlanta, Projeto, Recurso, RefBloco, Registro, Remessa,
-    RemessaAprovada, TipoDeDiferenca, Transformacao, Vetor3D,
+    AlvoDaJustificativa, Ambiente, AprovacaoDaPonte, ArquivoRecebido, BlocoDoArquiteto,
+    ChaveDoLaudo, Eixo, Erro, ErroDoIndice, Id, IndiceDeBlocos, ItemDaPonte, JustificativaDaPonte,
+    Medida, Movel, MovelAprovado, Nivel, ObjetoMalha, ParteDaMalha, PontoPlanta, Projeto,
+    Quarentena, Recurso, RefBloco, Registro, Remessa, RemessaAprovada, TipoDeDiferenca,
+    Transformacao, Vetor3D,
 };
 
 type Res<R> = Result<(R, Registro), Erro>;
@@ -1311,4 +1312,233 @@ fn malha_travada_em_ambiente_sem_nivel_fica_no_encaixe_quando_entra_nivel_mais_b
     let m = c.p.obter(malha).unwrap();
     assert_eq!(m.posicao.translacao[2], 3100.0);
     assert_eq!(c.p.vista().posicao_da_malha_na_obra(m), encaixe);
+}
+
+fn parte(no: usize) -> ParteDaMalha {
+    ParteDaMalha { no, corpo: None }
+}
+
+fn quarentena_de(codigo: &str) -> Quarentena {
+    Quarentena {
+        codigos: vec![codigo.into()],
+    }
+}
+
+/// Um recurso novo, para trocar o arquivo da malha. Volta o id.
+fn recurso_novo(p: &mut Projeto, letra: &str) -> Id<Recurso> {
+    let (r, _) = p
+        .transacao("recurso novo", |tx| {
+            Ok(tx.inserir(Recurso {
+                hash: letra.repeat(64),
+                extensao: "glb".into(),
+                nome_original: "outra.glb".into(),
+            }))
+        })
+        .expect("recurso novo");
+    r
+}
+
+/// Uma remessa que mostra a malha do cenário (o modelo do arquiteto). Volta o id dela.
+fn remessa_na_malha(c: &mut Cenario) -> Id<Remessa> {
+    let (indice, malha) = (c.indice, c.malha);
+    let (r, _) =
+        c.p.transacao("remessa na malha", |tx| {
+            let mut r = remessa(indice, 1, &[]);
+            r.malha = Some(malha);
+            Ok(tx.inserir(r))
+        })
+        .expect("remessa na malha");
+    r
+}
+
+/// Uma mudança na malha do cenário que a rede tem que recusar: a transação sai com o erro da
+/// referência e o projeto fica como estava.
+fn recusada(c: &mut Cenario, f: impl FnOnce(&mut ObjetoMalha)) {
+    let malha = c.malha;
+    let antes = json(&c.p);
+    let erro = recusa(c.p.transacao("mudança recusada", |tx| tx.alterar(malha, f)));
+    assert_eq!(erro, Erro::ReferenciaDoArquiteto { malha });
+    assert_eq!(json(&c.p), antes, "a transação recusada não muda o projeto");
+}
+
+#[test]
+fn a_rede_recusa_cada_campo_que_a_conferencia_le() {
+    let mut c = cenario();
+    remessa_na_malha(&mut c);
+    let novo = recurso_novo(&mut c.p, "d");
+    recusada(&mut c, |m| m.recurso = novo);
+    recusada(&mut c, |m| m.mm_por_unidade = None);
+    recusada(&mut c, |m| m.partes_ocultas = vec![parte(0)]);
+    recusada(&mut c, |m| m.quarentena = Some(quarentena_de("B1")));
+    recusada(&mut c, |m| m.partes_em_quarentena = vec![parte(0)]);
+}
+
+#[test]
+fn a_rede_recusa_parte_nova_em_quarentena_mesmo_com_outra_ja_la() {
+    let mut c = cenario();
+    let malha = c.malha;
+    c.p.transacao("quarentena antes da remessa", |tx| {
+        tx.alterar(malha, |m| {
+            m.quarentena = Some(quarentena_de("B1"));
+            m.partes_em_quarentena = vec![parte(0)];
+        })
+    })
+    .expect("quarentena antes da remessa");
+    remessa_na_malha(&mut c);
+    recusada(&mut c, |m| m.partes_em_quarentena.push(parte(1)));
+    // Tirar uma parte da quarentena passa.
+    c.p.transacao("tirar parte da quarentena", |tx| {
+        tx.alterar(malha, |m| m.partes_em_quarentena.clear())
+    })
+    .expect("tirar da quarentena passa");
+}
+
+#[test]
+fn a_rede_aceita_o_que_a_conferencia_nao_le() {
+    let mut c = cenario();
+    let (malha, nivel) = (c.malha, c.nivel);
+    remessa_na_malha(&mut c);
+    let novo_recurso = recurso_novo(&mut c.p, "d");
+    let (outro_ambiente, _) =
+        c.p.transacao("outro ambiente", |tx| {
+            Ok(tx.inserir(Ambiente {
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+                codigo: 2,
+            }))
+        })
+        .expect("outro ambiente");
+    c.p.transacao("nome", |tx| {
+        tx.alterar(malha, |m| m.nome = "Cena nova".into())
+    })
+    .expect("nome");
+    c.p.transacao("ambiente", |tx| {
+        tx.alterar(malha, |m| m.ambiente = outro_ambiente)
+    })
+    .expect("ambiente");
+    c.p.transacao("posicao", |tx| {
+        tx.alterar(malha, |m| {
+            m.posicao = Transformacao::translacao(1.0, 2.0, 3.0)
+        })
+    })
+    .expect("posicao");
+    c.p.transacao("laudo", |tx| {
+        tx.alterar(malha, |m| {
+            m.laudo = Some(ChaveDoLaudo {
+                hash_recurso: "b".repeat(64),
+                mm_por_unidade: 1000.0,
+                versao_regras: 1,
+            })
+        })
+    })
+    .expect("laudo");
+    c.p.transacao("arquivo original", |tx| {
+        tx.alterar(malha, |m| {
+            m.arquivo_original = Some(ArquivoRecebido::novo("orig.obj", 10, "e".repeat(64)))
+        })
+    })
+    .expect("arquivo original");
+    c.p.transacao("recurso original", |tx| {
+        tx.alterar(malha, |m| m.recurso_original = Some(novo_recurso))
+    })
+    .expect("recurso original");
+    c.p.transacao("liberar pela pessoa", |tx| {
+        tx.alterar(malha, |m| m.liberado_pela_pessoa = true)
+    })
+    .expect("liberar");
+}
+
+#[test]
+fn importar_com_quarentena_na_mesma_transacao_passa_e_tirar_depois_tambem() {
+    let mut c = cenario();
+    let (amb, indice) = (c.amb, c.indice);
+    let recurso = c.p.obter(c.malha).unwrap().recurso;
+    let ((malha, r), _) =
+        c.p.transacao("importar com quarentena", |tx| {
+            let mut m = malha_nova(amb, recurso);
+            m.quarentena = Some(quarentena_de("B2"));
+            let malha = tx.inserir(m);
+            let mut r = remessa(indice, 1, &[]);
+            r.malha = Some(malha);
+            Ok((malha, tx.inserir(r)))
+        })
+        .expect("importar com quarentena");
+    assert!(c.p.obter(malha).unwrap().quarentena.is_some());
+    assert!(c.p.obter(r).is_some());
+    c.p.transacao("tirar da quarentena", |tx| {
+        tx.alterar(malha, |m| m.quarentena = None)
+    })
+    .expect("tirar da quarentena passa");
+    c.p.transacao("liberar", |tx| {
+        tx.alterar(malha, |m| m.liberado_pela_pessoa = true)
+    })
+    .expect("liberar passa");
+}
+
+#[test]
+fn desfazer_e_refazer_passam_mesmo_o_que_a_mudanca_recusaria() {
+    let mut c = cenario();
+    let (amb, indice) = (c.amb, c.indice);
+    let recurso = c.p.obter(c.malha).unwrap().recurso;
+    let (malha, _) =
+        c.p.transacao("importar com quarentena", |tx| {
+            let mut m = malha_nova(amb, recurso);
+            m.quarentena = Some(quarentena_de("B2"));
+            let malha = tx.inserir(m);
+            let mut r = remessa(indice, 1, &[]);
+            r.malha = Some(malha);
+            tx.inserir(r);
+            Ok(malha)
+        })
+        .expect("importar com quarentena");
+    let (_, reg) =
+        c.p.transacao("tirar da quarentena", |tx| {
+            tx.alterar(malha, |m| m.quarentena = None)
+        })
+        .expect("tirar da quarentena");
+    let depois = json(&c.p);
+    // Desfazer põe a quarentena de volta (None -> Some), o que a mudança da pessoa recusaria.
+    c.p.aplicar(&reg.inverso()).expect("desfazer passa");
+    assert!(c.p.obter(malha).unwrap().quarentena.is_some());
+    c.p.aplicar(&reg).expect("refazer passa");
+    assert_eq!(json(&c.p), depois);
+}
+
+#[test]
+fn malha_que_nao_e_referencia_muda_a_vontade() {
+    let mut c = cenario();
+    let malha = c.malha;
+    let novo = recurso_novo(&mut c.p, "d");
+    c.p.transacao("mexer na malha livre", |tx| {
+        tx.alterar(malha, |m| {
+            m.recurso = novo;
+            m.mm_por_unidade = None;
+            m.partes_ocultas = vec![parte(0)];
+            m.quarentena = Some(quarentena_de("B1"));
+            m.partes_em_quarentena = vec![parte(1)];
+        })
+    })
+    .expect("malha que não é referência muda à vontade");
+}
+
+#[test]
+fn trocar_a_malha_da_remessa_deixa_a_antiga_livre() {
+    let mut c = cenario();
+    let (amb, malha) = (c.amb, c.malha);
+    let r = remessa_na_malha(&mut c);
+    let recurso = c.p.obter(malha).unwrap().recurso;
+    let novo = recurso_novo(&mut c.p, "d");
+    c.p.transacao("trocar a malha da remessa", |tx| {
+        let nova = tx.inserir(malha_nova(amb, recurso));
+        tx.alterar(r, |r| r.malha = Some(nova))?;
+        Ok(nova)
+    })
+    .expect("trocar a malha da remessa");
+    c.p.transacao("mexer na malha antiga", |tx| {
+        tx.alterar(malha, |m| m.recurso = novo)
+    })
+    .expect("a antiga, já sem remessa, muda à vontade");
 }

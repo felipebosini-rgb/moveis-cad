@@ -138,6 +138,7 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    crate::encaixe_ui::ligar(ctx);
 }
 
 /// O clique numa linha da lista do Pintar: 0 é "Sem material" (`Balde::SemMaterial`); `i` é o material de índice `i - 1`
@@ -305,7 +306,7 @@ fn nome_do_campo(campo: i32) -> &'static str {
 
 /// O texto de um campo: milímetros ou graus, sem separador de milhar (`ler_medida` não lê `1.000`),
 /// com vírgula e um decimal no máximo.
-fn numero_do_campo(valor: f64) -> String {
+pub(crate) fn numero_do_campo(valor: f64) -> String {
     let decimos = (valor * 10.0).round() as i64;
     if decimos % 10 == 0 {
         format!("{}", decimos / 10)
@@ -315,7 +316,7 @@ fn numero_do_campo(valor: f64) -> String {
 }
 
 /// Um giro em graus digitado (com ou sem o sinal de grau, com vírgula ou ponto).
-fn ler_graus(texto: &str) -> Result<f64, String> {
+pub(crate) fn ler_graus(texto: &str) -> Result<f64, String> {
     let limpo = texto.trim().trim_end_matches('°').trim().replace(',', ".");
     limpo
         .parse::<f64>()

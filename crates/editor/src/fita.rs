@@ -32,6 +32,10 @@
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, lerp, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, Linha3d, ObjetoVista, PlanoDeCorte, Raio};
 
+use crate::indice_da_malha::{
+    Caixa, IndiceDaMalha, IndicesDaCena, cantos_da, cantos_perto_do_cursor, entrada_do_raio,
+    faixas_de, indice_do_objeto,
+};
 use crate::medida::{ErroMedida, formatar_mm, ler_medida};
 
 /// Tolerância padrão de atração, em pixels **lógicos** (a sessão multiplica pela escala da
@@ -277,39 +281,32 @@ pub(crate) fn caixa_perto_do_cursor(
     cursor: (f64, f64),
     tol: f64,
 ) -> bool {
-    let mut r: Option<(f64, f64, f64, f64)> = None;
-    let mut algum_atras = false;
-    for c in o.caixa.cantos() {
-        match proj.px(c) {
-            Some((x, y)) => {
-                r = Some(match r {
-                    None => (x, y, x, y),
-                    Some((a, b, c2, d)) => (a.min(x), b.min(y), c2.max(x), d.max(y)),
-                });
-            }
-            None => algum_atras = true,
-        }
-    }
-    if algum_atras {
-        // Caixa que cruza o plano da câmera: não dá para descartar.
-        return true;
-    }
-    r.is_some_and(|(x0, y0, x1, y1)| {
-        cursor.0 >= x0 - tol && cursor.0 <= x1 + tol && cursor.1 >= y0 - tol && cursor.1 <= y1 + tol
-    })
+    cantos_perto_do_cursor(proj, o.caixa.cantos(), cursor, tol)
 }
 
-/// Se há geometria entre o olho e o ponto `p` (na projeção paralela, entre o plano próximo e
-/// `p`, ao longo da direção de visão). A tolerância é pequena e relativa: 0,01 mm mais
-/// 1e-7 da distância, só para a face que contém o próprio ponto não o esconder.
-pub(crate) fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
+/// Se há geometria entre o olho e o ponto `p` (só a dos objetos que `aceita` deixa; o resto não
+/// esconde nada). Na projeção paralela, entre o plano próximo e `p`, ao longo da direção de visão. A
+/// tolerância é pequena e relativa: 0,01 mm mais 1e-7 da distância, só para a face que contém o
+/// próprio ponto não o esconder.
+pub(crate) fn escondido_em(
+    ctx: &ContextoSnap,
+    p: V3,
+    aceita: &dyn Fn(&ObjetoVista) -> bool,
+    indices: &IndicesDaCena,
+) -> bool {
     let Some((raio, limite, folga)) = raio_ate(ctx.camera, p) else {
         return false;
     };
-    ctx.cena
-        .objetos
-        .iter()
-        .any(|o| atinge_objeto(ctx, &raio, limite, folga, o))
+    ctx.cena.objetos.iter().filter(|o| aceita(o)).any(|o| {
+        atinge_objeto(
+            ctx,
+            &raio,
+            limite,
+            folga,
+            o,
+            indice_do_objeto(indices, o.id),
+        )
+    })
 }
 
 /// O raio da câmera até `p`, o limite de `t` (antes de `p`, com a folga) e a folga. `None` quando `p` está no olho
@@ -354,13 +351,19 @@ pub(crate) fn atinge_objeto(
     limite: f64,
     folga: f64,
     o: &ObjetoVista,
+    indice: Option<&IndiceDaMalha>,
 ) -> bool {
     let (min, max) = (
         subtrair(o.caixa.min, [folga; 3]),
         somar(o.caixa.max, [folga; 3]),
     );
+    let faixas = faixas_de(
+        indice.map(IndiceDaMalha::triangulos),
+        o.malha.triangulos.len(),
+        |c| entrada_do_raio(raio, c, folga).is_some_and(|t| t < limite),
+    );
     raio_caixa(raio, min, max).is_some_and(|t| t < limite)
-        && (0..o.malha.triangulos.len()).any(|i| {
+        && faixas.into_iter().flatten().any(|i| {
             let v = o.malha.vertices_do_triangulo(i);
             !v.iter().all(|q| retirado(&ctx.corte, *q))
                 && raio_triangulo(raio, &v).is_some_and(|t| {
@@ -383,6 +386,7 @@ pub(crate) fn candidatos_do_objeto(
     proj: &Projetor,
     raio: &Raio,
     o: &ObjetoVista,
+    indice: Option<&IndiceDaMalha>,
     cursor: (f64, f64),
     candidatos: &mut Vec<(Snap, f64, bool)>,
 ) {
@@ -390,6 +394,7 @@ pub(crate) fn candidatos_do_objeto(
     if !caixa_perto_do_cursor(proj, o, cursor, tol) {
         return;
     }
+    let perto = |c: &Caixa| cantos_perto_do_cursor(proj, cantos_da(c), cursor, tol);
     let mut oferecer = |ponto: V3, tipo: TipoSnap, px: (f64, f64)| {
         let d = dist2(px, cursor);
         if d <= tol {
@@ -405,15 +410,18 @@ pub(crate) fn candidatos_do_objeto(
         }
     };
     let m = &o.malha;
-    for p in &m.posicoes {
-        if retirado(&ctx.corte, *p) {
-            continue;
-        }
-        if let Some(px) = proj.px(*p) {
-            oferecer(*p, TipoSnap::PontoFinal, px);
+    for faixa in faixas_de(indice.map(IndiceDaMalha::posicoes), m.posicoes.len(), perto) {
+        for p in &m.posicoes[faixa] {
+            if retirado(&ctx.corte, *p) {
+                continue;
+            }
+            if let Some(px) = proj.px(*p) {
+                oferecer(*p, TipoSnap::PontoFinal, px);
+            }
         }
     }
-    for a in &m.arestas {
+    let arestas = faixas_de(indice.map(IndiceDaMalha::arestas), m.arestas.len(), perto);
+    for a in arestas.flat_map(|f| &m.arestas[f]) {
         let (pa, pb) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
         // Aresta inteira do lado retirado não atrai; uma que cruza o plano atrai pelo lado que fica.
         if retirado(&ctx.corte, pa) && retirado(&ctx.corte, pb) {
@@ -436,6 +444,18 @@ pub(crate) fn candidatos_do_objeto(
 
 /// Acha o ponto atraído sob o cursor (`cursor` em pixels, origem no canto superior esquerdo).
 pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
+    achar_snap_em(ctx, cursor, &|_| true, &IndicesDaCena::new())
+}
+
+/// A [`achar_snap`] só com os objetos que `aceita` deixa: os outros não dão face, vértice, aresta
+/// e nem escondem o que está atrás deles. `indices` (ver `indice_da_malha`) só poda os testes: o
+/// resultado é o mesmo com ele ou sem ele.
+pub(crate) fn achar_snap_em(
+    ctx: &ContextoSnap,
+    cursor: (f64, f64),
+    aceita: &dyn Fn(&ObjetoVista) -> bool,
+    indices: &IndicesDaCena,
+) -> Option<Snap> {
     let raio = ctx
         .camera
         .raio_do_pixel(cursor.0, cursor.1, ctx.largura, ctx.altura)?;
@@ -450,11 +470,18 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     // 1. A primeira face sob o cursor.
     let mut acerto: Option<(f64, V3)> = None;
     let mut acerto_avesso = false;
-    for o in &ctx.cena.objetos {
+    // O melhor t até agora: a caixa que o raio só atinge depois dele não tem face que vença.
+    let melhor_t = std::cell::Cell::new(f64::INFINITY);
+    for o in ctx.cena.objetos.iter().filter(|o| aceita(o)) {
         if raio_caixa(&raio, o.caixa.min, o.caixa.max).is_none() {
             continue;
         }
-        for i in 0..o.malha.triangulos.len() {
+        let faixas = faixas_de(
+            indice_do_objeto(indices, o.id).map(IndiceDaMalha::triangulos),
+            o.malha.triangulos.len(),
+            |c: &Caixa| entrada_do_raio(&raio, c, 0.0).is_some_and(|t| t <= melhor_t.get()),
+        );
+        for i in faixas.flatten() {
             let v = o.malha.vertices_do_triangulo(i);
             if v.iter().all(|q| retirado(&ctx.corte, *q)) {
                 continue;
@@ -464,6 +491,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
                 // O pedaço que o corte retirou não é a face sob o cursor.
                 if !retirado(&ctx.corte, ponto) && acerto.is_none_or(|(m, _)| t < m) {
                     acerto = Some((t, ponto));
+                    melhor_t.set(t);
                     acerto_avesso = e_avesso(&v, &raio);
                 }
             }
@@ -477,8 +505,9 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     // candidatos que concorrem, do melhor para o pior (ver abaixo).
     let mut candidatos: Vec<(Snap, f64, bool)> = Vec::new();
     // 2. Vértices, pontos médios e arestas.
-    for o in &ctx.cena.objetos {
-        candidatos_do_objeto(ctx, &proj, &raio, o, cursor, &mut candidatos);
+    for o in ctx.cena.objetos.iter().filter(|o| aceita(o)) {
+        let indice = indice_do_objeto(indices, o.id);
+        candidatos_do_objeto(ctx, &proj, &raio, o, indice, cursor, &mut candidatos);
     }
 
     // 3. Eixos a partir do ponto inicial.
@@ -540,7 +569,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     // O melhor que não está escondido atrás de geometria.
     candidatos
         .into_iter()
-        .find(|(s, _, verificar)| !*verificar || !escondido(ctx, s.ponto))
+        .find(|(s, _, verificar)| !*verificar || !escondido_em(ctx, s.ponto, aceita, indices))
         .map(|(s, _, _)| s)
 }
 

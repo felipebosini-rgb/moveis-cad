@@ -1,0 +1,304 @@
+// A tela do encaixe da referência do arquiteto na obra (B2a2-b): fora do encaixe, o botão para começar; no
+// encaixe, o painel que guia os quatro cliques, mostra a sobra, o giro e confirma. Os textos e os botões vêm de
+// `encaixe_ui.rs`; a conta e o estado moram no `editor` (`sessao::encaixar`).
+
+import { Paleta, Botao, Digitacao } from "estilo.slint";
+
+export global EncaixeUi {
+    // A decoração selecionada é de um projeto do arquiteto: o painel aparece também fora do encaixe.
+    in property <bool> referencia: false;
+    // Há um encaixe em curso: o painel mostra os passos no lugar do botão.
+    in property <bool> encaixando: false;
+    // A referência já está encaixada e travada (muda o texto e o botão para "Encaixar de novo").
+    in property <bool> ja-encaixada: false;
+    in property <string> passo-texto;
+    in property <string> medidas-texto;
+    // A base do modelo em relação ao piso, em Pronto (vazio some).
+    in property <string> base-texto;
+    // Quadro laranja: a sobra acima do limite e o aviso de encaixar de novo; vazio some.
+    in property <string> aviso-texto;
+    // Campo Giro (°): só a partir do segundo par de pontos.
+    in property <bool> pode-girar: false;
+    in property <string> giro;
+    // O texto do campo Giro, como está agora (o Confirmar aplica um giro digitado que ainda não foi aplicado).
+    in-out property <string> giro-digitado;
+    // Sobe quando o giro ou o passo muda: o campo digitado e não aplicado volta ao valor atual só então.
+    in property <int> versao: 0;
+    in property <bool> pode-confirmar: false;
+    in property <string> confirmar-texto;
+    in property <bool> pode-voltar: false;
+    // A ferramenta saiu de Encaixar (a câmera): o encaixe espera o botão Continuar.
+    in property <bool> parado: false;
+    // A referência está travada na obra: X, Y, altura e giro somem, e o painel mostra Destravar.
+    in property <bool> travada: false;
+    // O quadro de "Tirar da obra" está aberto: só ele aparece no painel.
+    in-out property <bool> confirmando-tirar: false;
+    // O nome do arquivo do modelo do arquiteto (o quadro de tirar usa).
+    in property <string> nome;
+    // O id da remessa selecionada, em texto: o quadro de tirar fecha quando ele muda.
+    in property <string> remessa-id;
+    // O id da remessa em que o quadro de tirar foi aberto: o Rust só tira se ainda é o da seleção.
+    in-out property <string> tirar-id;
+    callback comecar();
+    callback aplicar-giro(string);
+    callback voltar();
+    callback confirmar();
+    callback cancelar();
+    callback continuar();
+    callback travar();
+    // Travar aqui com uma medida digitada e não aplicada: a barra pede o Enter (a trava não acontece).
+    callback travar-pendente();
+    callback destravar();
+    callback tirar-desenho(string);
+    callback tirar-tudo(string);
+}
+
+// O campo Giro (°) com o mesmo desenho do `CampoDaDecoracao` de `decoracao.slint`: só o Enter aplica.
+component CampoDoGiroDoEncaixe inherits VerticalLayout {
+    in property <string> origem;
+    in property <int> versao;
+    horizontal-stretch: 1;
+    spacing: 3px;
+    init => { EncaixeUi.giro-digitado = root.origem; }
+    changed origem => { entrada.text = root.origem; EncaixeUi.giro-digitado = root.origem; }
+    changed versao => { entrada.text = root.origem; EncaixeUi.giro-digitado = root.origem; }
+    Text {
+        text: "Giro (°)";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+        overflow: elide;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: Paleta.campo;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.origem;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            font-weight: 500;
+            color: Paleta.texto;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            // Só o Enter aplica; o que ficou digitado ao mudar de passo é descartado.
+            edited => {
+                EncaixeUi.giro-digitado = self.text;
+                if (self.text != root.origem) { Digitacao.pendente = true; }
+            }
+            accepted => { Digitacao.pendente = false; EncaixeUi.aplicar-giro(self.text); }
+        }
+    }
+}
+
+// O painel do encaixe, no topo da bandeja da decoração (`PainelDaDecoracao`).
+export component PainelDoEncaixe inherits VerticalLayout {
+    spacing: 8px;
+    if !EncaixeUi.encaixando: VerticalLayout {
+        spacing: 6px;
+        if !EncaixeUi.confirmando-tirar: VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: EncaixeUi.travada ? "Modelo do arquiteto, travado no lugar." : (EncaixeUi.ja-encaixada ? "Modelo do arquiteto, destravado. Trave quando terminar de ajustar." : "Modelo do arquiteto, ainda fora do lugar da obra.");
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            // No máximo dois botões por linha.
+            if EncaixeUi.travada: HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    texto: "Encaixar de novo";
+                    altura: 34px;
+                    clicado => { Digitacao.pendente = false; EncaixeUi.comecar(); }
+                }
+                Botao {
+                    texto: "Destravar";
+                    altura: 34px;
+                    clicado => { Digitacao.pendente = false; EncaixeUi.destravar(); }
+                }
+                Rectangle { }
+            }
+            if !EncaixeUi.travada && EncaixeUi.ja-encaixada: HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    texto: "Travar aqui";
+                    altura: 34px;
+                    clicado => { if (Digitacao.pendente) { Digitacao.pendente = false; EncaixeUi.travar-pendente(); } else { EncaixeUi.travar(); } }
+                }
+                Botao {
+                    texto: "Encaixar de novo";
+                    altura: 34px;
+                    clicado => { Digitacao.pendente = false; EncaixeUi.comecar(); }
+                }
+                Rectangle { }
+            }
+            if !EncaixeUi.travada && !EncaixeUi.ja-encaixada: HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    texto: "Encaixar na obra";
+                    altura: 34px;
+                    ativo: true;
+                    clicado => { Digitacao.pendente = false; EncaixeUi.comecar(); }
+                }
+                Botao {
+                    texto: "Travar aqui";
+                    altura: 34px;
+                    clicado => { if (Digitacao.pendente) { Digitacao.pendente = false; EncaixeUi.travar-pendente(); } else { EncaixeUi.travar(); } }
+                }
+                Rectangle { }
+            }
+            HorizontalLayout {
+                Botao {
+                    texto: "Tirar da obra";
+                    altura: 34px;
+                    clicado => { Digitacao.pendente = false; EncaixeUi.tirar-id = EncaixeUi.remessa-id; EncaixeUi.confirmando-tirar = true; }
+                }
+                Rectangle { }
+            }
+        }
+        if EncaixeUi.confirmando-tirar: Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #ea580c;
+            background: #fff7ed;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                Text {
+                    text: "Tirar \"" + EncaixeUi.nome + "\" da obra?";
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: #9a3412;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Só o desenho: o que você já marcou continua guardado. Tudo: saem o desenho, as marcas e as justificativas. Ctrl+Z desfaz.";
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: #9a3412;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Botao {
+                        texto: "Só o desenho";
+                        altura: 34px;
+                        clicado => { EncaixeUi.confirmando-tirar = false; EncaixeUi.tirar-desenho(EncaixeUi.tirar-id); }
+                    }
+                    Botao {
+                        texto: "Tudo";
+                        altura: 34px;
+                        clicado => { EncaixeUi.confirmando-tirar = false; EncaixeUi.tirar-tudo(EncaixeUi.tirar-id); }
+                    }
+                    Rectangle { }
+                }
+                HorizontalLayout {
+                    Botao {
+                        texto: "Cancelar";
+                        altura: 34px;
+                        clicado => { EncaixeUi.confirmando-tirar = false; }
+                    }
+                    Rectangle { }
+                }
+            }
+        }
+    }
+    if EncaixeUi.encaixando: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: "Encaixar na obra";
+            font-family: Paleta.sans;
+            font-size: 15px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        // Altura de três linhas, para os botões não pularem quando o passo quebra.
+        Text {
+            text: EncaixeUi.passo-texto;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+            // Em Pronto o texto é uma linha só: a altura menor deixa os botões de baixo inteiros na janela mínima.
+            height: EncaixeUi.pode-confirmar && !EncaixeUi.parado ? 18px : 54px;
+            vertical-alignment: top;
+            overflow: elide;
+        }
+        if EncaixeUi.pode-girar: CampoDoGiroDoEncaixe {
+            origem: EncaixeUi.giro;
+            versao: EncaixeUi.versao;
+        }
+        if EncaixeUi.medidas-texto != "": Text {
+            text: EncaixeUi.medidas-texto;
+            font-family: Paleta.mono;
+            font-size: 12px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        if EncaixeUi.base-texto != "": Text {
+            text: EncaixeUi.base-texto;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if EncaixeUi.aviso-texto != "": Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #ea580c;
+            background: #fff7ed;
+            HorizontalLayout {
+                padding: 8px;
+                Text {
+                    text: EncaixeUi.aviso-texto;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: #9a3412;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        // No máximo dois botões por linha (280 px): cada linha abaixo tem no máximo dois.
+        if EncaixeUi.parado: HorizontalLayout {
+            Botao {
+                texto: "Continuar";
+                altura: 34px;
+                ativo: true;
+                clicado => { EncaixeUi.continuar(); }
+            }
+            Rectangle { }
+        }
+        if EncaixeUi.pode-confirmar: HorizontalLayout {
+            Botao {
+                texto: EncaixeUi.confirmar-texto;
+                altura: 34px;
+                ativo: true;
+                clicado => { Digitacao.pendente = false; EncaixeUi.confirmar(); }
+            }
+            Rectangle { }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if EncaixeUi.pode-voltar: Botao {
+                texto: "Voltar um ponto";
+                altura: 34px;
+                clicado => { EncaixeUi.voltar(); }
+            }
+            Botao {
+                texto: "Cancelar";
+                altura: 34px;
+                clicado => { EncaixeUi.cancelar(); }
+            }
+            Rectangle { }
+        }
+    }
+}

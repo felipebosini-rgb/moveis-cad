@@ -319,7 +319,7 @@ pub fn alternar_ligado(app: &Janela, e: &mut Estado) {
 }
 
 /// A 3D está na tela: há edição de móvel (a área fica dividida), a área está dividida, ou a aba ativa é a 3D.
-fn vista_3d_na_tela(e: &Estado) -> bool {
+pub(crate) fn vista_3d_na_tela(e: &Estado) -> bool {
     let abas = e.projeto.sessao.abas();
     e.projeto.sessao.edicao_do_movel().is_some() || abas.dividida() || abas.ativa() == Aba::Vista3d
 }

@@ -145,6 +145,12 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             dica: "Clique no ponto fixo, clique num ponto de referência e clique no tamanho, ou digite o fator (2) ou a medida (900mm) e tecle Enter. As setas escalam num eixo só. Ctrl, apertado e solto sozinho, copia em vez de escalar.",
             medida: "Fator ou medida",
         },
+        Ferramenta::Encaixar => InfoFerramenta {
+            id: "encaixar",
+            nome: "Encaixar na obra",
+            dica: "Clique num ponto do modelo do arquiteto e depois no lugar dele na obra.",
+            medida: "Medidas",
+        },
         Ferramenta::Pintar => InfoFerramenta {
             id: "pintar",
             nome: "Aplicar material",
@@ -178,6 +184,7 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "girar" => Ferramenta::Girar,
         "escala" => Ferramenta::Escala,
         "pintar" => Ferramenta::Pintar,
+        "encaixar" => Ferramenta::Encaixar,
         _ => return None,
     })
 }

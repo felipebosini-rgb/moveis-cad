@@ -102,12 +102,18 @@ pub enum ErroDecoracao {
     Projeto(modelo::Erro),
     /// O modelo livre está aberto no modo de edição: mover e girar o objeto fica para fora do modo (Esc sai).
     NaEdicaoLivre,
+    /// O modelo do arquiteto está travado no encaixe: não se move nem se gira por número, nem se arrasta.
+    Travada,
 }
 
 impl std::fmt::Display for ErroDecoracao {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ErroDecoracao::SomenteLeitura => write!(f, "o projeto está aberto só para leitura"),
+            ErroDecoracao::Travada => write!(
+                f,
+                "o modelo do arquiteto está travado no lugar. Use \"Encaixar de novo\" ou \"Destravar\" no painel dele."
+            ),
             ErroDecoracao::Inexistente => write!(f, "a decoração não está no projeto"),
             ErroDecoracao::NaEdicaoLivre => write!(
                 f,
@@ -193,6 +199,9 @@ impl Sessao {
         if self.edicao_livre.is_some() && matches!(alvo, Alvo::ModeloLivre(_)) {
             return Err(ErroDecoracao::NaEdicaoLivre);
         }
+        if matches!(alvo, Alvo::Decoracao(m) if self.referencia_travada(m)) {
+            return Err(ErroDecoracao::Travada);
+        }
         conferir_mm("X", x_mm)?;
         conferir_mm("Y", y_mm)?;
         conferir_mm("altura da base", base_z_mm)?;
@@ -246,6 +255,9 @@ impl Sessao {
             ReferenciaObjeto::ModeloLivre { objeto } => Alvo::ModeloLivre(objeto),
             _ => return None,
         };
+        if matches!(alvo, Alvo::Decoracao(m) if self.referencia_travada(m)) {
+            return None;
+        }
         let item = match alvo {
             Alvo::Decoracao(d) => Item::Decoracao(d),
             Alvo::ModeloLivre(m) => Item::ModeloLivre(m),
@@ -288,6 +300,9 @@ impl Sessao {
         }
         if self.edicao_livre.is_some() && matches!(alvo, Alvo::ModeloLivre(_)) {
             return Err(ErroDecoracao::NaEdicaoLivre);
+        }
+        if matches!(alvo, Alvo::Decoracao(m) if self.referencia_travada(m)) {
+            return Err(ErroDecoracao::Travada);
         }
         let dados = self.dados_do_alvo(alvo)?;
         let nome = dados.nome.clone();

@@ -36,6 +36,12 @@ jobs:
       - name: Testes dos scripts
         run: python3 render-cycles/scripts/teste_scripts.py
 
+      - name: Testes do montador do componente (Windows)
+        run: python3 -I render-cycles/scripts/teste_componente.py
+
+      - name: Testes das licenças do código-fonte
+        run: python3 -I render-cycles/scripts/teste_licencas_fontes.py
+
       - name: Instalar Rust 1.100
         run: |
           rustup toolchain install 1.100 --profile minimal
@@ -56,7 +62,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: render-cycles/build
-          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**') }}
+          key: cycles-linux-v2-oidn-3c385230-${{ hashFiles('render-cycles/scripts/construir_linux.sh', 'render-cycles/patches/*', 'render-cycles/adaptador/**', 'render-cycles/sem-gpl/**') }}
 
       - name: Compilar o axiordos-render
         run: render-cycles/scripts/construir_linux.sh
@@ -136,6 +142,7 @@ jobs:
             --propria libOpenImageIO=BSD-3-Clause \
             --propria libtiff="BSD-like (libtiff 4.7.1 compilada por nós, sem JBIG/LZMA/ZSTD/WebP/LERC)" \
             --saida saida/licencas.md
+          python3 -I render-cycles/scripts/licencas_fontes.py --build render-cycles/build/cycles/build --cycles render-cycles/build/cycles --saida saida/licencas-fontes.md
 
       - name: Medir a pasta distribuível
         shell: bash
@@ -183,51 +190,10 @@ jobs:
           rustup toolchain install 1.100 --profile minimal
           rustup default 1.100
 
-      # Só o binário do vcpkg fica em cache. O actions/cache comum só salva quando o job passa, e refazer
-      # as bibliotecas custa muito tempo: por isso o cache é restaurado aqui e salvo no fim, mesmo se a
-      # compilação falhar. A chave tem o run_id, então cada run salva um cache novo; o restore-keys pega o último.
-      - name: Preparar a pasta do cache do vcpkg
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
-          $caminho = (Resolve-Path vcpkg-cache).Path
-          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=$caminho"
-
-      - name: Restaurar o cache do vcpkg
-        uses: actions/cache/restore@v4
-        with:
-          path: vcpkg-cache
-          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: vcpkg-windows-2022-v1-
-
-      - name: Compilar o axiordos-render
-        shell: pwsh
-        # A primeira vez compila o Embree, que é lento no MSVC (168 de 272 arquivos em 27 min, sem erro); depois
-        # o binário vem do cache. O passo de salvar o cache roda mesmo se este passo falhar.
-        timeout-minutes: 200
-        run: |
-          # Ambiente do MSVC (x64) para o CMake/Ninja.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
-          }
-          render-cycles/scripts/construir_windows.ps1
-
-      - name: Salvar o cache do vcpkg
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: vcpkg-cache
-          key: vcpkg-windows-2022-v1-${{ hashFiles('render-cycles/windows/vcpkg.json', 'render-cycles/windows/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      # O vcpkg não mostra o andamento da compilação: o log diz em que arquivo ela estava quando parou ou foi cancelada.
-      - name: Guardar os logs do vcpkg se falhar
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
-        with:
-          name: cycles-windows-logs
-          path: render-cycles/build/vcpkg/buildtrees/*/*.log
-          if-no-files-found: ignore
+      # Motor da foto final: vcpkg (com cache), axiordos-render e a pasta componente/ (exe, DLLs e runtime).
+      # Os passos estão em .github/actions/motor-foto-final, que o release-windows.yml também usa.
+      - name: Motor da foto final (vcpkg, compilação e componente/)
+        uses: ./.github/actions/motor-foto-final
 
       - name: Gerar as cenas e renderizar
         shell: bash
@@ -246,7 +212,7 @@ jobs:
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro liso
           cargo run --release -p render-cena --bin axiordos-cena -- saida 640 360 64 --fotometria-vidro textura
           cargo run --release -p render-cena --bin axiordos-cena -- saida 1280 720 64 --projeto-exemplo
-          BIN=render-cycles/build/cycles/build/bin/axiordos-render.exe
+          BIN=componente/axiordos-render.exe
           $BIN saida/lateralidade.json --saida saida/lateralidade.png --silencioso
           $BIN saida/ceu_para_o_sol.json --saida saida/ceu_para_o_sol.png --metricas saida/ceu_para_o_sol.m.json --silencioso
           $BIN saida/fotometria_sol.json --saida saida/fotometria_sol.png --metricas saida/fotometria_sol.m.json --medir 320,180 --silencioso
@@ -278,16 +244,14 @@ jobs:
           python -I render-cycles/scripts/confere_imagem.py cozinha saida/cozinha.png
           python -I render-cycles/scripts/confere_imagem.py texturas saida/texturas.png
           python -I render-cycles/scripts/confere_imagem.py projeto saida/projeto.png saida/metricas-projeto.json
-          python -I render-cycles/scripts/teste_leitor.py render-cycles/build/cycles/build/bin/axiordos-render.exe
+          python -I render-cycles/scripts/teste_leitor.py componente/axiordos-render.exe
 
-      - name: Auditar as licenças (nenhuma GPL)
+      - name: Copiar as licenças e medir o componente
         shell: bash
         run: |
-          python -I render-cycles/scripts/licencas_vcpkg.py \
-            render-cycles/build/vcpkg_installed/x64-windows-release --saida saida/licencas-windows.md \
-            --dlls render-cycles/build/cycles/build/bin
-          cp -r render-cycles/build/cycles/build/bin/licencas saida/
-          python -c "import pathlib,sys; d=pathlib.Path('render-cycles/build/cycles/build/bin'); print(sum(f.stat().st_size for f in list(d.glob('*.dll')) + list(d.glob('*.exe'))) / 1e6, 'MB (exe + dlls, sem o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
+          # As auditorias de GPL rodam antes, na action do motor, com o mesmo build.
+          cp -r componente/licencas saida/
+          python -c "import pathlib; d=pathlib.Path('componente'); print(sum(f.stat().st_size for f in d.rglob('*') if f.is_file()) / 1e6, 'MB (pasta componente: motor da foto final, com as DLLs e o runtime do Visual C++)')" | tee saida/tamanho-windows.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -302,6 +266,12 @@ jobs:
             saida/*.json
             saida/*.md
             saida/*.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foto-final-windows
+          path: componente/**
+          retention-days: 3
 
   comparar:
     name: Comparar Windows com Linux

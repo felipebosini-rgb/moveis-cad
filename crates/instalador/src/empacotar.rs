@@ -22,7 +22,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::pacote::{
-    ArquivoDoPacote, COMPONENTE_ACERVO, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
+    ArquivoDoPacote, COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_EXTRA, COMPONENTE_OBJETOS,
     COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto, NOME_MANIFESTO, NOME_PROGRAMA, PRODUTO,
     Pacote, TAMANHO_BUFFER, resumo_para_hex, sha256_de_arquivo, validar_caminho_relativo,
     validar_manifesto,
@@ -140,6 +140,7 @@ const SOLTOS_DE_BIBLIOTECA: [&str; 3] = ["acervo.json", "release.json", "LEIA-ME
 fn pasta_no_pacote(id: &str) -> Option<&'static str> {
     match id {
         COMPONENTE_ACERVO => Some("acervo"),
+        COMPONENTE_CYCLES => Some("cycles"),
         COMPONENTE_OBJETOS => Some(PACOTE_OBJETOS.pasta),
         COMPONENTE_EXTRA => Some(PACOTE_EXTRA.pasta),
         _ => None,
@@ -436,6 +437,9 @@ fn empacotar_em_escritor<W: Write + Seek>(
         if origem.id == COMPONENTE_ACERVO {
             conferir_estrutura_acervo(&caminhos_no_pacote)?;
         }
+        if origem.id == COMPONENTE_CYCLES {
+            conferir_estrutura_cycles(&caminhos_no_pacote, &origem.pasta)?;
+        }
 
         let esperados = match pacote_de_biblioteca(&origem.id) {
             Some(regras) => Some(conferir_pacote_de_biblioteca(
@@ -496,6 +500,41 @@ fn empacotar_em_escritor<W: Write + Seek>(
             format!("não consegui fechar o pacote: {e}"),
         )
     })
+}
+
+/// Os arquivos que o componente `cycles` (a foto final) precisa ter no pacote: o programa de render e
+/// as DLLs do OpenImageDenoise, e o texto de licença que acompanha a foto final.
+pub const ARQUIVOS_DO_CYCLES_OBRIGATORIOS: [&str; 5] = [
+    "cycles/axiordos-render.exe",
+    "cycles/licencas/LICENCAS-DA-FOTO-FINAL.txt",
+    "cycles/OpenImageDenoise.dll",
+    "cycles/OpenImageDenoise_core.dll",
+    "cycles/OpenImageDenoise_device_cpu.dll",
+];
+
+/// Confere o componente `cycles`: cada arquivo de [`ARQUIVOS_DO_CYCLES_OBRIGATORIOS`] tem de estar no
+/// pacote e não pode ter 0 byte. Falta ou arquivo vazio é `PacoteInvalido`, com o nome do arquivo.
+fn conferir_estrutura_cycles(caminhos: &[(String, PathBuf)], pasta: &Path) -> Resultado<()> {
+    for obrigatorio in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+        let Some((_, no_disco)) = caminhos.iter().find(|(r, _)| r == obrigatorio) else {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!("a pasta do motor da foto final precisa ter {obrigatorio}"),
+            )
+            .em(pasta));
+        };
+        let tamanho = std::fs::metadata(no_disco)
+            .map_err(|e| Erro::arquivo(no_disco, &e))?
+            .len();
+        if tamanho == 0 {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!("{obrigatorio} está vazio; a pasta do motor da foto final tem de trazer o arquivo inteiro"),
+            )
+            .em(no_disco));
+        }
+    }
+    Ok(())
 }
 
 fn conferir_estrutura_acervo(caminhos: &[(String, PathBuf)]) -> Resultado<()> {
@@ -983,8 +1022,8 @@ mod testes {
     fn componente_que_nao_e_o_programa_nao_precisa_da_licenca() {
         // Só o `programa` carrega a licença; um componente opcional sem ela empacota normal.
         let dir = pasta_do_programa(true);
-        let extra = TempDir::new().expect("pasta temporária");
-        std::fs::write(extra.path().join("dados.bin"), b"x").unwrap();
+        // Uma pasta de cycles válida (com os cinco arquivos): o teste prova só a regra da licença.
+        let extra = pasta_do_cycles(None);
         let mut componentes = origem(&dir);
         componentes.push(OrigemDeComponente {
             id: "cycles".to_string(),
@@ -992,6 +1031,78 @@ mod testes {
             pasta: extra.path().to_path_buf(),
         });
         assert!(empacotar("1.0.0", &componentes).is_ok());
+    }
+
+    /// Uma pasta do motor da foto final com os arquivos obrigatórios (conteúdo inventado).
+    fn pasta_do_cycles(sem: Option<&str>) -> TempDir {
+        let dir = TempDir::new().expect("pasta temporária");
+        for relativo in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+            if Some(relativo) == sem {
+                continue;
+            }
+            let caminho = dir.path().join(relativo.trim_start_matches("cycles/"));
+            std::fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+            std::fs::write(caminho, b"motor de teste").unwrap();
+        }
+        dir
+    }
+
+    fn origem_do_cycles(programa: &TempDir, pasta: &Path) -> Vec<OrigemDeComponente> {
+        let mut componentes = origem(programa);
+        componentes.push(OrigemDeComponente {
+            id: COMPONENTE_CYCLES.to_string(),
+            obrigatorio: false,
+            pasta: pasta.to_path_buf(),
+        });
+        componentes
+    }
+
+    #[test]
+    fn cycles_com_os_cinco_arquivos_vai_em_cycles_no_pacote() {
+        let programa = pasta_do_programa(true);
+        let cycles = pasta_do_cycles(None);
+        let bytes = empacotar("1.0.0", &origem_do_cycles(&programa, cycles.path()))
+            .expect("devia empacotar");
+        let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
+        let c = pacote
+            .manifesto
+            .componentes
+            .iter()
+            .find(|c| c.id == COMPONENTE_CYCLES)
+            .expect("componente cycles");
+        for relativo in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+            assert!(
+                c.arquivos.iter().any(|a| a.caminho == relativo),
+                "{relativo} tem de estar no componente cycles"
+            );
+        }
+    }
+
+    #[test]
+    fn cycles_sem_um_dos_arquivos_recusa_dizendo_qual_falta() {
+        for falta in ARQUIVOS_DO_CYCLES_OBRIGATORIOS {
+            let programa = pasta_do_programa(true);
+            let cycles = pasta_do_cycles(Some(falta));
+            let e = empacotar("1.0.0", &origem_do_cycles(&programa, cycles.path()))
+                .expect_err("sem um arquivo obrigatório, não empacota");
+            assert_eq!(e.codigo, Codigo::PacoteInvalido);
+            assert!(e.mensagem.contains(falta), "{}", e.mensagem);
+        }
+    }
+
+    #[test]
+    fn cycles_com_arquivo_vazio_e_recusado() {
+        let programa = pasta_do_programa(true);
+        let cycles = pasta_do_cycles(None);
+        std::fs::write(cycles.path().join("OpenImageDenoise.dll"), b"").unwrap();
+        let e = empacotar("1.0.0", &origem_do_cycles(&programa, cycles.path()))
+            .expect_err("arquivo de 0 byte não empacota");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(
+            e.mensagem.contains("OpenImageDenoise.dll"),
+            "{}",
+            e.mensagem
+        );
     }
 
     #[test]

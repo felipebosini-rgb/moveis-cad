@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use instalador::fluxo::{
     ComponentePacote, Computador, Entrada, Estilo, Evento, Fluxo, Gesto, InstalacaoAtual, Operacao,
-    PacoteInfo, TEXTO_RODAPE_CREDITOS,
+    PacoteInfo, TEXTO_RODAPE_CREDITOS, TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL,
 };
 use instalador::local::Escopo;
 use instalador::transacao::Relatorio;
@@ -108,6 +108,22 @@ fn andar(fluxo: &mut Fluxo, gestos: &[Gesto]) {
 
 /// O `Fluxo` que a captura mostra, andado pelos mesmos gestos do usuário. Os botões da barra
 /// saem dele, como no programa.
+/// O pacote da tela Local com o extra e o motor da foto final juntos (a captura `04-local-foto-final`).
+fn entrada_com_foto_final() -> Entrada {
+    let mut entrada = entrada(false);
+    entrada.pacote.componentes.push(ComponentePacote {
+        id: "acervo-extra".into(),
+        tamanho: 20 * MB,
+        modelos: 0,
+    });
+    entrada.pacote.componentes.push(ComponentePacote {
+        id: "cycles".into(),
+        tamanho: 400 * MB,
+        modelos: 0,
+    });
+    entrada
+}
+
 fn fluxo_da_captura(nome: &str) -> Fluxo {
     let manutencao = matches!(
         nome,
@@ -116,17 +132,24 @@ fn fluxo_da_captura(nome: &str) -> Fluxo {
             | "10-confirmar-desinstalar"
             | "11-desinstalando"
     );
-    let mut fluxo = Fluxo::novo(entrada(manutencao));
+    let base = if nome == "04-local-foto-final" {
+        entrada_com_foto_final()
+    } else {
+        entrada(manutencao)
+    };
+    let mut fluxo = Fluxo::novo(base);
     let ate_local = [Gesto::Comecar, Gesto::AlternarAceite, Gesto::Avancar];
     let atualizar = [Gesto::EscolherAcao(Operacao::Atualizar), Gesto::Continuar];
     let desinstalar = [Gesto::EscolherAcao(Operacao::Desinstalar), Gesto::Continuar];
     match nome {
         "01-boas-vindas" => {}
         "02-licenca" => andar(&mut fluxo, &[Gesto::Comecar]),
-        "03-licenca-creditos" | "03-licenca-creditos-teste-revit" => {
+        "03-licenca-creditos"
+        | "03-licenca-creditos-teste-revit"
+        | "03-licenca-creditos-foto-final" => {
             andar(&mut fluxo, &[Gesto::Comecar, Gesto::MostrarCreditos])
         }
-        "04-local" => andar(&mut fluxo, &ate_local),
+        "04-local" | "04-local-foto-final" => andar(&mut fluxo, &ate_local),
         "05-instalando" => {
             andar(&mut fluxo, &ate_local);
             andar(&mut fluxo, &[Gesto::Instalar]);
@@ -344,6 +367,48 @@ const RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 /// Uma captura: nome do PNG e as propriedades que a tela precisa.
 type Ajuste = Box<dyn Fn(&JanelaInstalador)>;
 
+/// A aba de créditos com o motor da foto final no pacote: o rodapé cita `cycles/licencas`.
+fn aba_creditos_foto_final(j: &JanelaInstalador) {
+    let entrada = entrada_com_foto_final();
+    j.set_tela(1);
+    j.set_aba_creditos(true);
+    j.set_creditos(lista(
+        instalador::fluxo::creditos_para(&entrada)
+            .into_iter()
+            .map(|c| Credito {
+                nome: c.nome.into(),
+                uso: c.uso.into(),
+                licenca: c.licenca.into(),
+            })
+            .collect(),
+    ));
+    j.set_aceite(false);
+    j.set_passos(passos(&NOMES_INSTALAR, 1));
+    j.set_rodape(TEXTO_RODAPE_CREDITOS_DA_FOTO_FINAL.into());
+}
+
+/// A tela Local da captura `nome` (`04-local` ou `04-local-foto-final`): as opções vêm do fluxo da captura.
+fn tela_local(j: &JanelaInstalador, nome: &str) {
+    j.set_tela(2);
+    j.set_para_todos(true);
+    j.set_pasta(PASTA_TODOS.into());
+    j.set_opcoes(lista(
+        fluxo_da_captura(nome)
+            .opcoes()
+            .into_iter()
+            .map(|o| Opcao {
+                nome: o.nome.into(),
+                nota: o.nota.into(),
+                ligado: o.ligado,
+                habilitada: o.disponivel,
+                ajuda: o.ajuda.into(),
+            })
+            .collect::<Vec<_>>(),
+    ));
+    j.set_passos(passos(&NOMES_INSTALAR, 2));
+    j.set_rodape(RODAPE_LOCAL.into());
+}
+
 fn capturas() -> Vec<(&'static str, Ajuste)> {
     vec![
         (
@@ -373,27 +438,16 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
             Box::new(|j: &JanelaInstalador| aba_creditos(j, true)),
         ),
         (
+            "03-licenca-creditos-foto-final",
+            Box::new(|j: &JanelaInstalador| aba_creditos_foto_final(j)),
+        ),
+        (
             "04-local",
-            Box::new(|j: &JanelaInstalador| {
-                j.set_tela(2);
-                j.set_para_todos(true);
-                j.set_pasta(PASTA_TODOS.into());
-                j.set_opcoes(lista(
-                    fluxo_da_captura("04-local")
-                        .opcoes()
-                        .into_iter()
-                        .map(|o| Opcao {
-                            nome: o.nome.into(),
-                            nota: o.nota.into(),
-                            ligado: o.ligado,
-                            habilitada: o.disponivel,
-                            ajuda: o.ajuda.into(),
-                        })
-                        .collect::<Vec<_>>(),
-                ));
-                j.set_passos(passos(&NOMES_INSTALAR, 2));
-                j.set_rodape(RODAPE_LOCAL.into());
-            }),
+            Box::new(|j: &JanelaInstalador| tela_local(j, "04-local")),
+        ),
+        (
+            "04-local-foto-final",
+            Box::new(|j: &JanelaInstalador| tela_local(j, "04-local-foto-final")),
         ),
         (
             "05-instalando",

@@ -10,15 +10,18 @@ mod comum;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use comum::{COPIA, Cenario, Foto, pacote_v1, pacote_v2, registro_da_versao, sem_andamento};
+use comum::{
+    COPIA, Cenario, Foto, pacote, pacote_v1, pacote_v2, registro_da_versao, sem_andamento,
+};
 use instalador::diario::{NOME_DIARIO, NOME_TRAVA, PASTA_ANTERIOR};
 use instalador::erro::{Codigo, Resultado};
 use instalador::instalacao::Instalacao;
 use instalador::local::Escopo;
-use instalador::pacote::Pacote;
+use instalador::pacote::{COMPONENTE_CYCLES, NOME_PROGRAMA, Pacote};
 use instalador::sistema::{PROGID, Sistema};
 use instalador::transacao::{
     self, Andamento, Injecao, Relatorio, recuperar_com, recuperar_se_preciso,
+    texto_de_componente_mantido,
 };
 
 /// O maior número de passos testado: um teto de segurança, o laço para antes disso.
@@ -290,6 +293,127 @@ fn reparar_arquivo_apagado_e_alterado_volta_ao_estado_original() {
         .expect("reparo sem trabalho");
     assert_eq!(r.arquivos, 0);
     assert_eq!(Foto::de(&c), instalado);
+}
+
+/// A versão 0.2.0 sem o motor da foto final: o programa muda e o `cycles/` não vem no pacote.
+fn pacote_v2_sem_cycles() -> Vec<u8> {
+    pacote(
+        "0.2.0",
+        &[(
+            "programa",
+            true,
+            &[
+                (NOME_PROGRAMA, "EXE v2"),
+                ("dados/tabela.bin", "tabela v2"),
+                ("ajuda/leia.txt", "leia v1"),
+            ],
+        )],
+    )
+}
+
+#[test]
+fn atualizar_sem_o_cycles_guarda_o_motor_e_desinstalar_leva_tudo() {
+    let c = instalado_pronto();
+    let r = c
+        .atualizar(&pacote_v2_sem_cycles(), Injecao::default())
+        .expect("atualização sem o motor");
+    assert_eq!(r.versao, "0.2.0");
+
+    // O motor fica com os arquivos que tinha, no disco e no registro, e o aviso diz isso.
+    assert_eq!(c.texto("cycles/motor.dll"), "motor v1");
+    assert!(
+        r.avisos
+            .contains(&texto_de_componente_mantido(COMPONENTE_CYCLES).to_string()),
+        "{:?}",
+        r.avisos
+    );
+    let registro = Instalacao::ler(&c.pasta).unwrap().unwrap();
+    assert!(
+        registro
+            .componentes
+            .contains(&COMPONENTE_CYCLES.to_string())
+    );
+    assert!(
+        registro
+            .arquivos
+            .iter()
+            .any(|a| a.caminho == "cycles/motor.dll")
+    );
+    // O programa foi atualizado do jeito normal.
+    assert_eq!(c.texto("axiordos-arq.exe"), "EXE v2");
+    c.conferir_arquivos_do_usuario();
+
+    // Desinstalar depois leva o motor guardado, e a pasta `cycles` some.
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.existe("cycles/motor.dll"));
+    assert!(!c.existe("cycles"), "pasta que ficou vazia sai");
+    c.conferir_arquivos_do_usuario();
+    sem_restos(&c);
+}
+
+/// Uma instalação sem o motor da foto final: só o programa, como o `instalar` sem `--com-cycles`.
+fn instalado_sem_o_motor() -> Cenario {
+    let c = Cenario::novo();
+    let mut pac = Pacote::abrir(pacote_v1()).unwrap();
+    let mut pedido = c.pedido_instalar(false, false);
+    pedido.atalho_area = false;
+    c.rodar(Injecao::default(), None, &mut sem_andamento(), |ctx| {
+        transacao::instalar(ctx, &pedido, &mut pac, &c.copia)
+    })
+    .expect("instalação sem o motor");
+    assert!(!c.existe("cycles/motor.dll"));
+    c
+}
+
+#[test]
+fn atualizar_com_cycles_pedido_adiciona_o_motor_da_versao_nova() {
+    let c = instalado_sem_o_motor();
+    let mut pac = Pacote::abrir(pacote_v2()).unwrap();
+    let pedido = instalador::transacao::PedidoAtualizar {
+        pasta: c.pasta.clone(),
+        todos_componentes: false,
+        adicionar_componentes: vec![COMPONENTE_CYCLES.to_string()],
+        remover_componentes: Vec::new(),
+    };
+    let r = c
+        .rodar(Injecao::default(), None, &mut sem_andamento(), |ctx| {
+            transacao::atualizar(ctx, &pedido, &mut pac, &c.copia)
+        })
+        .expect("atualização com o motor");
+    assert_eq!(r.versao, "0.2.0");
+    // O motor entra com a versão do pacote, no disco e no registro; não vira aviso de componente mantido.
+    assert_eq!(c.texto("cycles/motor.dll"), "motor v2");
+    assert!(
+        !r.avisos
+            .contains(&texto_de_componente_mantido(COMPONENTE_CYCLES).to_string())
+    );
+    let registro = Instalacao::ler(&c.pasta).unwrap().unwrap();
+    assert!(
+        registro
+            .componentes
+            .contains(&COMPONENTE_CYCLES.to_string())
+    );
+    assert!(
+        registro
+            .arquivos
+            .iter()
+            .any(|a| a.caminho == "cycles/motor.dll")
+    );
+    assert_eq!(c.texto("axiordos-arq.exe"), "EXE v2");
+}
+
+#[test]
+fn atualizar_sem_pedir_o_cycles_nao_o_puxa() {
+    // O pacote traz o motor e a instalação não tem: sem `--com-cycles`, ele não entra.
+    let c = instalado_sem_o_motor();
+    let r = c
+        .atualizar(&pacote_v2(), Injecao::default())
+        .expect("atualização sem pedir o motor");
+    assert_eq!(r.versao, "0.2.0");
+    assert!(!c.existe("cycles/motor.dll"));
+    assert!(!c.existe("cycles"));
+    assert_eq!(c.texto("axiordos-arq.exe"), "EXE v2");
 }
 
 #[test]

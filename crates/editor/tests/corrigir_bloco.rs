@@ -252,3 +252,64 @@ fn corrigir_soma_malha_corrigida_no_credito_uma_vez_e_desfazer_devolve() {
         "desfazer devolve o texto do licenciador"
     );
 }
+
+/// Põe `malha` como a referência do arquiteto: uma remessa sem encaixe e sem travar, com um índice de
+/// blocos inventado. O objeto da malha não muda; só passa a ser do arquiteto.
+fn virar_referencia(s: &mut Sessao, malha: Id<ObjetoMalha>) {
+    s.aplicar_no_projeto(|p| {
+        p.transacao("Remessa de teste", move |tx| {
+            let indice = tx.inserir(Recurso {
+                nome_original: "indice.json".into(),
+                extensao: "json".into(),
+                hash: "a".repeat(64),
+            });
+            tx.inserir(modelo::Remessa {
+                arquivo: modelo::ArquivoRecebido::novo("arquiteto.obj", 2048, "b".repeat(64)),
+                data: "2026-12-31".into(),
+                de_quem: "Escritório Exemplo".into(),
+                observacao: String::new(),
+                substitui: None,
+                malha: Some(malha),
+                deslocamento: modelo::Vetor3D::novo(0.0, 0.0, 0.0),
+                encaixe: None,
+                travada: false,
+                indice,
+                quantidade_de_blocos: 1,
+                blocos_da_marcenaria: Vec::new(),
+            });
+            Ok(())
+        })
+    })
+    .expect("remessa do arquiteto");
+}
+
+/// Se o bloco vira a referência do arquiteto depois do cálculo da correção, a aplicação recusa e não grava
+/// nada: nem o recurso nem o histórico mudam.
+#[test]
+fn aplicar_correcao_com_pedido_feito_antes_da_referencia_recusa_e_nada_muda() {
+    let (mut s, id) = sessao_com_obj(&cubo_longe_da_origem());
+    let entrada = s.preparar_correcao_bloco(id).expect("preparar");
+    let saida = match entrada.calcular().expect("calcular") {
+        editor::CalculoCorrecaoBloco::Pronto(saida) => *saida,
+        editor::CalculoCorrecaoBloco::Resultado(r) => panic!("havia correção a fazer: {r:?}"),
+    };
+    virar_referencia(&mut s, id);
+    let antes = serde_json::to_string(s.projeto()).expect("projeto em JSON");
+    let passos_antes = s.historico().passos_desfazer();
+
+    let erro = match s.aplicar_correcao_bloco(saida) {
+        Err(e) => e,
+        Ok(_) => panic!("a correção calculada antes da referência foi aplicada"),
+    };
+    assert!(erro.to_string().contains("modelo do arquiteto"), "{erro}");
+    assert_eq!(
+        serde_json::to_string(s.projeto()).expect("projeto em JSON"),
+        antes,
+        "o projeto fica idêntico"
+    );
+    assert_eq!(
+        s.historico().passos_desfazer(),
+        passos_antes,
+        "nenhum passo novo"
+    );
+}

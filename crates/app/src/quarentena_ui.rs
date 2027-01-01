@@ -39,6 +39,15 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(id) = parse_id_malha(id_txt.as_str()) else {
                     return;
                 };
+                if let Some(aviso) = crate::peso_projeto_ui::aviso_de_recusa(
+                    &e.projeto.sessao,
+                    &[id],
+                    "Não foi possível corrigir: ",
+                ) {
+                    app.global::<QuarentenaUi>().set_aviso(aviso.into());
+                    concluir(app, e);
+                    return;
+                }
                 // O cálculo roda em segundo plano (ver `trabalho_de_bloco`): o painel mostra que
                 // trabalha, e a mesma correção não começa duas vezes.
                 let aviso = match crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
@@ -86,6 +95,16 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(id) = parse_id_malha(id_txt.as_str()) else {
                     return;
                 };
+                // A pergunta vem antes de abrir a escolha de arquivo.
+                if let Some(aviso) = crate::peso_projeto_ui::aviso_de_recusa(
+                    &e.projeto.sessao,
+                    &[id],
+                    "Não foi possível trocar: ",
+                ) {
+                    app.global::<QuarentenaUi>().set_aviso(aviso.into());
+                    concluir(app, e);
+                    return;
+                }
                 // Seleciona o bloco e abre o fluxo de importação para escolher o arquivo substituto.
                 e.projeto.sessao.selecionar_bloco(id);
                 app.global::<QuarentenaUi>().set_aberto(false);
@@ -100,6 +119,7 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(id) = parse_id_malha(id_txt.as_str()) else {
                     return;
                 };
+                // Sem pergunta prévia: a referência recusa no `excluir_bloco`, com o texto dele.
                 if let Err(err) = e.projeto.sessao.excluir_bloco(id) {
                     app.global::<QuarentenaUi>()
                         .set_aviso(format!("Não foi possível excluir: {err}").into());
@@ -344,6 +364,93 @@ mod testes {
         assert_eq!(
             aviso_do_resultado(ResultadoCorrecaoBloco::NadaParaCorrigir),
             "Nenhuma correção automática disponível para este bloco."
+        );
+    }
+
+    use editor::DadosDaRemessa;
+    use importador::recursos::SemRecursos;
+
+    const CUBO: &str = "o Cubo\n\
+        v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+        v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+    const CAIXA: &str = "o Caixa\n\
+        v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 0\n\
+        v 0 0 100\nv 100 0 100\nv 100 100 100\nv 0 100 100\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+    /// Uma sessão com a remessa do arquiteto (a referência) e uma decoração comum. Volta as malhas.
+    fn sessao_com_referencia_e_comum() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
+        let mut s = Sessao::nova();
+        let imp = s
+            .preparar_importacao(CUBO.as_bytes(), "arquiteto.obj", &SemRecursos)
+            .expect("preparar");
+        let feito = s
+            .confirmar_importacao_do_arquiteto(
+                &imp,
+                &DadosDaRemessa {
+                    data: "2026-12-31".into(),
+                    de_quem: "Escritório Exemplo".into(),
+                    observacao: String::new(),
+                },
+            )
+            .expect("importar do arquiteto");
+        let remessa = feito.remessa.expect("remessa criada");
+        let referencia = s
+            .projeto()
+            .remessas()
+            .obter(remessa)
+            .expect("remessa")
+            .malha
+            .expect("malha");
+        let comum = s
+            .importar_decoracao(CAIXA.as_bytes(), "caixa.obj", &SemRecursos)
+            .expect("decoração comum");
+        (s, referencia, comum)
+    }
+
+    const TEXTO: &str = "este é o modelo do arquiteto, e a conferência depende dele como chegou. Peça ao arquiteto um arquivo novo e importe de novo.";
+
+    #[test]
+    fn trocar_corrigir_e_excluir_recusam_a_referencia_com_o_prefixo_da_tela() {
+        let (s, referencia, comum) = sessao_com_referencia_e_comum();
+        assert_eq!(
+            crate::peso_projeto_ui::aviso_de_recusa(&s, &[referencia], "Não foi possível trocar: "),
+            Some(format!("Não foi possível trocar: {TEXTO}"))
+        );
+        assert!(
+            crate::peso_projeto_ui::aviso_de_recusa(
+                &s,
+                &[referencia],
+                "Não foi possível corrigir: "
+            )
+            .is_some()
+        );
+        assert!(
+            crate::peso_projeto_ui::aviso_de_recusa(
+                &s,
+                &[referencia],
+                "Não foi possível excluir: "
+            )
+            .is_some()
+        );
+        assert_eq!(
+            crate::peso_projeto_ui::aviso_de_recusa(&s, &[comum], "Não foi possível trocar: "),
+            None
+        );
+    }
+
+    #[test]
+    fn trocar_pergunta_antes_de_abrir_a_escolha_de_arquivo() {
+        let fonte = include_str!("quarentena_ui.rs");
+        let inicio = fonte.find("ui.on_trocar(").expect("callback");
+        let corpo = &fonte[inicio..];
+        let corpo = &corpo[..corpo.find("ui.on_excluir(").expect("o próximo callback")];
+        let pergunta = corpo.find("aviso_de_recusa(").expect("a pergunta");
+        let abre = corpo.find("abrir_para_troca(").expect("abre a escolha");
+        assert!(
+            pergunta < abre,
+            "a pergunta vem antes da escolha de arquivo"
         );
     }
 }

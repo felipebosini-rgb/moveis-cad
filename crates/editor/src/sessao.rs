@@ -33,7 +33,7 @@ use crate::corte_ajustavel::CorteAjustavel;
 use crate::edicao_movel::EdicaoDaElevacao;
 use crate::edicao_movel::insercao::VaoNaElevacao;
 use crate::fita::{
-    ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
+    ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap_em,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 use crate::portas_na_vista;
@@ -89,6 +89,8 @@ pub enum Ferramenta {
     Borracha,
     /// No modo de edição do modelo livre: pinta faces com o material do balde. Só existe dentro do modo.
     Pintar,
+    /// Encaixa a referência do arquiteto na obra: clique no modelo e no lugar dele na obra, em dois pares.
+    Encaixar,
 }
 
 /// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
@@ -148,6 +150,7 @@ mod cabideiro;
 mod codigos_externos;
 mod completar;
 mod conferencia;
+pub mod encaixar;
 use crate::materiais_do_acervo;
 pub use aparencia::{
     AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
@@ -250,6 +253,8 @@ pub use saidas::{
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;
+mod trava_do_arquiteto;
+pub use trava_do_arquiteto::TirarDoArquiteto;
 mod vaos_largos;
 
 /// Por que uma importação falhou.
@@ -268,6 +273,8 @@ pub enum ErroImportar {
     UnidadeInvalida,
     /// A troca de arquivo de um bloco só entra como bloco (decoração): não se troca por chapas livres.
     TrocaSoDeBloco,
+    /// O bloco é o modelo do arquiteto (a referência da conferência): não se troca o arquivo dele.
+    ModeloDoArquiteto,
     /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
     UnidadeInformadaNoArquivo,
     /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
@@ -402,6 +409,9 @@ impl std::fmt::Display for ErroImportar {
                 Ok(())
             }
             ErroImportar::Acervo(texto) => f.write_str(texto),
+            ErroImportar::ModeloDoArquiteto => {
+                f.write_str(trava_do_arquiteto::TEXTO_DO_ARQUITETO)
+            }
             ErroImportar::TrocaSoDeBloco => f.write_str(
                 "Na troca de arquivo, o modelo entra como bloco (decoração): escolha \"Tudo como decoração\".",
             ),
@@ -861,6 +871,8 @@ pub struct Sessao {
     /// Sobe a cada registro aplicado; comparada com `versao_salva` diz se há alteração sem
     /// gravar.
     versao_do_projeto: u64,
+    /// O encaixe da referência do arquiteto que está sendo feito (ver `sessao::encaixar`).
+    encaixe_em_curso: Option<Box<encaixar::EncaixeEmCurso>>,
     /// A versão do projeto que a planta já viu: as mudanças feitas pela própria planta
     /// ([`Sessao::planta_com`]) a acompanham; as de fora (desfazer pela barra ou pelo 3D) não, até
     /// [`Sessao::sincronizar_planta`].
@@ -943,6 +955,9 @@ pub struct Sessao {
     arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
     /// O índice de blocos de cada projeto do arquiteto que confere com a remessa, pelo hash do recurso.
     indices_de_blocos: BTreeMap<String, Arc<modelo::IndiceDeBlocos>>,
+    /// Os índices de blocos das malhas grandes da cena, com a versão da cena em que foram montados
+    /// (ver `indices_da_cena`, em `encaixar.rs`).
+    indices_da_malha_em_cache: Option<(u64, Arc<crate::indice_da_malha::IndicesDaCena>)>,
     /// Ligado só em volta da importação do projeto do arquiteto: não reaproveita recurso por geometria.
     importando_do_arquiteto: bool,
 }
@@ -1048,6 +1063,7 @@ impl Sessao {
             mensagem: String::new(),
             registros_aplicados: Vec::new(),
             versao_do_projeto: 0,
+            encaixe_em_curso: None,
             versao_vista_pela_planta: 0,
             versao_salva: 0,
             somente_leitura: false,
@@ -1073,6 +1089,7 @@ impl Sessao {
             passo_em_montagem: None,
             troca_de_bloco: None,
             indices_de_blocos: BTreeMap::new(),
+            indices_da_malha_em_cache: None,
             importando_do_arquiteto: false,
             geracao_peso_aux: 0,
             geracao_caixas: 0,
@@ -1515,6 +1532,8 @@ impl Sessao {
         if mudou {
             // Piso e forro entram ou saem da cena conforme o modo: a cena montada não serve mais.
             self.invalidar_cena();
+            // Trocar de modo acaba o encaixe em curso, com o mesmo aviso de desfazer.
+            self.cancelar_encaixe_com_aviso(false);
         }
         &self.configuracao
     }
@@ -2026,7 +2045,8 @@ impl Sessao {
                 | Ferramenta::Girar
                 | Ferramenta::Escala
                 | Ferramenta::Borracha
-                | Ferramenta::Pintar => AcaoCamera::Nada,
+                | Ferramenta::Pintar
+                | Ferramenta::Encaixar => AcaoCamera::Nada,
             };
         }
         match acao {
@@ -2081,6 +2101,10 @@ impl Sessao {
     /// Clique com o botão esquerdo no pixel cujo id é `id`. Com a ferramenta de seleção
     /// seleciona (Shift alterna, Ctrl soma, Ctrl+Shift tira); com a fita métrica, marca ponto.
     pub fn clicar(&mut self, id: u32, mods: Modificadores) {
+        if self.ferramenta == Ferramenta::Encaixar {
+            self.clicar_encaixe_no_cursor();
+            return;
+        }
         match self.ferramenta {
             Ferramenta::Selecionar => {
                 let alvo = self.objeto_do_id(id);
@@ -2104,7 +2128,8 @@ impl Sessao {
             | Ferramenta::Girar
             | Ferramenta::Escala
             | Ferramenta::Borracha
-            | Ferramenta::Pintar => {}
+            | Ferramenta::Pintar
+            | Ferramenta::Encaixar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2113,6 +2138,10 @@ impl Sessao {
     /// atingido (`id == 0`), testa o raio da câmera contra as caixas tracejadas de quarentena para
     /// selecionar o bloco isolado com a mesma [`ReferenciaObjeto::Decoracao`].
     pub fn clicar_em(&mut self, id: u32, x: f64, y: f64, mods: Modificadores) {
+        if self.ferramenta == Ferramenta::Encaixar {
+            self.clicar_encaixe(x, y);
+            return;
+        }
         if self.edicao_livre.is_some() {
             match self.ferramenta {
                 Ferramenta::Selecionar => {
@@ -2130,7 +2159,10 @@ impl Sessao {
                 Ferramenta::Escala => self.clicar_escala((x, y)),
                 Ferramenta::Borracha => {}
                 Ferramenta::Pintar => self.clicar_pintar((x, y), mods),
-                Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+                Ferramenta::Orbitar
+                | Ferramenta::Panoramica
+                | Ferramenta::Zoom
+                | Ferramenta::Encaixar => {}
             }
             return;
         }
@@ -2165,7 +2197,8 @@ impl Sessao {
             | Ferramenta::Girar
             | Ferramenta::Escala
             | Ferramenta::Borracha
-            | Ferramenta::Pintar => {}
+            | Ferramenta::Pintar
+            | Ferramenta::Encaixar => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2240,6 +2273,14 @@ impl Sessao {
         if self.cancelar_arrasto_decoracao() {
             return;
         }
+        if self.ferramenta == Ferramenta::Encaixar {
+            self.esc_no_encaixe();
+            return;
+        }
+        if self.ferramenta.e_de_camera() && self.encaixando().is_some() {
+            self.definir_ferramenta(Ferramenta::Encaixar);
+            return;
+        }
         if self.edicao_livre.is_some() {
             self.esc_na_edicao_livre();
             return;
@@ -2273,6 +2314,7 @@ impl Sessao {
         let Some(movel) = self.movel_para_editar() else {
             return false;
         };
+        self.acabar_o_encaixe_em_curso();
         self.cancelar_arrasto_decoracao();
         self.sair_da_edicao_livre();
         self.selecao.entrar_no_movel(movel);
@@ -2732,6 +2774,10 @@ impl Sessao {
     /// Troca a ferramenta. A última mensagem ("Medida: …", "Desfeito: …") vale só até a
     /// troca: depois dela o rodapé volta a mostrar a dica da ferramenta.
     pub fn definir_ferramenta(&mut self, ferramenta: Ferramenta) {
+        // A ferramenta Encaixar só retoma um encaixe que já está em curso.
+        if ferramenta == Ferramenta::Encaixar && self.encaixe_em_curso.is_none() {
+            return;
+        }
         // Trocar de ferramenta cancela a borracha no meio do arrasto (B5).
         self.cancelar_borracha();
         if ferramenta == self.ferramenta {
@@ -2759,6 +2805,11 @@ impl Sessao {
                 return;
             }
         }
+        // Trocar para outra ferramenta que não seja de câmera acaba o encaixe em curso; as de câmera
+        // deixam o encaixe guardado para a pessoa voltar a ele.
+        if ferramenta != Ferramenta::Encaixar && !ferramenta.e_de_camera() {
+            self.encaixe_em_curso = None;
+        }
         self.cancelar_arrasto_decoracao();
         self.ferramenta = ferramenta;
         self.mensagem.clear();
@@ -2777,7 +2828,8 @@ impl Sessao {
             | Ferramenta::Girar
             | Ferramenta::Escala
             | Ferramenta::Borracha
-            | Ferramenta::Pintar => self.fita.desativar(),
+            | Ferramenta::Pintar
+            | Ferramenta::Encaixar => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
         self.zerar_medida_livre();
@@ -2793,6 +2845,9 @@ impl Sessao {
 
     /// O cursor andou sobre a vista (pixels): atualiza a atração da fita.
     pub fn fita_mover(&mut self, x: f64, y: f64) -> Option<Snap> {
+        if self.ferramenta == Ferramenta::Encaixar {
+            return self.mover_encaixe(x, y);
+        }
         if self.edicao_livre.is_some() {
             self.mover_na_edicao_livre((x, y));
             return None;
@@ -2801,6 +2856,7 @@ impl Sessao {
             return None;
         }
         let cena = self.cena();
+        let indices = self.indices_da_cena(&cena);
         let camera = self.camera_vista();
         let ctx = ContextoSnap {
             cena: &cena,
@@ -2811,7 +2867,7 @@ impl Sessao {
             origem_eixos: self.fita.ponto_inicial(),
             corte: self.corte_3d(),
         };
-        let snap = achar_snap(&ctx, (x, y));
+        let snap = achar_snap_em(&ctx, (x, y), &|_| true, &indices);
         self.fita.mover(snap);
         snap
     }
@@ -2922,6 +2978,7 @@ impl Sessao {
             linhas.extend(self.linhas_do_contorno(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linhas_do_encaixe());
         linhas.extend(self.linhas_dos_grupos());
         linhas.extend(self.linhas_das_guias());
         linhas.extend(self.linha_da_medida_livre());
@@ -3319,6 +3376,13 @@ impl Sessao {
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
     pub fn desfazer(&mut self) -> Option<String> {
+        let versao = self.versao_do_projeto;
+        let nome = self.desfazer_sem_encaixe();
+        self.encaixe_cancelado_pela_mudanca(versao, true);
+        nome
+    }
+
+    fn desfazer_sem_encaixe(&mut self) -> Option<String> {
         let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(false);
         // Tirar o modelo livre que ficou vazio é o fim do passo que o esvaziou: desfazer a remoção desfaz também
@@ -3342,6 +3406,13 @@ impl Sessao {
 
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
+        let versao = self.versao_do_projeto;
+        let nome = self.refazer_sem_encaixe();
+        self.encaixe_cancelado_pela_mudanca(versao, true);
+        nome
+    }
+
+    fn refazer_sem_encaixe(&mut self) -> Option<String> {
         let antes = self.geometrias_livres();
         let mut nome = self.passo_do_historico(true);
         // Refazer o passo que esvaziou o modelo refaz também a remoção do vazio (B8), que vem logo depois ou depois dos
@@ -3456,6 +3527,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        let versao_antes = self.versao_do_projeto;
         self.cancelar_arrasto_decoracao();
         let em_dia = self.planta_em_dia();
         let caixas_p99 = self.caixas_p99_em_cache();
@@ -3510,6 +3582,7 @@ impl Sessao {
         if em_dia {
             self.versao_vista_pela_planta = self.versao_do_projeto;
         }
+        self.encaixe_cancelado_pela_mudanca(versao_antes, false);
         r
     }
 
@@ -3527,6 +3600,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::prancha::EstadoDaPrancha, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        let versao_antes = self.versao_do_projeto;
         self.cancelar_arrasto_decoracao();
         let mut prancha = std::mem::take(&mut self.prancha);
         if let Some(e) = self.configuracao.esquema_mouse {
@@ -3570,6 +3644,7 @@ impl Sessao {
             });
             self.sincronizar_edicao_do_movel();
         }
+        self.encaixe_cancelado_pela_mudanca(versao_antes, false);
         r
     }
 

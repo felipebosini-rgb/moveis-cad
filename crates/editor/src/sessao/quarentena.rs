@@ -607,6 +607,7 @@ impl Sessao {
         objeto: Id<ObjetoMalha>,
         mut codigos: Vec<String>,
     ) -> Result<(), ErroQuarentena> {
+        self.recusar_se_do_arquiteto(&[objeto])?;
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -645,6 +646,7 @@ impl Sessao {
         objeto: Id<ObjetoMalha>,
         mut partes: Vec<ParteDaMalha>,
     ) -> Result<(), ErroQuarentena> {
+        self.recusar_se_do_arquiteto(&[objeto])?;
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -791,6 +793,7 @@ impl Sessao {
         limpar_mm_por_unidade: bool,
         trecho: &str,
     ) -> Result<(), ErroQuarentena> {
+        self.recusar_se_do_arquiteto(&[objeto])?;
         self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
@@ -1058,6 +1061,7 @@ impl Sessao {
         &self,
         objeto: Id<ObjetoMalha>,
     ) -> Result<EntradaCorrecaoBloco, ErroQuarentena> {
+        self.recusar_se_do_arquiteto(&[objeto])?;
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -1091,6 +1095,7 @@ impl Sessao {
         &mut self,
         saida: SaidaCorrecaoBloco,
     ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        self.recusar_se_do_arquiteto(&[saida.objeto])?;
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }

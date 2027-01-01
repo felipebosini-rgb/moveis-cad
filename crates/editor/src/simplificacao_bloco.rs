@@ -839,6 +839,14 @@ impl Sessao {
         &self,
         recurso: Id<Recurso>,
     ) -> Option<(Arc<Cena>, Option<f64>, String)> {
+        if self
+            .projeto()
+            .malhas()
+            .iter()
+            .any(|(id, m)| m.recurso == recurso && self.e_do_arquiteto(id))
+        {
+            return None;
+        }
         let (_, primeiro) = self
             .projeto()
             .malhas()
@@ -857,6 +865,9 @@ impl Sessao {
         &self,
         objeto: Id<ObjetoMalha>,
     ) -> Option<(Arc<Cena>, Option<f64>, String)> {
+        if self.e_do_arquiteto(objeto) {
+            return None;
+        }
         let obj = self.projeto().obter(objeto)?;
         let cena = Arc::clone(self.cenas_importadas().get(&ChaveCena::do_objeto(obj))?);
         Some((cena, obj.mm_por_unidade, obj.nome.clone()))
@@ -979,6 +990,7 @@ impl Sessao {
         previa: PreviaDeSimplificacao,
         todas_as_copias: bool,
     ) -> Result<PedidoDeSimplificacao, ErroQuarentena> {
+        self.recusar_se_do_arquiteto(objetos)?;
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
         }

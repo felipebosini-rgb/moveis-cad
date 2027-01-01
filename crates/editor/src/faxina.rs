@@ -413,9 +413,20 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
     let peso_por_recurso: HashMap<Id<Recurso>, &crate::peso::PesoDoBloco> =
         peso.blocos.iter().map(|b| (b.recurso, b)).collect();
     let mut recursos_com_economia_textura = BTreeSet::new();
+    // Recurso que uma referência usa fica no projeto de qualquer jeito: não conta economia.
+    let recursos_de_referencia: BTreeSet<Id<Recurso>> = projeto
+        .malhas()
+        .iter()
+        .filter(|(id, _)| sessao.e_do_arquiteto(*id))
+        .map(|(_, m)| m.recurso)
+        .collect();
     let mut economia_blocos = 0u64;
 
     for (id_obj, objeto) in projeto.malhas().iter() {
+        // O modelo do arquiteto não entra na conta da faxina.
+        if sessao.e_do_arquiteto(id_obj) {
+            continue;
+        }
         let chave_cena = ChaveCena::do_objeto(objeto);
         let Some(cena) = sessao.cenas_importadas().get(&chave_cena) else {
             continue;
@@ -458,6 +469,7 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
 
         if let Some(bloco_peso) = peso_por_recurso.get(&objeto.recurso)
             && bloco_peso.tem_textura_reduzivel
+            && !recursos_de_referencia.contains(&objeto.recurso)
             && recursos_com_economia_textura.insert(objeto.recurso)
         {
             // Estimativa conservadora: redução de texturas gigantes costuma economizar ~50%.
@@ -584,6 +596,10 @@ pub fn preparar_snapshot_faxina(
     // Agrupa objetos por (recurso, mm_por_unidade) em ordem determinística.
     let mut por_chave: BTreeMap<ChaveCena, Vec<(Id<ObjetoMalha>, &ObjetoMalha)>> = BTreeMap::new();
     for (id, obj) in projeto.malhas().iter() {
+        // O modelo do arquiteto fica de fora: a faxina não o toca.
+        if sessao.e_do_arquiteto(id) {
+            continue;
+        }
         let chave = ChaveCena::do_objeto(obj);
         if sessao.cenas_importadas().contains_key(&chave) {
             por_chave.entry(chave).or_default().push((id, obj));
@@ -1146,7 +1162,15 @@ pub fn aplicar_plano_faxina(
     }
 
     let laudos_removidos = sessao.limpar_laudos_orfaos();
+    // Os laudos pendentes das referências que a faxina pulou ficam: o modelo do arquiteto não é tocado.
+    let laudos_das_referencias: Vec<_> = sessao
+        .laudos_pendentes()
+        .iter()
+        .filter(|(id, _)| sessao.e_do_arquiteto(**id))
+        .map(|(_, p)| p.clone())
+        .collect();
     sessao.limpar_laudos_pendentes();
+    sessao.receber_laudos_pendentes(laudos_das_referencias);
     sessao.finalizar_transacao_peso_sem_deselecionar(registro);
 
     let bytes_depois = peso_do_projeto(sessao).bytes_do_arquivo_estimado;

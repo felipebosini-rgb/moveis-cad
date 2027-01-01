@@ -50,12 +50,15 @@ pub mod corte_ajustavel;
 pub mod edicao_movel;
 pub mod encaixe;
 pub mod encaixe_ao_lado;
+/// A conta do encaixe da referência do arquiteto na obra (pura, sem sessão).
+pub mod encaixe_da_referencia;
 pub mod escolha;
 pub mod exemplo;
 pub mod faxina;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
+pub(crate) mod indice_da_malha;
 /// O índice de blocos do arquivo do arquiteto (a conta, sem tela e sem gravação).
 pub mod indice_do_arquiteto;
 pub mod inferencia;

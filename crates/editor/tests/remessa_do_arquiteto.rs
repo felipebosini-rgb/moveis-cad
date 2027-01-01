@@ -259,7 +259,8 @@ fn faxina_com_uma_remessa_termina_e_o_indice_e_a_malha_continuam() {
 fn excluir_a_malha_deixa_a_remessa_sem_malha_e_o_indice_fica() {
     let mut s = Sessao::nova();
     let id = importar(&mut s, CUBO, "arquiteto.obj");
-    s.excluir_bloco(malha_da_remessa(&s, id)).expect("excluir");
+    s.tirar_do_arquiteto(id, editor::sessao::TirarDoArquiteto::SoODesenho)
+        .expect("tirar o desenho");
     assert_eq!(
         s.projeto().remessas().obter(id).expect("remessa").malha,
         None

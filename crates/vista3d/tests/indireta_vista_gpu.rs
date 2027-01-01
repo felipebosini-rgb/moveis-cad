@@ -1972,6 +1972,10 @@ fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 1024);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // Passadas inteiras: numa placa lenta (o WARP do Windows) a política dividiria a passada em
+    // faixas; a passada demora, a faixa não fecha a amostra e o quadro soma 0. Aqui o quadro sempre
+    // soma o lote inteiro.
+    r.forcar_as_faixas_da_indireta(Some(1));
     esperar_a_bvh(&mut r, &camera, &o);
     quadro_em(&mut r, &camera, &o, 48, 36);
     let (lotes, _) = parados_pequeno(&mut r, &camera, &o, 16);
@@ -1979,8 +1983,11 @@ fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
         eprintln!("AVISO: sem timestamp; sonda ignorada");
         return;
     }
-    let ideal = *lotes.last().unwrap();
-    eprintln!("lotes ao parar: {lotes:?}");
+    let ideal = *lotes.iter().max().unwrap();
+    eprintln!(
+        "lotes ao parar: {lotes:?} (faixas {})",
+        r.faixas_da_indireta_por_passada()
+    );
     if ideal < 4 {
         eprintln!("AVISO: lote ideal {ideal}; pouco para distinguir");
         return;
@@ -1995,8 +2002,15 @@ fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
         lentos.push(r.amostras_indiretas() - antes);
     }
     eprintln!("quadros lentos: {lentos:?}");
+    assert!(
+        lentos.iter().all(|&n| n > 0),
+        "um quadro lento somou 0 amostra (a passada não fechou): {lentos:?}"
+    );
     let teto = *lentos.last().unwrap();
     assert!(teto < ideal, "a proteção não cortou na vista: {lentos:?}");
+    // Daqui em diante a parede fica fixa (16 ms entre quadros, 6 ms de callback): um soluço da
+    // máquina não zera a conta dos quadros bons.
+    r.fixar_as_medidas_de_parede_da_indireta(Some((16.0, 6.0)));
     // Quadros normais de novo, poucos (menos que `QUADROS_PARA_SOLTAR_O_TETO`): o teto ainda vale
     // (sem o estado guardado entre quadros, o lote voltaria ao ideal).
     let (depois, _) = parados_pequeno(&mut r, &camera, &o, 10);
@@ -2006,20 +2020,31 @@ fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
         "o teto da parede não ficou entre quadros: teto {teto}, lotes {depois:?}"
     );
     // N2: o teto não é para sempre. Depois de 30 quadros sem excesso ele dobra e o lote sobe.
-    let (mais, _) = parados_pequeno(&mut r, &camera, &o, 45);
+    // Quadro a quadro, até o primeiro acima do teto (no máximo 45).
+    let mut mais = Vec::new();
+    let mut recuperado = None;
+    for _ in 0..45 {
+        let antes = r.amostras_indiretas();
+        quadro_em(&mut r, &camera, &o, 48, 36);
+        let lote = r.amostras_indiretas().saturating_sub(antes);
+        mais.push(lote);
+        if lote > teto {
+            recuperado = Some(lote);
+            break;
+        }
+    }
     eprintln!("mais quadros normais: {mais:?}");
-    assert!(
-        mais.iter().copied().max().unwrap_or(0) > teto,
-        "o teto da parede não se recuperou: teto {teto}, lotes {mais:?}"
-    );
-    // A câmera mexe: o reinício solta o teto e o lote volta a subir.
+    let recuperado = recuperado.unwrap_or_else(|| {
+        panic!("o teto da parede não se recuperou: teto {teto}, lotes {mais:?}")
+    });
+    // A câmera mexe: o reinício solta o teto e o lote volta a subir acima do que se recuperou.
     let mut outra = camera;
     outra.olho[0] += 40.0;
     let (reinicio, _) = parados_pequeno(&mut r, &outra, &o, 16);
-    eprintln!("depois do reinício: {reinicio:?}");
+    eprintln!("depois do reinício: {reinicio:?} (teto {teto}, recuperado {recuperado})");
     assert!(
-        reinicio.iter().copied().max().unwrap_or(0) > teto,
-        "o teto sobreviveu ao reinício: teto {teto}, lotes {reinicio:?}"
+        reinicio.iter().copied().max().unwrap_or(0) > recuperado,
+        "o teto sobreviveu ao reinício: teto {teto}, recuperado {recuperado}, lotes {reinicio:?}"
     );
 }
 

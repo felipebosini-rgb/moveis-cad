@@ -219,6 +219,7 @@ pub fn montar_pedido(entrada: Entrada) -> Result<PedidoDaFoto, Motivo> {
             camera: entrada.camera,
             realista: entrada.realista,
             sem_sombra: entrada.sem_sombra,
+            so_para_a_camera: Vec::new(),
             panorama: false,
         },
         destino: entrada.destino,

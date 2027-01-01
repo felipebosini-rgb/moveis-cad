@@ -82,6 +82,8 @@ pub struct PecaRender {
     pub uvs: Vec<[[f32; 2]; 3]>,
     /// Peça que não bloqueia luz (a lâmpada dentro do globo): `extras.sem_sombra` no nó.
     pub sem_sombra: bool,
+    /// Peça que só aparece para a câmera e o reflexo (o teto da foto 360°): `extras.so_para_a_camera`.
+    pub so_para_a_camera: bool,
 }
 
 /// Quantos triângulos por bloco ao escrever o BIN (o bloco é o pedaço que sai de uma vez).
@@ -248,8 +250,16 @@ impl Plano {
                 }],
             }));
             let mut no = json!({ "name": peca.nome, "mesh": malha });
+            let mut extras = json!({});
             if peca.sem_sombra {
-                no["extras"] = json!({ "sem_sombra": true });
+                extras["sem_sombra"] = json!(true);
+            }
+            if peca.so_para_a_camera {
+                extras["so_para_a_camera"] = json!(true);
+            }
+            // Sem nenhum dos dois extras, o nó não tem `extras`.
+            if extras.as_object().is_some_and(|o| !o.is_empty()) {
+                no["extras"] = extras;
             }
             nos.push(no);
         }

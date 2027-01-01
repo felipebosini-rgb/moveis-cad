@@ -56,6 +56,9 @@ pub struct OpcoesDaFoto {
     /// Objetos que não bloqueiam luz (a lâmpada dentro do globo): sem sombra no Cycles, e
     /// `extras.sem_sombra` no nó do `.glb`.
     pub sem_sombra: Vec<ReferenciaObjeto>,
+    /// Objetos que só aparecem para a câmera e o reflexo (o teto da foto 360°): `extras.so_para_a_camera`
+    /// no nó do `.glb`.
+    pub so_para_a_camera: Vec<ReferenciaObjeto>,
     /// Foto 360° (equirretangular), da posição do olho, no giro horizontal da câmera. A projeção e o
     /// "cima" da vista não contam, e a saída tem de ser 2:1. Com `false`, a foto é a de perspectiva.
     pub panorama: bool,
@@ -196,11 +199,10 @@ fn exportar_com_lado_cancelavel(
     }
     let lampadas = luzes_da_foto(&opcoes.realista.luzes, origem);
     let sem_sombra: HashSet<ReferenciaObjeto> = opcoes.sem_sombra.iter().copied().collect();
-    let sem_sombra_sem_objeto = sem_sombra
-        .iter()
-        .filter(|r| !cena.objetos.iter().any(|o| o.referencia == **r))
-        .count();
-    let (pecas, triangulos) = montar_pecas(cena, &arquivos, origem, sem_sombra, parar)?;
+    let so_para_a_camera: HashSet<ReferenciaObjeto> =
+        opcoes.so_para_a_camera.iter().copied().collect();
+    let (pecas, triangulos) =
+        montar_pecas(cena, &arquivos, origem, sem_sombra, so_para_a_camera, parar)?;
 
     conferir_parada(parar)?;
     let nome_glb = format!("{}.glb", opcoes.nome);
@@ -225,11 +227,13 @@ fn exportar_com_lado_cancelavel(
 
     let mut avisos = esc.avisos;
     avisos.extend(lampadas.avisos);
-    if sem_sombra_sem_objeto > 0 {
-        avisos.push(format!(
-            "{sem_sombra_sem_objeto} referência(s) de sem_sombra não estão na cena e ficaram de fora"
-        ));
-    }
+    avisos.extend(avisos_de_referencias(
+        cena,
+        [
+            ("sem_sombra", opcoes.sem_sombra.as_slice()),
+            ("so_para_a_camera", opcoes.so_para_a_camera.as_slice()),
+        ],
+    ));
     if pulados > 0 {
         avisos.push(format!(
             "{pulados} triângulo(s) com coordenada não finita ficaram de fora"
@@ -467,6 +471,27 @@ pub(crate) fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto
     }
 }
 
+/// Um aviso por lista de referências (`extras` da foto) com objetos que não estão na cena, com a
+/// contagem de referências distintas. Cada lista sai com a mesma frase, só muda o nome dela.
+fn avisos_de_referencias(
+    cena: &CenaVista,
+    listas: [(&str, &[ReferenciaObjeto]); 2],
+) -> Vec<String> {
+    listas
+        .into_iter()
+        .filter_map(|(nome, referencias)| {
+            let distintas: HashSet<ReferenciaObjeto> = referencias.iter().copied().collect();
+            let fora = distintas
+                .iter()
+                .filter(|r| !cena.objetos.iter().any(|o| o.referencia == **r))
+                .count();
+            (fora > 0).then(|| {
+                format!("{fora} referência(s) de {nome} não estão na cena e ficaram de fora")
+            })
+        })
+        .collect()
+}
+
 /// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
 /// Consulta `parar` a cada objeto: se a pessoa cancelou, devolve `Cancelada` e a exportação para aqui.
 fn montar_pecas(
@@ -474,6 +499,7 @@ fn montar_pecas(
     arquivos: &BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
     sem_sombra: HashSet<ReferenciaObjeto>,
+    so_para_a_camera: HashSet<ReferenciaObjeto>,
     parar: &dyn Fn() -> bool,
 ) -> Result<(Vec<PecaRender>, usize), ErroDaFoto> {
     let mut m = Montagem {
@@ -481,6 +507,7 @@ fn montar_pecas(
         arquivos,
         origem,
         sem_sombra,
+        so_para_a_camera,
         pecas: Vec::new(),
         triangulos: 0,
     };
@@ -496,6 +523,7 @@ struct Montagem<'a> {
     arquivos: &'a BTreeMap<usize, ArquivosDaTextura>,
     origem: V3,
     sem_sombra: HashSet<ReferenciaObjeto>,
+    so_para_a_camera: HashSet<ReferenciaObjeto>,
     pecas: Vec<PecaRender>,
     triangulos: usize,
 }
@@ -548,6 +576,7 @@ impl Montagem<'_> {
             triangulos: Vec::new(),
             uvs: Vec::new(),
             sem_sombra: self.sem_sombra.contains(&o.referencia),
+            so_para_a_camera: self.so_para_a_camera.contains(&o.referencia),
         }
     }
 

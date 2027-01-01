@@ -6,7 +6,8 @@
 // (canal verde e azul) e de relevo (normal, OpenGL); e a hierarquia de nós (matriz ou
 // translação/rotação/escala). As imagens são PNG na pasta do .glb (nunca dentro do arquivo).
 // Emissão e vidro entram só pelas extensões KHR_materials_emissive_strength e
-// KHR_materials_transmission; o nó com extras.sem_sombra não projeta sombra. Animações, câmeras e
+// KHR_materials_transmission; o nó com extras.sem_sombra não projeta sombra, e o com
+// extras.so_para_a_camera só aparece para a câmera, o reflexo e o vidro. Animações, câmeras e
 // luzes do glTF são ignoradas. Occlusion e qualquer outra extensão são erro explícito, como o resto:
 // nunca silêncio.
 #pragma once
@@ -43,6 +44,7 @@ struct MalhaGlb {
   std::vector<unsigned> indices;          // três por triângulo
   int material = -1;                      // índice em CenaGlb::materiais, ou -1 (material padrão)
   bool sem_sombra = false;                // nó com extras.sem_sombra: não projeta sombra
+  bool so_para_a_camera = false;          // nó com extras.so_para_a_camera: só câmera, reflexo e vidro
 };
 
 struct CenaGlb {

@@ -69,6 +69,7 @@ pub(crate) fn pecas_da_malha(nome: &str, m: &MalhaMundo, rugosidade: f32) -> Vec
         .into_iter()
         .map(|cor| PecaRender {
             sem_sombra: false,
+            so_para_a_camera: false,
             nome: nome.to_string(),
             material: MaterialRender::de_srgb(
                 format!("{nome} #{:02x}{:02x}{:02x}", cor[0], cor[1], cor[2]),
@@ -214,6 +215,7 @@ pub fn cena_do_projeto_de_exemplo(
     acrescentar_piso(&mut cena);
     let opcoes = OpcoesDaFoto {
         sem_sombra: Vec::new(),
+        so_para_a_camera: Vec::new(),
         panorama: false,
         nome: "projeto".into(),
         saida: Saida {
@@ -306,4 +308,61 @@ fn acrescentar_piso(cena: &mut CenaVista) {
         "Piso".into(),
         malha,
     );
+}
+
+/// A cena da foto 360° com o espelho (de (1, 1200, 2250) a (7, 1800, 2650) mm, reflexo 1,0). As
+/// duas fotos do `--panorama` usam esta cena, com e sem teto. A foto comum não tem espelho.
+pub fn com_espelho_da_foto_360(cena: &CenaVista) -> Arc<CenaVista> {
+    let mut com_espelho = cena.clone();
+    acrescentar_espelho(&mut com_espelho);
+    Arc::new(com_espelho)
+}
+
+/// A mesma cena de `cena_do_projeto_de_exemplo` (ou a da foto 360° com espelho), com o teto
+/// acrescentado e marcado em `so_para_a_camera` nas opções. O resto das opções fica igual, para a
+/// foto com e sem teto se comparar pixel a pixel.
+pub fn com_teto_da_foto_360(
+    cena: &CenaVista,
+    opcoes: &OpcoesDaFoto,
+) -> (Arc<CenaVista>, OpcoesDaFoto) {
+    let mut com_teto = cena.clone();
+    let teto = acrescentar_teto(&mut com_teto);
+    let mut opcoes = opcoes.clone();
+    opcoes.so_para_a_camera = vec![teto];
+    (Arc::new(com_teto), opcoes)
+}
+
+/// Acrescenta o espelho da foto 360° (de (1, 1200, 2250) a (7, 1800, 2650) mm), metal liso com
+/// reflexo 1,0, como o espelho da cena de noite.
+fn acrescentar_espelho(cena: &mut CenaVista) {
+    let aparencia = cena.adicionar_aparencia(Aparencia {
+        reflexo: 1.0,
+        ..Aparencia::opaca("Espelho", [250, 250, 250], 0.0, 1.0)
+    });
+    let mut malha = caixa_axial(
+        [1.0, 1200.0, 2250.0],
+        [7.0, 1800.0, 2650.0],
+        [255, 255, 255, 255],
+    );
+    malha.aparencias = vec![aparencia; malha.triangulos.len()];
+    cena.adicionar(
+        ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+        "Espelho".into(),
+        malha,
+    );
+}
+
+/// Acrescenta o teto da foto 360° (de (0, 0, 2680) a (3600, 3000, 2685) mm), opaco, branco de forro
+/// [246, 245, 241], rugosidade 0,90. Devolve a referência do objeto, para marcar `so_para_a_camera`.
+fn acrescentar_teto(cena: &mut CenaVista) -> ReferenciaObjeto {
+    let aparencia = cena.adicionar_aparencia(Aparencia::opaca("Forro", [246, 245, 241], 0.90, 0.0));
+    let mut malha = caixa_axial(
+        [0.0, 0.0, 2680.0],
+        [3600.0, 3000.0, 2685.0],
+        [255, 255, 255, 255],
+    );
+    malha.aparencias = vec![aparencia; malha.triangulos.len()];
+    let referencia = ReferenciaObjeto::ModeloLivre { objeto: Id::novo() };
+    cena.adicionar(referencia, "Forro".into(), malha);
+    referencia
 }

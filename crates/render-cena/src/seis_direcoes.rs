@@ -38,6 +38,7 @@ pub fn cena_das_seis_direcoes(para_x: bool, largura: u32, altura: u32, amostras:
         .iter()
         .map(|(nome, centro, cor)| PecaRender {
             sem_sombra: false,
+            so_para_a_camera: false,
             nome: (*nome).into(),
             material: MaterialRender::de_srgb(*nome, *cor, 1.0, 0.0),
             triangulos: caixa(

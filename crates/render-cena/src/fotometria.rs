@@ -82,6 +82,7 @@ fn piso_fosco() -> PecaRender {
     let triangulos = vec![[p(0), p(1), p(2)], [p(0), p(2), p(3)]];
     PecaRender {
         sem_sombra: false,
+        so_para_a_camera: false,
         nome: "Piso fosco".into(),
         material: MaterialRender {
             emissao: [0.0; 3],
@@ -382,6 +383,7 @@ fn placa_de_vidro(textura: Option<&str>) -> PecaRender {
     let uvs = if textura.is_some() { uvs } else { Vec::new() };
     PecaRender {
         sem_sombra: false,
+        so_para_a_camera: false,
         nome: "Placa de vidro".into(),
         material,
         triangulos,

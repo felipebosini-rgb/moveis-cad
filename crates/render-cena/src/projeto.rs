@@ -180,7 +180,7 @@ fn exportar_com_lado_cancelavel(
     let mut esc = Escritor::new(pasta);
     let usadas = aparencias_usadas(cena, origem);
     conferir_parada(parar)?;
-    let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc)?;
+    let arquivos = gravar_texturas(cena, &usadas, lado, &mut esc, parar)?;
     let luz = luz_da_cena(&opcoes.realista);
     for (nome, bytes) in &luz.arquivos {
         conferir_parada(parar)?;
@@ -506,7 +506,7 @@ impl Veio {
 
 /// Monta as peças de toda a cena, na ordem dos objetos. Devolve as peças e o total de triângulos.
 /// Consulta `parar`: se a pessoa cancelou, a exportação para aqui.
-fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto> {
+pub(crate) fn conferir_parada(parar: &dyn Fn() -> bool) -> Result<(), ErroDaFoto> {
     if parar() {
         Err(ErroDaFoto::Cancelada)
     } else {
@@ -721,10 +721,22 @@ mod testes {
         .expect("sem cancelar, a exportação termina");
         let total = contar.get();
         assert!(total > 3, "{total} consultas");
-        // Cada objeto da cena tem de ser consultado (entre as peças): sem isso, a conta acima não pega falta.
+        let pngs = std::fs::read_dir(&total_pasta)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".png")
+            })
+            .count();
+        assert!(pngs > 0, "a cena de exemplo grava PNG de textura");
+        // Cada objeto da cena tem de ser consultado (entre as peças), e cada PNG gravado tem a sua consulta
+        // antes. Sem isso, a conta acima não pega falta.
         assert!(
-            total >= cena.objetos.len(),
-            "{total} consultas para {} objetos",
+            total >= cena.objetos.len() + pngs,
+            "{total} consultas para {} objetos e {pngs} PNG",
             cena.objetos.len()
         );
         for n in 1..=total {

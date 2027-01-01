@@ -480,12 +480,32 @@ def partes_do_vcpkg(pasta_vcpkg):
     return partes
 
 
+def _avisos_do_embree(pasta_doc):
+    """Caminhos (com / e relativos a pasta_doc) dos third-party-programs*.txt de pasta_doc e das subpastas.
+    O portfile do vcpkg renomeia share/doc para share/embree/doc, e o CMake do Embree instala em embree4/.
+    Nenhum achado é erro, com a mesma mensagem de antes."""
+    if not os.path.isdir(pasta_doc):
+        raise ErroComponente(f"não achei a pasta {pasta_doc}")
+    achados = []
+    for raiz, subpastas, nomes in os.walk(pasta_doc):
+        subpastas.sort()
+        for nome in nomes:
+            caminho = os.path.join(raiz, nome)
+            if fnmatch.fnmatch(nome, "third-party-programs*.txt") and os.path.isfile(caminho):
+                achados.append(os.path.relpath(caminho, pasta_doc).replace(os.sep, "/"))
+    if not achados:
+        raise ErroComponente(f"não achei third-party-programs*.txt em {pasta_doc} (obrigatório)")
+    return sorted(achados)
+
+
 def partes_de_embree_e_oidn(pasta_vcpkg, pasta_oidn):
-    """Avisos de terceiros do Embree (share/embree/doc) e do OIDN (doc/ e LICENSE.txt), obrigatórios."""
+    """Avisos de terceiros do Embree (share/embree/doc e subpastas, como embree4/) e do OIDN (doc/ e LICENSE.txt),
+    obrigatórios."""
     partes = []
     pasta_embree = os.path.join(pasta_vcpkg, "share", "embree", "doc")
-    for nome in _nomes_com_padrao(pasta_embree, "third-party-programs*.txt"):
-        partes.append(_texto_de_terceiro(f"Embree: {nome}", _ler(os.path.join(pasta_embree, nome))))
+    for rel in _avisos_do_embree(pasta_embree):
+        caminho = os.path.join(pasta_embree, *rel.split("/"))
+        partes.append(_texto_de_terceiro(f"Embree: {rel}", _ler(caminho)))
     partes.append(("OpenImageDenoise: nota sobre os avisos", NOTA_OIDN))
     pasta_oidn_doc = os.path.join(pasta_oidn, "doc")
     for nome in _nomes_com_padrao(pasta_oidn_doc, "third-party-programs*.txt"):

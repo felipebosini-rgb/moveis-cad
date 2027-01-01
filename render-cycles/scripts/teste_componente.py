@@ -127,7 +127,7 @@ class Base(unittest.TestCase):
                  "Texto BSD de teste.\n")
         escrever(os.path.join(self.vcpkg, "share", "zlib", "copyright"), "Licença zlib de teste.\n")
         escrever(os.path.join(self.vcpkg, "share", "embree", "copyright"), "Embree de teste, Apache License.\n")
-        escrever(os.path.join(self.vcpkg, "share", "embree", "doc", "third-party-programs.txt"),
+        escrever(os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt"),
                  "Avisos do Embree de teste.\n")
         escrever(os.path.join(self.oidn, "doc", "LICENSE.txt"), "OpenImageDenoise de teste, Apache-2.0.\n")
         escrever(os.path.join(self.oidn, "doc", "third-party-programs.txt"), "Avisos do OIDN de teste.\n")
@@ -310,7 +310,7 @@ class LicencasDoComponente(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_embree_sem_avisos_reprova(self):
-        os.remove(os.path.join(self.vcpkg, "share", "embree", "doc", "third-party-programs.txt"))
+        os.remove(os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt"))
         r = self._rodar()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("third-party-programs", r.stderr)
@@ -441,6 +441,27 @@ class PastasDoCmakeNaoEntram(Base):
         # Nenhuma pasta na lista: "src" sozinho (não "src/a.cpp") e "build" não aparecem.
         self.assertNotRegex(texto, r"(^|[\s,(])src($|[\s,)\n])")
         self.assertNotIn("build", texto)
+
+
+class EmbreeEmSubpastas(Base):
+    """O Embree instala os avisos em share/embree/doc/embree4/ (o nome do projeto é embree4)."""
+
+    def test_aviso_na_subpasta_do_embree_entra_com_o_caminho_relativo(self):
+        partes = dict(MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn))
+        self.assertIn("Embree: embree4/third-party-programs.txt", partes)
+        self.assertIn("Avisos do Embree de teste", partes["Embree: embree4/third-party-programs.txt"])
+
+    def test_doc_sem_nenhum_aviso_reprova(self):
+        os.remove(os.path.join(self.vcpkg, "share", "embree", "doc", "embree4", "third-party-programs.txt"))
+        with self.assertRaises(MOD.ErroComponente) as erro:
+            MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn)
+        self.assertIn("não achei third-party-programs*.txt", str(erro.exception))
+
+    def test_sem_a_pasta_doc_do_embree_reprova(self):
+        shutil.rmtree(os.path.join(self.vcpkg, "share", "embree", "doc"))
+        with self.assertRaises(MOD.ErroComponente) as erro:
+            MOD.partes_de_embree_e_oidn(self.vcpkg, self.oidn)
+        self.assertIn("não achei a pasta", str(erro.exception))
 
 
 if __name__ == "__main__":

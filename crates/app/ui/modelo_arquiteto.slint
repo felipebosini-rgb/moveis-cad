@@ -1,0 +1,533 @@
+// O painel "Modelo do arquiteto" (B3a-b): as remessas do projeto (com duas ou mais), a lista de blocos da remessa
+// aberta, com a busca, "Só os marcados", a caixinha "É marcenaria" e a recusa. Os textos e a lista vêm de
+// `modelo_arquiteto_ui.rs`; marcar, escolher e abrir são regras do `editor` (`sessao::blocos_do_arquiteto`).
+
+import { Paleta, Botao, RotuloGrupo } from "estilo.slint";
+import { ListView } from "std-widgets.slint";
+import { EncaixeUi, PainelDoEncaixe } from "encaixe.slint";
+
+export struct LinhaRemessaUi {
+    nome: string,
+    detalhe: string,
+    estado: string,
+    escolhida: bool,
+}
+
+export struct LinhaBlocoUi {
+    bloco: int,
+    nome: string,
+    medidas: string,
+    recuo: int,
+    tem-filhos: bool,
+    aberto: bool,
+    marcado: bool,
+    marcado-dentro: bool,
+    bloqueado: bool,
+    escolhido: bool,
+}
+
+export global ModeloArquitetoUi {
+    // O painel está aberto (o item "Modelo do arquiteto…" do menu Exibir fica marcado).
+    in property <bool> aberto: false;
+    // Duas ou mais remessas: a lista curta delas no topo do painel.
+    in property <bool> varias: false;
+    in property <[LinhaRemessaUi]> remessas;
+    // A remessa aberta: o nome do arquivo, a data com quem mandou e o estado.
+    in property <string> nome;
+    in property <string> detalhe;
+    in property <string> estado;
+    // Sem o índice de blocos lido: no lugar dos filtros e da lista, um aviso.
+    in property <bool> sem-indice: false;
+    in-out property <string> busca;
+    in property <bool> so-marcados: false;
+    in property <string> conta;
+    in property <bool> pode-subir: false;
+    in property <[LinhaBlocoUi]> linhas;
+    // O texto do lugar da lista quando ela está vazia (vazio some).
+    in property <string> vazio-texto;
+    // A recusa de marcar (quadro laranja; vazio some).
+    in property <string> recusa;
+    // O modelo do arquiteto está fora da vista (vazio some).
+    in property <string> escondido;
+    // A linha que a lista deve mostrar (-1: nenhuma). `pedido-de-rolar` sobe a cada pedido de rolagem.
+    in property <int> linha-a-mostrar: -1;
+    in property <int> pedido-de-rolar: 0;
+    // A posição e a largura da lista na janela (px lógicos): os testes clicam nela.
+    in-out property <length> lista-x: 0px;
+    in-out property <length> lista-y: 0px;
+    in-out property <length> lista-largura: 0px;
+    // A posição da caixa da busca na janela (px lógicos): o teste digita nela.
+    in-out property <length> busca-x: 0px;
+    in-out property <length> busca-y: 0px;
+    callback alternar();
+    callback fechar();
+    callback abrir-remessa(int);
+    callback buscar(string);
+    callback limpar-busca();
+    callback alternar-so-marcados();
+    callback subir();
+    callback seta(int);
+    callback escolher(int);
+    callback marcar(int, bool);
+    // Enter ou Esc na busca: o Rust devolve o teclado à vista 3D.
+    callback sair-da-busca();
+}
+
+// A caixinha "É marcenaria" de uma linha: o clique pede a marca contrária; a tela mostra o que a sessão diz.
+component CaixaDoBloco inherits Rectangle {
+    in property <bool> marcada;
+    in property <bool> apagada;
+    callback alternou();
+    height: 22px;
+    accessible-role: checkbox;
+    accessible-label: "É marcenaria";
+    accessible-checked: root.marcada;
+    opacity: root.apagada ? 0.45 : 1.0;
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: root.marcada ? Paleta.petroleo : Paleta.borda-forte;
+            background: root.marcada ? Paleta.petroleo : Paleta.papel;
+            Text {
+                visible: root.marcada;
+                text: "✓";
+                color: Paleta.papel;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: "É marcenaria";
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: !root.apagada;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.alternou(); }
+    }
+}
+
+// Uma remessa da lista curta (com duas ou mais no projeto).
+component LinhaDaRemessa inherits Rectangle {
+    in property <string> nome;
+    in property <string> detalhe;
+    in property <string> estado;
+    in property <bool> escolhida;
+    callback clicou();
+    height: 44px;
+    border-radius: 4px;
+    background: root.escolhida ? Paleta.hover : transparent;
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicou(); }
+    }
+    VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        Text {
+            text: root.nome;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            Text {
+                text: root.detalhe;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.estado;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.petroleo;
+            }
+        }
+    }
+}
+
+// O painel no lugar das bandejas (320 px, na coluna da direita): fundo do papel, a linha de 1 px à esquerda e 16 px
+// de margem dos lados, como a coluna das bandejas.
+export component PainelModeloDoArquiteto inherits Rectangle {
+    background: Paleta.papel;
+    // O quadro de tirar some a busca: o teclado volta à vista quando ela some e quando o quadro fecha.
+    property <bool> tirando: EncaixeUi.confirmando-tirar;
+    changed tirando => { ModeloArquitetoUi.sair-da-busca(); }
+    Rectangle {
+        x: 0px;
+        width: 1px;
+        background: Paleta.borda;
+    }
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            RotuloGrupo {
+                text: "MODELO DO ARQUITETO";
+                letter-spacing: 0.96px;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Botao {
+                texto: "Fechar";
+                altura: 30px;
+                clicado => { ModeloArquitetoUi.fechar(); }
+            }
+        }
+        // Com duas ou mais remessas: a lista curta (no máximo 2 linhas à vista, rola).
+        if ModeloArquitetoUi.varias: ListView {
+            height: ModeloArquitetoUi.remessas.length > 2 ? 88px : 44px * ModeloArquitetoUi.remessas.length;
+            for remessa[indice] in ModeloArquitetoUi.remessas: LinhaDaRemessa {
+                nome: remessa.nome;
+                detalhe: remessa.detalhe;
+                estado: remessa.estado;
+                escolhida: remessa.escolhida;
+                clicou => { ModeloArquitetoUi.abrir-remessa(indice); }
+            }
+        }
+        // Com uma só: o nome do arquivo e o estado na primeira linha; a data e de quem, uma linha só, na segunda.
+        if !ModeloArquitetoUi.varias: VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: ModeloArquitetoUi.nome;
+                    font-family: Paleta.titulo;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: ModeloArquitetoUi.estado;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.petroleo;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: ModeloArquitetoUi.detalhe;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+                overflow: elide;
+            }
+        }
+        // Os botões da remessa: o mesmo painel da bandeja do encaixe.
+        PainelDoEncaixe { }
+        // Com o quadro de "Tirar da obra" aberto, tudo o que está abaixo dele some.
+        if !EncaixeUi.confirmando-tirar: VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            if ModeloArquitetoUi.escondido != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #ea580c;
+                background: #fff7ed;
+                VerticalLayout {
+                    padding: 8px;
+                    Text {
+                        text: ModeloArquitetoUi.escondido;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: #9a3412;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if !ModeloArquitetoUi.sem-indice: VerticalLayout {
+                spacing: 6px;
+                // Quando a escolha vem da 3D, a lista rola até a linha, só se ela não está à vista. Um painel que nasce
+                // com o pedido já feito não dispara `changed`, e no `init` a lista ainda não tem altura: por isso um
+                // disparo só, 10 ms depois de nascer.
+                property <int> pedido: ModeloArquitetoUi.pedido-de-rolar;
+                Timer {
+                    interval: 10ms;
+                    running: true;
+                    triggered => {
+                        self.running = false;
+                        if (ModeloArquitetoUi.linha-a-mostrar >= 0) {
+                            lista.ensure-row-visible(ModeloArquitetoUi.linha-a-mostrar, ScrollBehavior.instant);
+                        }
+                    }
+                }
+                changed pedido => {
+                    if (ModeloArquitetoUi.linha-a-mostrar >= 0) {
+                        lista.ensure-row-visible(ModeloArquitetoUi.linha-a-mostrar, ScrollBehavior.instant);
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        border-width: 1px;
+                        border-radius: 6px;
+                        border-color: busca-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                        background: Paleta.campo;
+                        init => {
+                            ModeloArquitetoUi.busca-x = self.absolute-position.x;
+                            ModeloArquitetoUi.busca-y = self.absolute-position.y;
+                        }
+                        changed absolute-position => {
+                            ModeloArquitetoUi.busca-x = self.absolute-position.x;
+                            ModeloArquitetoUi.busca-y = self.absolute-position.y;
+                        }
+                        Text {
+                            x: 8px;
+                            text: "Buscar bloco";
+                            visible: busca-entrada.text == "";
+                            vertical-alignment: center;
+                            color: Paleta.rotulo;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                        }
+                        busca-entrada := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            single-line: true;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            text <=> ModeloArquitetoUi.busca;
+                            edited => { ModeloArquitetoUi.buscar(self.text); }
+                            // Enter e Esc devolvem o teclado à vista 3D; o texto da busca fica como está.
+                            accepted => { ModeloArquitetoUi.sair-da-busca(); }
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Escape) {
+                                    ModeloArquitetoUi.sair-da-busca();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                    Botao {
+                        texto: "×";
+                        altura: 30px;
+                        clicado => { ModeloArquitetoUi.limpar-busca(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 150px;
+                        height: 22px;
+                        accessible-role: checkbox;
+                        accessible-label: "Só os marcados";
+                        accessible-checked: ModeloArquitetoUi.so-marcados;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                border-width: 1.5px;
+                                border-color: ModeloArquitetoUi.so-marcados ? Paleta.petroleo : Paleta.borda-forte;
+                                background: ModeloArquitetoUi.so-marcados ? Paleta.petroleo : Paleta.papel;
+                                Text {
+                                    visible: ModeloArquitetoUi.so-marcados;
+                                    text: "✓";
+                                    color: Paleta.papel;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: "Só os marcados";
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { ModeloArquitetoUi.alternar-so-marcados(); }
+                        }
+                    }
+                    Text {
+                        text: ModeloArquitetoUi.conta;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        horizontal-alignment: right;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                // A recusa de marcar: acima da lista, some no próximo clique do painel.
+                if ModeloArquitetoUi.recusa != "": Rectangle {
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: #ea580c;
+                    background: #fff7ed;
+                    VerticalLayout {
+                        padding: 8px;
+                        Text {
+                            text: ModeloArquitetoUi.recusa;
+                            font-family: Paleta.sans;
+                            font-size: 12px;
+                            color: #9a3412;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                // A linha das medidas leva o botão "Subir um nível", sempre à vista (apagado quando não sobe).
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "mm: comp. × larg. × alt.";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Botao {
+                        texto: "Subir um nível";
+                        altura: 26px;
+                        compacto: true;
+                        habilitado: ModeloArquitetoUi.pode-subir;
+                        clicado => { ModeloArquitetoUi.subir(); }
+                    }
+                }
+                if ModeloArquitetoUi.vazio-texto != "": Text {
+                    text: ModeloArquitetoUi.vazio-texto;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                lista := ListView {
+                    vertical-stretch: 1;
+                    init => {
+                        ModeloArquitetoUi.lista-x = self.absolute-position.x;
+                        ModeloArquitetoUi.lista-y = self.absolute-position.y;
+                        ModeloArquitetoUi.lista-largura = self.width;
+                    }
+                    changed absolute-position => {
+                        ModeloArquitetoUi.lista-x = self.absolute-position.x;
+                        ModeloArquitetoUi.lista-y = self.absolute-position.y;
+                    }
+                    changed width => {
+                        ModeloArquitetoUi.lista-largura = self.width;
+                    }
+                    for linha in ModeloArquitetoUi.linhas: Rectangle {
+                        height: 52px;
+                        background: linha.escolhido ? Paleta.hover : transparent;
+                        // A linha inteira escolhe o bloco; a seta e a caixinha, por cima, fazem o seu.
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { ModeloArquitetoUi.escolher(linha.bloco); }
+                        }
+                        if linha.escolhido: Rectangle {
+                            x: 0px;
+                            width: 3px;
+                            background: Paleta.petroleo;
+                        }
+                        VerticalLayout {
+                            padding-left: 6px + linha.recuo * 14px;
+                            padding-right: 8px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Rectangle {
+                                    width: 28px;
+                                    TouchArea {
+                                        enabled: linha.tem-filhos;
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => { ModeloArquitetoUi.seta(linha.bloco); }
+                                    }
+                                    Text {
+                                        visible: linha.tem-filhos;
+                                        text: linha.aberto ? "▾" : "▸";
+                                        font-size: 14px;
+                                        color: Paleta.petroleo;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: linha.nome;
+                                    font-family: Paleta.sans;
+                                    font-size: 14px;
+                                    color: Paleta.texto;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if linha.marcado-dentro: Text {
+                                    text: "tem marcado dentro";
+                                    font-family: Paleta.sans;
+                                    font-size: 11px;
+                                    color: #15803d;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                padding-left: 32px;
+                                Text {
+                                    text: linha.medidas;
+                                    font-family: Paleta.mono;
+                                    font-size: 12px;
+                                    color: Paleta.texto-suave;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                CaixaDoBloco {
+                                    marcada: linha.marcado;
+                                    apagada: linha.bloqueado;
+                                    alternou => { ModeloArquitetoUi.marcar(linha.bloco, !linha.marcado); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if ModeloArquitetoUi.sem-indice: Text {
+                text: "A lista de blocos deste arquivo não foi lida. Importe o arquivo de novo.";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+        }
+        // Com o quadro de tirar aberto, ou sem a lista lida, o espaço que sobra fica embaixo: o resto fica no topo.
+        if EncaixeUi.confirmando-tirar || ModeloArquitetoUi.sem-indice: Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}

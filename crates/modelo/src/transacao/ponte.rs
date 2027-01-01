@@ -8,6 +8,7 @@ use crate::malha::ObjetoMalha;
 use crate::movel::Movel;
 use crate::objeto::{Alteracao, IdQualquer, Objeto};
 use crate::ponte::{AlvoDaJustificativa, RefBloco, Remessa};
+use crate::projeto::VistaProjeto;
 
 impl super::Tx<'_> {
     /// Se o objeto sumiu nesta transação: estava no diário e não existe mais.
@@ -211,4 +212,49 @@ fn muda_o_que_a_conferencia_le(antes: &ObjetoMalha, atual: &ObjetoMalha) -> bool
             .partes_em_quarentena
             .iter()
             .any(|p| !antes.partes_em_quarentena.contains(p))
+}
+
+impl super::Tx<'_> {
+    /// Desmarca o bloco de uma remessa, num passo só. Tira o bloco da lista da remessa e de todo item
+    /// que o cita: item que fica sem bloco sai (a justificativa dele sai em `acertar_ponte`), e item
+    /// que continua com outro bloco fica igual, só sem este. Não confere se o bloco estava marcado:
+    /// quem chama decide se há o que desmarcar.
+    pub fn desmarcar_bloco(&mut self, remessa: Id<Remessa>, bloco: u32) -> Result<(), Erro> {
+        self.existente(remessa)?;
+        let cita = |b: &RefBloco| b.remessa == remessa && b.bloco == bloco;
+        let mut itens = Vec::new();
+        for (id, item) in self.projeto().itens_da_ponte().iter() {
+            if item.blocos.iter().any(cita) {
+                let restam: Vec<RefBloco> =
+                    item.blocos.iter().copied().filter(|b| !cita(b)).collect();
+                itens.push((id, restam));
+            }
+        }
+        for (id, restam) in itens {
+            if restam.is_empty() {
+                self.remover(id)?;
+            } else {
+                self.alterar(id, |item| item.blocos = restam)?;
+            }
+        }
+        self.alterar(remessa, |r| r.blocos_da_marcenaria.retain(|b| *b != bloco))?;
+        Ok(())
+    }
+}
+
+impl VistaProjeto<'_> {
+    /// Quantos itens com móvel sairiam se este bloco fosse desmarcado: os que citam só este bloco e
+    /// têm móvel. Os que continuam com outro bloco não contam.
+    pub fn blocos_ligados_a_moveis(self, remessa: Id<Remessa>, bloco: u32) -> usize {
+        self.itens_da_ponte()
+            .iter()
+            .filter(|(_, item)| {
+                !item.moveis.is_empty()
+                    && item
+                        .blocos
+                        .iter()
+                        .all(|b| b.remessa == remessa && b.bloco == bloco)
+            })
+            .count()
+    }
 }

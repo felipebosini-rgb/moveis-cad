@@ -1180,10 +1180,12 @@ fn f2_pecas_do_teto_mantem_o_campo() {
     c.objetos[0].pecas = std::sync::Arc::from(vec![
         PecaDoObjeto {
             nome: "a".into(),
+            no: 0,
             triangulos: 0..6,
         },
         PecaDoObjeto {
             nome: "b".into(),
+            no: 1,
             triangulos: 6..12,
         },
     ]);

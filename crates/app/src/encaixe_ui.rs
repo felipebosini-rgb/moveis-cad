@@ -212,22 +212,39 @@ struct Selecionada {
     id: Id<Remessa>,
     encaixada: bool,
     travada: bool,
+    /// Sem desenho (a remessa não tem malha): o painel só deixa tirar da obra.
+    sem_desenho: bool,
     nome: String,
 }
 
 fn remessa_da_selecao(s: &Sessao) -> Option<Selecionada> {
+    // Com o painel "Modelo do arquiteto" aberto, vale a remessa dele (B3a-b). Dentro da edição de um móvel ou de um
+    // objeto livre, a remessa do painel não vale: segue a regra da seleção (A2).
+    if let Some(aberto) = s
+        .blocos_abertos()
+        .filter(|_| s.editando_livre().is_none() && s.edicao_do_movel().is_none())
+    {
+        let remessa = s.projeto().remessas().obter(aberto.remessa)?;
+        return Some(selecionada_de(aberto.remessa, remessa));
+    }
     let mut itens = s.selecao().itens();
     let malha = match (itens.next(), itens.next()) {
         (Some(Item::Decoracao(id)), None) => id,
         _ => return None,
     };
     let (id, remessa) = s.projeto().remessa_da_malha(malha)?;
-    Some(Selecionada {
+    Some(selecionada_de(id, remessa))
+}
+
+/// A remessa como a tela a lê: o id, se está encaixada e travada, se tem desenho e o nome do arquivo.
+fn selecionada_de(id: Id<Remessa>, remessa: &Remessa) -> Selecionada {
+    Selecionada {
         id,
         encaixada: remessa.encaixe.is_some(),
         travada: remessa.travada,
+        sem_desenho: remessa.malha.is_none(),
         nome: remessa.arquivo.nome.clone(),
-    })
+    }
 }
 
 /// Aplica o giro digitado no campo, pelo mesmo caminho do Enter. Texto inválido é recusado com a mensagem.
@@ -255,8 +272,17 @@ pub(crate) fn confirmar_pela_tela(s: &mut Sessao, digitado: &str) -> Result<bool
     }
 }
 
+/// Faz uma ação de botão do encaixe e devolve o teclado à vista 3D, depois de soltar o estado (A3b). Só o giro não
+/// passa por aqui: o teclado fica no campo dele.
+fn com_foco(ctx: &Ctx, acao: impl FnOnce(&Janela, &mut Estado)) {
+    ctx.com_estado_e_janela(acao);
+    crate::modelo_arquiteto_ui::devolver_foco(ctx);
+}
+
 /// Liga os botões do painel: começar, o giro (Enter), voltar, confirmar, cancelar e continuar.
 pub fn ligar(ctx: &Ctx) {
+    // O painel "Modelo do arquiteto" liga junto com o encaixe (B3a-b).
+    crate::modelo_arquiteto_ui::ligar(ctx);
     let Some(app) = ctx.app.upgrade() else {
         return;
     };
@@ -264,7 +290,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_comecar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let resultado = match remessa_da_selecao(&e.projeto.sessao) {
                     Some(sel) => e
                         .projeto
@@ -305,7 +331,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_voltar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 e.projeto.sessao.voltar_um_ponto_do_encaixe();
                 crate::redesenhar(app, e);
             });
@@ -314,7 +340,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_confirmar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let digitado = app.global::<EncaixeUi>().get_giro_digitado();
                 let resultado =
                     confirmar_pela_tela(&mut e.projeto.sessao, digitado.as_str()).map(|_| ());
@@ -325,7 +351,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_cancelar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 e.projeto.sessao.cancelar_encaixe();
                 crate::redesenhar(app, e);
             });
@@ -334,7 +360,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_continuar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 e.projeto.sessao.definir_ferramenta(Ferramenta::Encaixar);
                 crate::redesenhar(app, e);
             });
@@ -343,7 +369,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_travar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let resultado = remessa_ou_erro(&e.projeto.sessao).and_then(|remessa| {
                     e.projeto
                         .sessao
@@ -357,7 +383,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_travar_pendente(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 e.projeto
                     .sessao
                     .definir_mensagem(MEDIDA_PENDENTE.to_owned());
@@ -368,7 +394,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_destravar(move || {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let resultado = remessa_ou_erro(&e.projeto.sessao).and_then(|remessa| {
                     e.projeto
                         .sessao
@@ -382,7 +408,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_tirar_desenho(move |tirar_id: SharedString| {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let resultado =
                     remessa_do_quadro(&e.projeto.sessao, tirar_id.as_str()).and_then(|remessa| {
                         e.projeto
@@ -397,7 +423,7 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_tirar_tudo(move |tirar_id: SharedString| {
-            ctx.com_estado_e_janela(|app, e| {
+            com_foco(&ctx, |app, e| {
                 let resultado =
                     remessa_do_quadro(&e.projeto.sessao, tirar_id.as_str()).and_then(|remessa| {
                         e.projeto
@@ -515,6 +541,7 @@ pub fn espelhar(app: &Janela, s: &Sessao) {
     ui.set_confirmar_texto(confirmar.into());
     ui.set_pode_voltar(pode_v);
     ui.set_parado(parado);
+    ui.set_sem_desenho(selecao.as_ref().is_some_and(|sel| sel.sem_desenho));
     if mudou_passo || mudou_giro {
         ui.set_versao(ui.get_versao().wrapping_add(1));
     }

@@ -1542,3 +1542,102 @@ fn trocar_a_malha_da_remessa_deixa_a_antiga_livre() {
     })
     .expect("a antiga, já sem remessa, muda à vontade");
 }
+
+// 9. Desmarcar e blocos ligados a móveis (o passo de desfazer fica no editor).
+
+#[test]
+fn desmarcar_tira_o_bloco_da_lista_e_o_item_de_um_bloco_sai() {
+    let mut c = cenario();
+    let (indice, m1) = (c.indice, c.movel);
+    let (r, _) =
+        c.p.transacao("ponte", |tx| {
+            let r = tx.inserir(remessa(indice, 3, &[0, 1]));
+            tx.inserir(item(
+                &[RefBloco {
+                    remessa: r,
+                    bloco: 0,
+                }],
+                &[m1],
+            ));
+            Ok(r)
+        })
+        .expect("ponte");
+    c.p.transacao("desmarcar", |tx| tx.desmarcar_bloco(r, 0))
+        .expect("desmarcar");
+    let v = c.p.vista();
+    assert_eq!(v.remessas().obter(r).unwrap().blocos_da_marcenaria, vec![1]);
+    assert_eq!(v.itens_da_ponte().ids().count(), 0);
+}
+
+#[test]
+fn desmarcar_tira_o_bloco_do_item_de_dois_e_o_item_fica_com_o_outro() {
+    let mut c = cenario();
+    let (indice, m1) = (c.indice, c.movel);
+    let (r, _) =
+        c.p.transacao("ponte", |tx| {
+            let r = tx.inserir(remessa(indice, 3, &[0, 1]));
+            tx.inserir(item(
+                &[
+                    RefBloco {
+                        remessa: r,
+                        bloco: 0,
+                    },
+                    RefBloco {
+                        remessa: r,
+                        bloco: 1,
+                    },
+                ],
+                &[m1],
+            ));
+            Ok(r)
+        })
+        .expect("ponte");
+    c.p.transacao("desmarcar", |tx| tx.desmarcar_bloco(r, 0))
+        .expect("desmarcar");
+    let v = c.p.vista();
+    assert_eq!(v.remessas().obter(r).unwrap().blocos_da_marcenaria, vec![1]);
+    let (_, it) = v.itens_da_ponte().iter().next().expect("o item continua");
+    assert_eq!(
+        it.blocos,
+        vec![RefBloco {
+            remessa: r,
+            bloco: 1
+        }]
+    );
+    assert_eq!(it.moveis, vec![m1]);
+}
+
+#[test]
+fn blocos_ligados_a_moveis_conta_so_os_itens_que_sairiam() {
+    let mut c = cenario();
+    let (indice, m1, m2) = (c.indice, c.movel, c.movel2);
+    let (r, _) =
+        c.p.transacao("ponte", |tx| {
+            let r = tx.inserir(remessa(indice, 3, &[0, 1, 2]));
+            tx.inserir(item(
+                &[RefBloco {
+                    remessa: r,
+                    bloco: 0,
+                }],
+                &[m1],
+            ));
+            tx.inserir(item(
+                &[
+                    RefBloco {
+                        remessa: r,
+                        bloco: 1,
+                    },
+                    RefBloco {
+                        remessa: r,
+                        bloco: 2,
+                    },
+                ],
+                &[m2],
+            ));
+            Ok(r)
+        })
+        .expect("ponte");
+    let v = c.p.vista();
+    assert_eq!(v.blocos_ligados_a_moveis(r, 0), 1);
+    assert_eq!(v.blocos_ligados_a_moveis(r, 1), 0);
+}

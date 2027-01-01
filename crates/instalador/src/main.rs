@@ -4,7 +4,7 @@
 //! ```text
 //! axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 //! axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-//! axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
+//! axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--pacote <zip>]
 //! axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
 //! axiordos-arq-instalador --acao reparar|desinstalar [--pasta <dir>]
 //! axiordos-arq-instalador info [--pacote <zip>]
@@ -50,7 +50,7 @@ use instalador::{Codigo, Erro, Pacote};
 const AJUDA: &str = "Uso:
   axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
   axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-  axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--pacote <zip>]
+  axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--com-objetos | --sem-objetos] [--com-extra | --sem-extra] [--com-cycles] [--pacote <zip>]
   axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
   axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]
   axiordos-arq-instalador info [--pacote <zip>]";
@@ -326,7 +326,9 @@ fn pacote_tem(pacote: &Pacote, id: &str) -> bool {
 }
 
 /// Monta o pedido de atualização: mantém os componentes já instalados, podendo adicionar
-/// (`--com-acervo`) ou omitir (`--sem-acervo`) apenas o acervo sem puxar `cycles`.
+/// (`--com-acervo`, `--com-objetos`, `--com-extra`, `--com-cycles`) ou omitir (`--sem-`) cada um. O
+/// motor (`cycles`) só se adiciona com `--com-cycles` e não tem `--sem-cycles`: sem a opção ele não é
+/// puxado, e o que já estiver instalado fica.
 fn pedido_atualizar(o: &Opcoes, pasta: PathBuf) -> PedidoAtualizar {
     let mut adicionar_componentes = Vec::new();
     let mut remover_componentes = Vec::new();
@@ -334,6 +336,7 @@ fn pedido_atualizar(o: &Opcoes, pasta: PathBuf) -> PedidoAtualizar {
         (o.com_acervo, o.sem_acervo, COMPONENTE_ACERVO),
         (o.com_objetos, o.sem_objetos, COMPONENTE_OBJETOS),
         (o.com_extra, o.sem_extra, COMPONENTE_EXTRA),
+        (o.com_cycles, false, COMPONENTE_CYCLES),
     ] {
         if com {
             adicionar_componentes.push(id.to_string());
@@ -1081,7 +1084,7 @@ mod testes {
     }
 
     #[test]
-    fn atualizar_aceita_com_acervo_e_sem_acervo_sem_puxar_cycles() {
+    fn atualizar_aceita_com_acervo_e_sem_acervo() {
         let o_com = ler(&["atualizar", "--pasta", "C:\\Arq", "--com-acervo"]);
         let p_com = pedido_atualizar(&o_com, PathBuf::from("C:\\Arq"));
         assert!(!p_com.todos_componentes);
@@ -1278,6 +1281,25 @@ mod testes {
         assert_eq!(p.adicionar_componentes, vec![COMPONENTE_EXTRA]);
         assert_eq!(p.remover_componentes, vec![COMPONENTE_OBJETOS]);
         assert!(!p.todos_componentes);
+    }
+
+    #[test]
+    fn atualizar_so_puxa_o_cycles_com_a_opcao_e_nao_tem_sem() {
+        // Sem `--com-cycles`, a atualização não puxa o motor.
+        let o_padrao = ler(&["atualizar", "--pasta", "C:\\Arq"]);
+        let p_padrao = pedido_atualizar(&o_padrao, PathBuf::from("C:\\Arq"));
+        assert!(p_padrao.adicionar_componentes.is_empty());
+        assert!(p_padrao.remover_componentes.is_empty());
+
+        // Com `--com-cycles`, ele entra; nada sai.
+        let o_com = ler(&["atualizar", "--pasta", "C:\\Arq", "--com-cycles"]);
+        let p_com = pedido_atualizar(&o_com, PathBuf::from("C:\\Arq"));
+        assert_eq!(p_com.adicionar_componentes, vec![COMPONENTE_CYCLES]);
+        assert!(p_com.remover_componentes.is_empty());
+        assert!(!p_com.todos_componentes);
+
+        // Não há `--sem-cycles`: o motor não sai pela atualização.
+        assert!(e_uso(&["atualizar", "--pasta", "C:\\Arq", "--sem-cycles"]));
     }
 
     #[test]

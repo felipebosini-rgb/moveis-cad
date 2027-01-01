@@ -60,17 +60,27 @@ aberto, o programa termina normalmente com 0. Sem a opção, nada disso acontece
 `teste_leitor.py` confere as duas opções (sem opção, andamento até 1,000, `limpando`, corte no meio com código 3 em menos
 de 2 s sem imagem nem `.parcial`, e stdin aberto com código 0).
 
-## Formato da cena (versão 3)
+## Formato da cena (versão 4)
 
 Tudo em **metros com Y para cima** (glTF), o mesmo espaço do `.glb`; o programa converte do
 espaço dele (mm, Z para cima) por `render_cena::para_gltf`, e o `axiordos-render` converte
 para o do Cycles em um único ponto (`para_cycles`). Campos: `versao`, `modelo` (caminho do `.glb`,
 relativo ao JSON), `saida` (`largura`, `altura`, `amostras`, `semente`), `camera` (`olho`, `alvo`,
-`cima`, `campo_de_visao_graus` vertical, `exposicao_ev`), `sol` (`direcao` para o sol, `lux`
+`cima`, `projecao`, `exposicao_ev`), `sol` (`direcao` para o sol, `lux`
 por canal num plano perpendicular (0 a 1000000), `tamanho_graus`), `ceu` (`{"tipo":"cor","nits":[r,g,b]}`
 em cd/m², ou `{"tipo":"imagem","arquivo":"ceu_xxx.hdr"}`, o `.hdr` ao lado do JSON, em cd/m² por pixel: float,
 3 canais, de 8 a 4096 de largura e de 4 a 2048 de altura, todo valor finito, não negativo e no máximo 1e6 cd/m² por pixel; o arquivo se chama `ceu_xxx.hdr`, sem pasta).
-`camera.exposicao_ev` é o EV100 absoluto, de −10 a 25. Versão diferente de 3 é recusada (a 2 não abre mais).
+`camera.exposicao_ev` é o EV100 absoluto, de −10 a 25. Versão diferente de 4 é recusada (a 3 não abre mais).
+`camera.projecao` é `{"tipo":"perspectiva","campo_de_visao_graus":50.0}` (o campo de visão é o vertical, de 1 a 170)
+ou `{"tipo":"equirretangular"}` (foto 360°). Sem `projecao`, com tipo que não é texto ou com tipo desconhecido, o
+programa recusa. Na foto 360° o `cima` do JSON é lido mas não usado: o topo da imagem é sempre o zênite.
+
+**Foto 360° (equirretangular, 2:1).** O centro da imagem é a frente da câmera (`alvo` − `olho`, na horizontal,
+com z = 0), 3/4 da largura é a direita, 1/4 é a esquerda e o topo é o zênite: a imagem sai nivelada. A borda
+esquerda e a direita são o mesmo lugar (atrás da câmera), e a limpeza de ruído não sabe disso. Por isso o render
+sai com uma sobra de `max(16, largura/64)` colunas de cada lado, e o corte dessa sobra é feito logo depois do
+render: tudo o que vem depois (não finitos, métricas, `--medir`, EXR e PNG) vê só largura × altura. A largura
+tem de ser o dobro da altura e de no mínimo 64.
 
 Todas as fontes (sol e céu) entram multiplicadas pelo **fator de exposição** `1 / (1,2 · 2^EV)` antes do render,
 porque o Cycles corta os raios indiretos acima de 10 (`sample_clamp_indirect`): em cd/m² crus, a luz indireta
@@ -98,7 +108,7 @@ cima. A placa 3 é de metal (300 mm, inclinada para refletir o sol), com rugosid
 na direita. `confere_imagem.py texturas` mede as faixas com os valores medidos (±8 por canal).
 `axiordos-cena saida 1280 720 64 --projeto-exemplo` grava um projeto com cor, rugosidade e relevo.
 A foto final do projeto sai com EV 13 e tem portas com textura visível e piso com juntas: `confere_imagem.py projeto saida/projeto.png` confere as duas portas e o piso, em pontos fixos.
-`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 26 jeitos (13 no .glb e no PNG, 13 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
+`teste_leitor.py CAMINHO_DO_BINARIO` gera um .glb e um PNG mínimos, estraga cada um de 33 jeitos (13 no .glb e no PNG, 20 na cena e no .hdr do céu) e exige que o leitor recuse todos com código 1 e mensagem; o caso certo tem de dar 0.
 
 ```bash
 render-cycles/build/cycles/build/bin/axiordos-render saida/texturas.json --saida saida/texturas.png
@@ -146,7 +156,7 @@ não é a causa do custo. Sem céu (só o sol), o mesmo render leva 10,4 s: o c�
 
 ## Luzes, vidro, emissão e a cena de noite (C3b)
 
-Formato da cena v3: `luzes` é sempre gravado, e cada luz tem `tipo`. `pontual`: `posicao`, `lumens`, `cor`. `spot`: `posicao`, `direcao`, `candelas`, `cos_interno`, `cos_corte`, `cor`. `fita`: `inicio`, `fim`, `emissao` (perpendicular à fita), `lumens`, `cor`. Lista de até 1024 luzes; no excesso ficam as de maior `candelas`.
+Formato da cena: `luzes` é sempre gravado, e cada luz tem `tipo`. `pontual`: `posicao`, `lumens`, `cor`. `spot`: `posicao`, `direcao`, `candelas`, `cos_interno`, `cos_corte`, `cor`. `fita`: `inicio`, `fim`, `emissao` (perpendicular à fita), `lumens`, `cor`. Lista de até 1024 luzes; no excesso ficam as de maior `candelas`.
 
 Fator único: `fator = 1 / (1,2 · 2^EV)` (o EV da cena), aplicado à força de cada luz e à emissão. Força no Cycles: pontual `lumens · cor · fator`; spot `4π · candelas · cor · fator` (a intensidade fica `candelas · cor · fator`); fita (LIGHT_AREA de comprimento × 0,010 m) `lumens · cor · fator`. Pontual e spot precisam de um shader de emissão unitário (sem ele a luz fica apagada: medido zero).
 
@@ -162,7 +172,7 @@ Ruído (31/12/2026, 640x360, 64 amostras, duas sementes, janela de 15x15 px na p
 
 ## Limpeza de ruído com o OpenImageDenoise (C4)
 
-`saida.limpar_ruido` (obrigatório na cena, versão 3) liga o denoiser OIDN em CPU, com os passes de albedo e de normal,
+`saida.limpar_ruido` (obrigatório na cena) liga o denoiser OIDN em CPU, com os passes de albedo e de normal,
 prefiltro ACCURATE e qualidade HIGH. `--limpar 0|1` sobrepõe a cena. Sem OIDN no programa, ou se o render falhar, sai com código 1.
 
 Dependência: OpenImageDenoise 2.3.3 (Apache-2.0), oficial do GitHub da RenderKit. Linux: `oidn-2.3.3.x86_64.linux.tar.gz`,

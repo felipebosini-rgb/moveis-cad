@@ -6,6 +6,7 @@ Uso: python3 render-cycles/scripts/teste_scripts.py
 """
 import importlib.util
 import json
+import math
 import os
 import re
 import struct
@@ -913,10 +914,130 @@ class AgxTest(unittest.TestCase):
         self.assertIn("ponto (20,6)", r.stderr)
 
 
+# Foto 360° da cena de seis cubos (`seis-direcoes`). A imagem sai da conta da própria cena: cada pixel
+# vira uma direção (longitude a partir da frente, latitude a partir do zênite) e o cubo que ela atinge dá a cor.
+SEIS_CUBOS = [  # (eixo, sinal, cor): centro a 1000 mm do olho, meia-aresta de 200 mm
+    (0, 1, (220, 30, 30)), (0, -1, (30, 30, 220)),
+    (1, 1, (30, 200, 30)), (1, -1, (220, 220, 30)),
+    (2, 1, (220, 30, 220)), (2, -1, (30, 220, 220)),
+]
+SEIS_FUNDO = (128, 128, 128)
+
+
+def _acerta_caixa(d, centro, meia):
+    """Distância do olho (na origem) até a caixa que a direção unitária `d` atinge, ou None."""
+    t0, t1 = 0.0, math.inf
+    for k in range(3):
+        lo, hi = centro[k] - meia, centro[k] + meia
+        if abs(d[k]) < 1e-12:
+            if not lo <= 0.0 <= hi:
+                return None
+            continue
+        ta, tb = lo / d[k], hi / d[k]
+        if ta > tb:
+            ta, tb = tb, ta
+        t0, t1 = max(t0, ta), min(t1, tb)
+    return t0 if t0 <= t1 and t1 > 0 else None
+
+
+def _seis_direcoes_pixels(largura, altura, direcao, alargar_azul=1.0):
+    """Linhas de pixels (de cima para baixo) da cena de seis cubos com a câmera virada para `direcao`.
+    `alargar_azul` aumenta a largura angular do cubo -X (lateral em `y`) por esse fator."""
+    cubos = []
+    for eixo, sinal, cor in SEIS_CUBOS:
+        meia, centro = 200.0, 1000.0
+        if alargar_azul != 1.0 and eixo == 0 and sinal == -1:
+            meia = 800 * math.tan(alargar_azul * math.atan(200 / 800))  # face mais perto continua a 800 mm
+            centro = 800 + meia
+        c = [0.0, 0.0, 0.0]
+        c[eixo] = sinal * centro
+        cubos.append((c, meia, cor))
+    linhas = []
+    for y in range(altura):
+        theta = math.pi * (y + 0.5) / altura
+        linha = []
+        for x in range(largura):
+            phi = math.pi * (1 - 2 * (x + 0.5) / largura)
+            dc = (math.sin(theta) * math.cos(phi), math.sin(theta) * math.sin(phi), math.cos(theta))
+            d = (-dc[1], dc[0], dc[2]) if direcao == "y" else dc
+            melhor, cor_do_pixel = None, SEIS_FUNDO
+            for c, meia, cor in cubos:
+                t = _acerta_caixa(d, c, meia)
+                if t is not None and (melhor is None or t < melhor):
+                    melhor, cor_do_pixel = t, cor
+            linha.append(cor_do_pixel)
+        linhas.append(linha)
+    return linhas
+
+
+class SeisDirecoesTest(unittest.TestCase):
+    W, H = 512, 256  # 28,07° de cubo são 40 pixels: a quantização cabe nas tolerâncias de 5%
+
+    @classmethod
+    def setUpClass(cls):
+        cls.certa = {d: _seis_direcoes_pixels(cls.W, cls.H, d) for d in ("y", "x")}
+        cls.lateral_larga = _seis_direcoes_pixels(cls.W, cls.H, "y", alargar_azul=1.10)
+
+    def setUp(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        self.pasta = pasta.name
+
+    def _conferir(self, linhas, direcao, nome):
+        caminho = os.path.join(self.pasta, nome + ".png")
+        gravar_png(caminho, self.W, self.H, lambda x, y: linhas[y][x])
+        return rodar(CONFERE, "seis-direcoes", caminho, direcao)
+
+    def test_certa_passa_y(self):
+        r = self._conferir(self.certa["y"], "y", "certa_y")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok:", r.stdout)
+
+    def test_certa_passa_x(self):
+        r = self._conferir(self.certa["x"], "x", "certa_x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ok:", r.stdout)
+
+    def test_espelhada_reprova(self):
+        linhas = [linha[::-1] for linha in self.certa["y"]]
+        r = self._conferir(linhas, "y", "espelhada")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_de_cabeca_para_baixo_reprova(self):
+        r = self._conferir(self.certa["y"][::-1], "y", "cabeca")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_girada_5_por_cento_da_largura_reprova(self):
+        s = round(0.05 * self.W)
+        linhas = [linha[-s:] + linha[:-s] for linha in self.certa["y"]]
+        r = self._conferir(linhas, "y", "girada")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_emenda_com_ultima_coluna_10_niveis_mais_clara_reprova(self):
+        linhas = [linha[:-1] + [tuple(min(255, v + 10) for v in linha[-1])] for linha in self.certa["y"]]
+        r = self._conferir(linhas, "y", "emenda")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_emenda_com_ultima_coluna_1_nivel_mais_clara_reprova(self):
+        linhas = [linha[:-1] + [tuple(min(255, v + 1) for v in linha[-1])] for linha in self.certa["y"]]
+        r = self._conferir(linhas, "y", "emenda_1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+    def test_lateral_com_largura_10_por_cento_maior_reprova(self):
+        r = self._conferir(self.lateral_larga, "y", "lateral")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FALHOU", r.stderr)
+
+
 class NoitePontosTest(unittest.TestCase):
     # A câmera da cena de noite (640x360, 60 graus), com as luzes da cena real para a direta.
     CAMERA = {"olho": [2.3, 0.55, -2.7], "alvo": [-0.3, 0.15, -0.3], "cima": [0.0, 1.0, -0.0],
-              "campo_de_visao_graus": 60.0, "exposicao_ev": 7.0}
+              "projecao": {"tipo": "perspectiva", "campo_de_visao_graus": 60.0}, "exposicao_ev": 7.0}
 
     def _rodar(self, camera):
         with tempfile.TemporaryDirectory() as pasta:

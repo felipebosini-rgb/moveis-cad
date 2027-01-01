@@ -2,8 +2,8 @@
 //! estão certos e a saída é determinística. Não precisa do Cycles nem de GPU.
 
 use render_cena::{
-    CenaRender, PecaRender, VERSAO_DA_CENA, cena_de_lateralidade, cozinha_de_teste, escrever_glb,
-    para_gltf, para_gltf_direcao,
+    Camera, CenaRender, PecaRender, ProjecaoDaCamera, VERSAO_DA_CENA, cena_de_lateralidade,
+    cozinha_de_teste, escrever_glb, para_gltf, para_gltf_direcao,
 };
 use serde_json::Value;
 
@@ -233,4 +233,75 @@ fn cenas_de_ceu_so_diferem_no_alvo_e_o_glb_vazio_e_valido() {
     let (json, bin) = abrir_glb(&glb);
     assert_eq!(json["nodes"].as_array().unwrap().len(), 0);
     assert!(bin.is_empty());
+}
+
+#[test]
+fn projecao_perspectiva_vai_e_volta_no_json() {
+    let camera = Camera {
+        olho: [0.0, -4.0, 1.0],
+        alvo: [0.0, 0.0, 0.45],
+        cima: [0.0, 1.0, 0.0],
+        projecao: ProjecaoDaCamera::Perspectiva {
+            campo_de_visao_graus: 50.0,
+        },
+        exposicao_ev: 11.0,
+    };
+    let texto = serde_json::to_string(&camera).unwrap();
+    assert!(
+        texto.contains(r#""projecao":{"tipo":"perspectiva","campo_de_visao_graus":50.0}"#),
+        "{texto}"
+    );
+    let volta: Camera = serde_json::from_str(&texto).unwrap();
+    assert_eq!(volta, camera);
+}
+
+#[test]
+fn projecao_equirretangular_vai_e_volta_no_json() {
+    let camera = Camera {
+        olho: [0.0, -4.0, 1.0],
+        alvo: [0.0, 0.0, 1.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: ProjecaoDaCamera::Equirretangular,
+        exposicao_ev: 11.0,
+    };
+    let texto = serde_json::to_string(&camera).unwrap();
+    assert!(
+        texto.contains(r#""projecao":{"tipo":"equirretangular"}"#),
+        "{texto}"
+    );
+    let volta: Camera = serde_json::from_str(&texto).unwrap();
+    assert_eq!(volta, camera);
+}
+
+#[test]
+fn versao_do_adaptador_bate_com_a_do_exportador() {
+    // O adaptador C++ recusa a cena de outra versão: a constante dele tem de ser a deste pacote.
+    let caminho = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../render-cycles/adaptador/main.cpp"
+    );
+    let fonte = std::fs::read_to_string(caminho).expect("o adaptador existe");
+    let versao_do_adaptador = fonte.lines().find_map(|linha| {
+        let resto = linha
+            .trim()
+            .strip_prefix("constexpr unsigned VERSAO_DA_CENA = ")?;
+        resto.get(..resto.find(';')?)?.trim().parse::<u32>().ok()
+    });
+    let versao_do_adaptador =
+        versao_do_adaptador.expect("main.cpp tem `constexpr unsigned VERSAO_DA_CENA = N;`");
+    assert_eq!(
+        versao_do_adaptador, VERSAO_DA_CENA,
+        "versão da cena no adaptador"
+    );
+}
+
+#[test]
+fn cena_sem_projecao_e_erro_ao_ler() {
+    let cena = cozinha_de_teste(1280, 720, 64).cena;
+    let mut json: Value = serde_json::from_str(&cena.para_json()).unwrap();
+    json["camera"]
+        .as_object_mut()
+        .expect("a câmera é um objeto")
+        .remove("projecao");
+    assert!(serde_json::from_value::<CenaRender>(json).is_err());
 }

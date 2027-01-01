@@ -1,4 +1,4 @@
-//! Luz da foto final: o sol e o céu do Realista, nas mesmas unidades, para o arquivo de cena v3.
+//! Luz da foto final: o sol e o céu do Realista, nas mesmas unidades, para o arquivo de cena.
 //!
 //! - O sol sai em lux por canal, num plano perpendicular (a conta é a de
 //!   [`FontesDeLuz::de_opcoes`], a mesma do Realista), com a direção para o sol no espaço glTF.
@@ -172,7 +172,7 @@ fn rgbe(c: [f32; 3]) -> [u8; 4] {
     [m[0] as u8, m[1] as u8, m[2] as u8, expoente as u8]
 }
 
-/// A luz da foto como a cena v3 a grava: o sol, o céu (que aponta para o `.hdr`) e os arquivos
+/// A luz da foto como a cena a grava: o sol, o céu (que aponta para o `.hdr`) e os arquivos
 /// que a foto grava junto, antes do JSON.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LuzDaCena {

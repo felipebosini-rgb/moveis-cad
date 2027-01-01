@@ -9,7 +9,8 @@ use vista3d::V3;
 /// Versão do formato do arquivo de cena. Sobe quando um campo muda de sentido ou some.
 /// 2: o .glb pode ter UV e texturas (arquivos PNG ao lado).
 /// 3: o sol vem em lux, o céu é uma cor em nits ou um `.hdr` ao lado, e a exposição é EV100 absoluto.
-pub const VERSAO_DA_CENA: u32 = 3;
+/// 4: a câmera diz a projeção (perspectiva ou equirretangular).
+pub const VERSAO_DA_CENA: u32 = 4;
 
 /// Converte um ponto da cena do programa (mm, Z para cima) para o espaço glTF (m, Y para cima).
 pub fn para_gltf(p: V3) -> [f32; 3] {
@@ -54,17 +55,26 @@ pub struct Saida {
     pub limpar_ruido: bool,
 }
 
-/// Câmera em perspectiva.
+/// Câmera, com a projeção que ela usa.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camera {
     pub olho: [f32; 3],
     pub alvo: [f32; 3],
     pub cima: [f32; 3],
-    /// Campo de visão **vertical**, em graus.
-    pub campo_de_visao_graus: f32,
+    pub projecao: ProjecaoDaCamera,
     /// Exposição absoluta em EV100, de −10 a 25 (13 é interior claro). O adaptador multiplica
     /// todas as fontes por `1 / (1,2 · 2^EV)` antes do render.
     pub exposicao_ev: f32,
+}
+
+/// A projeção da câmera, marcada pelo campo `tipo`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ProjecaoDaCamera {
+    /// Campo de visão **vertical**, em graus.
+    Perspectiva { campo_de_visao_graus: f32 },
+    /// Foto 360° (2:1). O centro da imagem é a direção horizontal do olho ao alvo; o horizonte fica nivelado.
+    Equirretangular,
 }
 
 /// O sol como luz direcional.

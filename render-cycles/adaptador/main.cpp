@@ -15,6 +15,9 @@
 // --sair-com-o-pai: uma thread lê o stdin; quando ele fecha, apaga os .parcial de todas as saídas pedidas e sai
 // na hora com código 3 (std::_Exit), mesmo no meio do render. Depois que a gravação das saídas começa, não cancela.
 //
+// Foto 360° ("projecao": {"tipo": "equirretangular"}): imagem 2:1, centro na frente da câmera, nivelada, com
+// a emenda nas bordas. Renderiza com uma sobra de colunas de cada lado e corta antes de qualquer outra conta.
+//
 // Espaço: o JSON e o .glb estão em metros com Y para cima (glTF). Aqui tudo é convertido para
 // o espaço do Cycles (Z para cima) por `para_cycles`, a única conversão do programa.
 
@@ -91,7 +94,7 @@ using Relogio = std::chrono::steady_clock;
 
 namespace {
 
-constexpr unsigned VERSAO_DA_CENA = 3;
+constexpr unsigned VERSAO_DA_CENA = 4;
 
 double segundos_desde(Relogio::time_point t)
 {
@@ -164,7 +167,7 @@ ccl::float3 direcao_unitaria(const json &j, const char *campo)
 
 using namespace ccl;
 
-// --- Luzes artificiais (campo "luzes" da cena v3) ------------------------------------------
+// --- Luzes artificiais (campo "luzes" da cena) ------------------------------------------
 // Cada luz vira um Light do Cycles, com a normalização ligada e a força já multiplicada pelo
 // fator de exposição, para a intensidade bater com a conta do programa:
 //   pontual: LIGHT_POINT de raio 0,025 m; força = lumens · cor · fator (I = lumens/4π).
@@ -693,6 +696,100 @@ long long memoria_pico_kb()
   return -1;
 }
 
+// --- Projeção da câmera (formato 4) -----------------------------------------------------------
+
+// "camera.projecao": perspectiva (com o campo de visão vertical) ou foto 360° (equirretangular).
+struct Projecao {
+  bool equirretangular = false;
+  float campo_de_visao_graus = 0.0f;
+};
+
+Projecao ler_projecao(const json &cena)
+{
+  if (!cena.contains("camera") || !cena["camera"].is_object()) falhar("campo 'camera' ausente ou não é objeto");
+  const json &c = cena["camera"];
+  const auto it = c.find("projecao");
+  if (it == c.end() || !it->is_object()) falhar("camera: 'projecao' ausente ou não é objeto");
+  if (!it->contains("tipo") || !(*it)["tipo"].is_string()) falhar("camera: 'projecao' sem 'tipo' de texto");
+  const std::string tipo = (*it)["tipo"].get<std::string>();
+  Projecao p;
+  if (tipo == "perspectiva") {
+    p.campo_de_visao_graus = numero(*it, "campo_de_visao_graus", 1.0f, 170.0f);
+  }
+  else if (tipo == "equirretangular") {
+    p.equirretangular = true;
+  }
+  else {
+    falhar("camera: tipo de projeção desconhecido: " + tipo);
+  }
+  return p;
+}
+
+// Foto 360°: a imagem é 2:1 e tem no mínimo 64 colunas. Falha antes do render.
+void conferir_foto_360(int largura, int altura)
+{
+  if (largura != 2 * altura || largura < 64) {
+    falhar("a foto 360° precisa de largura igual ao dobro da altura (mínimo 64)");
+  }
+}
+
+// Sobra de cada lado da foto 360°, em colunas. A emenda (atrás da câmera) fica no meio da sobra e
+// a limpeza de ruído não sabe que as bordas se encontram: por isso o corte só depois do render.
+int margem_da_foto_360(int largura)
+{
+  return std::max(16, largura / 64);
+}
+
+// Câmera da foto 360° (panorama equirretangular do Cycles). Centro da imagem = frente (horizontal, z = 0),
+// 3/4 da largura = direita, 1/4 = esquerda, topo = cima. O Cycles mede a longitude de +X da câmera e
+// lê a imagem da esquerda para a direita como φ = π·(1 - 2·x/largura), com φ = -π/2 em 3/4 da largura;
+// por isso a câmera tem X = frente e Y = -direita (Z = cima). A matriz é rotação pura, sem espelho.
+void preparar_camera_360(Camera *camera, const float3 olho, const float3 alvo, int largura, int altura,
+                         int margem)
+{
+  const float3 visao_plana = make_float3(alvo.x - olho.x, alvo.y - olho.y, 0.0f);
+  const float comprimento = len(visao_plana);
+  if (!(comprimento > 1e-6f)) {
+    falhar("camera: na foto 360° 'olho' e 'alvo' precisam estar afastados na horizontal");
+  }
+  const float3 frente = visao_plana / comprimento;
+  const float3 cima = make_float3(0.0f, 0.0f, 1.0f);
+  const float3 direita = cross(frente, cima);
+
+  camera->set_camera_type(CAMERA_PANORAMA);
+  camera->set_panorama_type(PANORAMA_EQUIRECTANGULAR);
+  camera->set_latitude_min(-M_PI_2_F);
+  camera->set_latitude_max(M_PI_2_F);
+  // A faixa de longitude cobre a sobra também: ±π·(largura + 2·margem)/largura.
+  const float meia_volta = M_PI_F * static_cast<float>(largura + 2 * margem) / static_cast<float>(largura);
+  camera->set_longitude_min(-meia_volta);
+  camera->set_longitude_max(meia_volta);
+  camera->set_matrix(make_transform(frente.x, -direita.x, cima.x, olho.x,
+                                    frente.y, -direita.y, cima.y, olho.y,
+                                    frente.z, -direita.z, cima.z, olho.z));
+  camera->set_full_width(largura + 2 * margem);
+  camera->set_full_height(altura);
+  // Sem isto o viewplane fica o da perspectiva (-1..1) e a imagem se repete: o panorama usa 0..1.
+  camera->compute_auto_viewplane();
+}
+
+// Tira `margem` colunas de cada lado de uma imagem RGBA de `largura_total` × `altura` pixels, linha a linha.
+std::vector<float> cortar_colunas(const std::vector<float> &pixels, int largura_total, int altura, int margem)
+{
+  const int largura = largura_total - 2 * margem;
+  if (margem < 0 || largura <= 0 || altura <= 0 ||
+      pixels.size() != static_cast<size_t>(largura_total) * altura * 4) {
+    falhar("cortar_colunas: tamanho da imagem não bate com a sobra");
+  }
+  std::vector<float> saida(static_cast<size_t>(largura) * altura * 4);
+  for (int y = 0; y < altura; y++) {
+    const float *origem = &pixels[(static_cast<size_t>(y) * largura_total + margem) * 4];
+    float *destino = &saida[static_cast<size_t>(y) * largura * 4];
+    std::copy(origem, origem + static_cast<size_t>(largura) * 4, destino);
+  }
+  return saida;
+}
+
 }  // namespace
 
 int executar(int argc, char **argv)
@@ -758,7 +855,12 @@ int executar(int argc, char **argv)
     falhar(std::string("campo 'saida' inválido: ") + e.what());
   }
   if (opt.amostras > 0) amostras = opt.amostras;
-  if (static_cast<long long>(largura) * altura > 64'000'000LL) {
+  // A projeção decide a sobra da foto 360°: o render sai com ela e o corte vem depois do render.
+  const Projecao projecao = ler_projecao(cena);
+  if (projecao.equirretangular) conferir_foto_360(largura, altura);
+  const int margem = projecao.equirretangular ? margem_da_foto_360(largura) : 0;
+  const int largura_total = largura + 2 * margem;
+  if (static_cast<long long>(largura_total) * altura > 64'000'000LL) {
     falhar("imagem grande demais (mais de 64 milhões de pixels)");
   }
   // Falha cedo se não der para gravar a saída, em vez de depois do render inteiro.
@@ -1036,29 +1138,34 @@ int executar(int argc, char **argv)
     const float3 cima = direcao_unitaria(c, "cima");
     const float3 visao = alvo - olho;
     if (!(len(visao) > 1e-6f)) falhar("camera: 'olho' e 'alvo' não podem ser o mesmo ponto");
-    const float3 frente = visao / len(visao);
-    // Vista de planta (olhando reto para baixo/cima): `cima` paralelo à visão não define a
-    // orientação; nesse caso o "cima" da imagem passa a ser o eixo Y do Cycles (o fundo da cena).
-    const float3 cima_usado = fabsf(dot(frente, cima)) > 0.9999f ? make_float3(0, 1, 0) : cima;
-    const float3 direita = normalize(cross(frente, cima_usado));
-    const float3 cima_real = cross(direita, frente);
-    // A câmera do Cycles (espaço da câmera canhoto) olha para +Z, com +Y para cima e +X para a
-    // direita; o exportador do Blender espelha o Z da câmera pelo mesmo motivo.
-    const float3 z = frente;
-    Camera *camera = scene->camera;
-    camera->set_camera_type(CAMERA_PERSPECTIVE);
-    camera->set_matrix(make_transform(direita.x, cima_real.x, z.x, olho.x,
-                                      direita.y, cima_real.y, z.y, olho.y,
-                                      direita.z, cima_real.z, z.z, olho.z));
-    // O campo de visão do Cycles é o da menor dimensão da imagem; o JSON traz o vertical.
-    const float fov_v = numero(c, "campo_de_visao_graus", 1.0f, 170.0f) * M_PI_F / 180.0f;
-    const float aspecto = static_cast<float>(largura) / static_cast<float>(altura);
-    const float fov = largura >= altura ? fov_v : 2.0f * atanf(aspecto * tanf(fov_v / 2.0f));
-    camera->set_fov(fov);
     exposicao_ev = numero(c, "exposicao_ev", -10.0f, 25.0f);
-    camera->set_full_width(largura);
-    camera->set_full_height(altura);
-    camera->compute_auto_viewplane();
+    if (projecao.equirretangular) {
+      preparar_camera_360(scene->camera, olho, alvo, largura, altura, margem);
+    }
+    else {
+      const float3 frente = visao / len(visao);
+      // Vista de planta (olhando reto para baixo/cima): `cima` paralelo à visão não define a
+      // orientação; nesse caso o "cima" da imagem passa a ser o eixo Y do Cycles (o fundo da cena).
+      const float3 cima_usado = fabsf(dot(frente, cima)) > 0.9999f ? make_float3(0, 1, 0) : cima;
+      const float3 direita = normalize(cross(frente, cima_usado));
+      const float3 cima_real = cross(direita, frente);
+      // A câmera do Cycles (espaço da câmera canhoto) olha para +Z, com +Y para cima e +X para a
+      // direita; o exportador do Blender espelha o Z da câmera pelo mesmo motivo.
+      const float3 z = frente;
+      Camera *camera = scene->camera;
+      camera->set_camera_type(CAMERA_PERSPECTIVE);
+      camera->set_matrix(make_transform(direita.x, cima_real.x, z.x, olho.x,
+                                        direita.y, cima_real.y, z.y, olho.y,
+                                        direita.z, cima_real.z, z.z, olho.z));
+      // O campo de visão do Cycles é o da menor dimensão da imagem; o JSON traz o vertical.
+      const float fov_v = projecao.campo_de_visao_graus * M_PI_F / 180.0f;
+      const float aspecto = static_cast<float>(largura) / static_cast<float>(altura);
+      const float fov = largura >= altura ? fov_v : 2.0f * atanf(aspecto * tanf(fov_v / 2.0f));
+      camera->set_fov(fov);
+      camera->set_full_width(largura);
+      camera->set_full_height(altura);
+      camera->compute_auto_viewplane();
+    }
   }
   catch (const std::exception &e) {
     falhar(std::string("campo 'camera' inválido: ") + e.what());
@@ -1196,9 +1303,9 @@ int executar(int argc, char **argv)
   passe->set_type(PASS_COMBINED);
 
   BufferParams buffer;
-  buffer.width = largura;
+  buffer.width = largura_total;
   buffer.height = altura;
-  buffer.full_width = largura;
+  buffer.full_width = largura_total;
   buffer.full_height = altura;
 
   if (!opt.silencioso) {
@@ -1216,6 +1323,13 @@ int executar(int argc, char **argv)
   if (sessao.progress.get_error()) falhar("o Cycles falhou: " + sessao.progress.get_error_message());
   if (!memoria->recebeu) falhar("o Cycles não devolveu a imagem");
   if (opt.andamento) concluir_andamento();
+
+  // Foto 360°: tira a sobra das bordas. Daqui para a frente, tudo (não finitos, métricas, --medir,
+  // EXR e PNG) vê só largura × altura.
+  if (margem > 0) {
+    memoria->pixels = cortar_colunas(memoria->pixels, memoria->largura, memoria->altura, margem);
+    memoria->largura -= 2 * margem;
+  }
 
   // Pixel não finito: até 0,1% dos pixels vira 0 com aviso; acima disso o render é recusado.
   size_t nao_finitos = 0;

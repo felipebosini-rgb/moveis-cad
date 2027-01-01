@@ -15,6 +15,7 @@ pub mod imagem;
 pub mod json;
 pub mod medidas;
 pub mod memoria;
+pub mod panorama;
 pub mod passes;
 pub mod png;
 pub mod vaos;

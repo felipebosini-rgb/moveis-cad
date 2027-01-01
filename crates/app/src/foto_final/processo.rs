@@ -1,6 +1,7 @@
 //! A foto final em outro processo. Exporta a cena para a pasta da rodada, chama o programa de render,
 //! acompanha o andamento, cancela (fecha a entrada e, se ele não sair em 500 ms, mata o processo) e só
-//! grava o PNG no destino quando ele está inteiro e do tamanho pedido.
+//! grava a foto no destino quando ela está inteira e do tamanho pedido. Com `panorama`, a foto é o JPG da
+//! foto 360° (a marca `GPano`, em `vista3d::exportacao::panorama`); sem ele, é o PNG do programa.
 //!
 //! O programa lê a entrada padrão: quando ela fecha (o Axiordos Arq caiu ou cancelou), ele apaga o que fez e
 //! sai com 3. Saída 0 é foto pronta. A saída padrão traz `andamento 0.ddd` e `limpando`; o resto é ignorado.
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use render_cena::projeto::exportar_para_pasta_cancelavel;
 use render_cena::{ErroDaFoto, OpcoesDaFoto};
 use vista3d::CenaVista;
+use vista3d::exportacao::panorama::jpeg_da_foto_360;
 
 use super::pasta::{self, PastaDaFoto};
 use crate::imagem_ui;
@@ -162,8 +164,8 @@ pub(super) fn threads_para(nucleos: u32) -> u32 {
 }
 
 /// Faz a foto. Bloqueia até o fim: a tela chama numa thread de trabalho. `avisar` recebe o andamento
-/// na thread que chamou. Com `cancelar` ligado, a foto para em até 20 ms e responde em até 500 ms. O PNG
-/// só vai para o destino no fim, conferido.
+/// na thread que chamou. Com `cancelar` ligado, a foto para em até 20 ms e responde em até 500 ms. A foto
+/// só vai para o destino no fim, conferida.
 pub fn tirar_foto(
     pedido: PedidoDaFoto,
     avisar: &mut dyn FnMut(Andamento),
@@ -236,14 +238,26 @@ pub(super) fn tirar_foto_com(
         return Err(Falha::Cancelada);
     }
     avisar(Andamento::Gravando);
+    let (bytes, extensao) = if pedido.opcoes.panorama {
+        let jpeg = jpeg_da_foto_360(&bytes).map_err(|_| Falha::SemImagem)?;
+        if cancelar.load(Ordering::SeqCst) {
+            return Err(Falha::Cancelada);
+        }
+        (jpeg, "jpg")
+    } else {
+        (bytes, "png")
+    };
     entregar_a_foto(
         &bytes,
         &pedido.destino,
         &base.join(NOME_DAS_GUARDADAS),
         exportada.avisos.clone(),
         |de, para| fs::rename(de, para),
-        imagem_ui::TENTATIVAS_DO_RENOMEIO,
-        imagem_ui::ESPERA_ENTRE_TENTATIVAS,
+        (
+            imagem_ui::TENTATIVAS_DO_RENOMEIO,
+            imagem_ui::ESPERA_ENTRE_TENTATIVAS,
+        ),
+        extensao,
     )?;
     Ok(FotoPronta {
         caminho: pedido.destino,
@@ -278,33 +292,33 @@ fn testar_escrita(destino: &Path) -> Result<(), Falha> {
     Ok(())
 }
 
-/// Grava a foto no destino, com as mesmas tentativas do renomeio da exportação de imagem. Se mesmo assim não
-/// der, os bytes da foto (já em memória) vão para `guardadas`, e a falha diz onde ficaram: a foto não se perde
-/// mesmo que a pasta da rodada seja apagada logo depois.
+/// Grava a foto no destino, com as tentativas e a espera do renomeio (num par, `(tentativas, espera)`). Se
+/// mesmo assim não der, os bytes da foto (já em memória) vão para `guardadas`, com a extensão `extensao` (`png` ou
+/// `jpg`), e a falha diz onde ficaram: a foto não se perde mesmo que a pasta da rodada seja apagada logo depois.
 pub(super) fn entregar_a_foto(
     bytes: &[u8],
     destino: &Path,
     guardadas: &Path,
     avisos: Vec<String>,
     renomear: impl FnMut(&Path, &Path) -> io::Result<()>,
-    tentativas: u32,
-    espera: Duration,
+    (tentativas, espera): (u32, Duration),
+    extensao: &str,
 ) -> Result<(), Falha> {
     let arquivos = [(destino.to_path_buf(), bytes.to_vec())];
     if imagem_ui::gravar_conjunto_com(&arquivos, renomear, tentativas, espera).is_ok() {
         return Ok(());
     }
-    let caminho = guardar_a_foto(bytes, guardadas)?;
+    let caminho = guardar_a_foto(bytes, guardadas, extensao)?;
     Err(Falha::Guardada { caminho, avisos })
 }
 
 /// Grava os bytes em `guardadas`, com o nome de `nome_livre_da_guardada`. Nunca sobrescreve.
-fn guardar_a_foto(bytes: &[u8], guardadas: &Path) -> Result<PathBuf, Falha> {
+fn guardar_a_foto(bytes: &[u8], guardadas: &Path, extensao: &str) -> Result<PathBuf, Falha> {
     let segundos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     fs::create_dir_all(guardadas).map_err(|_| Falha::Disco)?;
-    let caminho = nome_livre_da_guardada(guardadas, segundos).ok_or(Falha::Disco)?;
+    let caminho = nome_livre_da_guardada(guardadas, segundos, extensao).ok_or(Falha::Disco)?;
     let mut arquivo = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -314,12 +328,17 @@ fn guardar_a_foto(bytes: &[u8], guardadas: &Path) -> Result<PathBuf, Falha> {
     Ok(caminho)
 }
 
-/// O nome da foto guardada: `foto-<segundos>.png`; se já existe, `-2`, `-3`… até `-100`. Nunca sobrescreve.
-pub(super) fn nome_livre_da_guardada(guardadas: &Path, segundos: u64) -> Option<PathBuf> {
+/// O nome da foto guardada: `foto-<segundos>.<extensao>` (`png` ou `jpg`); se já existe, `-2`, `-3`… até `-100`.
+/// Nunca sobrescreve.
+pub(super) fn nome_livre_da_guardada(
+    guardadas: &Path,
+    segundos: u64,
+    extensao: &str,
+) -> Option<PathBuf> {
     let base = format!("foto-{segundos}");
     std::iter::once(String::new())
         .chain((2..=100).map(|n| format!("-{n}")))
-        .map(|sufixo| guardadas.join(format!("{base}{sufixo}.png")))
+        .map(|sufixo| guardadas.join(format!("{base}{sufixo}.{extensao}")))
         .find(|caminho| !caminho.exists())
 }
 

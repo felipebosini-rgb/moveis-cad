@@ -28,7 +28,11 @@ fn janela() -> Janela {
     Janela::new().expect("janela de teste")
 }
 
-fn entrada(camera: CameraVista, programa: Option<PathBuf>, qualidade: Qualidade) -> Entrada {
+pub(super) fn entrada(
+    camera: CameraVista,
+    programa: Option<PathBuf>,
+    qualidade: Qualidade,
+) -> Entrada {
     Entrada {
         cena: CenaVista::default(),
         camera,
@@ -37,10 +41,13 @@ fn entrada(camera: CameraVista, programa: Option<PathBuf>, qualidade: Qualidade)
             ..OpcoesRealista::default()
         },
         sem_sombra: vec![ReferenciaObjeto::Decoracao { malha: Id::novo() }],
+        so_para_a_camera: Vec::new(),
         escolhas: Escolhas {
             qualidade,
             tamanho: 1,
             proporcao: false,
+            tipo: Tipo::Foto,
+            comodo: None,
         },
         vista: (1000, 500),
         destino: PathBuf::from("/x/foto.png"),
@@ -48,7 +55,7 @@ fn entrada(camera: CameraVista, programa: Option<PathBuf>, qualidade: Qualidade)
     }
 }
 
-fn perspectiva() -> CameraVista {
+pub(super) fn perspectiva() -> CameraVista {
     CameraVista {
         projecao: Projecao::Perspectiva {
             campo_de_visao: 60.0,
@@ -135,11 +142,12 @@ fn a_duracao_e_a_faixa_e_o_fim_com_o_texto_do_contrato() {
     assert_eq!(texto_da_duracao(Duration::from_secs(45)), "45 s");
     assert_eq!(texto_da_duracao(Duration::from_secs(130)), "2 min 10 s");
     assert_eq!(
-        texto_da_faixa(1920, 1080, Duration::from_secs(30), 0.25),
+        texto_da_faixa(Tipo::Foto, 1920, 1080, Duration::from_secs(30), 0.25),
         "Foto final 1920 × 1080: 25%, faltam cerca de 2 min"
     );
     assert_eq!(
         texto_do_fim(
+            Tipo::Foto,
             Path::new("/tmp/pasta/foto.png"),
             1920,
             1080,
@@ -153,19 +161,25 @@ fn a_duracao_e_a_faixa_e_o_fim_com_o_texto_do_contrato() {
 fn o_andamento_vira_a_faixa_na_ordem_do_contrato() {
     let mut inicio = None;
     assert_eq!(
-        texto_do_andamento(Andamento::Preparando, 640, 360, &mut inicio),
+        texto_do_andamento(Tipo::Foto, Andamento::Preparando, 640, 360, &mut inicio),
         ("Preparando a foto final…".to_owned(), 0.0)
     );
     assert_eq!(
-        texto_do_andamento(Andamento::Limpando, 640, 360, &mut inicio),
+        texto_do_andamento(Tipo::Foto, Andamento::Limpando, 640, 360, &mut inicio),
         ("Limpando o ruído…".to_owned(), 1.0)
     );
     assert_eq!(
-        texto_do_andamento(Andamento::Gravando, 640, 360, &mut inicio),
+        texto_do_andamento(Tipo::Foto, Andamento::Gravando, 640, 360, &mut inicio),
         ("Gravando…".to_owned(), 1.0)
     );
     // O primeiro render marca o começo; sem tempo decorrido, ainda não há estimativa.
-    let (texto, fracao) = texto_do_andamento(Andamento::Renderizando(0.0), 640, 360, &mut inicio);
+    let (texto, fracao) = texto_do_andamento(
+        Tipo::Foto,
+        Andamento::Renderizando(0.0),
+        640,
+        360,
+        &mut inicio,
+    );
     assert_eq!(texto, "Foto final 640 × 360: 0%, calculando o tempo");
     assert_eq!(fracao, 0.0);
     assert!(inicio.is_some());
@@ -179,6 +193,7 @@ fn o_resultado_mostra_o_caminho_os_avisos_o_ceu_e_as_falhas() {
         duracao: Duration::from_secs(130),
     };
     let texto = texto_do_resultado(
+        Tipo::Foto,
         Ok(foto),
         640,
         360,
@@ -194,12 +209,28 @@ fn o_resultado_mostra_o_caminho_os_avisos_o_ceu_e_as_falhas() {
     assert!(texto.contains("O céu ainda carrega."), "{texto}");
     assert!(texto.ends_with("Bloco suspeito."), "{texto}");
     assert_eq!(
-        texto_do_resultado(Err(Falha::Cancelada), 640, 360, None, None, None),
+        texto_do_resultado(
+            Tipo::Foto,
+            Err(Falha::Cancelada),
+            640,
+            360,
+            None,
+            None,
+            None
+        ),
         "Foto final cancelada."
     );
     assert!(
-        texto_do_resultado(Err(Falha::SemImagem), 640, 360, None, None, None)
-            .contains("sem gerar a imagem")
+        texto_do_resultado(
+            Tipo::Foto,
+            Err(Falha::SemImagem),
+            640,
+            360,
+            None,
+            None,
+            None
+        )
+        .contains("sem gerar a imagem")
     );
 }
 
@@ -397,6 +428,8 @@ fn reabrir_com_o_motivo_mantem_as_escolhas_e_explica() {
         qualidade: Qualidade::Rapida,
         tamanho: 2,
         proporcao: true,
+        tipo: Tipo::Foto,
+        comodo: None,
     };
     reabrir_com(&app, Motivo::SemPrograma, escolhas);
     let g = app.global::<FotoFinal>();
@@ -433,6 +466,8 @@ fn encerrar_espera_a_foto_que_obedece_ao_cancelamento() {
         cancelar,
         thread: Some(thread),
         terminou: Some(terminou),
+        comodos_360: Vec::new(),
+        escolhido_360: None,
     };
     let inicio = Instant::now();
     encerrar(&mut foto);
@@ -460,6 +495,8 @@ fn encerrar_volta_em_ate_1_5_s_com_a_foto_presa() {
         cancelar: Arc::new(AtomicBool::new(false)),
         thread: Some(thread),
         terminou: Some(terminou),
+        comodos_360: Vec::new(),
+        escolhido_360: None,
     };
     let inicio = Instant::now();
     encerrar(&mut foto);
@@ -522,7 +559,7 @@ fn depois_da_limpeza_um_andamento_de_render_atrasado_nao_volta() {
 }
 
 /// Um clique de mouse no ponto (x, y) da janela, como a mão de quem usa.
-fn clicar(app: &Janela, x: f32, y: f32) {
+pub(super) fn clicar(app: &Janela, x: f32, y: f32) {
     let position = slint::LogicalPosition::new(x, y);
     let button = slint::platform::PointerEventButton::Left;
     app.window()
@@ -535,7 +572,7 @@ fn clicar(app: &Janela, x: f32, y: f32) {
 }
 
 /// Varre a área (x0 a x1, y0 a y1) com cliques a cada `passo` px. Os botões que ela acerta respondem.
-fn varrer(app: &Janela, (x0, x1): (f32, f32), (y0, y1): (f32, f32), passo: f32) {
+pub(super) fn varrer(app: &Janela, (x0, x1): (f32, f32), (y0, y1): (f32, f32), passo: f32) {
     let mut y = y0;
     while y <= y1 {
         let mut x = x0;
@@ -548,7 +585,7 @@ fn varrer(app: &Janela, (x0, x1): (f32, f32), (y0, y1): (f32, f32), passo: f32) 
 }
 
 /// Uma janela de 1366 × 768, como a da varredura dos avisos da elétrica.
-fn janela_de_1366() -> Janela {
+pub(super) fn janela_de_1366() -> Janela {
     let app = janela();
     app.window()
         .set_size(slint::LogicalSize::new(1366.0, 768.0));
@@ -557,7 +594,7 @@ fn janela_de_1366() -> Janela {
 }
 
 /// Grava, em texto e na ordem, o que os callbacks do diálogo devolvem.
-fn gravar_chamadas(app: &Janela) -> Rc<RefCell<Vec<String>>> {
+pub(super) fn gravar_chamadas(app: &Janela) -> Rc<RefCell<Vec<String>>> {
     let chamadas = Rc::new(RefCell::new(Vec::new()));
     let g = app.global::<FotoFinal>();
     {
@@ -571,6 +608,14 @@ fn gravar_chamadas(app: &Janela) -> Rc<RefCell<Vec<String>>> {
     {
         let c = Rc::clone(&chamadas);
         g.on_fechar(move || c.borrow_mut().push("fechar".to_owned()));
+    }
+    {
+        let c = Rc::clone(&chamadas);
+        g.on_trocar_tipo(move |t| c.borrow_mut().push(format!("trocar-tipo {t}")));
+    }
+    {
+        let c = Rc::clone(&chamadas);
+        g.on_trocar_comodo(move |i| c.borrow_mut().push(format!("trocar-comodo {i}")));
     }
     chamadas
 }
@@ -709,6 +754,7 @@ fn o_aviso_entra_depois_de_um_ponto_quando_o_texto_nao_fecha_a_frase() {
 #[test]
 fn a_foto_guardada_leva_os_avisos_e_o_credito_como_o_sucesso() {
     let texto = texto_do_resultado(
+        Tipo::Foto,
         Err(Falha::Guardada {
             caminho: PathBuf::from("/x/guardadas/foto-1.png"),
             avisos: vec!["luz fora da cena".to_owned()],

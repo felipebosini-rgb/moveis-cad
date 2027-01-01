@@ -466,6 +466,50 @@ async fn escolher_destino() -> Option<PathBuf> {
         .map(|a| a.path().to_path_buf())
 }
 
+/// Em compilação de depuração, `AXIORDOS_TESTE_FOTO` roda a foto sozinho ao abrir o programa:
+/// `abrir` abre o diálogo; `tirar` confirma com a qualidade de `AXIORDOS_TESTE_FOTO_QUALIDADE` (0 a 2,
+/// padrão 1) e o tamanho de `AXIORDOS_TESTE_FOTO_TAMANHO` (0 a 3, padrão 1); `cancelar` faz o mesmo e
+/// pede o cancelamento 3 s depois da confirmação. O destino vem de `AXIORDOS_TESTE_FOTO_SAIDA`.
+fn agendar_teste_de_ponta_a_ponta(app: &Janela) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(acao) = std::env::var("AXIORDOS_TESTE_FOTO") else {
+        return;
+    };
+    let numero = |nome: &str, padrao: i32| {
+        std::env::var(nome)
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(padrao)
+    };
+    let qualidade = numero("AXIORDOS_TESTE_FOTO_QUALIDADE", 1);
+    let tamanho = numero("AXIORDOS_TESTE_FOTO_TAMANHO", 1);
+    let janela = app.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(500), move || {
+        let Some(app) = janela.upgrade() else {
+            return;
+        };
+        let g = app.global::<FotoFinal>();
+        match acao.as_str() {
+            "abrir" => g.invoke_abrir(),
+            "tirar" | "cancelar" => {
+                g.invoke_abrir();
+                g.invoke_confirmar(qualidade, tamanho, false);
+                if acao == "cancelar" {
+                    let janela = app.as_weak();
+                    slint::Timer::single_shot(Duration::from_secs(3), move || {
+                        if let Some(app) = janela.upgrade() {
+                            app.global::<FotoFinal>().invoke_cancelar();
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 /// Liga os callbacks do global `FotoFinal` ao estado do programa.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else {
@@ -529,6 +573,7 @@ pub fn ligar(ctx: &Ctx) {
             }
         });
     }
+    agendar_teste_de_ponta_a_ponta(&app);
 }
 
 #[cfg(test)]
@@ -565,7 +610,10 @@ mod testes {
         Entrada {
             cena: CenaVista::default(),
             camera,
-            realista: OpcoesRealista::default(),
+            realista: OpcoesRealista {
+                exposicao_ev: 9.0,
+                ..OpcoesRealista::default()
+            },
             sem_sombra: vec![ReferenciaObjeto::Decoracao { malha: Id::novo() }],
             escolhas: Escolhas {
                 qualidade,
@@ -765,6 +813,7 @@ mod testes {
         assert!(pedido.opcoes.saida.limpar_ruido);
         assert_eq!(pedido.opcoes.saida.semente, 1);
         assert_eq!(pedido.opcoes.sem_sombra, sem_sombra);
+        assert_eq!(pedido.opcoes.realista.exposicao_ev, 9.0);
         // A exposição e o resto do Realista são os da vista, como estão.
         assert_eq!(format!("{:?}", pedido.opcoes.realista), realista);
         assert_eq!(pedido.opcoes.nome, "foto");

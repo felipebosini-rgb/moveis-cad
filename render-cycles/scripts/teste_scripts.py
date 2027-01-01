@@ -1311,6 +1311,7 @@ class PatchDaArvoreDeLuzes(unittest.TestCase):
         self.assertTrue(any("std::nth_element" in l for l in tiradas), "o patch não tira o std::nth_element")
         self.assertTrue(any("std::sort" in l for l in postas), "o patch não põe o std::sort")
         self.assertTrue(any("emissor_antes(l, r)" in l for l in postas), "o patch não tem o desempate")
+        self.assertTrue(any("emissor_antes(a, b)" in l for l in postas), "o patch não tem o desempate dentro do sort_leaf")
 
 
 class PatchDaLimpeza(unittest.TestCase):

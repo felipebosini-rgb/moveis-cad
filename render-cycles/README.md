@@ -118,7 +118,7 @@ reprova) ou se o relevo da placa 2 estiver invertido. Os números medidos são i
   bibliotecas e opções do Cycles, sem copiar a lista de dependências.
 
 - `0004-avisar-a-limpeza.patch`: em `PathTrace::denoise`, logo antes do OIDN, põe o status `Limpando`. Sem isso o adaptador não sabe quando a limpeza começa: na cena pequena o progresso só sobe depois dela (a amostragem adaptativa encerra o render e limpa).
-- `0003-ordem-da-arvore-de-luzes.patch`: em `LightTree::recursive_build`, troca `std::nth_element` por `std::sort` com desempate pela identidade do emissor (objeto e primitiva). O `nth_element` deixa a ordem de cada metade à biblioteca padrão, e ela muda entre Windows e Linux, o que dava grão diferente na cena de noite.
+- `0003-ordem-da-arvore-de-luzes.patch`: em `LightTree::recursive_build`, troca `std::nth_element` por `std::sort` em `sort_leaf`, com o desempate `emissor_antes` pela identidade do emissor (objeto e primitiva). O `nth_element` deixa a ordem de cada metade à biblioteca padrão, e ela muda entre Windows e Linux, o que dava grão diferente na cena de noite.
 
 ## Licenças
 

@@ -1324,6 +1324,7 @@ fn resumo_escreve_a_versao_que_o_json_grava_e_o_sha_dele() {
         obra: "Obra",
         perfil: &perfil,
         data: "2026-12-24",
+        versoes_do_desenho: &[],
         pecas: 1,
         linhas_lista: Some(1),
         linhas_orcamento: None,

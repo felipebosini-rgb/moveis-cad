@@ -1,0 +1,50 @@
+// Versões das peças de cada móvel na conferência de fabricação.
+
+import { ListView } from "std-widgets.slint";
+import { Paleta } from "estilo.slint";
+
+export struct LinhaDaVersao {
+    numero: string,
+    nome: string,
+    codigo: string,
+}
+
+export component VersoesDoDesenho inherits VerticalLayout {
+    in property <[LinhaDaVersao]> versoes;
+
+    Text {
+        height: 24px;
+        text: root.versoes.length == 0 ? "Versão do desenho: sem peças" : "Versão do desenho, por móvel";
+        font-size: 13px;
+        font-weight: 500;
+        color: Paleta.texto;
+        vertical-alignment: center;
+    }
+    if root.versoes.length > 0: ListView {
+        for versao in root.versoes: HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            Text {
+                text: versao.numero;
+                font-size: 13px;
+                color: Paleta.texto;
+                vertical-alignment: center;
+            }
+            Text {
+                text: versao.nome;
+                font-size: 13px;
+                color: Paleta.texto;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: versao.codigo;
+                font-family: Paleta.mono;
+                font-size: 13px;
+                color: Paleta.texto;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}

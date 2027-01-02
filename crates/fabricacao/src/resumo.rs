@@ -5,8 +5,9 @@
 //!
 //! Conteúdo, nesta ordem: obra, data, perfil (nome, versão do formato e SHA-256 do JSON do
 //! perfil usado, ver [`sha256_do_perfil`]), versão do motor de
-//! chapas, o teste no destino (só se o perfil diz algo dele: quem testou, ou o que conferir), contagens, erros, avisos aceitos (código, peça e mensagem), informações, o DXF, as
-//! etiquetas, o plano, as chapas e o G-code (quando saem), a furação das ferragens (quem conferiu
+//! chapas, o teste no destino (só se o perfil diz algo dele: quem testou, ou o que conferir),
+//! a versão do desenho por móvel, contagens, erros, avisos aceitos (código, peça e mensagem),
+//! informações, o DXF, as etiquetas, o plano, as chapas e o G-code (quando saem), a furação das ferragens (quem conferiu
 //! cada uma, só quando alguma ferragem fura peça), saídas bloqueadas (só as ligadas no perfil) e o
 //! SHA-256 de cada arquivo gerado, em ordem de nome. O próprio `resumo.txt` não entra na lista (um
 //! arquivo não consegue conter o próprio hash).
@@ -21,6 +22,7 @@ use modelo::{Conferencia, Id, ItemFerragem};
 
 use crate::perfil::Perfil;
 use crate::verificacao::{Nivel, Saidas, Verificacao};
+use crate::versao_do_desenho::VersaoDoMovel;
 
 /// Uma ferragem do projeto que fura alguma peça: a linha "Furação das ferragens" do resumo.
 pub struct FerragemQueFura {
@@ -89,6 +91,8 @@ pub struct DadosDoResumo<'a> {
     pub perfil: &'a Perfil,
     /// Data escrita como veio (por exemplo `2026-12-04`).
     pub data: &'a str,
+    /// Versões do desenho dos móveis com peças, na ordem de exibição.
+    pub versoes_do_desenho: &'a [VersaoDoMovel],
     /// Peças físicas (antes de agrupar).
     pub pecas: usize,
     /// Linhas de dados da lista (`None` = lista não gerada).
@@ -158,7 +162,7 @@ fn nomes_das_saidas(s: Saidas) -> String {
     }
 }
 
-/// Troca cada caractere de controle por um espaço: um texto de ferragem fica em uma linha só.
+/// Troca cada caractere de controle por um espaço para manter o texto em uma linha só.
 fn sem_controle(texto: &str) -> String {
     texto
         .chars()
@@ -234,6 +238,21 @@ pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGco
     let _ = writeln!(t, "Versão do motor: {VERSAO_MOTOR}");
     if d.perfil.identificacao.saidas.lista {
         escrever_teste_no_destino(&mut t, d.perfil);
+    }
+    let _ = writeln!(t);
+    if d.versoes_do_desenho.is_empty() {
+        let _ = writeln!(t, "Versão do desenho: sem peças");
+    } else {
+        let _ = writeln!(t, "Versão do desenho, por móvel:");
+        for versao in d.versoes_do_desenho {
+            let _ = writeln!(
+                t,
+                "  {} {}: {}",
+                versao.numero,
+                sem_controle(&versao.nome),
+                versao.codigo
+            );
+        }
     }
     let _ = writeln!(t);
     let _ = writeln!(t, "Contagens");
@@ -409,6 +428,7 @@ mod testes {
                 obra: "Obra",
                 perfil,
                 data: "2026-12-04",
+                versoes_do_desenho: &[],
                 pecas: 0,
                 linhas_lista: None,
                 linhas_orcamento: None,
@@ -459,6 +479,7 @@ mod informacoes_do_plano_testes {
             obra: "Obra",
             perfil: &perfil,
             data: "2026-12-29",
+            versoes_do_desenho: &[],
             pecas: 1,
             linhas_lista: None,
             linhas_orcamento: None,

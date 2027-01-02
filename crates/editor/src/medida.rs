@@ -4,6 +4,9 @@
 //! `cm` ou `m` (maiúsculas valem); sem unidade vale mm; a vírgula e o ponto são separador
 //! decimal (`1,2m`, `1.2m`, `0.5`, `12.5`). O valor precisa ser positivo e finito.
 //!
+//! Em contas de soma e subtração (`600 - 18 - 18`), todos os termos têm unidade ou
+//! nenhum tem. Cada termo é arredondado a micrômetros antes de somar ou subtrair.
+//!
 //! **Ambiguidade do ponto.** Em português do Brasil o ponto também é separador de milhar, e
 //! `1.200` pode ser 1200 ou 1,2. O padrão de milhar `[+-]?\d{1,3}(\.\d{3})+`, **sem unidade ou
 //! com `mm`** (`1.200`, `2.750`, `1.200mm`), é **recusado** ([`ErroMedida::Ambigua`]) em vez de
@@ -23,6 +26,8 @@ pub enum ErroMedida {
     /// Padrão de milhar com ponto (`1.200`, `2.750`) sem unidade ou com `mm`: pode ser 1200
     /// ou 1,2, e não se adivinha.
     Ambigua,
+    UnidadeMisturada,
+    OperacaoNaoAceita,
 }
 
 impl fmt::Display for ErroMedida {
@@ -31,8 +36,15 @@ impl fmt::Display for ErroMedida {
             ErroMedida::Vazia => write!(f, "Digite uma medida, por exemplo 1200 ou 1,2m."),
             ErroMedida::Invalida => write!(
                 f,
-                "Medida não entendida. Use número com mm, cm ou m (1200, 1200mm, 1,2m)."
+                "Medida não entendida. Use número com mm, cm ou m (1200, 1200mm, 1,2m) ou uma conta, como 600 - 18 - 18."
             ),
+            ErroMedida::UnidadeMisturada => write!(
+                f,
+                "Na conta, ponha a unidade em todas as medidas ou em nenhuma. Exemplo: 1,2m + 30mm."
+            ),
+            ErroMedida::OperacaoNaoAceita => {
+                write!(f, "A conta aceita só somar (+) e subtrair (-).")
+            }
             ErroMedida::NaoPositiva => write!(f, "A medida precisa ser maior que zero."),
             ErroMedida::Ambigua => write!(
                 f,
@@ -66,6 +78,10 @@ fn ler_milimetros(texto: &str) -> Result<f64, ErroMedida> {
     if t.is_empty() {
         return Err(ErroMedida::Vazia);
     }
+    crate::conta::ler(&t)
+}
+
+pub(crate) fn ler_termo(t: &str) -> Result<f64, ErroMedida> {
     let (numero, fator) = if let Some(n) = t.strip_suffix("mm") {
         (n, 1.0)
     } else if let Some(n) = t.strip_suffix("cm") {
@@ -73,7 +89,7 @@ fn ler_milimetros(texto: &str) -> Result<f64, ErroMedida> {
     } else if let Some(n) = t.strip_suffix('m') {
         (n, 1000.0)
     } else {
-        (t.as_str(), 1.0)
+        (t, 1.0)
     };
     let numero = numero.trim();
     if fator == 1.0 && e_padrao_de_milhar(numero) {

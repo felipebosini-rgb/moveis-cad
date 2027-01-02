@@ -25,11 +25,11 @@ use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao, itens_do_vao};
 
 /// O texto digitado num campo como medida: mm arredondados a 0,1 mm (a do motor), para o campo
 /// mostrar o mesmo que a peça vai ter.
-fn medida_digitada(texto: &str) -> Result<Medida, ErroEdicao> {
-    let mm = ler_medida(texto).map_err(ErroEdicao::MedidaDigitada)?;
+fn medida_digitada(texto: &str) -> Result<Medida, crate::ErroMedida> {
+    let mm = ler_medida(texto)?;
     Medida::de_mm(mm)
         .map(Medida::arredondar_decimo)
-        .ok_or(ErroEdicao::MedidaDigitada(crate::ErroMedida::Invalida))
+        .ok_or(crate::ErroMedida::Invalida)
 }
 
 impl Sessao {
@@ -230,7 +230,12 @@ impl Sessao {
         } else {
             Some(Entrada {
                 lado,
-                medida: medida_digitada(texto)?,
+                medida: medida_digitada(texto).map_err(|erro| {
+                    if let Some(edicao) = self.edicao_movel.as_mut() {
+                        edicao.erro_digitado = Some(erro.clone());
+                    }
+                    ErroEdicao::MedidaDigitada(erro)
+                })?,
             })
         };
         if let Some(edicao) = self.edicao_movel.as_mut() {
@@ -279,13 +284,16 @@ impl Sessao {
         let vaos = self.vaos_para_agir("a edição do móvel não está aberta")?;
         let edicao = self.edicao_do_movel().expect("há vãos, há edição");
         let alvos = edicao.escolhidos_em(&vaos);
-        let entrada = edicao.entrada_dos_campos(&vaos);
         if alvos.is_empty() {
             return self.recusar_na_elevacao(ErroEdicao::SemAlvo(
                 "nenhum vão escolhido: com uma ferramenta ativa, Ctrl+clique nos vãos antes de \
                  aplicar às selecionadas",
             ));
         }
+        if let Some(erro) = edicao.erro_digitado.clone() {
+            return self.recusar_na_elevacao(ErroEdicao::MedidaDigitada(erro));
+        }
+        let entrada = edicao.entrada_dos_campos(&vaos);
         self.aplicar_ferramenta_da_elevacao(&alvos, entrada)
     }
 

@@ -422,20 +422,17 @@ pub fn nome_da_peca(chave: &Chave, trechos: usize) -> String {
 /// Lê o que se digitou num campo de medida do painel: aceita "72cm", arredonda a 0,1 mm (a do
 /// motor). Só os recuos aceitam zero.
 pub(crate) fn ler_campo(campo: CampoDaPeca, texto: &str) -> Result<Medida, crate::ErroEdicao> {
-    use crate::{ErroEdicao, ErroMedida, ler_medida};
-    let mm = match ler_medida(texto) {
-        Ok(mm) => mm,
-        Err(ErroMedida::NaoPositiva) if campo != CampoDaPeca::Profundidade => {
-            if texto.trim().starts_with('-') {
-                return Err(ErroEdicao::DaPeca(format!(
-                    "o {} não pode ser negativo: a peça sairia da caixa",
-                    campo.nome()
-                )));
-            }
-            0.0
-        }
-        Err(e) => return Err(ErroEdicao::MedidaDigitada(e)),
-    };
+    use crate::{ErroEdicao, ErroMedida, ler_posicao};
+    let mm = ler_posicao(texto).map_err(ErroEdicao::MedidaDigitada)?;
+    if campo == CampoDaPeca::Profundidade && mm <= 0.0 {
+        return Err(ErroEdicao::MedidaDigitada(ErroMedida::NaoPositiva));
+    }
+    if mm < 0.0 {
+        return Err(ErroEdicao::DaPeca(format!(
+            "o {} não pode ser negativo: a peça sairia da caixa",
+            campo.nome()
+        )));
+    }
     Medida::de_mm(mm)
         .map(Medida::arredondar_decimo)
         .ok_or(ErroEdicao::MedidaDigitada(ErroMedida::Invalida))
@@ -955,6 +952,24 @@ mod testes {
         assert_eq!(f, "Recuada 20 mm na frente (profundidade 20 mm menor)");
         let f = frase_da_profundidade(&m, mm(-20), mm(0));
         assert_eq!(f, "Recuada 20 mm no fundo (profundidade 20 mm menor)");
+    }
+
+    #[test]
+    fn conta_no_recuo_da_peca() {
+        let recuo = CampoDaPeca::RecuoFrontal;
+        let erro = ler_campo(recuo, "18 - 50").unwrap_err();
+        assert!(erro.to_string().contains("não pode ser negativo"));
+        for texto in ["18 - 18", "-18 + 18", "-0"] {
+            assert_eq!(ler_campo(recuo, texto).unwrap(), Medida::ZERO);
+        }
+        for texto in ["18 - 18", "18 - 50"] {
+            assert!(matches!(
+                ler_campo(CampoDaPeca::Profundidade, texto),
+                Err(crate::ErroEdicao::MedidaDigitada(
+                    crate::ErroMedida::NaoPositiva
+                ))
+            ));
+        }
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub mod chapa_livre;
 pub use biblioteca;
 pub mod camera;
 pub mod configuracao;
+mod conta;
 pub mod correr;
 pub mod corte_ajustavel;
 pub mod edicao_movel;

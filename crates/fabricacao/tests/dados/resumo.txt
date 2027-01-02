@@ -5,6 +5,11 @@ Perfil: Lista OpenCutList (formato versão 1)
 SHA-256 do perfil: 47f01f2c38410991400979fad46918639c3897ca7c826fb69181a04fd1070c82
 Versão do motor: 14
 
+Versão do desenho, por móvel:
+  A-01 Balcão: 4XWW
+  A-02 Aéreo: P3P5
+  B-03 Cômoda: Q3G2
+
 Contagens
 Peças: 10
 Linhas da lista: 14

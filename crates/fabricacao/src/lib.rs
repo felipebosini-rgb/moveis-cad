@@ -56,6 +56,7 @@ pub(crate) mod segundo_plano;
 pub mod sessao_de_exportacao;
 pub mod trajetoria;
 pub mod verificacao;
+pub mod versao_do_desenho;
 
 #[cfg(test)]
 mod testes_comuns;
@@ -90,6 +91,7 @@ pub use plano_corte::{
 pub use resumo::{DadosDoResumo, FerragemQueFura, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use saida_gcode::{SaidaGcode, gcode_do_projeto};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
+pub use versao_do_desenho::{VersaoDoMovel, lista_de_versoes, versoes_do_desenho};
 
 /// **Só para testes.** O escritor de DXF sem as travas: nada aqui confere `FB004`, `FB005`,
 /// `FB009`, `FB013` ou `FB014`. O código de produção usa [`exportar`], que as roda antes de

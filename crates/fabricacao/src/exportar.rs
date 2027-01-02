@@ -62,6 +62,7 @@ use crate::verificacao::{
     Nivel, Saidas, Verificacao, aviso_so_do_gcode, ferragens_que_furam, saidas_bloqueadas,
     verificar, verificar_chapas,
 };
+use crate::versao_do_desenho::lista_de_versoes;
 
 /// O que foi exportado.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +499,7 @@ pub fn exportar(
         obra: &projeto.meta().nome,
         perfil,
         data,
+        versoes_do_desenho: &lista_de_versoes(projeto),
         pecas: pecas.len(),
         linhas_lista,
         linhas_orcamento,

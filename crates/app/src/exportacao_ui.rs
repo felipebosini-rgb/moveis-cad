@@ -30,7 +30,10 @@ use fabricacao::sessao_de_exportacao::{
 };
 use fabricacao::verificacao::{Nivel, Saidas};
 use fabricacao::{ArquivoDeMaquina, PerfilDoArquivo};
-use fabricacao::{PecaFabricacao, ferragens_do_projeto, pecas_do_projeto, primeiras_linhas};
+use fabricacao::{
+    PecaFabricacao, VersaoDoMovel, ferragens_do_projeto, lista_de_versoes, pecas_do_projeto,
+    primeiras_linhas,
+};
 use modelo::{Face, Medida, Projeto};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -38,8 +41,8 @@ use crate::arquivo_ui::Ctx;
 use crate::catalogo_ui::data_para_tela;
 use crate::perfil_dxf_ui::faz_furo_de_borda;
 use crate::{
-    ColunaDoPerfil, EdicaoPerfil, Estado, Exportacao, Janela, LinhaDaPrevia, LinhaExportacao,
-    NotasDoPerfil, caminho_ui, configuracao_disco, maquina_ui,
+    ColunaDoPerfil, EdicaoPerfil, Estado, Exportacao, Janela, LinhaDaPrevia, LinhaDaVersao,
+    LinhaExportacao, NotasDoPerfil, caminho_ui, configuracao_disco, maquina_ui,
 };
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
@@ -103,6 +106,14 @@ pub fn linha_para_ui(l: &LinhaDaTela) -> LinhaExportacao {
         aceito: l.aceito,
         tem_peca: l.chapa.is_some() && l.movel.is_some(),
         tem_ferragem: l.codigo == "FB009" && l.ferragem.is_some(),
+    }
+}
+
+fn versao_para_ui(versao: VersaoDoMovel) -> LinhaDaVersao {
+    LinhaDaVersao {
+        numero: versao.numero.into(),
+        nome: versao.nome.into(),
+        codigo: versao.codigo.into(),
     }
 }
 
@@ -1791,6 +1802,11 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, sessao: &Sessao, catalogo: &Cata
     let g = app.global::<Exportacao>();
     let linhas: Vec<LinhaExportacao> = t.linhas().iter().map(linha_para_ui).collect();
     g.set_linhas(ModelRc::new(VecModel::from(linhas)));
+    let versoes: Vec<_> = lista_de_versoes(projeto)
+        .into_iter()
+        .map(versao_para_ui)
+        .collect();
+    g.set_versoes(ModelRc::new(VecModel::from(versoes)));
     let rotulos: Vec<SharedString> = t.rotulos().into_iter().map(Into::into).collect();
     g.set_perfis(ModelRc::new(VecModel::from(rotulos)));
     g.set_perfil_indice(i32::try_from(t.indice_do_perfil()).unwrap_or(0));
@@ -2475,6 +2491,18 @@ mod testes {
         Ambiente, Chapa, Fitas, Material, Medida, Movel, Origem, Papel, TipoMaterial,
         Transformacao, Usinagem, Veio,
     };
+
+    #[test]
+    fn a_linha_da_versao_mostra_numero_nome_e_codigo_do_movel() {
+        let linha = versao_para_ui(VersaoDoMovel {
+            numero: "A-01".into(),
+            nome: "Balcão".into(),
+            codigo: "4XWW".into(),
+        });
+        assert_eq!(linha.numero.as_str(), "A-01");
+        assert_eq!(linha.nome.as_str(), "Balcão");
+        assert_eq!(linha.codigo.as_str(), "4XWW");
+    }
 
     #[test]
     fn a_pasta_dos_perfis_fica_dentro_da_pasta_de_configuracao() {

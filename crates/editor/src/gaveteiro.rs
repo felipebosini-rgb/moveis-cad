@@ -271,20 +271,14 @@ pub struct ResultadoDoGaveteiro {
 /// negativo e o que passa de [`MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO`] são recusados com a
 /// frase.
 pub(crate) fn ler_campo(qual: MedidaDoGaveteiro, texto: &str) -> Result<Medida, ErroEdicao> {
-    use crate::{ErroMedida, ler_medida};
-    let mm = match ler_medida(texto) {
-        Ok(mm) => mm,
-        Err(ErroMedida::NaoPositiva) => {
-            if texto.trim().starts_with('-') {
-                return Err(ErroEdicao::ConstrucaoInvalida(format!(
-                    "o {} não pode ser negativo",
-                    qual.nome()
-                )));
-            }
-            0.0
-        }
-        Err(e) => return Err(ErroEdicao::MedidaDigitada(e)),
-    };
+    use crate::{ErroMedida, ler_posicao};
+    let mm = ler_posicao(texto).map_err(ErroEdicao::MedidaDigitada)?;
+    if mm < 0.0 {
+        return Err(ErroEdicao::ConstrucaoInvalida(format!(
+            "o {} não pode ser negativo",
+            qual.nome()
+        )));
+    }
     let valor = Medida::de_mm(mm)
         .map(Medida::arredondar_decimo)
         .ok_or(ErroEdicao::MedidaDigitada(ErroMedida::Invalida))?;
@@ -389,6 +383,18 @@ mod testes {
 
     fn mm(v: i32) -> Medida {
         Medida::de_decimos(v * 10)
+    }
+
+    #[test]
+    fn conta_no_gaveteiro() {
+        let recuo = MedidaDoGaveteiro::RecuoFrontal;
+        let erro = ler_campo(recuo, "18 - 50").unwrap_err();
+        assert!(erro.to_string().contains("não pode ser negativo"));
+        for texto in ["18 - 18", "-18 + 18", "-0"] {
+            assert_eq!(ler_campo(recuo, texto).unwrap(), Medida::ZERO);
+        }
+        let erro = ler_campo(MedidaDoGaveteiro::AlturaMinima, "18 - 18").unwrap_err();
+        assert!(erro.to_string().contains("maior que zero"));
     }
 
     #[test]

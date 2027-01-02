@@ -134,6 +134,8 @@ pub struct EdicaoDaElevacao {
     /// Quando (ms) foi o último movimento do mouse sobre a elevação; `None` depois que ele sai.
     ultimo_movimento_ms: Option<u64>,
     digitado: Option<Entrada>,
+    // O fantasma mantém a última medida boa enquanto o texto está incompleto.
+    pub(crate) erro_digitado: Option<crate::ErroMedida>,
     escolhidos: BTreeSet<u32>,
     /// A versão do projeto que o estado da inserção conhece: se o projeto mudou por outro
     /// caminho (desfazer, refazer, o painel), os vãos escolhidos e o alvo perdem o sentido (o
@@ -157,6 +159,7 @@ impl EdicaoDaElevacao {
             vao_escolhido: None,
             ultimo_movimento_ms: None,
             digitado: None,
+            erro_digitado: None,
             escolhidos: BTreeSet::new(),
             versao_vista: None,
         }
@@ -250,7 +253,7 @@ impl EdicaoDaElevacao {
         self.alvo = None;
         self.ao_vivo = None;
         self.ultimo_movimento_ms = None;
-        self.digitado = None;
+        self.digitar(None);
         self.escolhidos.clear();
     }
 
@@ -351,7 +354,7 @@ impl EdicaoDaElevacao {
     /// Esquece os vãos escolhidos e a medida digitada (depois de aplicar).
     pub fn encerrar_a_acao(&mut self) {
         self.escolhidos.clear();
-        self.digitado = None;
+        self.digitar(None);
     }
 
     /// A medida digitada que vale no lugar da do cursor, se há.
@@ -369,6 +372,7 @@ impl EdicaoDaElevacao {
             self.fixar_o_alvo();
         }
         self.digitado = entrada;
+        self.erro_digitado = None;
     }
 
     /// O mouse andou sobre a elevação em `ponto` `(h, v)` (`None`: saiu dela), agora. Ver
@@ -407,7 +411,7 @@ impl EdicaoDaElevacao {
             self.ultimo_movimento_ms = None;
             return;
         };
-        self.digitado = None;
+        self.digitar(None);
         self.ultimo_movimento_ms = Some(agora_ms);
         self.ao_vivo = vao_sob(vaos, ponto, tolerancia).map(|v| Alvo { no: v.no, ponto });
     }

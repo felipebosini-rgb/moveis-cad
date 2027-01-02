@@ -2964,3 +2964,44 @@ fn o_clique_e_a_acao_usam_so_o_instante_passado_e_nao_o_relogio_de_verdade() {
     s.aplicar_campo_da_elevacao(Lado::Primeiro, "350").unwrap();
     assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
 }
+
+fn dois_vaos_escolhidos() -> (Sessao, Id<Movel>, Vec<VaoNaElevacao>) {
+    let (mut s, m, vaos) = com_dois_vaos(FerramentaDaElevacao::Prateleira);
+    for vao in &vaos {
+        s.mover_na_elevacao(Some(centro(vao)), 0.0);
+        s.clicar_na_elevacao(centro(vao), 0.0, CTRL);
+    }
+    (s, m, vaos)
+}
+
+#[test]
+fn conta_incompleta_nao_aplica_a_medida_anterior() {
+    let (mut s, _, _) = dois_vaos_escolhidos();
+    let antes = s.projeto().clone();
+    let n = passos(&s);
+    s.digitar_na_elevacao(Lado::Primeiro, "600").unwrap();
+    s.digitar_na_elevacao(Lado::Primeiro, "600 -").unwrap_err();
+    let erro = s.aplicar_as_selecionadas_da_elevacao().unwrap_err();
+    assert!(matches!(
+        erro,
+        ErroEdicao::MedidaDigitada(editor::ErroMedida::Invalida)
+    ));
+    assert!(
+        s.mensagem()
+            .contains(&editor::ErroMedida::Invalida.to_string())
+    );
+    assert_eq!(*s.projeto(), antes);
+    assert_eq!(passos(&s), n);
+}
+
+#[test]
+fn conta_corrigida_aplica_nos_dois_vaos() {
+    let (mut s, m, vaos) = dois_vaos_escolhidos();
+    s.digitar_na_elevacao(Lado::Primeiro, "600 -").unwrap_err();
+    s.digitar_na_elevacao(Lado::Primeiro, "600 - 18").unwrap();
+    s.aplicar_as_selecionadas_da_elevacao().unwrap();
+    let piso = geo(&s, m, vaos[0].no).z.0.mm();
+    let prateleiras = caixas(&s, m, Papel::PrateleiraFixa, 0);
+    assert_eq!(prateleiras.len(), 2);
+    assert!(prateleiras.iter().all(|(min, _)| min[2] == piso + 582.0));
+}

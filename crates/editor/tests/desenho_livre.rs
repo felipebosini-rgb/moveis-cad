@@ -1610,3 +1610,41 @@ fn medida_movimento_do_retangulo_com_20_mil_entidades() {
         "MOVIMENTO RETANGULO (sem busca, cursor na frente): mediana {m2:.2} ms, p95 {p2:.2} ms, máx {x2:.2} ms"
     );
 }
+
+#[test]
+fn conta_nos_dois_lados_do_retangulo() {
+    for (texto, altura) in [("600-18 x 400+20", 0.420), ("600-18;400", 0.400)] {
+        let (mut s, id) = sessao_com_caixa();
+        entrar(&mut s, id);
+        s.definir_ferramenta(Ferramenta::Retangulo);
+        let inicio = cantos_mm(&mut s, id)[1];
+        clicar_em_mm(&mut s, id, inicio);
+        let q = no_topo(&mut s, id, 0.8, 0.8);
+        let (x, y) = pixel(&mut s, q);
+        s.fita_mover(x, y);
+        let antes = s.projeto().clone();
+        s.fita_definir_texto("18-18;400");
+        s.enter_de_desenho();
+        assert!(
+            s.status()
+                .contains(&editor::ErroMedida::NaoPositiva.to_string()),
+            "{}",
+            s.status()
+        );
+        assert_eq!(*s.projeto(), antes);
+        s.fita_definir_texto(texto);
+        s.enter_de_desenho();
+        let objeto = s.projeto().modelos_livres().obter(id).unwrap();
+        let (modelo, _) = de_geometria(&objeto.geometria).unwrap();
+        let oposto = DVec3::new(0.582, altura, 0.6);
+        assert!(
+            modelo
+                .modelo()
+                .vertices
+                .values()
+                .any(|v| v.p.distance(oposto) < 1e-9),
+            "{texto}: {}",
+            s.status()
+        );
+    }
+}

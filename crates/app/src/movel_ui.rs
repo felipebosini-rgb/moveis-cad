@@ -2079,7 +2079,7 @@ fn e_zero_digitado(texto: &str) -> bool {
         .trim_end_matches('m')
         .trim()
         .replace(',', ".");
-    sem_unidade.parse::<f64>() == Ok(0.0)
+    sem_unidade.parse::<f64>() == Ok(0.0) || editor::ler_posicao(texto) == Ok(0.0)
 }
 
 /// O avanço do tamponamento digitado, em mm. Zero vale (a chapa rente à frente da caixa); negativo
@@ -2690,6 +2690,17 @@ pub(crate) mod testes {
     use super::*;
     use editor::{PedidoDeInsercao, PontoDePartida};
     use modelo::TipoMaterial;
+
+    #[test]
+    fn conta_que_da_zero_nos_arremates_regua_e_avanco() {
+        assert_eq!(medida_de_arremate_opcional(""), Ok(None));
+        assert_eq!(
+            medida_de_arremate_opcional("18 - 18"),
+            Ok(Some(Medida::ZERO))
+        );
+        assert_eq!(medida_de_regua("18 - 18"), Ok(Medida::ZERO));
+        assert_eq!(medida_de_avanco("18 - 18"), Ok(Medida::ZERO));
+    }
 
     fn chapa(codigo: &str, nome: &str, espessura_mm: i32) -> Material {
         Material {
